@@ -384,6 +384,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.send(data);
   });
   app.get('/api/relief', (_req,res) => res.set('Cache-Control','no-store').json(automaticRelief.status()));
+  app.get('/api/relief/changes/:provider/:from/:to', (req,res) => res.set('Cache-Control','no-store')
+    .json(automaticRelief.changes?.(req.params.provider,req.params.from,req.params.to)||{tiles:null}));
   app.get('/relief-auto/:provider/:snapshot/:z/:x/:y.png', async (req,res) => {
     const tile = parseTile(req.params, MAX_MAP_ZOOM);
     if (!tile) throw httpError('Invalid relief tile coordinates',400);

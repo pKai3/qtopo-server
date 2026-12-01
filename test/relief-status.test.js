@@ -50,4 +50,5 @@ test('area progress distinguishes worker concurrency, shared blocks and generate
   const text=reliefStatus({enabled:true,active:4,concurrency:4,queued:6,queueUnit:'blocks',ready:21,
     lastBlock:{areaKm2:1.16,tiles:21,elapsedMs:2500,downloadedBytes:5*1024**2}});
   assert.match(text,/4\/4 areas active/);assert.match(text,/Last area: 1.16 km²/);assert.match(text,/21 tiles across zoom levels/);
+  assert.match(reliefStatus({enabled:true,active:18,downloading:16,downloadConcurrency:16,processing:2,processingConcurrency:4}),/16\/16 downloading · 2\/4 processing/);
 });

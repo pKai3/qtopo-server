@@ -88,6 +88,7 @@ def fetch_tile(args,http=None):
 def fetch_locked(args, http=None):
     began=time.monotonic();timings={'metadataSeconds':0,'exportSeconds':0,'retryDelaySeconds':0,'sharedWaitSeconds':0}
     root = args.root.resolve(); root.mkdir(parents=True, exist_ok=True)
+    if getattr(args,'stage','all')=='render':return render_downloaded(args,root,began)
     before = 0 if getattr(args,'managed_cache',False) else directory_bytes(root)
     def guard(extra=0):
         relief.space(root, args.min_free_bytes, extra)
@@ -301,36 +302,77 @@ def prepare_block(args,root,target,plan,surveys,service,mosaic,metadata,numeric_
             datasets.append((dem,mask))
             covered|=(warp_grid(mask,display,True).ReadAsArray()>0)&np.isfinite(warp_grid(dem,display).ReadAsArray())
             if covered.all():break
+    if getattr(args,'stage','all')=='download':
+        timings['totalSeconds']=time.monotonic()-began
+        timings['localPreparationSeconds']=max(0,timings['totalSeconds']-sum(timings[k] for k in ['metadataSeconds','exportSeconds','retryDelaySeconds','sharedWaitSeconds']))
+        result={'format':2,'state':'downloaded','provider':args.provider,'block':[args.z,args.x,args.y],
+                'sources':source_records,'downloadedBytes':http.downloaded,'nativeGrid':native,'timings':timings}
+        relief.atomic_json(target/'download.json',result)
+        return result
+    return render_block(args,root,target,datasets,source_records,native,http.downloaded,timings,began)
+
+
+def render_downloaded(args,root,began):
+    target=root/'blocks'/args.provider/str(args.z)/str(args.x)/str(args.y)
+    saved=json.loads((target/'download.json').read_text())
+    if saved.get('provider')!=args.provider or saved.get('block')!=[args.z,args.x,args.y] or saved.get('state')!='downloaded':
+        raise ValueError('Wrong prepared elevation block')
+    groups={};keep=[]
+    for source in saved['sources']:
+        file=(root/source['file']).resolve()
+        if not file.is_relative_to(target.resolve()) or relief.sha(file)!=source['sha256']:
+            raise ValueError('Prepared elevation checksum or path mismatch')
+        data=gdal.Open(str(file));values,valid,collapsed=read_values(data)
+        if collapsed:raise ValueError('Prepared elevation collapsed to extreme values')
+        mask=gdal.GetDriverByName('MEM').Create('',data.RasterXSize,data.RasterYSize,1,gdal.GDT_Byte)
+        mask.SetProjection(data.GetProjection());mask.SetGeoTransform(data.GetGeoTransform());mask.GetRasterBand(1).WriteArray(valid.astype('uint8'))
+        group=groups.setdefault(source['survey']['raster_id'],([],[]));group[0].append(data);group[1].append(mask);keep.extend([data,mask])
+    datasets=[(gdal.BuildVRT('',dems),gdal.BuildVRT('',masks)) for dems,masks in groups.values()]
+    timings={'metadataSeconds':0,'exportSeconds':0,'retryDelaySeconds':0,'sharedWaitSeconds':0}
+    result=render_block(args,root,target,datasets,saved['sources'],saved['nativeGrid'],saved['downloadedBytes'],timings,began)
+    result['transferredBytes']=0
+    for key,value in saved['timings'].items():result['timings'][key]=round(result['timings'].get(key,0)+value,4)
+    relief.atomic_json(target/'result.json',result)
+    return result
+
+
+def render_block(args,root,target,datasets,source_records,native,downloaded,timings,began):
     rendered=[]
-    for z in range(max(12,args.z),args.z+3):
-        factor=2**(z-args.z)
-        for x in range(args.x*factor,(args.x+1)*factor):
-            for y in range(args.y*factor,(args.y+1)*factor):
-                tile_plan=plan_tile(z,x,y);elevation=np.full((SIZE,SIZE),np.nan,dtype='float32')
-                for dem,mask in datasets:
-                    warped=warp_grid(dem,tile_plan);values=warped.ReadAsArray()
-                    valid=np.isfinite(values)&(warp_grid(mask,tile_plan,True).ReadAsArray()>0)
-                    use=valid&~np.isfinite(elevation);elevation[use]=values[use]
-                    if np.isfinite(elevation).all():break
-                valid=np.isfinite(elevation);pixels=int(valid[HALO:-HALO,HALO:-HALO].sum())
-                tile={'tile':[z,x,y],'validPixels':pixels,'state':'ready' if pixels else 'empty'}
-                if pixels:
-                    dem=gdal.GetDriverByName('MEM').Create('',SIZE,SIZE,1,gdal.GDT_Float32)
-                    dem.SetProjection('EPSG:3857');dem.SetGeoTransform([tile_plan['bounds'][0],tile_plan['spacing'][0],0,tile_plan['bounds'][3],0,-tile_plan['spacing'][1]])
-                    dem.GetRasterBand(1).SetNoDataValue(float('nan'));dem.GetRasterBand(1).WriteArray(elevation)
-                    bbox=arc._geographic(tile_plan['bounds']);zfactor=1/math.cos(math.radians((bbox[1]+bbox[3])/2))
-                    hill=gdal.DEMProcessing('',dem,'hillshade',format='MEM',scale=1,zFactor=zfactor,multiDirectional=True,computeEdges=False).ReadAsArray()
-                    complete=valid.copy()
-                    for dy in (-1,0,1):
-                        for dx in (-1,0,1):complete&=np.roll(np.roll(valid,dy,axis=0),dx,axis=1)
-                    rgba=np.zeros((256,256,4),dtype='uint8')
-                    rgba[:,:,3]=np.where(complete&(hill>0),np.clip((181.0-hill)*.55,0,90),0).astype('uint8')[HALO:-HALO,HALO:-HALO]
-                    output=target/f'{z}-{x}-{y}.png';output.write_bytes(relief.png(rgba))
-                    tile.update(png=str(output.relative_to(root)),sha256=relief.sha(output))
-                rendered.append(tile)
+    order=[(z,x,y) for z in range(max(12,args.z),args.z+3)
+           for x in range(args.x*2**(z-args.z),(args.x+1)*2**(z-args.z))
+           for y in range(args.y*2**(z-args.z),(args.y+1)*2**(z-args.z))]
+    focus=[tuple(t) for t in json.loads(getattr(args,'focus','[]'))]
+    wanted=set(focus)
+    order.sort(key=lambda t:(0 if t in wanted else 1, 0 if focus and t[0]==focus[-1][0] else 1, t))
+    for z,x,y in order:
+        tile_plan=plan_tile(z,x,y);elevation=np.full((SIZE,SIZE),np.nan,dtype='float32')
+        for dem,mask in datasets:
+            warped=warp_grid(dem,tile_plan);values=warped.ReadAsArray()
+            valid=np.isfinite(values)&(warp_grid(mask,tile_plan,True).ReadAsArray()>0)
+            use=valid&~np.isfinite(elevation);elevation[use]=values[use]
+            if np.isfinite(elevation).all():break
+        valid=np.isfinite(elevation);pixels=int(valid[HALO:-HALO,HALO:-HALO].sum())
+        tile={'tile':[z,x,y],'validPixels':pixels,'state':'ready' if pixels else 'empty'}
+        if pixels:
+            dem=gdal.GetDriverByName('MEM').Create('',SIZE,SIZE,1,gdal.GDT_Float32)
+            dem.SetProjection('EPSG:3857');dem.SetGeoTransform([tile_plan['bounds'][0],tile_plan['spacing'][0],0,tile_plan['bounds'][3],0,-tile_plan['spacing'][1]])
+            dem.GetRasterBand(1).SetNoDataValue(float('nan'));dem.GetRasterBand(1).WriteArray(elevation)
+            bbox=arc._geographic(tile_plan['bounds']);zfactor=1/math.cos(math.radians((bbox[1]+bbox[3])/2))
+            hill=gdal.DEMProcessing('',dem,'hillshade',format='MEM',scale=1,zFactor=zfactor,multiDirectional=True,computeEdges=False).ReadAsArray()
+            complete=valid.copy()
+            for dy in (-1,0,1):
+                for dx in (-1,0,1):complete&=np.roll(np.roll(valid,dy,axis=0),dx,axis=1)
+            rgba=np.zeros((256,256,4),dtype='uint8')
+            rgba[:,:,3]=np.where(complete&(hill>0),np.clip((181.0-hill)*.55,0,90),0).astype('uint8')[HALO:-HALO,HALO:-HALO]
+            output=target/f'{z}-{x}-{y}.png';output.write_bytes(relief.png(rgba))
+            tile.update(png=str(output.relative_to(root)),sha256=relief.sha(output))
+        rendered.append(tile)
+        if getattr(args,'progress',None) and (len(rendered)==1 or len(rendered)%4==0):
+            relief.atomic_json(args.progress,{'tiles':rendered})
+    rendered.sort(key=lambda t:tuple(t['tile']))
     result={'format':2,'state':'ready' if any(t['state']=='ready' for t in rendered) else 'empty',
             'provider':args.provider,'block':[args.z,args.x,args.y],'tiles':rendered,'sources':source_records,
-            'downloadedBytes':http.downloaded,**retained_usage(args),'nativeGrid':native}
+            'downloadedBytes':downloaded,**retained_usage(args),'nativeGrid':native}
     timings['totalSeconds']=time.monotonic()-began
     timings['localPreparationSeconds']=max(0,timings['totalSeconds']-sum(timings[k] for k in ['metadataSeconds','exportSeconds','retryDelaySeconds','sharedWaitSeconds']))
     result['timings']={k:round(v,4) for k,v in timings.items()}
@@ -342,6 +384,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--provider',choices=['qld','nsw'],required=True)
     p.add_argument('--block',action='store_true')
+    p.add_argument('--progress',type=Path)
+    p.add_argument('--focus',default='[]')
+    p.add_argument('--stage',choices=['all','download','render'],default='all')
     p.add_argument('--managed-cache',action='store_true',help='Server owns shared cache accounting and eviction')
     p.add_argument('--qld-source',choices=['survey','mosaic'],default='survey')
     for key in ('z','x','y'): p.add_argument('--'+key,type=int,required=True)

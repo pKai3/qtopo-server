@@ -46,7 +46,8 @@ export function reliefStatus(status,view={}) {
   if(!status.enabled) return 'Terrain shading where prepared; the usual map elsewhere.';
   const paused = {'waiting-space':'reclaiming cache space','waiting-memory':'waiting for memory','waiting-map':'waiting for map rendering',
     'waiting-resources':'waiting for resources'}[status.phase];
-  const active=status.queueUnit==='blocks'?`${status.active || 0}/${status.concurrency} areas active · `:'';
+  const active=status.downloading!=null?`${status.downloading}/${status.downloadConcurrency} downloading · ${status.processing}/${status.processingConcurrency} processing · `
+    : status.queueUnit==='blocks'?`${status.active || 0}/${status.concurrency} areas active · `:'';
   let message = paused ? `Terrain shading: ${paused}. The usual map remains available.`
     : status.active || status.queued ? `Preparing terrain shading · ${active}${status.ready || 0} tiles ready · ${status.queued || 0} queued. Updates automatically.`
     : `Terrain shading loads as you browse · ${status.ready || 0} tiles ready. The usual map shows where elevation is unavailable.`;

@@ -137,3 +137,35 @@ controlled source benchmark. Both previews continued publishing normal shaded
 blocks after the survey preview passed its former daily quota. One survey block
 remains exhausted after invalid numeric exports; its base-map fallback remains
 visible, rather than retrying without limit or inventing relief.
+
+
+### Independent acquisition/processing and progressive refresh
+
+The subsequent implementation separates 16 acquisition slots from four shading
+slots. A validated download manifest survives between processes; the render stage
+performs no service requests. Requested tiles are shaded first and small atomic
+batches can publish while the rest of the block continues. Browser publication
+uses MapLibre 6.19's public `refreshTiles` API with a bounded changed-tile feed,
+rather than `setStyle`. Existing imagery remains renderable during reload.
+
+251 JS tests and 37 Python/GDAL checks passed, including stage separation,
+16 acquisitions with four occupied processing slots, progressive first-tile
+publication, negative-cache renewal, selective refresh and unchanged base URLs.
+A matched live 4-by-4 block acquisition (four requested blocks plus neighbouring
+prefetch) reached 16 simultaneous acquisition processes and four processing
+processes in both 3 GiB / four-CPU preview containers. It crossed partial source
+coverage: both gained 48 nonempty tiles, with empty portions remaining transparent.
+First nonempty publication was 9.09 s for survey and 6.78 s for mosaic; both queues
+drained by 13.11 s. These are not first-visible-tile measurements because some
+requested tiles had no elevation. Full native source resolution was retained
+where the survey path supplied valid elevations. No new failed blocks were added.
+
+Acquisition chunk geography is still the shared fixed block scheme. Small visible
+requests versus larger surrounding-area download windows remain a separate
+benchmarking/design step; the independent priority pools now support that work.
+
+Both updated browser tabs were reloaded in place and showed no console errors
+after the live publication test. A covered survey-area native Hillshade PNG and
+its Readable counterpart both returned valid 1024-by-1024 PNGs (HTTP 200).
+Visual inspection confirmed contours, elevation labels, waterways and relief;
+neither local container reported an OOM or failed health check.

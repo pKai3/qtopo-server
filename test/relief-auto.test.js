@@ -15,11 +15,12 @@ const snapshot=s=>s.datasets().qld.tiles.split('/')[3];
 async function until(check){const deadline=Date.now()+6000;while(!check()){if(Date.now()>deadline)throw Error('Timed out');await new Promise(r=>setTimeout(r,20));}}
 async function fixture(t,changes={},behavior={}){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-auto-'));
-  const config={...loadConfig({DATA_DIR:dir,CACHE_MIN_FREE_GIB:'0',NSW_CONTOURS_ENABLED:'0',RELIEF_PREFETCH_RADIUS:'0'}),...changes};
-  let clock=Date.now(),calls=0,finishes=[],memory=null;
+  const config={...loadConfig({DATA_DIR:dir,CACHE_MIN_FREE_GIB:'0',NSW_CONTOURS_ENABLED:'0',RELIEF_PREFETCH_RADIUS:'0',RELIEF_DOWNLOAD_CONCURRENCY:'4'}),...changes};
+  let clock=Date.now(),calls=0,renders=0,finishes=[],renderFinishes=[],progresses=[],memory=null;
   const launch=(_cmd,args)=>{
-    calls++;const child=new EventEmitter();child.stderr=new EventEmitter();child.kill=()=>{child.emit('exit',-1);};
+    const child=new EventEmitter();child.stderr=new EventEmitter();child.kill=()=>{child.emit('exit',-1);};
     const option=name=>args[args.indexOf('--'+name)+1];
+    const stage=option('stage');if(stage==='render')renders++;else calls++;
     const finish=async()=>{
       const coords=['z','x','y'].map(key=>Number(option(key))),provider=option('provider');
       const tiles=[];
@@ -30,17 +31,24 @@ async function fixture(t,changes={},behavior={}){
         tiles.push({tile:[t.z,t.x,t.y],state:behavior.empty?'empty':'ready',png:relative,sha256:hash(EMPTY),validPixels:behavior.empty?0:65536});
       }
       const result=behavior.error?{state:'error',message:behavior.errorMessage||'Survey unavailable',downloadedBytes:128}:
-        {format:2,state:behavior.empty?'empty':'ready',provider,block:coords,tiles,downloadedBytes:128,retainedBytes:4096,nativeGrid:true};
+        stage==='download'?{format:2,state:'downloaded',provider,block:coords,downloadedBytes:128}:
+        {format:2,state:behavior.empty?'empty':'ready',provider,block:coords,tiles,downloadedBytes:128,transferredBytes:0,retainedBytes:4096,nativeGrid:true};
       await fs.writeFile(option('result'),JSON.stringify(result));child.emit('exit',behavior.error?1:0);
     };
-    finishes.push(finish);
-    if(!behavior.hold)setTimeout(()=>finish(),5);
+    if(stage==='render')progresses.push(async()=>{
+      const [z,x,y]=['z','x','y'].map(k=>Number(option(k))),provider=option('provider');
+      const t=JSON.parse(option('focus')||'[]')[0]||[z,x,y],relative=`blocks/${provider}/${z}/${x}/${y}/${t.join('-')}.png`;
+      await fs.mkdir(path.dirname(path.join(option('root'),relative)),{recursive:true});await fs.writeFile(path.join(option('root'),relative),EMPTY);
+      await fs.writeFile(option('progress'),JSON.stringify({tiles:[{tile:t,state:'ready',validPixels:65536,png:relative,sha256:hash(EMPTY)}]}));
+    });
+    if(stage==='render'){renderFinishes.push(finish);if(!behavior.holdRender)setTimeout(()=>finish(),5);}
+    else {finishes.push(finish);if(!behavior.hold)setTimeout(()=>finish(),5);}
     return child;
   };
   const deps={spawn:launch,now:()=>clock,memory:()=>memory};
   const service=await createReliefAuto(config,{},deps);
   t.after(async()=>{await service.close();await fs.rm(dir,{recursive:true,force:true});});
-  return {service,config,deps,root:path.join(config.reliefDir,'automatic'),get calls(){return calls;},finish:(i=finishes.length-1)=>finishes[i](),memory:value=>{memory=value;},advance:n=>{clock+=n;}};
+  return {service,config,deps,root:path.join(config.reliefDir,'automatic'),get calls(){return calls;},get renders(){return renders;},finishRender:(i=renderFinishes.length-1)=>renderFinishes[i](),progress:(i=progresses.length-1)=>progresses[i](),finish:(i=finishes.length-1)=>finishes[i](),memory:value=>{memory=value;},advance:n=>{clock+=n;}};
 }
 test('automatic relief returns immediately, publishes provider snapshots atomically and preserves old fallback',async t=>{
   const f=await fixture(t,{}, {hold:true}),s=f.service,old=snapshot(s),nsw=s.datasets().nsw;
@@ -56,6 +64,8 @@ test('automatic relief returns immediately, publishes provider snapshots atomica
   assert.ok(s.status().lastBlock.areaKm2>1 && s.status().lastBlock.areaKm2<1.3);
   assert.equal(s.status().lastBlock.tiles,21);
   assert.equal(s.status().coverage[0].areaKm2,s.status().lastBlock.areaKm2);
+  assert.deepEqual(s.changes('qld',old,snapshot(s)).tiles,blockTiles({provider:'qld',...blockFor('qld',tile)}));
+  assert.equal(s.changes('qld','wrong-epoch',snapshot(s)).tiles,null);
 });
 test('disabled, invalid, stale and prefetch requests cannot start downloads; demand queue stays bounded',async t=>{
   const f=await fixture(t,{reliefQueueLimit:2}),s=f.service,rev=snapshot(s);
@@ -87,6 +97,7 @@ test('errors retry at most three times and remain transparent; empty coverage is
   const f2=await fixture(t,{}, {empty:true});f2.service.start();f2.service.request('qld',tile);
   await until(()=>f2.service.status().empty===21);f2.advance(3600000);f2.service.request('qld',tile);
   assert.equal(f2.service.status().queued,0);assert.equal(f2.calls,1);
+  f2.advance(7*86400000);f2.service.request('qld',tile);await until(()=>f2.calls===2);
 });
 test('published data survives restart and shutdown terminates active work without publication',async t=>{
   const f=await fixture(t),s=f.service;s.start();s.requestMap('qld',{z:17,x:tile.x*2,y:tile.y*2});
@@ -128,7 +139,7 @@ test('four distinct blocks run concurrently, adjacent and cross-zoom requests sh
 
 test('parallel admission leaves memory headroom before adding workers',async t=>{
   const f=await fixture(t,{}, {hold:true}),s=f.service;
-  f.memory({limitBytes:1024**3,workingBytes:100*1024**2});s.start();
+  f.memory({limitBytes:1024**3,workingBytes:250*1024**2});s.start();
   s.request('qld',tile);s.request('qld',{...tile,x:tile.x+4});
   await until(()=>f.calls===1&&s.status().phase==='waiting-memory');assert.equal(s.status().active,1);
 });
@@ -149,7 +160,7 @@ test('nearby prefetch is bounded, never recursive, and promoted visible demand k
   s.start();await until(()=>f.calls===4);assert.equal(s.status().prefetchActive,3);
   await f.finish(0);await until(()=>s.status().active===3);assert.equal(f.calls,4,'prefetch leaves the fourth slot free');
   const db=new DatabaseSync(path.join(f.root,'index.sqlite'));
-  const queued=db.prepare("SELECT * FROM block_jobs WHERE state='queued' LIMIT 1").get();db.close();
+  const queued=db.prepare("SELECT * FROM block_jobs WHERE state='queued' AND stage='download' LIMIT 1").get();db.close();
   s.request('qld',{z:queued.z,x:queued.x,y:queued.y});await until(()=>f.calls===5);
   assert.equal(s.status().prefetchActive,3);assert.ok(s.status().queued<=f.config.reliefQueueLimit);
 });
@@ -169,6 +180,7 @@ test('terrain eviction shares the map budget, preserves manual data and permits 
     const state=await storage.check();assert.equal(state.blocked,false);assert.ok(state.removed>=2);
     assert.equal(await fs.readFile(manual,'utf8'),'keep');assert.equal(await fs.readFile(route,'utf8'),'keep');
     assert.equal(s.status().ready,0);assert.notEqual(snapshot(s),old);assert.deepEqual(s.datasets().nsw,nsw);
+    assert.equal(s.changes('qld',old,snapshot(s)).tiles.length,21,'eviction also invalidates only its own relief tiles');
     assert.equal((await s.readTile('qld',old,tile,{enqueue:false})).immutable,false);
     s.request('qld',tile);await until(()=>f.calls===2&&s.status().ready===21);
   } finally {await storage.close();}
@@ -182,4 +194,28 @@ test('cache eviction skips active and newly reused terrain areas',async t=>{
   await f.finish();await until(()=>s.status().ready===21&&s.status().active===0);
   const items=[];await s.cacheStore.scan(item=>items.push(item),{now:Date.now(),expiry:false});assert.equal(items.length,1);
   f.advance(100);s.request('qld',tile);assert.equal(await s.cacheStore.evict(items[0]),undefined);assert.equal(s.status().ready,21);
+});
+
+test('sixteen download slots stay independent of four occupied processing slots',async t=>{
+  const f=await fixture(t,{reliefDownloadConcurrency:16},{hold:true,holdRender:true}),s=f.service;s.start();
+  for(let x=tile.x;x<tile.x+44;x+=2)s.request('qld',{...tile,x});
+  await until(()=>f.calls===16);assert.equal(s.status().downloading,16);assert.equal(s.status().processing,0);
+  for(let i=0;i<4;i++)await f.finish(i);
+  await until(()=>f.renders===4&&f.calls===20);
+  assert.equal(s.status().processing,4);assert.equal(s.status().downloading,16);
+  assert.equal(s.status().ready,0,'acquired numeric data is not published as shading');
+  await f.finish(4);await until(()=>f.calls===21&&s.status().processingQueued>=1);
+  assert.equal(s.status().processing,4,'CPU work does not exceed its independent cap');
+  await f.finishRender(0);await until(()=>s.status().ready===21&&f.renders===5);
+});
+
+test('visible tiles publish while remaining block processing is still running',async t=>{
+  const f=await fixture(t,{}, {hold:true,holdRender:true}),s=f.service,old=snapshot(s);s.start();s.request('qld',tile);
+  await until(()=>f.calls===1);await f.finish();await until(()=>f.renders===1);
+  await f.progress();await until(()=>s.status().ready===1);
+  assert.equal(s.status().processing,1);assert.notEqual(snapshot(s),old);
+  assert.deepEqual(s.changes('qld',old,snapshot(s)).tiles,[tile]);
+  await f.finishRender();await until(()=>s.status().ready===21&&s.status().active===0);
+  assert.equal(s.status().lastBlock.tiles,21);assert.equal(s.status().transferredBytes,128);
+  assert.equal(s.changes('qld',old,snapshot(s)).tiles.length,21);
 });

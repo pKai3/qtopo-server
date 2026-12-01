@@ -161,8 +161,8 @@ publisher's export limits. A typical Scenic Rim block needs one approximately
 same job byte budget. Validated source TIFFs, masks, grid information, survey
 metadata, checksums and publisher credits remain available in
 `relief/automatic/blocks/{provider}/{z}/{x}/{y}`. All three output zooms are derived
-locally from those files, with a halo and conservative nodata masks. One atomic
-publication supplies the completed block; existing in-flight snapshots stay valid.
+locally from those files, with a halo and conservative nodata masks. Small atomic
+publications supply completed tiles while processing continues; existing in-flight snapshots stay valid.
 Already retained legacy per-tile sources and prepared tiles remain intact.
 
 Identical QLD survey requests sometimes return correct elevations and sometimes
@@ -174,19 +174,29 @@ to reusable DEMs. CRS, grid, nodata and units are validated. NSW declares metre
 heights; QLD uses an explicit metre-height source contract recorded in provenance.
 Set `RELIEF_AUTO_ENABLED=0` to use only the offline publications below.
 
-The queue defaults to **four workers** (`RELIEF_CONCURRENCY=1..4`), each with
-one service request at a time: at most four simultaneous DEM downloads, shared
-by visible demand and prefetch. The ordinary vector/resource pool's
-`UPSTREAM_CONCURRENCY=16` does not govern these Python workers. Both survey and
-mosaic modes use the same queue, worker count and resource checks. A worker slot
-covers service download, validation and local shading; network activity can
-therefore be lower than the worker count.
+Acquisition and shading use independent pools: **16 download slots**
+(`RELIEF_DOWNLOAD_CONCURRENCY`, defaulting to `UPSTREAM_CONCURRENCY`) and
+**four processing slots** (`RELIEF_CONCURRENCY=1..4`). Acquisition includes
+numeric validation but performs no hillshade generation. Completed validated
+Float32 blocks wait on disk for a processing slot; shading never holds a download
+slot or makes upstream requests. Each acquisition process makes one service
+request at a time, so the slot count is an upper bound on simultaneous HTTP
+transfers. Both survey and mosaic modes use exactly the same scheduler.
+
+Processing prioritizes explicitly requested tiles within each block, publishing
+small completed batches before the remaining tiles and other zoom levels finish.
+The browser refreshes only the changed relief tiles using MapLibre's supported
+`refreshTiles` API, preserving the base style, labels, contours and existing
+textures while replacements load. A bounded change history falls back to
+refreshing the relief source after long absences/restarts. The next pan refreshes
+relief's off-screen cache. The PNG browser preview also retains old pixels while
+its replacement tiles arrive; this does not change Gaia's offline behaviour.
 
 `RELIEF_PREFETCH_RADIUS=1` adds the eight neighbouring geographic blocks around
 actual requests (0 disables it, 2 allows a larger ring). It never expands from
 prefetched areas. Visible demand takes priority, can promote shared prefetch work,
-and displaces queued speculative areas first. Prefetch leaves one worker slot
-available when multiple workers are configured. The combined queue is bounded
+and displaces queued speculative areas first. Prefetch leaves one slot in each pool
+available when multiple slots are configured. The combined queue is bounded
 at 64 blocks; demand expires after ten minutes.
 
 There is **no daily download quota**. Automatic elevations and their shaded tiles
@@ -206,9 +216,9 @@ raw DEM needed permanently for routing to a retained dataset first. The former
 terrain limits.
 
 Workers run at low CPU priority and wait for foreground PNG rendering, storage
-pressure and memory headroom. Each job remains bounded at 32 MiB and 120 seconds
+pressure and memory headroom. Each acquisition remains bounded at 32 MiB; each stage has a 120-second deadline
 (`RELIEF_JOB_TIMEOUT_SECONDS`) to prevent a broken export from retrying forever.
-A failed block gets at most three jobs. Rejected values retry after 5 then 15
+A failed stage gets at most three attempts. Rejected values retry after 5 then 15
 seconds; network failures back off for 60 then 120 seconds. Confirmed missing
 coverage is cached for seven days. A later visit can request deferred work again.
 
@@ -217,8 +227,8 @@ map scale, cumulative transferred bytes, and the last block's area, size and
 duration. Timings distinguish service/transfer, local preparation, shared metadata waits,
 retry delays and worker overhead. Service time includes upstream export generation, not just network
 transfer; local preparation includes validation, disk access, resampling and
-hillshade generation. These timings exclude browser drawing and queue/backoff
-waits. Coverage is grouped by zoom to avoid counting overlapping zoom levels
+hillshade generation. Total block time includes the processing queue; queue/startup
+overhead is reported separately. These timings exclude browser drawing. Coverage is grouped by zoom to avoid counting overlapping zoom levels
 multiple times. After fixing a persistent source error, run
 `node scripts/relief.js retry-failed [qld|nsw]` and reload the map to allow new
 demand. This command does not start a bulk download.

@@ -3,6 +3,7 @@ import { createStateSelector, selectPreview } from './preview.mjs';
 import { attachMapSearch } from './map-search.mjs';
 import { attachContourStatus, addAvailableProfiles } from './contour-status.mjs';
 import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-status.mjs';
+import { reliefTileURL, refreshReliefTiles } from './relief-refresh.mjs';
 import { attachMapCoordinates } from './map-coordinates.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
@@ -23,7 +24,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
     let profile = findProfile(location.pathname.replace(/\/$/, '') === '/classic' ? 'classic' : params.get('profile')) || findProfile(catalog.defaultProfile);
     for (const p of catalog.profiles.filter(p => !p.hidden || p === profile)) $('profile').add(new Option(p.name, p.id));
     $('profile').value = profile.id;
-    let selection, currentStyle, revision = 0, stateSelector;
+    let selection, currentStyle, currentBase, shownRelief, reliefChanged=false, revision = 0, stateSelector;
     for (const p of catalog.providers) $('provider').add(new Option(p.name, p.id));
     $('provider').value = provider.id;
     $('mode').value = params.get('mode') === 'raster' ? 'raster' : 'vector';
@@ -43,7 +44,19 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
     }
     // Resolve the actual camera after MapLibre restores the shared URL hash.
     // Start empty so automatic vector mode never briefly requests PNG tiles.
-    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, hash: true, maxZoom: catalog.automatic.maxzoom });
+    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, hash: true, maxZoom: catalog.automatic.maxzoom,
+      transformRequest(url,type) {
+        if(type!=='Tile')return {url};
+        const updated=reliefTileURL(url,profile.relief,location.origin);
+        if(updated!==url)return {url:updated};
+        // The browser's PNG preview also keeps its old pixels until replacements
+        // arrive. Gaia still receives normal versioned server tile responses.
+        if(selection?.mode==='raster'&&profile.relief&&url.startsWith(location.origin+'/')) {
+          const target=new URL(url);if(target.searchParams.has('relief'))target.searchParams.set('relief',reliefKey(profile,selection.provider.id));
+          return {url:target.href};
+        }
+        return {url};
+      } });
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');
@@ -100,12 +113,21 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
         if (request !== revision) return;
         selection = selectPreview(selected, mode, catalog.providers, center, selectState);
         const contours = ['auto', 'nsw'].includes(selection.provider.id) ? profile.contourRevision || '' : '';
-        const key = `${selection.provider.id}/${selection.mode}/${profile.id}/${contours}/${reliefKey(profile, selection.provider.id)}`;
+        const base = `${selection.provider.id}/${selection.mode}/${profile.id}/${contours}`;
+        const key = `${base}/${reliefKey(profile, selection.provider.id)}`;
         if (key === currentStyle) { syncUI(); return; }
         syncUI();
+        const dataset=profile.relief?.[selection.provider.id];
+        if(base===currentBase && profile.id==='hillshade' && (selection.mode==='raster'||map.getSource('qtopo-relief'))) {
+          currentStyle=key;const before=shownRelief;shownRelief=dataset;reliefChanged=true;
+          if(selection.mode==='raster') {if(map.getSource('topo'))map.refreshTiles('topo');}
+          else await refreshReliefTiles({map,provider:selection.provider.id,before,after:dataset,isCurrent:()=>currentStyle===key});
+          return;
+        }
         // Keep the camera and layer preferences when the selected state changes.
         map.setStyle(previewStyle(selection));
         currentStyle = key;
+        currentBase=base;shownRelief=dataset;reliefChanged=false;
       } catch (error) {
         if (request !== revision) return;
         $('status').textContent = error.message; $('status').className = 'error';
@@ -114,7 +136,12 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
     map.on('style.load', () => { applyLayers(); showRegions(); });
     map.on('error', e => { console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
     attachMapCoordinates({ map, element: $('coordinates') });
-    map.on('moveend', () => { if (provider.id === 'auto' && $('mode').value === 'vector') switchStyle(); });
+    map.on('moveend', () => {
+      // Selective refresh only touches visible tiles. On the next pan, discard
+      // stale out-of-view relief cache while keeping visible textures in place.
+      if(reliefChanged&&map.getSource('qtopo-relief')){map.refreshTiles('qtopo-relief');reliefChanged=false;}
+      if (provider.id === 'auto' && $('mode').value === 'vector') switchStyle();
+    });
     $('provider').addEventListener('change', () => {
       provider = catalog.providers.find(p => p.id === $('provider').value); switchStyle();
       const c = map.getCenter(), b = provider.bounds;

@@ -51,6 +51,29 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(result['state'],'ready');self.assertNotIn('retainedBytes',result)
             self.assertEqual(len(result['tiles']),21)
 
+    def test_download_and_render_are_separate_resumable_stages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg=args(Path(tmp));cfg.block=True;cfg.z=15;cfg.x=30327;cfg.y=19061;cfg.managed_cache=True;cfg.stage='download'
+            downloaded=worker.fetch_tile(cfg,HTTP());self.assertEqual(downloaded['state'],'downloaded')
+            self.assertNotIn('tiles',downloaded);self.assertFalse(list(Path(tmp).rglob('*.png')))
+            cfg.stage='render'
+            with patch.object(worker.arc._HTTPBudget,'get',side_effect=AssertionError('render must not download')):
+                ready=worker.fetch_tile(cfg)
+            self.assertEqual(ready['state'],'ready');self.assertEqual(len(ready['tiles']),21)
+            self.assertEqual(ready['transferredBytes'],0);self.assertEqual(ready['downloadedBytes'],downloaded['downloadedBytes'])
+
+    def test_requested_tile_is_shaded_and_published_before_other_zoom_levels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg=args(Path(tmp));cfg.block=True;cfg.z=15;cfg.x=30327;cfg.y=19061;cfg.progress=Path(tmp)/'progress.json'
+            wanted=[17,cfg.x*4+2,cfg.y*4+1];cfg.focus=json.dumps([wanted]);publications=[]
+            original=worker.relief.atomic_json
+            def record(file,value):
+                if file==cfg.progress:publications.append(copy.deepcopy(value))
+                return original(file,value)
+            with patch.object(worker.relief,'atomic_json',side_effect=record):result=worker.fetch_tile(cfg,HTTP())
+            self.assertEqual(publications[0]['tiles'][0]['tile'],wanted)
+            self.assertEqual(len(publications[0]['tiles']),1);self.assertEqual(len(result['tiles']),21)
+
     def test_numeric_mosaic_exports_are_validated_retained_and_reused(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);http=HTTP();result=worker.fetch_tile(args(root),http)
