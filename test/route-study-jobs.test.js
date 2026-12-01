@@ -6,17 +6,19 @@ const path=require('node:path');
 const os=require('node:os');
 const http=require('node:http');
 const {createHash}=require('node:crypto');
-const {createStudyJobs,validateRequest}=require('../scripts/route-study-jobs');
+const {createStudyJobs,validateRequest,coverageRequest}=require('../scripts/route-study-jobs');
 const {createReviewServer}=require('../scripts/route-review-server');
 const ampleDisk=()=>({bavail:100000000,bsize:4096});
 const endpoint={title:'A new ridge',endpoints:{start:[152,-28],end:[152.001,-28.001]}};
+const emptyWater=bounds=>({file:'water.geojson',coverageBounds:[...bounds],featureCount:0,completeQuery:true,queryLayers:[{complete:true,count:0,objectIds:[]}]});
 const tick=()=>new Promise(r=>setTimeout(r,5));
 async function until(predicate){for(let i=0;i<200;i++){if(await predicate())return;await tick();}throw new Error('Timed out waiting for study');}
 async function directory(t){const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-studies-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));return dir;}
 async function fakeOutput(jobDir) {
   const request=JSON.parse(await fs.readFile(path.join(jobDir,'request.json'),'utf8'));
   await fs.mkdir(path.join(jobDir,'output'),{recursive:true});
-  await fs.writeFile(path.join(jobDir,'output','case.json'),JSON.stringify({id:request.id,kind:request.kind}));
+  const bounds=[151,-29,153,-27];
+  await fs.writeFile(path.join(jobDir,'output','case.json'),JSON.stringify({id:request.id,kind:request.kind,bounds,water:emptyWater(bounds),files:{'water.geojson':{}}}));
 }
 
 test('new study requests require one valid source, bounded coordinates and margins',()=>{
@@ -89,6 +91,153 @@ async function writeCase(root,id,kind='endpoints') {
   return c;
 }
 
+async function terrainFixture(root,id,{kind='recording',spacing=1000,water=false}={}) {
+  const c=await writeCase(root,id,kind),dir=path.join(root,id),x=6378137*152*Math.PI/180,y=6378137*Math.asinh(Math.tan(-28*Math.PI/180));
+  const gt=[x-spacing*1.5,spacing,0,y+spacing*1.5,0,-spacing];
+  const lon=x=>x/6378137*180/Math.PI,lat=y=>Math.atan(Math.sinh(y/6378137))*180/Math.PI;
+  c.grid={...c.grid,width:4,height:4,transform:gt};
+  c.bounds=[lon(gt[0]),lat(gt[3]-4*spacing),lon(gt[0]+4*spacing),lat(gt[3])];
+  const raw=Buffer.alloc(64);for(let i=0;i<16;i++)raw.writeFloatLE(100,i*4);
+  await fs.writeFile(path.join(dir,'elevation.f32'),raw);
+  if(kind==='recording') {
+    const recording={points:[[152,-28],[152.001,-28.001],[152.05,-28.01]],gaps:[]};
+    await fs.writeFile(path.join(dir,'full-route.json'),JSON.stringify(recording));
+    c.fullPointCount=3;c.recorded={sourceSha256:'f'.repeat(64)};
+  }
+  if(water) {
+    c.water=emptyWater(c.bounds);
+    await fs.writeFile(path.join(dir,'water.geojson'),JSON.stringify({type:'FeatureCollection',features:[]}));
+  }
+  for(const name of await fs.readdir(dir)){const bytes=await fs.readFile(path.join(dir,name));c.files[name]={bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};}
+  return c;
+}
+
+test('coverage planning uses original ranges, validates waypoints and retains water-only bounds',async t=>{
+  const root=await directory(t),c=await terrainFixture(root,'route'),snapshot={case:c,directory:path.join(root,c.id)};
+  const request={caseId:c.id,segments:[{start:0,end:1,waypoints:[]}]};
+  const waterOnly=coverageRequest(request,snapshot);
+  assert.equal(waterOnly.ready,false);assert.deepEqual(waterOnly.request.bounds,c.bounds);assert.deepEqual(waterOnly.request.ranges,[{start:0,end:1}]);
+  const expanded=coverageRequest({caseId:c.id,segments:[{start:0,end:2,waypoints:[[152.06,-28.02]]}]},snapshot);
+  assert.ok(expanded.request.bounds[2]>152.06);assert.ok(expanded.request.bounds[0]<=c.bounds[0]);
+  assert.deepEqual(expanded.request.requiredPoints,[[152.06,-28.02]]);assert.equal(expanded.request.sourceIdentity,c.recorded.sourceSha256);
+  const withWater=await terrainFixture(root,'wet',{water:true}),ready=coverageRequest({...request,caseId:'wet'},{case:withWater,directory:path.join(root,'wet')});
+  assert.equal(ready.ready,true);
+  const wetSnapshot={case:withWater,directory:path.join(root,'wet')},wetRequest={...request,caseId:'wet'};
+  delete withWater.water.completeQuery;
+  assert.equal(coverageRequest(wetRequest,wetSnapshot).ready,false,'legacy empty data is not proof of a complete water query');
+  withWater.water.completeQuery=true;
+  withWater.water.queryLayers[0]={complete:true,count:2,objectIds:[1,1]};
+  assert.equal(coverageRequest(wetRequest,wetSnapshot).ready,false,'duplicate IDs do not establish completeness');
+  withWater.water.queryLayers[0]={complete:true,count:0,objectIds:[]};
+  assert.equal(coverageRequest(wetRequest,wetSnapshot).ready,true,'complete verified empty water is ready');
+  for(const segments of [[{start:0,end:9,waypoints:[]}],[{start:0,end:1,waypoints:[[NaN,4]]}],[{start:0,end:1,waypoints:[],directory:'/private'}]])assert.throws(()=>coverageRequest({...request,segments},snapshot));
+  await fs.writeFile(path.join(snapshot.directory,'full-route.json'),'changed');
+  assert.throws(()=>coverageRequest(request,snapshot),/checksum/);
+});
+
+test('coverage deduplicates failed requests and retries only on explicit request',async t=>{
+  const root=await directory(t),base=path.join(root,'base'),jobsDir=path.join(root,'jobs');await fs.mkdir(base);
+  let c=await terrainFixture(base,'route'),snapshot={case:c,directory:path.join(base,c.id)},calls=0,finished=[];
+  const runner=async({jobDir})=>{
+    calls++;const request=JSON.parse(await fs.readFile(path.join(jobDir,'request.json'),'utf8'));
+    assert.equal(request.mode,'coverage');assert.equal(request.targetCaseId,'route');
+    if(calls===1){await fs.writeFile(path.join(jobDir,'progress.json'),JSON.stringify({message:'Upstream unavailable'}));return 1;}
+    const output=path.join(jobDir,'output');
+    const revised=await terrainFixture(output,'route',{water:true});
+    await fs.writeFile(path.join(output,'case.json'),JSON.stringify(revised));return 0;
+  };
+  const jobs=createStudyJobs({studiesDir:jobsDir,basePack:base,statfs:ampleDisk,runner,getCaseSnapshot:id=>id==='route'?snapshot:null,
+    initialCaseCount:50,onReady:(value,output,{replace}={})=>{assert.equal(replace,true);snapshot={case:value,directory:path.join(output,'route')};finished.push(value);}});
+  t.after(()=>jobs.close());const request={caseId:'route',segments:[{start:0,end:1,waypoints:[]}]};
+  const job=jobs.coverage(request);assert.equal(job.mode,'coverage');assert.equal(job.caseId,'route');assert.equal(jobs.coverage(request).id,job.id);
+  await until(()=>jobs.get(job.id).state==='error');assert.equal(jobs.coverage(request).id,job.id);assert.equal(calls,1);
+  jobs.retry(job.id);await until(()=>jobs.get(job.id).state==='ready');
+  assert.equal(finished.length,1);assert.equal(finished[0].userStudy,undefined);assert.equal(finished[0].assetRevision,job.id);
+  const ready=jobs.coverage(request);assert.equal(ready.state,'ready');assert.equal(ready.id,null);assert.equal(calls,2);
+});
+
+test('retry keeps a complete output for worker identity validation instead of deleting or republishing it directly',async t=>{
+  const root=await directory(t);let calls=0,published=0,original;
+  const runner=async({jobDir})=>{
+    calls++;
+    if(calls===1){await fakeOutput(jobDir);original=await fs.readFile(path.join(jobDir,'output','case.json'),'utf8');return 1;}
+    assert.equal(await fs.readFile(path.join(jobDir,'output','case.json'),'utf8'),original);
+    // The real worker verifies studyRequestSha256 and all file checksums here.
+    return 0;
+  };
+  const options={studiesDir:root,basePack:root,statfs:ampleDisk,runner,onReady:()=>published++};
+  const jobs=createStudyJobs(options),job=jobs.create(endpoint);
+  await until(()=>jobs.get(job.id).state==='error');assert.equal(published,0);jobs.close();
+  const restored=createStudyJobs(options);t.after(()=>restored.close());assert.equal(published,0);
+  restored.retry(job.id);await until(()=>restored.get(job.id).state==='ready');assert.equal(calls,2);assert.equal(published,1);
+});
+
+test('new studies require water proof while legacy completed studies remain upgradeable',async t=>{
+  const root=await directory(t);let published=0;
+  const options={studiesDir:root,basePack:root,statfs:ampleDisk,onReady:()=>published++,runner:async({jobDir})=>{
+    await fakeOutput(jobDir);const file=path.join(jobDir,'output','case.json'),c=JSON.parse(await fs.readFile(file,'utf8'));
+    delete c.water.completeQuery;await fs.writeFile(file,JSON.stringify(c));return 0;
+  }};
+  const jobs=createStudyJobs(options),job=jobs.create(endpoint);await until(()=>jobs.get(job.id).state==='error');
+  assert.match(jobs.get(job.id).message,/checked mapped water/);assert.equal(published,0);jobs.close();
+  const file=path.join(root,job.id,'status.json'),status=JSON.parse(await fs.readFile(file,'utf8'));
+  status.state='ready';delete status.waterRequired;await fs.writeFile(file,JSON.stringify(status));
+  const legacy=createStudyJobs(options);assert.equal(legacy.get(job.id).state,'ready');assert.equal(published,1);legacy.close();
+  status.waterRequired=true;await fs.writeFile(file,JSON.stringify(status));
+  const current=createStudyJobs(options);t.after(()=>current.close());assert.equal(current.get(job.id).state,'error');assert.equal(published,1);
+});
+
+test('coverage publications preserve route identity, old revision URLs and replay order after restart',async t=>{
+  const root=await directory(t),base=path.join(root,'base'),studies=path.join(root,'jobs'),vendor=path.join(root,'vendor');
+  await fs.mkdir(base);await fs.mkdir(vendor);
+  const c=await terrainFixture(base,'route'),pack={version:2,datasetId:'b'.repeat(64),cases:[c]};
+  await fs.writeFile(path.join(base,'manifest.json'),JSON.stringify(pack));
+  for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendor,name),'fixture');
+  let calls=0,releases=[];
+  const runner=async({jobDir})=>{
+    const call=++calls,request=JSON.parse(await fs.readFile(path.join(jobDir,'request.json'),'utf8'));
+    await new Promise(r=>releases.push(r));
+    const output=path.join(jobDir,'output'),revised=await terrainFixture(output,request.targetCaseId,{spacing:call===1?5000:25000,water:true});
+    const file=path.join(output,request.targetCaseId,'hillshade.png'),bytes=Buffer.from(`shade revision ${call}`);
+    await fs.writeFile(file,bytes);revised.files['hillshade.png']={bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+    const dbFile=path.join(output,request.targetCaseId,'contours.mbtiles'),{DatabaseSync}=require('node:sqlite'),db=new DatabaseSync(dbFile);
+    db.prepare('INSERT INTO tiles VALUES (?,?,?,?)').run(12,1,4093,Buffer.from(`tile revision ${call}`));db.close();
+    const dbBytes=await fs.readFile(dbFile);revised.files['contours.mbtiles']={bytes:dbBytes.length,sha256:createHash('sha256').update(dbBytes).digest('hex')};
+    await fs.writeFile(path.join(output,'case.json'),JSON.stringify(revised));return 0;
+  };
+  const options={dataDir:base,vendorDir:vendor,studiesDir:studies,studyRunner:runner,studyStatfs:ampleDisk};
+  let server=createReviewServer(options);
+  const listen=()=>new Promise(r=>server.listen(0,'127.0.0.1',r));await listen();
+  t.after(()=>new Promise(r=>server.close(r)));
+  const request=(url,body)=>new Promise((resolve,reject)=>{
+    const origin=`http://127.0.0.1:${server.address().port}`;
+    const req=http.request(origin+url,{method:body?'POST':'GET',headers:body?{Origin:origin,'Content-Type':'application/json'}:{}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,text,json:()=>JSON.parse(text)}));});req.on('error',reject);req.end(body?JSON.stringify(body):'');
+  });
+  const first={caseId:'route',segments:[{start:0,end:2,waypoints:[]}]};
+  const a=(await request('/api/studies/coverage',first)).json();assert.equal(a.requestMatched,true);
+  await until(()=>releases.length===1);
+  const second={caseId:'route',segments:[{start:0,end:2,waypoints:[[152.4,-28]]}]};
+  const waiting=(await request('/api/studies/coverage',second)).json();
+  assert.equal(waiting.id,a.id);assert.equal(waiting.requestMatched,false);assert.notEqual(waiting.requestedFingerprint,waiting.requestFingerprint);
+  releases[0]();await until(async()=>(await request(`/api/studies/${a.id}`)).json().state==='ready');
+  const afterFirst=(await request('/data/manifest.json')).json();assert.equal(afterFirst.cases.length,1);assert.equal(afterFirst.cases[0].userStudy,undefined);
+  assert.equal(afterFirst.cases[0].recorded.sourceSha256,c.recorded.sourceSha256);assert.equal(afterFirst.cases[0].assetRevision,a.id);
+  assert.equal((await request('/data/route/hillshade.png')).text,'shade revision 1');
+  assert.equal((await request(`/data/route/revisions/base-${pack.datasetId}/hillshade.png`)).text,'fixture');
+  assert.equal((await request(`/data/route/revisions/${a.id}/contours/12/1/2.pbf`)).text,'tile revision 1');
+  const b=(await request('/api/studies/coverage',second)).json();assert.notEqual(a.id,b.id);assert.equal(b.requestMatched,true);
+  await until(()=>releases.length===2);releases[1]();await until(async()=>(await request(`/api/studies/${b.id}`)).json().state==='ready');
+  assert.equal((await request('/data/route/hillshade.png')).text,'shade revision 2');
+  assert.equal((await request(`/data/route/revisions/${a.id}/hillshade.png`)).text,'shade revision 1');
+  assert.equal((await request('/data/route/contours/12/1/2.pbf')).text,'tile revision 2');
+  assert.equal((await request(`/data/route/revisions/${a.id}/contours/12/1/2.pbf`)).text,'tile revision 1');
+  assert.equal((await request('/api/studies/coverage',second)).json().state,'ready');assert.equal(calls,2);
+  await new Promise(r=>server.close(r));server=createReviewServer(options);await listen();
+  const afterRestart=(await request('/data/manifest.json')).json();assert.equal(afterRestart.cases[0].assetRevision,b.id);assert.equal(afterRestart.cases.length,1);
+  assert.equal((await request(`/data/route/revisions/${a.id}/contours/12/1/2.pbf`)).text,'tile revision 1');
+  assert.equal((await request('/data/route/contours/12/1/2.pbf')).text,'tile revision 2');assert.equal(calls,2);
+});
+
 test('local API persists and publishes studies without exposing originals or allowing foreign writes',async t=>{
   const root=await directory(t),base=path.join(root,'base'),studies=path.join(root,'studies'),vendor=path.join(root,'vendor');
   await fs.mkdir(base);await fs.mkdir(vendor);
@@ -100,7 +249,9 @@ test('local API persists and publishes studies without exposing originals or all
   const runner=async({jobDir})=>{
     runCount++;await new Promise(r=>release=r);
     const request=JSON.parse(await fs.readFile(path.join(jobDir,'request.json'),'utf8')),output=path.join(jobDir,'output');
-    const c=await writeCase(output,request.id,request.kind);
+    const c=await writeCase(output,request.id,request.kind),waterBytes=Buffer.from(JSON.stringify({type:'FeatureCollection',features:[]}));
+    c.water=emptyWater(c.bounds);c.files['water.geojson']={bytes:waterBytes.length,sha256:createHash('sha256').update(waterBytes).digest('hex')};
+    await fs.writeFile(path.join(output,request.id,'water.geojson'),waterBytes);
     await fs.writeFile(path.join(output,'case.json'),JSON.stringify(c));return 0;
   };
   const options={dataDir:base,vendorDir:vendor,studiesDir:studies,studyRunner:runner,studyStatfs:ampleDisk,fetcherDir:'/configured/shared/fetcher'};

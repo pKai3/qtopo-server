@@ -7,9 +7,9 @@ export function parseStudyCoordinate(text) {
 
 // The editor talks only to a study-job API. Acquisition/provider details remain
 // behind it, so the same editor can be embedded in the main topo app later.
-export function createStudyEditor({onReady,getCentre}) {
+export function createStudyEditor({onReady,getCentre,onCoverageJobs=async()=>{},onCoverageReady=async()=>{}}) {
   const $=id=>document.getElementById(id),dialog=$('study-dialog');
-  let timer,busy=false,pending=null,enabled=false;
+  let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false;
   async function api(url,body) {
     const response=await fetch(url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const result=await response.json();
@@ -26,7 +26,7 @@ export function createStudyEditor({onReady,getCentre}) {
   function show(job) {
     const item=document.createElement('div'),title=document.createElement('strong'),status=document.createElement('p');
     item.className='study-job';item.dataset.jobId=job.id;item.dataset.state=job.state;
-    title.textContent=job.title;status.textContent=job.message||job.state;status.className='fine';item.append(title,status);
+    title.textContent=`${job.title}${job.mode==='coverage'?' · terrain expansion':''}`;status.textContent=job.message||job.state;status.className='fine';item.append(title,status);
     if(job.state==='running'||job.state==='queued') {
       const bar=document.createElement('progress');bar.setAttribute('aria-label',`${job.title} terrain preparation`);
       if(job.total&&Number.isFinite(job.completed)){bar.max=job.total;bar.value=job.completed;}
@@ -34,16 +34,19 @@ export function createStudyEditor({onReady,getCentre}) {
       if(job.downloadedBytes){const bytes=document.createElement('small');bytes.textContent=`${(job.downloadedBytes/1024**2).toFixed(1)} MiB downloaded`;item.append(bytes);}
     }
     if(job.state==='ready'||job.state==='error') {
-      const button=document.createElement('button');button.className='text-button';button.textContent=job.state==='ready'?'Open study ↗':'Retry preparation';
+      const button=document.createElement('button');button.className='text-button';button.textContent=job.state==='ready'?(job.mode==='coverage'?'Refresh terrain':'Open study ↗'):'Retry preparation';
       button.onclick=async()=>{button.disabled=true;try{
-        if(job.state==='ready'){await onReady(job.caseId||job.id);dialog.close();}
-        else {await api(`/api/studies/${job.id}/retry`,{});pending=job.id;await refresh();}
+        if(job.state==='ready'){
+          if(job.mode==='coverage')await onCoverageReady(job);
+          else {await onReady(job.caseId||job.id);dialog.close();}
+        }
+        else {await api(`/api/studies/${job.id}/retry`,{});if(job.mode!=='coverage')pending=job.id;await refresh();}
       }catch(error){setError(error.message);}finally{button.disabled=false;}};
       item.append(button);
     }
     return item;
   }
-  async function refresh() {
+  async function refreshNow() {
     clearTimeout(timer);
     try {
       const result=await api('/api/studies');enabled=result.enabled;
@@ -57,10 +60,21 @@ export function createStudyEditor({onReady,getCentre}) {
       $('study-fetch-help').textContent=result.fetchingConfigured
         ?'Terrain is downloaded automatically when needed. The connected fetcher supports QLD and NSW; existing prepared terrain can also be reused.'
         :'Downloaded terrain can be reused. The shared fetcher is not connected to this viewer yet.';
-      const ready=pending&&jobs.find(j=>j.id===pending&&j.state==='ready');
+      try{await onCoverageJobs(jobs);}catch(error){$('study-job-error').textContent=error.message;}
+      const ready=pending&&jobs.find(j=>j.id===pending&&j.state==='ready'&&j.mode!=='coverage');
       if(ready){pending=null;await onReady(ready.caseId||ready.id);dialog.close();}
       timer=setTimeout(refresh,active.length?1000:10000);
     }catch(error){$('study-job-error').textContent=error.message;$('study-jobs').hidden=false;timer=setTimeout(refresh,10000);}
+  }
+  async function refresh() {
+    if(refreshing){refreshAgain=true;return refreshing;}
+    refreshing=refreshNow();
+    try{await refreshing;}finally{refreshing=null;if(refreshAgain){refreshAgain=false;clearTimeout(timer);timer=setTimeout(refresh,0);}}
+  }
+  async function coverageRequest(url,body) {
+    const result=await api(url,body);
+    clearTimeout(timer);timer=setTimeout(refresh,0);
+    return result;
   }
   $('new-study').onclick=()=>{setError('');dialog.showModal();mode();};
   $('close-study').onclick=()=>dialog.close();
@@ -85,5 +99,5 @@ export function createStudyEditor({onReady,getCentre}) {
       dialog.close();$('study-jobs').open=true;await refresh();
     }catch(error){setError(error.message);}finally{busy=false;$('create-study').disabled=false;}
   };
-  return {start:refresh};
+  return {start:refresh,prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }

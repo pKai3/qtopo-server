@@ -17,6 +17,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
   if (![1,2].includes(manifest.version) || !/^[a-f0-9]{64}$/.test(manifest.datasetId) || !Array.isArray(manifest.cases) || !manifest.cases.length || manifest.cases.length > 50) throw new Error('Invalid terrain review pack');
   const files = new Map();
   const tileDatabases = new Map();
+  const caseDirectories = new Map();
   function add(url, root, name) {
     const base = fs.realpathSync(root), file = fs.realpathSync(path.join(base, name));
     if (!file.startsWith(base + path.sep) || !fs.statSync(file).isFile()) throw new Error('Review assets must remain within their directory');
@@ -26,8 +27,9 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
   for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
+  if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');
   const ids = new Set();
-  function registerCase(c, root, strict=false) {
+  function registerCase(c, root, strict=false, replace=false) {
     const pendingFiles=new Map();
     let pendingDatabase;
     function asset(name) {
@@ -41,7 +43,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
       pendingFiles.set(`/data/${c.id}/${name}`,file);return file;
     }
     if(strict) {
-      if(!c.userStudy||!['recording','endpoints'].includes(c.kind)||typeof c.title!=='string'||!c.title.trim()||c.title.length>160
+      if((!replace&&!c.userStudy)||!['recording','endpoints'].includes(c.kind)||typeof c.title!=='string'||!c.title.trim()||c.title.length>160
         ||!Array.isArray(c.bounds)||c.bounds.length!==4||!c.bounds.every(Number.isFinite)||c.bounds[0]>=c.bounds[2]||c.bounds[1]>=c.bounds[3]
         ||c.bounds[0]<-180||c.bounds[2]>180||c.bounds[1]<=-85.051129||c.bounds[3]>=85.051129
         ||!Number.isInteger(c.grid?.width)||!Number.isInteger(c.grid?.height)||c.grid.width<2||c.grid.height<2||c.grid.width*c.grid.height>50_000_000
@@ -52,7 +54,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
       if(c.kind==='recording'&&(!Number.isInteger(c.fullPointCount)||c.fullPointCount<2||c.fullPointCount>200000
         ||!Array.isArray(c.suggestedSegments)||!c.suggestedSegments.length||c.suggestedSegments.some(s=>!Number.isInteger(s.start)||!Number.isInteger(s.end)||s.start<0||s.start>=s.end||s.end>=c.fullPointCount)))throw new Error('Invalid prepared study recording');
     }
-    if (!/^[a-z0-9-]+$/.test(c.id) || ids.has(c.id) || !Number.isFinite(c.source?.nativeSpacingMetres) || c.source.nativeSpacingMetres <= 0
+    if (!/^[a-z0-9-]+$/.test(c.id) || (ids.has(c.id)&&!replace) || (replace&&!ids.has(c.id)) || !/^[a-z0-9-]{1,100}$/.test(c.assetRevision) || !Number.isFinite(c.source?.nativeSpacingMetres) || c.source.nativeSpacingMetres <= 0
         || (c.kind !== undefined && !['recording','endpoints'].includes(c.kind))
         || (c.contourIntervalMetres !== undefined && (!Number.isFinite(c.contourIntervalMetres) || c.contourIntervalMetres <= 0))) throw new Error('Invalid review case');
     const minzoom=c.contourMinZoom??12,maxzoom=c.contourMaxZoom??18;
@@ -80,13 +82,29 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
       const db = new DatabaseSync(dbFile, { readOnly: true });
       try{pendingDatabase={db,minzoom,maxzoom,query:db.prepare('SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?')};}catch(e){db.close();throw e;}
     } else asset('contours.geojson');
-    for(const [url,file]of pendingFiles)files.set(url,file);
-    if(pendingDatabase)tileDatabases.set(c.id,pendingDatabase);
+    // Aliases track the latest terrain. Revision URLs remain bound to the
+    // earlier immutable assets while clients finish in-flight calculations.
+    for(const url of files.keys())if(url.startsWith(`/data/${c.id}/`)&&!url.startsWith(`/data/${c.id}/revisions/`))files.delete(url);
+    for(const [url,file]of pendingFiles) {
+      files.set(url,file);
+      files.set(url.replace(`/data/${c.id}/`,`/data/${c.id}/revisions/${c.assetRevision}/`),file);
+    }
+    if(pendingDatabase) {
+      const previous=tileDatabases.get(`${c.id}@${c.assetRevision}`);
+      tileDatabases.set(c.id,pendingDatabase);tileDatabases.set(`${c.id}@${c.assetRevision}`,pendingDatabase);
+      if(previous&&![...tileDatabases.values()].includes(previous))previous.db.close();
+    }
+    caseDirectories.set(c.id,path.join(fs.realpathSync(root),c.id));
     ids.add(c.id);
   }
-  for(const c of manifest.cases)registerCase(c,dataRoot);
+  for(const c of manifest.cases){c.assetRevision||=`base-${manifest.datasetId}`;registerCase(c,dataRoot);}
   const studies=studiesDir?createStudyJobs({studiesDir,basePack:dataRoot,workerScript,fetcherDir,maxRetainedBytes,minFreeBytes,runner:studyRunner,statfs:studyStatfs,initialCaseCount:manifest.cases.length,
-    onReady(c,root){if(manifest.cases.length>=50)throw new Error('Study limit reached');registerCase(c,root,true);manifest.cases.push(c);}}):null;
+    getCaseSnapshot(id){const c=manifest.cases.find(c=>c.id===id);return c?{case:structuredClone(c),directory:caseDirectories.get(id)}:null;},
+    onReady(c,root,{replace=false}={}) {
+      if(!replace&&manifest.cases.length>=50)throw new Error('Study limit reached');
+      registerCase(c,root,true,replace);
+      if(replace)manifest.cases[manifest.cases.findIndex(item=>item.id===c.id)]=c;else manifest.cases.push(c);
+    }}):null;
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -110,6 +128,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
           if(req.headers.origin!==origin.origin)return json(403,{error:'Study changes require the same local origin'});
           const body=await readStudyBody(req);
           if(url.pathname==='/api/studies')return json(202,studies.create(body));
+          if(url.pathname==='/api/studies/coverage'){const job=studies.coverage(body);return json(job.state==='ready'?200:202,job);}
           if(match&&match[2]) {
             if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length)return json(400,{error:'Retry expects an empty JSON object'});
             return json(202,studies.retry(match[1]));
@@ -119,9 +138,9 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
       }
       if (!['GET', 'HEAD'].includes(req.method)) return fail(405, 'Read-only server');
       if(url.pathname==='/data/manifest.json')return json(200,manifest);
-      const tile = /^\/data\/([a-z0-9-]+)\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
+      const tile = /^\/data\/([a-z0-9-]+)(?:\/revisions\/([a-z0-9-]+))?\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
       if (tile) {
-        const db = tileDatabases.get(tile[1]), z=Number(tile[2]), x=Number(tile[3]), y=Number(tile[4]);
+        const db = tileDatabases.get(tile[2]?`${tile[1]}@${tile[2]}`:tile[1]), z=Number(tile[3]), x=Number(tile[4]), y=Number(tile[5]);
         if (!db || z<db.minzoom || z>db.maxzoom || x>=2**z || y>=2**z) return fail(404, 'Not found');
         const row=db.query.get(z,x,2**z-1-y);
         if (!row) { res.writeHead(204); return res.end(); }
@@ -145,7 +164,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
       else res.destroy();
     }
   });
-  server.on('close', () => { studies?.close();for(const {db} of tileDatabases.values())db.close(); });
+  server.on('close', () => { studies?.close();for(const {db} of new Set(tileDatabases.values()))db.close(); });
   return server;
 }
 

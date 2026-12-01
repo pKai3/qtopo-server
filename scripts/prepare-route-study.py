@@ -34,6 +34,7 @@ def sibling(name):
 
 terrain = sibling('add-endpoint-review')
 recording_tools = sibling('add-recording-review')
+water_tools = sibling('fetch-route-water')
 MAX_CELLS = 50_000_000
 MIB = 1024**2
 MAX_DOWNLOAD = 1024**3
@@ -41,6 +42,7 @@ MIN_FREE = 5 * 1024**3
 MAX_RETAINED = 20 * 1024**3
 MAX_GPX_BYTES = 25 * MIB
 CHUNK_SIDE = 512
+CHUNK_ATTEMPTS = 20
 CHUNK_BYTES = 2 * MIB
 DISCOVERY_BYTES = 16 * MIB
 MAX_CANDIDATES = 3
@@ -70,6 +72,24 @@ def validate_request(request):
     margin = request.get('marginMetres', 500)
     if type(margin) is not int or not 100 <= margin <= 2000:
         raise ValueError('Terrain margin must be 100–2,000 metres')
+    if request.get('mode') == 'coverage':
+        terrain.validate_terrain_case({'id':request.get('targetCaseId'), 'title':request['title'], 'bounds':request.get('bounds')})
+        if not isinstance(request.get('sourceIdentity'),str) or not re.fullmatch(r'[a-f0-9]{64}',request['sourceIdentity']):
+            raise ValueError('Coverage requires the original route identity')
+        ranges,points = request.get('ranges'),request.get('requiredPoints')
+        if (not isinstance(ranges,list) or len(ranges)>50 or not isinstance(points,list) or len(points)>1100
+                or any(not valid_point(p) for p in points)):
+            raise ValueError('Invalid coverage ranges or coordinates')
+        if request['kind']=='recording' and not ranges or request['kind']=='endpoints' and (ranges or len(points)<2):
+            raise ValueError('Coverage requires selected recording ranges or endpoints')
+        for selection in ranges:
+            if (not isinstance(selection,dict) or set(selection)!={'start','end'}
+                    or type(selection['start']) is not int or type(selection['end']) is not int
+                    or not 0 <= selection['start'] < selection['end'] < 200000):
+                raise ValueError('Invalid original recording range')
+        return request
+    if 'mode' in request:
+        raise ValueError('Unknown study preparation mode')
     if request['kind'] == 'endpoints':
         endpoints = request.get('endpoints')
         if not isinstance(endpoints, dict) or set(endpoints) != {'start', 'end'}:
@@ -84,6 +104,54 @@ def validate_request(request):
     elif 'endpoints' in request:
         raise ValueError('A GPX study cannot also declare endpoints')
     return request
+
+
+def valid_point(p):
+    return (isinstance(p,list) and len(p)==2 and all(type(n) in (int,float) and math.isfinite(n) for n in p)
+            and -180<=p[0]<=180 and -MERCATOR_LIMIT<p[1]<MERCATOR_LIMIT)
+
+
+def coverage_inputs(request,job_dir,base_pack,studies_dir):
+    snapshot_file = job_dir/'input-case.json'
+    if snapshot_file.is_symlink() or snapshot_file.stat().st_size>4*MIB:
+        raise ValueError('Invalid original case snapshot')
+    snapshot = json.loads(snapshot_file.read_text())
+    original = snapshot['case']
+    directory = Path(snapshot['directory'])
+    roots = [base_pack.resolve(),*([studies_dir.resolve()] if studies_dir else [])]
+    if (not directory.is_absolute() or directory.resolve()!=directory
+            or not any(directory.is_relative_to(root) for root in roots)):
+        raise ValueError('Original case assets must be in the private review pack or study storage')
+    terrain.validate_terrain_case(original)
+    if original['id']!=request['targetCaseId'] or original.get('kind','recording')!=request['kind']:
+        raise ValueError('Coverage does not match its original case')
+    spec = {'id':original['id'],'title':original['title'],'bounds':request['bounds']}
+    if not contains(spec['bounds'],original['bounds']):
+        raise ValueError('Expanded coverage must preserve the original terrain extent')
+    points = copy.deepcopy(request['requiredPoints'])
+    full = None
+    if request['kind']=='recording':
+        proof = original['files']['full-route.json']
+        verify_asset(directory,'full-route.json',proof)
+        identity = original.get('recorded',{}).get('sourceSha256') or proof['sha256']
+        if identity!=request['sourceIdentity']:
+            raise ValueError('Original recording identity changed')
+        full = json.loads((directory/'full-route.json').read_text())
+        if len(full['points'])!=original['fullPointCount']:
+            raise ValueError('Original recording length changed')
+        indices = set()
+        for selection in request['ranges']:
+            if selection['end']>=len(full['points']):
+                raise ValueError('Coverage range is outside the original recording')
+            indices.update(range(selection['start'],selection['end']+1))
+        points.extend(full['points'][i][:2] for i in sorted(indices))
+    else:
+        # The server verifies its JSON-based identity at publication; keep the
+        # original endpoints byte-for-byte rather than reserialising its hash.
+        points.extend(original['endpoints'][key] for key in ('start','end'))
+    if any(not valid_point(p) or not contains(spec['bounds'],[*p,*p]) for p in points):
+        raise ValueError('Coverage bounds do not contain all requested route coordinates')
+    return original,directory,spec,full,points
 
 
 def read_gpx(path):
@@ -254,7 +322,7 @@ def add_recording(case, spec, full, stage):
     return {**case, **recording_tools.recording_metadata(spec, full)}
 
 
-def reuse_case(case, directory, spec, full, stage):
+def reuse_terrain(case, directory, spec, stage):
     keys = ('bounds', 'grid', 'source', 'contourIntervalMetres', 'contourMinZoom', 'contourMaxZoom',
             'contourLevels', 'elevationRange', 'validFraction', 'water')
     result = {**{key: copy.deepcopy(case[key]) for key in keys if key in case},
@@ -266,9 +334,33 @@ def reuse_case(case, directory, spec, full, stage):
     for name in names:
         copy_asset(directory/name, destination/name)
         result['files'][name] = copy.deepcopy(case['files'][name])
+    return result
+
+
+def reuse_case(case, directory, spec, full, stage):
+    result = reuse_terrain(case,directory,spec,stage)
     if full:
         return add_recording(result, spec, full, stage)
     return {**result, 'kind': 'endpoints', 'endpoints': spec['endpoints']}
+
+
+def preserve_recording(original,directory,prepared,stage):
+    # Coverage changes assets, never GPX indexing, suggested sections, route
+    # identity or the browser's review key. Copy the original bytes untouched.
+    result = {**copy.deepcopy(original),**prepared}
+    if 'water' not in prepared:
+        result.pop('water',None)
+    result.pop('assetRevision',None)
+    replaced = {'elevation.f32','hillshade.png','contours.mbtiles','water.geojson'}
+    for name,proof in original['files'].items():
+        if name in replaced:
+            continue
+        if Path(name).name!=name:
+            raise ValueError('Invalid original asset name')
+        verify_asset(directory,name,proof)
+        copy_asset(directory/name,stage/original['id']/name)
+        result['files'][name] = copy.deepcopy(proof)
+    return result
 
 
 class DownloadLedger:
@@ -331,20 +423,43 @@ class DownloadLedger:
             attempt['bodyBytes'] += count; self.save()
 
     def meter(self, arc):
-        # Only observe the shared transport's counter; all requests, timeouts,
-        # formats and network bounds remain implemented in dem_arcgis.py.
+        # Requests, timeouts, decoding and byte bounds remain in the shared
+        # client. Its current API exposes only the mosaic exporter; after a
+        # corrupt QLD response, select the documented single-raster resource
+        # through that same transport, preserving the selected survey/grid.
         base = getattr(arc, '_HTTPBudget', None)
         if base is None or not callable(getattr(base, 'get', None)):
             raise ValueError('The shared terrain client lacks download accounting support')
         ledger = self
         class MeteredBudget(base):
             def get(self, *args, **kwargs):
+                override = getattr(ledger.local,'resource',None)
+                if (override is not None and len(args)>=2 and
+                        args[0]==getattr(arc,'QLD_URL','')+'/exportImage'):
+                    url,params,*remaining = args
+                    rule=json.loads(params.get('mosaicRule','{}'))
+                    if rule.get('lockRasterIds')!=[override['rasterId']]:
+                        raise ValueError('Raster-resource retry must keep the selected survey')
+                    params={k:v for k,v in params.items() if k not in ('mosaicRule','renderingRule')}
+                    params['_qtopoRequest']=uuid.uuid4().hex
+                    url=arc.QLD_URL+f'/{override["rasterId"]}/image'
+                    override.update(url=url,parameters=params)
+                    args=(url,params,*remaining)
                 before = self.downloaded
                 try:
                     return super().get(*args, **kwargs)
                 finally:
                     ledger.observe(self.downloaded-before)
         arc._HTTPBudget = MeteredBudget
+
+    @contextmanager
+    def raster_resource(self,raster_id):
+        override={'rasterId':raster_id} if raster_id is not None else None
+        self.local.resource=override
+        try:
+            yield override
+        finally:
+            self.local.resource=None
 
 
 def read_numeric_raster(path, expected=None):
@@ -388,6 +503,15 @@ def checked_chunk(target, bbox, provider, raster_id, spacing):
     values, info = read_numeric_raster(target/'elevation.tif', crop)
     statistics = source.get('service_raster_info', {}).get('statistics') or []
     terrain.validate_dem_texture(values, *info['size'], -9999, statistics[0] if statistics else None)
+    if statistics and len(statistics[0])>=2:
+        low,high=array.array('f',statistics[0][:2])
+        lows,highs=values.count(low),values.count(high)
+        if high-low>100 and min(lows,highs)>8 and lows+highs>len(values)*.001:
+            # A tiny probe can show one transition of a large checkerboard;
+            # repeated survey-wide extrema still prove it is not usable data.
+            raise ValueError('Suspicious DEM checkerboard: repeated survey-wide elevation extrema')
+        if low>0 and values.count(0)>8:
+            raise ValueError('Suspicious DEM zero padding below the selected survey minimum')
     return meta
 
 
@@ -397,21 +521,39 @@ def chunk_jobs(bounds, gt):
     first_col, last_col = math.floor((left-gt[0])/gt[1]), math.ceil((right-gt[0])/gt[1])
     first_row, last_row = math.floor((top-gt[3])/gt[5]), math.ceil((bottom-gt[3])/gt[5])
     width, height = last_col-first_col, last_row-first_row
-    # Conversion through geographic coordinates may add one edge cell in the
-    # shared exporter's outward alignment; reserve two cells on either side.
-    if (width+4)*(height+4) > MAX_CELLS:
+    # Full source windows avoid the service's padded partial-edge responses.
+    # The review preparer clips the joined source back to the planning bounds.
+    aligned_width=math.ceil(width/CHUNK_SIDE)*CHUNK_SIDE
+    aligned_height=math.ceil(height/CHUNK_SIDE)*CHUNK_SIDE
+    if aligned_width*aligned_height > MAX_CELLS:
         raise ValueError('This area exceeds 50 million source terrain cells. Use closer endpoints, a shorter GPX, or a smaller margin; resolution will not be reduced.')
     jobs = []
     for row in range(first_row, last_row, CHUNK_SIDE):
         for col in range(first_col, last_col, CHUNK_SIDE):
-            x1, x2 = gt[0]+col*gt[1], gt[0]+min(col+CHUNK_SIDE,last_col)*gt[1]
-            y1, y2 = gt[3]+min(row+CHUNK_SIDE,last_row)*gt[5], gt[3]+row*gt[5]
-            jobs.append((len(jobs), [*geographic([x1,y1]), *geographic([x2,y2])]))
+            x1, x2 = gt[0]+col*gt[1], gt[0]+(col+CHUNK_SIDE)*gt[1]
+            y1, y2 = gt[3]+(row+CHUNK_SIDE)*gt[5], gt[3]+row*gt[5]
+            # Request inside each boundary cell. The shared client rounds
+            # outward to these exact cells; degree/Mercator roundoff must not
+            # add an overlapping 513th row (the service can return it as zero).
+            inset_x,inset_y=gt[1]*.1,-gt[5]*.1
+            jobs.append((len(jobs), [*geographic([x1+inset_x,y1+inset_y]), *geographic([x2-inset_x,y2-inset_y])]))
     # A normal first pass fits well below 1 GiB even at 50 M cells. Retries are
     # charged as they occur rather than reserving three 10 MiB bodies per tile.
-    if width*height*4 + len(jobs)*256*1024 > MAX_DOWNLOAD-DISCOVERY_BYTES:
+    if aligned_width*aligned_height*4 + len(jobs)*256*1024 > MAX_DOWNLOAD-DISCOVERY_BYTES:
         raise ValueError('The bounded terrain-download plan exceeds 1 GiB')
     return jobs
+
+
+def aligned_probe_bounds(meta,bbox):
+    """Use authoritative lattice metadata even if its first pixel export failed."""
+    info=meta.get('source',{}).get('service_raster_info',{})
+    origin=info.get('origin'); dx,dy=info.get('pixelSizeX'),info.get('pixelSizeY')
+    if not origin or not all(type(v) in (int,float) and math.isfinite(v) for v in (origin.get('x'),origin.get('y'),dx,dy)) or min(dx,dy)<=0:
+        return bbox
+    x,y=mercator([(bbox[0]+bbox[2])/2,(bbox[1]+bbox[3])/2])
+    col=math.floor((x-origin['x'])/dx)-128;row=math.floor((origin['y']-y)/dy)-128
+    left=origin['x']+col*dx;top=origin['y']-row*dy
+    return [*geographic([left+.1*dx,top-255.9*dy]),*geographic([left+255.9*dx,top-.1*dy])]
 
 
 def joined_grid(records):
@@ -481,19 +623,29 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
     def fetch_one(label, bbox, selection):
         provider, raster_id, spacing = selection['provider'], selection['rasterId'], selection['spacing']
         target = chunks/str(label)
+        is_probe=str(label).startswith('probe')
         if target.exists():
             try:
                 return checked_chunk(target,bbox,provider,raster_id,spacing),target,True
             except (ValueError, KeyError, OSError):
+                if is_probe and (target/'metadata.json').is_file():
+                    bbox=aligned_probe_bounds(json.loads((target/'metadata.json').read_text()),bbox)
                 target.rename(chunks/('rejected-'+str(label)+'-'+uuid.uuid4().hex))
-        last = None
-        for attempt in range(3):
+        last,resource_retry = None,False
+        for attempt in range(CHUNK_ATTEMPTS):
             guard(8*MIB)
             attempt_dir = chunks/('.attempt-'+str(label)+'-'+uuid.uuid4().hex)
+            meta=None
             try:
                 with ledger.reserve(CHUNK_BYTES, f'{label} attempt {attempt+1}'):
-                    arc.fetch_arcgis_region(provider,bbox,attempt_dir,max_download_bytes=CHUNK_BYTES,
-                                            max_pixels=(CHUNK_SIDE+4)**2,raster_id=raster_id)
+                    with ledger.raster_resource(raster_id if resource_retry else None) as override:
+                        meta=arc.fetch_arcgis_region(provider,bbox,attempt_dir,max_download_bytes=CHUNK_BYTES,
+                                                    max_pixels=(CHUNK_SIDE+4)**2,raster_id=raster_id)
+                    if override and override.get('url'):
+                        meta['request']['export_parameters']=override['parameters']
+                        meta['request']['raster_resource_retry']={'url':override['url'],'rasterId':raster_id,
+                            'reason':'Rejected mosaic-service elevation placeholder; same survey and native export grid'}
+                        atomic_json(attempt_dir/'metadata.json',meta)
                 meta = checked_chunk(attempt_dir,bbox,provider,raster_id,spacing)
                 attempt_dir.rename(target)
                 return meta,target,False
@@ -501,9 +653,13 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
                 last = error
                 # A bad but fully downloaded raster stays available for audit.
                 # The next call has a new output directory; no fallback values.
-                if attempt < 2:
+                if provider=='qld' and ('checkerboard' in str(error) or 'zero padding' in str(error)):
+                    resource_retry=True
+                    if is_probe and meta:
+                        bbox=aligned_probe_bounds(meta,bbox)
+                if attempt < CHUNK_ATTEMPTS-1:
                     time.sleep(.25)
-        raise ValueError(f'Terrain chunk {label} failed after 3 bounded attempts: {last}')
+        raise ValueError(f'Terrain chunk {label} failed after {CHUNK_ATTEMPTS} bounded attempts: {last}')
 
     selection_file = directory/'selection.json'
     if selection_file.exists():
@@ -512,6 +668,8 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
             raise ValueError('Saved survey selection belongs to different study bounds')
         selection, probe_bbox = saved['selection'],saved['probeBounds']
         probe,_,_ = fetch_one(saved.get('probeLabel','probe'),probe_bbox,selection)
+        if probe['request']['bbox_epsg4326']!=probe_bbox:
+            saved['probeBounds']=probe['request']['bbox_epsg4326'];atomic_json(selection_file,saved)
     else:
         candidates = []
         if contains([138,-29.5,155,-9],bounds):
@@ -533,6 +691,7 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
             try:
                 probe_label = 'probe-'+str(selection['rasterId'] or selection['provider'])
                 probe,_,_ = fetch_one(probe_label,probe_bbox,selection)
+                probe_bbox=probe['request']['bbox_epsg4326']
                 extent = probe['source'].get('service_raster_info',{}).get('extent')
                 if extent:
                     required = [mercator(p) for p in points]
@@ -591,16 +750,21 @@ def storage_guard(job_dir, studies_dir):
             raise ValueError(f'Terrain preparation needs at least {min_free/1024**3:g} GiB free on the study disk')
         root = studies_dir or job_dir
         used = 0
-        for p in root.rglob('*'):
-            try:
-                if p.is_symlink():
-                    raise ValueError('Study storage contains an unexpected link')
-                if p.is_file():
-                    used += p.stat().st_size
-            except FileNotFoundError:
-                # Other chunk workers atomically publish/delete their private
-                # temporary files while this directory is being counted.
-                continue
+        def walk_error(error):
+            if not isinstance(error,FileNotFoundError):
+                raise error
+        # Other chunk workers rename complete temporary directories while this
+        # walk is descending. Handle disappearing directories as well as files.
+        for parent,directories,files in os.walk(root,onerror=walk_error,followlinks=False):
+            for name in [*directories,*files]:
+                p=Path(parent)/name
+                try:
+                    if p.is_symlink():
+                        raise ValueError('Study storage contains an unexpected link')
+                    if p.is_file():
+                        used += p.stat().st_size
+                except FileNotFoundError:
+                    continue
         if used+extra > max_retained:
             raise ValueError('The retained study-data limit has been reached')
     return guard
@@ -616,15 +780,19 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     guard = storage_guard(job_dir,studies_dir)
     guard()
     progress('planning','Reading study and checking downloaded terrain…')
-    full = read_gpx(job_dir/'original.gpx') if request['kind']=='recording' else None
-    spec = study_spec(request,full)
-    if full:
-        spec['sourceSha256'] = terrain.sha(job_dir/'original.gpx')
-        recording_tools.validate_recording_case(spec,full)
+    coverage = request.get('mode')=='coverage'
+    if coverage:
+        original,original_dir,spec,full,points = coverage_inputs(request,job_dir,base_pack,studies_dir)
     else:
-        terrain.validate_case(spec)
+        full = read_gpx(job_dir/'original.gpx') if request['kind']=='recording' else None
+        spec = study_spec(request,full)
+        if full:
+            spec['sourceSha256'] = terrain.sha(job_dir/'original.gpx')
+            recording_tools.validate_recording_case(spec,full)
+        else:
+            terrain.validate_case(spec)
+        points = full['points'] if full else [spec['endpoints'][k] for k in ('start','end')]
     identity = fingerprint({'request':request,'gpxSha256':spec.get('sourceSha256')})
-    points = full['points'] if full else [spec['endpoints'][k] for k in ('start','end')]
     output = job_dir/'output'
     if output.exists():
         # Recover a process interrupted just after atomic publication. Never
@@ -636,7 +804,9 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             if Path(name).name != name:
                 raise ValueError('Invalid prepared asset name')
             verify_asset(output/spec['id'],name,proof)
-        progress('ready','Terrain ready — recovered completed preparation')
+        if not result.get('water') or not contains(result['water'].get('coverageBounds',[]),result['bounds']):
+            raise ValueError('Completed preparation is missing checked water coverage')
+        progress('ready','Terrain and water ready — recovered completed preparation')
         return result
     stage = job_dir/'preparing'
     if stage.exists():
@@ -644,7 +814,10 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             raise ValueError('Unexpected preparation-directory link')
         shutil.rmtree(stage)
     stage.mkdir()
-    for case,directory in existing_cases(base_pack,studies_dir):
+    donors = existing_cases(base_pack,studies_dir)
+    if coverage:
+        donors.insert(0,(original,original_dir))
+    for case,directory in donors:
         if contains(case['bounds'],spec['bounds']):
             try:
                 if not supported_points(case,directory,points):
@@ -655,21 +828,30 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
                 progress('planning','Skipping unusable prepared terrain: '+str(error))
                 continue
             progress('preparation',f'Reusing downloaded {case["source"]["nativeSpacingMetres"]:g} m terrain…',downloadedBytes=0)
-            result = reuse_case(case,directory,spec,full,stage)
+            result = reuse_terrain(case,directory,spec,stage) if coverage else reuse_case(case,directory,spec,full,stage)
             break
     else:
         target = job_dir/'terrain'; target.mkdir(exist_ok=True)
         spacing = fetch_region(spec,target,fetcher_dir,progress,guard,points)
         spec['contourIntervalMetres'] = 1 if spacing <= 1 else 5
         progress('preparation',f'Preparing {spec["contourIntervalMetres"]} m contours and hillshade…')
-        result = recording_tools.prepare_recording(spec,target,stage,full) if full else terrain.prepare_endpoint(spec,target,stage)
-    result.update(userStudy=True,planningBounds=spec['bounds'],marginMetres=request.get('marginMetres',500),studyRequestSha256=identity)
-    if full:
+        if coverage:
+            result = terrain.prepare_terrain(spec,target,stage,enumerate(points))
+        else:
+            result = recording_tools.prepare_recording(spec,target,stage,full) if full else terrain.prepare_endpoint(spec,target,stage)
+    if coverage:
+        result = preserve_recording(original,original_dir,result,stage)
+        result['kind'] = request['kind']
+    else:
+        result['userStudy'] = True
+    result.update(planningBounds=spec['bounds'],marginMetres=request.get('marginMetres',500),studyRequestSha256=identity)
+    if full and not coverage:
         result['recorded']['gapPolicy'] = 'Explicit GPX segment boundaries only; point spacing does not imply a missing recording.'
+    result = water_tools.ensure_water(result,stage/spec['id'],job_dir/'water',progress,guard)
     terrain.write_json(stage/'case.json',result)
     guard()
     stage.rename(output)
-    progress('ready','Terrain ready — calculating route preview')
+    progress('ready','Terrain and water ready — calculating route preview')
     return result
 
 

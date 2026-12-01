@@ -1,0 +1,260 @@
+"""Complete official-water queries, exact polygon holes and bounded caching."""
+import copy
+import importlib.util
+import io
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+import urllib.parse
+
+SPEC=importlib.util.spec_from_file_location('route_water_fetch',Path(__file__).parents[1]/'scripts/fetch-route-water.py')
+water=importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(water)
+
+
+class Response(io.BytesIO):
+    status=200
+    def __init__(self,value,length=None):
+        raw=value if isinstance(value,bytes) else json.dumps(value).encode()
+        super().__init__(raw)
+        self.headers={'Content-Length':str(len(raw) if length is None else length)}
+
+
+PROVIDER={**water.PROVIDERS['qld'],'layers':[(27,'Lake')]}
+METADATA={'id':27,'name':'Lake','geometryType':'esriGeometryPolygon','supportedQueryFormats':'JSON, geoJSON',
+          'fields':[{'name':'objectid','type':'esriFieldTypeOID'}],'maxRecordCount':1000,
+          'copyrightText':'Official source credit','description':'Fixture layer'}
+BOUNDS=[153.002,-27.998,153.038,-27.962]
+OUTER=[[153,-28],[153.02,-28],[153.02,-27.98],[153,-27.98],[153,-28]]
+HOLE=[[153.005,-27.995],[153.005,-27.99],[153.01,-27.99],[153.01,-27.995],[153.005,-27.995]]
+OTHER=[[153.025,-27.975],[153.04,-27.975],[153.04,-27.96],[153.025,-27.96],[153.025,-27.975]]
+FEATURE={'type':'Feature','properties':{'objectid':7,'name':'Lake with island'},
+         'geometry':{'type':'MultiPolygon','coordinates':[[OUTER,HOLE],[OTHER]]}}
+
+
+class TemporaryTest(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name)
+        self.output=self.root/'case';self.output.mkdir()
+        self.cache=self.root/'cache';self.cache.mkdir()
+        self.case={'id':'test','title':'Test case','bounds':BOUNDS,'files':{},'source':{'url':'https://spatial-img.information.qld.gov.au/'}}
+
+
+class QueryTests(unittest.TestCase):
+    def fetch(self,ids=None,count=None,features=None,after=None,final_count=None,metadata=None):
+        ids=[7] if ids is None else ids
+        count=len(ids) if count is None else count
+        replies=[metadata or METADATA,{'count':count},{'objectIdFieldName':'objectid','objectIds':ids}]
+        if ids and count==len(ids):
+            replies.append({'type':'FeatureCollection','features':[FEATURE] if features is None else features})
+        replies.extend([{'objectIdFieldName':'objectid','objectIds':ids if after is None else after},
+                        {'count':count if final_count is None else final_count}])
+        class Client:
+            def get(self,url,params):
+                self.calls.append((url,params));return copy.deepcopy(replies.pop(0))
+        client=Client();client.calls=[]
+        return water.fetch_layer(client,PROVIDER,27,'Lake',BOUNDS),client
+
+    def test_full_multipolygon_and_hole_preserved_with_id_proof(self):
+        (features,proof),client=self.fetch()
+        self.assertEqual(features[0]['geometry'],FEATURE['geometry'])
+        self.assertEqual(proof['objectIds'],[7])
+        self.assertTrue(proof['complete'])
+        geometry_query=client.calls[3][1]
+        self.assertEqual(geometry_query['objectIds'],'7')
+        self.assertNotIn('maxAllowableOffset',geometry_query)
+        self.assertNotIn('geometryPrecision',geometry_query)
+        self.assertEqual(client.calls[1][1]['spatialRel'],'esriSpatialRelIntersects')
+
+    def test_zero_water_requires_independent_count_and_final_id_check(self):
+        (features,proof),client=self.fetch(ids=[])
+        self.assertEqual(features,[])
+        self.assertEqual(proof['count'],0)
+        self.assertEqual(len(client.calls),5)
+        self.assertEqual(water.id_list({'objectIdFieldName':'objectid','objectIds':None},'objectid',0),[])
+        for response in ({'objectIdFieldName':'objectid','objectIds':None}, {'objectIdFieldName':'objectid'},
+                         {'objectIdFieldName':'objectid','objectIds':[7,7]}):
+            with self.subTest(response=response),self.assertRaises(water.WaterError):
+                water.id_list(response,'objectid')
+
+    def test_truncated_missing_duplicate_changed_results_fail(self):
+        for kwargs in ({'count':2},{'features':[]},{'features':[FEATURE,FEATURE]}, {'after':[7,8]}, {'final_count':2},
+                       {'metadata':{**METADATA,'name':'Different dataset'}},
+                       {'features':[{**FEATURE,'geometry':None}]}):
+            with self.subTest(kwargs=kwargs),self.assertRaises(water.WaterError):
+                self.fetch(**kwargs)
+
+    def test_polygon_input_rejects_open_rings_and_lines(self):
+        for geometry in ({'type':'LineString','coordinates':OUTER},
+                         {'type':'Polygon','coordinates':[OUTER[:-1]]},
+                         {'type':'Polygon','coordinates':[[[0,0],[1,0],[1,float('nan')],[0,0]]]}):
+            with self.subTest(geometry=geometry),self.assertRaises(water.WaterError):
+                water.validate_collection({'type':'FeatureCollection','features':[{**FEATURE,'geometry':geometry}]})
+        with self.assertRaises(water.WaterError):
+            water.validate_collection({'type':'FeatureCollection','features':[None]})
+
+    def test_provider_chooses_official_freshwater_atlas_for_bc(self):
+        self.assertEqual(water.provider_for({'bounds':[-126.4,52.1,-126.2,52.3]}),'bc')
+        self.assertEqual(water.provider_for({'bounds':[151,-29,151.1,-28.9],'source':{'url':'https://maps.six.nsw.gov.au/'}}),'nsw')
+        with self.assertRaises(water.WaterError):
+            water.provider_for({'bounds':[1,2,3,4]})
+
+
+class TransferTests(TemporaryTest):
+    def client(self):
+        return water.RegionalClient(self.cache,lambda n=0:None,lambda *a,**k:None)
+
+    def test_service_errors_and_transfer_limit_never_become_empty(self):
+        for response in ({'error':{'message':'Unavailable'}},{'exceededTransferLimit':True,'features':[]},{'remark':'timeout'}):
+            client=self.client()
+            with self.subTest(response=response),patch.object(water.urllib.request,'urlopen',return_value=Response(response)),\
+                    self.assertRaisesRegex(water.WaterError,'error or truncated'):
+                client.get(PROVIDER['url'],{'f':'json'})
+            self.assertGreater(client.downloaded,0)
+            self.assertFalse(client.requests[-1]['complete'])
+
+    def test_short_response_retries_are_bounded_and_bytes_counted(self):
+        client=self.client()
+        with patch.object(water.urllib.request,'urlopen',side_effect=lambda *a,**k:Response(b'123',length=7)) as network,\
+                patch.object(water.time,'sleep'),self.assertRaisesRegex(water.WaterError,'3 bounded attempts'):
+            client.get(PROVIDER['url'],{'f':'json'})
+        self.assertEqual(network.call_count,3)
+        self.assertEqual(client.downloaded,9)
+        self.assertEqual(len(list(self.cache.glob('response-*.json'))),3)
+
+    def test_declared_oversize_refused_before_body_read(self):
+        client=self.client(); response=Response(b'123456')
+        with patch.object(water,'MAX_RESPONSE_BYTES',5),patch.object(water.urllib.request,'urlopen',return_value=response),\
+                self.assertRaisesRegex(water.WaterError,'response size'):
+            client.get(PROVIDER['url'],{})
+        self.assertEqual(client.downloaded,0)
+
+
+@unittest.skipUnless(shutil.which('ogr2ogr'),'GDAL CLI topology and clipping fixtures')
+class IntegrationTests(TemporaryTest):
+    def service(self,features=None):
+        features=[FEATURE] if features is None else features
+        def serve(request,**kwargs):
+            q=urllib.parse.parse_qs(urllib.parse.urlparse(request.full_url).query)
+            if not urllib.parse.urlparse(request.full_url).path.endswith('/query'):
+                return Response(METADATA)
+            if q.get('returnCountOnly')==['true']:
+                return Response({'count':len(features)})
+            if q.get('returnIdsOnly')==['true']:
+                # Match the real QLD service's null empty-array encoding.
+                return Response({'objectIdFieldName':'objectid','objectIds':[f['properties']['objectid'] for f in features] or None})
+            return Response({'type':'FeatureCollection','features':features})
+        return serve
+
+    def ensure(self,features=None):
+        with patch.dict(water.PROVIDERS,{'qld':PROVIDER}),patch.object(water.urllib.request,'urlopen',side_effect=self.service(features)):
+            return water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+
+    def test_real_gdal_clip_keeps_multiple_polygons_and_island_hole(self):
+        before=copy.deepcopy(self.case)
+        updated=self.ensure()
+        self.assertEqual(self.case,before)
+        collection=json.loads((self.output/'water.geojson').read_text())
+        parts=collection['features'][0]['geometry']['coordinates']
+        self.assertEqual(len(parts),2)
+        self.assertEqual(sorted(map(len,parts)),[1,2])
+        for part in parts:
+            for ring in part:
+                for x,y in ring:
+                    self.assertTrue(BOUNDS[0]-1e-12<=x<=BOUNDS[2]+1e-12)
+                    self.assertTrue(BOUNDS[1]-1e-12<=y<=BOUNDS[3]+1e-12)
+        self.assertEqual(updated['water']['coverageBounds'],BOUNDS)
+        self.assertTrue(updated['water']['completeQuery'])
+        self.assertEqual(updated['files']['water.geojson']['sha256'],water.common.sha(self.output/'water.geojson'))
+        self.assertEqual(len(list(self.cache.glob('query-*/response-*.json'))),6)
+
+    def test_complete_empty_query_publishes_empty_and_legacy_empty_refetches(self):
+        (self.output/'water.geojson').write_text('{"type":"FeatureCollection","features":[]}')
+        # A bare flag is insufficient without the retained per-layer proof.
+        self.case['water']={'coverageBounds':BOUNDS,'featureCount':0,'completeQuery':True}
+        self.case['files']['water.geojson']={'bytes':(self.output/'water.geojson').stat().st_size,'sha256':water.common.sha(self.output/'water.geojson')}
+        updated=self.ensure(features=[])
+        self.assertTrue(updated['water']['completeQuery'])
+        self.assertEqual(updated['water']['featureCount'],0)
+        self.assertEqual(updated['water']['queryLayers'][0]['count'],0)
+        self.assertEqual(len(list(self.cache.glob('query-*/response-*.json'))),5)
+
+    def test_legacy_water_without_coverage_bounds_gets_a_complete_fresh_query(self):
+        (self.output/'water.geojson').write_text(json.dumps({'type':'FeatureCollection','features':[FEATURE]}))
+        self.case['water']={'file':'water.geojson','featureCount':1}
+        self.case['files']['water.geojson']={'bytes':(self.output/'water.geojson').stat().st_size,
+                                          'sha256':water.common.sha(self.output/'water.geojson')}
+        updated=self.ensure()
+        self.assertTrue(updated['water']['completeQuery'])
+        self.assertEqual(updated['water']['coverageBounds'],BOUNDS)
+        self.assertEqual(len(list(self.cache.glob('query-*/response-*.json'))),6)
+        self.assertNotIn('coverageBounds',self.case['water'])
+
+    def test_malformed_legacy_bounds_do_not_mask_fresh_source_errors(self):
+        prior=b'previous asset must remain untouched'
+        (self.output/'water.geojson').write_bytes(prior)
+        for legacy in ({'featureCount':1},{'coverageBounds':None},{'coverageBounds':[1,2,3]},
+                       {'coverageBounds':[153,-28,float('nan'),-27]},'old metadata'):
+            self.case['water']=legacy
+            with self.subTest(legacy=legacy),patch.object(water,'fetch_cache',side_effect=water.WaterError('upstream incomplete')) as acquire,\
+                    self.assertRaisesRegex(water.WaterError,'upstream incomplete'):
+                water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+            acquire.assert_called_once()
+            self.assertEqual((self.output/'water.geojson').read_bytes(),prior)
+
+    def test_checked_cache_reused_for_smaller_bounds_without_network(self):
+        self.ensure()
+        self.case['bounds']=[153.003,-27.997,153.017,-27.983]
+        (self.output/'water.geojson').unlink()
+        with patch.dict(water.PROVIDERS,{'qld':PROVIDER}),patch.object(water.urllib.request,'urlopen') as network:
+            updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        network.assert_not_called()
+        self.assertEqual(updated['water']['coverageBounds'],self.case['bounds'])
+        self.assertEqual(updated['water']['queryBounds'],BOUNDS)
+        self.assertEqual(updated['water']['featureCount'],1)
+        self.assertEqual(len(json.loads((self.output/'water.geojson').read_text())['features'][0]['geometry']['coordinates'][0]),2)
+
+    def test_missing_proof_partial_coverage_and_tampering_are_rejected(self):
+        self.ensure()
+        directory=next(self.cache.glob('query-*'))
+        with patch.dict(water.PROVIDERS,{'qld':PROVIDER}):
+            water.cache_metadata(directory,BOUNDS,'qld')
+            with self.assertRaisesRegex(water.WaterError,'coverage'):
+                water.cache_metadata(directory,[153,-28,154,-27],'qld')
+            path=directory/'metadata.json'; saved=json.loads(path.read_text())
+            for change in ({'completeQuery':False},{'layers':[]},{'responses':[]}):
+                path.write_text(json.dumps({**saved,**change}))
+                with self.subTest(change=change),self.assertRaises(water.WaterError):
+                    water.cache_metadata(directory,BOUNDS,'qld')
+            path.write_text(json.dumps(saved))
+            response=directory/saved['responses'][0]['file']; response.write_text('tampered')
+            with self.assertRaisesRegex(water.WaterError,'checksum'):
+                water.cache_metadata(directory,BOUNDS,'qld')
+
+    def test_invalid_topology_and_query_failure_do_not_replace_previous_asset(self):
+        prior=b'prior publication stays intact'; (self.output/'water.geojson').write_bytes(prior)
+        invalid=copy.deepcopy(FEATURE)
+        invalid['geometry']={'type':'Polygon','coordinates':[[[153,-28],[153.02,-27.98],[153,-27.98],[153.02,-28],[153,-28]]]}
+        with self.assertRaisesRegex(water.WaterError,'topology'):
+            self.ensure([invalid])
+        self.assertEqual((self.output/'water.geojson').read_bytes(),prior)
+        self.assertFalse(list(self.cache.glob('query-*/metadata.json')))
+        self.assertTrue(list(self.cache.glob('query-*/error.json')))
+        with patch.dict(water.PROVIDERS,{'qld':PROVIDER}),patch.object(water.urllib.request,'urlopen',return_value=Response({'exceededTransferLimit':True})),\
+                self.assertRaises(water.WaterError):
+            water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        self.assertEqual((self.output/'water.geojson').read_bytes(),prior)
+
+    def test_verified_existing_bc_asset_is_reused(self):
+        (self.output/'water.geojson').write_text(json.dumps({'type':'FeatureCollection','features':[FEATURE]}))
+        self.case['water']={'title':'BC Freshwater Atlas','coverageBounds':BOUNDS,'featureCount':1,'url':water.BC}
+        self.case['files']['water.geojson']={'bytes':(self.output/'water.geojson').stat().st_size,'sha256':water.common.sha(self.output/'water.geojson')}
+        with patch.object(water.urllib.request,'urlopen') as network:
+            updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        network.assert_not_called();self.assertEqual(updated,self.case)
+
+
+if __name__=='__main__':
+    unittest.main()

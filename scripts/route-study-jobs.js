@@ -1,12 +1,86 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const {randomUUID} = require('node:crypto');
+const {randomUUID,createHash} = require('node:crypto');
 const {spawn} = require('node:child_process');
 
 const MAX_REQUEST_BYTES = 25 * 1024 ** 2;
 const ID = /^study-[a-f0-9-]{36}$/;
 const GiB = 1024 ** 3;
 const error = (message, statusCode=400) => Object.assign(new Error(message), {statusCode});
+const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const point=p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&Math.abs(p[0])<=180&&Math.abs(p[1])<85.051129;
+const contains=(outer,inner)=>Array.isArray(outer)&&outer.length===4&&outer.every(Number.isFinite)
+  &&outer[0]<=inner[0]+1e-7&&outer[1]<=inner[1]+1e-7&&outer[2]>=inner[2]-1e-7&&outer[3]>=inner[3]-1e-7;
+function checkedWater(c) {
+  const water=c.water;
+  if(!c.files?.['water.geojson']||water?.file!=='water.geojson'||!contains(water.coverageBounds,c.bounds))return false;
+  if(Number.isInteger(water.featureCount)&&water.featureCount>0)return true;
+  return water.completeQuery===true&&Array.isArray(water.queryLayers)&&water.queryLayers.length>0
+    &&water.queryLayers.every(layer=>layer?.complete===true&&Number.isInteger(layer.count)&&layer.count>=0
+      &&Array.isArray(layer.objectIds)&&layer.objectIds.length===layer.count&&layer.objectIds.every(Number.isInteger)
+      &&new Set(layer.objectIds).size===layer.count);
+}
+function sourceIdentity(c) {return c.kind==='endpoints'?digest(c.endpoints):c.recorded?.sourceSha256||c.files?.['full-route.json']?.sha256;}
+function hasTerrain(c,directory,points) {
+  const grid=c.grid,gt=grid?.transform;
+  if(!grid||!Array.isArray(gt)||gt.length!==6||grid.crs!=='EPSG:3857'||grid.encoding!=='float32-le')return false;
+  const file=path.join(directory,'elevation.f32'),raw=fs.readFileSync(file);
+  if(raw.length!==grid.width*grid.height*4)return false;
+  return points.every(p=>{
+    const x=6378137*p[0]*Math.PI/180,y=6378137*Math.asinh(Math.tan(p[1]*Math.PI/180));
+    const col=Math.floor((x-gt[0])/gt[1]-.5),row=Math.floor((y-gt[3])/gt[5]-.5);
+    if(col<0||row<0||col>=grid.width-1||row>=grid.height-1)return false;
+    return [row,row+1].every(r=>[col,col+1].every(x=>{const v=raw.readFloatLE((r*grid.width+x)*4);return Number.isFinite(v)&&v!==grid.nodata;}));
+  });
+}
+function coverageRequest(value,snapshot) {
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['caseId','segments','marginMetres'].includes(k))
+    ||typeof value.caseId!=='string'||!Array.isArray(value.segments)||!value.segments.length||value.segments.length>50)throw error('Invalid coverage request');
+  const c=snapshot?.case,directory=snapshot?.directory;
+  if(!c||c.id!==value.caseId||!directory)throw error('Study not found',404);
+  const marginMetres=value.marginMetres??500;
+  if(!Number.isInteger(marginMetres)||marginMetres<100||marginMetres>2000)throw error('Terrain margin must be 100–2,000 metres');
+  const endpoint=c.kind==='endpoints',ranges=[],requiredPoints=[];
+  for(const s of value.segments) {
+    if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).some(k=>!(endpoint?['endpoints','waypoints']:['start','end','waypoints']).includes(k)))throw error('Invalid coverage section');
+    if(endpoint) {
+      if(!s.endpoints||Object.keys(s.endpoints).sort().join(',')!=='end,start'||!point(s.endpoints.start)||!point(s.endpoints.end))throw error('Invalid coverage endpoints');
+      requiredPoints.push([...s.endpoints.start],[...s.endpoints.end]);
+    }else {
+      if(!Number.isInteger(s.start)||!Number.isInteger(s.end)||s.start<0||s.start>=s.end||s.end>=c.fullPointCount)throw error('Coverage section is outside the original recording');
+      ranges.push({start:s.start,end:s.end});
+    }
+    if(!Array.isArray(s.waypoints)||s.waypoints.length>20||!s.waypoints.every(point))throw error('Invalid coverage waypoints');
+    requiredPoints.push(...s.waypoints.map(p=>[...p]));
+  }
+  ranges.sort((a,b)=>a.start-b.start||a.end-b.end);
+  const merged=[];
+  for(const r of ranges){const last=merged.at(-1);if(last&&r.start<=last.end+1)last.end=Math.max(last.end,r.end);else merged.push({...r});}
+  const unique=[...new Map(requiredPoints.map(p=>[JSON.stringify(p),p])).values()].sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const points=[...unique];
+  if(!endpoint) {
+    const file=path.join(directory,'full-route.json'),bytes=fs.readFileSync(file);
+    if(createHash('sha256').update(bytes).digest('hex')!==c.files['full-route.json'].sha256)throw error('Original recording checksum mismatch',409);
+    const recording=JSON.parse(bytes);
+    if(recording.points?.length!==c.fullPointCount)throw error('Original recording length mismatch',409);
+    for(const r of merged)for(let i=r.start;i<=r.end;i++){
+      const p=recording.points[i].slice(0,2);if(!point(p))throw error('Invalid original recording coordinate',409);points.push(p);
+    }
+  }
+  const terrainReady=hasTerrain(c,directory,points),waterReady=checkedWater(c);
+  let bounds=[...c.bounds];
+  if(!terrainReady) {
+    const pBounds=points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]);
+    const latitude=(pBounds[1]+pBounds[3])/2,dy=marginMetres/111195,dx=dy/Math.cos(latitude*Math.PI/180);
+    bounds=[Math.min(bounds[0],pBounds[0]-dx),Math.min(bounds[1],pBounds[1]-dy),Math.max(bounds[2],pBounds[2]+dx),Math.max(bounds[3],pBounds[3]+dy)];
+    if(bounds[0]<-180||bounds[2]>180||bounds[1]<=-85.051129||bounds[3]>=85.051129)throw error('Coverage region exceeds the map coordinate limits');
+  }
+  const identity=sourceIdentity(c);
+  if(!identity)throw error('Study has no verified original source identity',409);
+  const request={mode:'coverage',targetCaseId:c.id,title:c.title,kind:endpoint?'endpoints':'recording',marginMetres,bounds,ranges:merged,requiredPoints:unique,sourceIdentity:identity};
+  const fingerprint=digest({caseId:c.id,sourceIdentity:identity,ranges:merged,requiredPoints:unique,marginMetres});
+  return {request,fingerprint,ready:terrainReady&&waterReady};
+}
 function atomicJson(file, value) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   fs.writeFileSync(temporary, JSON.stringify(value), {mode:0o600});
@@ -60,7 +134,7 @@ function defaultRunner({jobDir,basePack,workerScript,fetcherDir,studiesDir,maxRe
 
 function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'prepare-route-study.py'),fetcherDir,
   maxRetainedBytes=20*GiB,minFreeBytes=5*GiB,maxStudies=50,onReady=()=>{},runner=defaultRunner,
-  statfs=directory=>fs.statfsSync(directory),initialCaseCount=0}) {
+  statfs=directory=>fs.statfsSync(directory),initialCaseCount=0,getCaseSnapshot=()=>null,maxCoverageJobs=200}) {
   if(!Number.isSafeInteger(maxRetainedBytes)||maxRetainedBytes<1||!Number.isSafeInteger(minFreeBytes)||minFreeBytes<0)throw new Error('Invalid study storage limits');
   fs.mkdirSync(studiesDir,{recursive:true,mode:0o700});
   const root=fs.realpathSync(studiesDir),jobs=new Map(),queue=[];
@@ -94,17 +168,29 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   }
   function summary(job) {
     return {id:job.id,title:job.title,kind:job.kind,state:job.state,phase:job.phase,message:clean(job.message),
-      createdAt:job.createdAt,updatedAt:job.updatedAt,...(job.state==='running'?safeProgress(job):{}),...(job.state==='ready'?{caseId:job.id}:{})};
+      ...(job.mode==='coverage'?{mode:'coverage',caseId:job.targetCaseId,requestFingerprint:job.fingerprint}:{}),
+      createdAt:job.createdAt,updatedAt:job.updatedAt,...(job.state==='running'?safeProgress(job):{}),...(job.state==='ready'?{caseId:job.targetCaseId||job.id,assetRevision:job.id}:{})};
   }
-  function publish(job) {
+  function publish(job,{restoring=false}={}) {
     const output=path.join(jobDir(job.id),'output');
     const real=fs.realpathSync(output);
     if(real!==output)throw new Error('Unexpected study output link');
     const file=path.join(real,'case.json');
     if(fs.lstatSync(file).isSymbolicLink()||fs.statSync(file).size>4*1024**2)throw new Error('Invalid study case output');
     const c=readJson(file);
-    if(c.id!==job.id||c.kind!==job.kind)throw new Error('Study output does not match its request');
-    onReady({...c,userStudy:true},output);
+    if(c.id!==(job.targetCaseId||job.id)||c.kind!==job.kind)throw new Error('Study output does not match its request');
+    if((!restoring||job.waterRequired||job.mode==='coverage')&&!checkedWater(c))throw new Error('Prepared study is missing checked mapped water coverage for its terrain extent');
+    if(job.mode==='coverage') {
+      const current=getCaseSnapshot(job.targetCaseId)?.case;
+      const original=readJson(path.join(jobDir(job.id),'input-case.json')).case;
+      if(!current||sourceIdentity(current)!==job.sourceIdentity||sourceIdentity(c)!==job.sourceIdentity
+        ||(c.kind==='recording'&&(c.fullPointCount!==original.fullPointCount||c.files?.['full-route.json']?.sha256!==original.files?.['full-route.json']?.sha256))
+        ||(c.kind==='endpoints'&&JSON.stringify(c.endpoints)!==JSON.stringify(original.endpoints)))throw new Error('Coverage output changed the original route identity');
+      if(!contains(c.bounds,current.bounds))throw new Error('A newer terrain region must be preserved; request coverage again');
+      const value={...c,assetRevision:job.id};
+      if(original.userStudy)value.userStudy=true;else delete value.userStudy;
+      onReady(value,output,{replace:true});
+    }else onReady({...c,userStudy:true,assetRevision:job.id},output);
   }
   async function drain() {
     if(closed||active||!queue.length)return;
@@ -129,6 +215,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       if(!closed)setImmediate(drain);
     }
   }
+  const saved=[];
   for(const entry of fs.readdirSync(root,{withFileTypes:true})) {
     if(!ID.test(entry.name))continue;
     if(!entry.isDirectory()||entry.isSymbolicLink())throw new Error('Unexpected study storage entry');
@@ -136,17 +223,24 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const request=readJson(path.join(jobDir(entry.name),'request.json'));
       const status=readJson(path.join(jobDir(entry.name),'status.json'));
       if(request.id!==entry.name||status.id!==entry.name||!['recording','endpoints'].includes(request.kind))throw new Error('Invalid persisted study');
-      const job={id:entry.name,title:request.title,kind:request.kind,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt};
+      const job={id:entry.name,title:request.title,kind:request.kind,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,
+        ...(request.mode==='coverage'?{mode:'coverage',targetCaseId:request.targetCaseId,sourceIdentity:request.sourceIdentity,fingerprint:status.fingerprint}:{})};
       jobs.set(job.id,job);
-      if(job.state==='ready') {
-        try{publish(job);}catch(e){set(job,{state:'error',phase:'error',message:`Prepared study could not be loaded: ${clean(e.message)}`});}
-      }else if(job.state!=='error')set(job,{state:'error',phase:'error',message:'Preparation was interrupted. Retry to continue.'});
+      saved.push(job);
     }catch(e) {
       // Preserve unknown/incomplete private files. A single damaged job must
       // not prevent the immutable pack or other completed studies opening.
       const now=new Date().toISOString();
       jobs.set(entry.name,{id:entry.name,title:'Unreadable study',kind:'unknown',state:'error',phase:'error',message:'Saved study metadata is incomplete; files have been preserved.',createdAt:now,updatedAt:now,unreadable:true});
     }
+  }
+  // Coverage publications depend on the previous revision (or a newly created
+  // study); replay their original creation order, never directory-name order.
+  saved.sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||a.id.localeCompare(b.id));
+  for(const job of saved) {
+    if(job.state==='ready') {
+      try{publish(job,{restoring:true});}catch(e){set(job,{state:'error',phase:'error',message:`Prepared study could not be loaded: ${clean(e.message)}`});}
+    }else if(job.state!=='error')set(job,{state:'error',phase:'error',message:'Preparation was interrupted. Retry to continue.'});
   }
   return {
     list(){return {enabled:true,jobs:[...jobs.values()].map(summary),fetchingConfigured:!!fetcherDir,supportedFetchProviders:fetcherDir?['qld','nsw']:[],reusePreparedTerrain:true,
@@ -155,16 +249,38 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     create(value) {
       if(closed)throw error('Study preparation is stopping',503);
       const input=validateRequest(value);
-      if(jobs.size+initialCaseCount>=maxStudies)throw error('This viewer supports up to 50 studies',409);
+      if([...jobs.values()].filter(j=>j.mode!=='coverage').length+initialCaseCount>=maxStudies)throw error('This viewer supports up to 50 studies',409);
       guard(input.gpx?Buffer.byteLength(input.gpx):4096);
       const id=`study-${randomUUID()}`,directory=jobDir(id),now=new Date().toISOString();
       fs.mkdirSync(directory,{mode:0o700});
       const {gpx,...request}=input;
       if(gpx!==undefined)fs.writeFileSync(path.join(directory,'original.gpx'),gpx,{mode:0o600});
       atomicJson(path.join(directory,'request.json'),{id,...request});
-      const job={id,title:input.title,kind:input.kind,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
+      const job={id,title:input.title,kind:input.kind,waterRequired:true,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
       atomicJson(path.join(directory,'status.json'),job);jobs.set(id,job);queue.push(id);setImmediate(drain);
       return summary(job);
+    },
+    coverage(value) {
+      if(closed)throw error('Study preparation is stopping',503);
+      const snapshot=getCaseSnapshot(value?.caseId),planned=coverageRequest(value,snapshot);
+      const response=job=>({...summary(job),requestedFingerprint:planned.fingerprint,requestMatched:job.fingerprint===planned.fingerprint});
+      if(planned.ready)return {id:null,mode:'coverage',caseId:value.caseId,state:'ready',phase:'ready',message:'Terrain and mapped water are ready',assetRevision:snapshot.case.assetRevision,
+        requestFingerprint:planned.fingerprint,requestedFingerprint:planned.fingerprint,requestMatched:true};
+      const matching=[...jobs.values()].find(j=>j.mode==='coverage'&&j.fingerprint===planned.fingerprint&&['queued','running','error'].includes(j.state));
+      if(matching)return response(matching);
+      // Section edits can arrive while one region is downloading. Finish that
+      // publication before the browser asks again for its current selection.
+      const activeCase=[...jobs.values()].find(j=>j.mode==='coverage'&&j.targetCaseId===value.caseId&&['queued','running'].includes(j.state));
+      if(activeCase)return response(activeCase);
+      if([...jobs.values()].filter(j=>j.mode==='coverage').length>=maxCoverageJobs)throw error('Coverage preparation history is full; existing files have been preserved',409);
+      guard();
+      const id=`study-${randomUUID()}`,directory=jobDir(id),now=new Date().toISOString(),request={id,...planned.request};
+      fs.mkdirSync(directory,{mode:0o700});
+      atomicJson(path.join(directory,'request.json'),request);
+      atomicJson(path.join(directory,'input-case.json'),{case:snapshot.case,directory:snapshot.directory});
+      const job={id,...planned.request,fingerprint:planned.fingerprint,waterRequired:true,state:'queued',phase:'queued',message:'Waiting to expand terrain and mapped water',createdAt:now,updatedAt:now};
+      atomicJson(path.join(directory,'status.json'),job);jobs.set(id,job);queue.push(id);setImmediate(drain);
+      return response(job);
     },
     retry(id) {
       if(closed)throw error('Study preparation is stopping',503);
@@ -174,7 +290,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       guard();
       const progress=path.join(jobDir(id),'progress.json');
       if(fs.existsSync(progress))fs.unlinkSync(progress);
-      set(job,{state:'queued',phase:'queued',message:'Waiting to retry terrain preparation'});queue.push(id);setImmediate(drain);
+      set(job,{state:'queued',phase:'queued',message:'Waiting to retry terrain preparation',waterRequired:true});queue.push(id);setImmediate(drain);
       return summary(job);
     },
     close(){closed=true;active?.controller.abort();},
@@ -192,4 +308,4 @@ async function readStudyBody(req) {
   }
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error('Invalid study JSON');}
 }
-module.exports={createStudyJobs,validateRequest,readStudyBody,MAX_REQUEST_BYTES};
+module.exports={createStudyJobs,validateRequest,coverageRequest,sourceIdentity,readStudyBody,MAX_REQUEST_BYTES};

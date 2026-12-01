@@ -40,7 +40,7 @@ fi
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/qtopo-review-build.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
 mkdir -p "$build_dir/scripts" "$build_dir/tools/route-review" "$build_dir/vendor" "$build_dir/assets/fonts/Open Sans Regular,Arial Unicode MS Regular"
-for script in route-review-server.js route-study-jobs.js prepare-route-study.py add-endpoint-review.py add-recording-review.py prepare-qld-review.py; do
+for script in route-review-server.js route-study-jobs.js prepare-route-study.py fetch-route-water.py add-review-water.py add-endpoint-review.py add-recording-review.py prepare-qld-review.py; do
   cp "$repo_dir/scripts/$script" "$build_dir/scripts/"
 done
 cp "$repo_dir/tools/route-review/"*.{html,css,mjs} "$build_dir/tools/route-review/"

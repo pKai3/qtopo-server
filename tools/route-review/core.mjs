@@ -168,9 +168,8 @@ export function validateReview(value, manifest) {
           ...(w.positionMode!==undefined?{positionMode:w.positionMode}:{}),...(w.positionMode==='gpx'?{gpxAnchor:{afterIndex:w.gpxAnchor.afterIndex,fraction:w.gpxAnchor.fraction}}:{})};
       })};
       if(s.endpoints!==undefined) {
-        const [w,south,e,n]=c.bounds;
         if(!endpoint||!c.userStudy||!s.endpoints||Object.keys(s.endpoints).length!==2
-          ||!['start','end'].every(key=>{const p=s.endpoints[key];return Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&p[0]>=w&&p[0]<=e&&p[1]>=south&&p[1]<=n;})
+          ||!['start','end'].every(key=>{const p=s.endpoints[key];return Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&Math.abs(p[0])<=180&&Math.abs(p[1])<85.051129;})
           ||distance(s.endpoints.start,s.endpoints.end)<0.01)throw new Error('Invalid study endpoints');
         selected.endpoints={start:[...s.endpoints.start],end:[...s.endpoints.end]};
       }
