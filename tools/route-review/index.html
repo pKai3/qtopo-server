@@ -7,6 +7,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./vendor/maplibre-gl.css">
   <link rel="stylesheet" href="./review.css">
+  <link rel="stylesheet" href="./overlay-controls.css">
 </head>
 <body>
   <header>
@@ -57,14 +58,26 @@
         <details id="deleted-studies" class="study-jobs" hidden><summary>Deleted studies</summary><p class="fine">Restore a study with its saved edits. Terrain and original files are retained.</p><div id="deleted-study-list"></div></details>
         <details id="study-jobs" class="study-jobs" hidden><summary>Study preparation<span id="study-job-count"></span></summary><div id="study-job-list" aria-live="polite"></div><p id="study-job-error" class="fine"></p></details>
       </section>
-      <section class="layers-section">
+      <details class="layers-section compact-panel"><summary>Map layers</summary>
+        <label class="study-field" for="routing-basemap">Basemap</label><select id="routing-basemap"><option value="readable">Readable</option></select>
+        <div id="routing-map-overlays" role="group" aria-label="Overlays"></div>
+        <div id="routing-relief-status" class="fine" hidden></div>
         <div class="section-title"><h2>Terrain</h2><button id="fit" class="text-button" disabled>Fit terrain ↗</button><button id="fit-recording" class="text-button" disabled>Full route ↗</button></div>
         <div class="contour-control"><span>Contour interval</span><div class="segments" aria-label="Contour interval"><button data-interval="1" aria-pressed="false">1 m</button><button data-interval="5" aria-pressed="true">5 m</button><button data-interval="10" aria-pressed="false">10 m</button></div></div>
         <p id="contour-detail" class="fine"></p>
-        <div class="checks"><label><input id="show-shade" type="checkbox" checked> Relief</label><label><input id="show-contours" type="checkbox" checked> Contours</label><label id="water-toggle"><input id="show-water" type="checkbox" checked> Water</label><label id="vegetation-toggle" hidden><input id="show-vegetation" type="checkbox" checked> Vegetation</label><label data-recording-only><input id="show-recorded" type="checkbox" checked><i class="swatch context"></i> Full route</label></div>
+        <div class="checks local-layers"><label><input id="show-contours" type="checkbox" checked> Local contours</label><label id="water-toggle"><input id="show-water" type="checkbox" checked> Water barriers</label><label id="vegetation-toggle" hidden><input id="show-vegetation" type="checkbox" checked> Vegetation</label><label data-recording-only><input id="show-recorded" type="checkbox" checked><i class="swatch context"></i> Full route</label></div>
         <p id="water-detail" class="fine"></p>
         <p id="context-detail" class="fine" hidden></p><button id="retry-context" class="text-button" hidden>Retry map layers</button>
         <details id="vegetation-key" class="context-key" hidden><summary>Vegetation key</summary><div id="vegetation-key-items"></div></details>
+      </details>
+      <section class="attempt-section">
+        <div class="section-title"><h2><i class="swatch attempt"></i> Terrain attempt</h2><label class="compact-check"><input id="show-attempts" type="checkbox" checked> Show</label></div>
+        <p id="attempt-summary" class="muted" role="status">Loading selected sections…</p>
+        <table id="attempt-comparison" hidden><thead><tr><th>Route</th><th>km</th><th>↑ m</th><th>↓ m</th><th>Cost</th></tr></thead><tbody></tbody></table>
+        <div class="note-footer"><button id="retry-attempts" class="text-button" disabled>Recalculate</button><button id="export-attempt" class="text-button" disabled>Export attempt GPX ↓</button></div>
+        <details id="routing-settings" class="compact-panel"><summary>Routing settings</summary><div class="trail-options"><label><input id="use-trails" type="checkbox" checked> Prefer mapped trails</label><label><input id="use-heatmap" type="checkbox"> Use Strava heatmap strength</label><label id="routing-heatmap-options" hidden>Routing activities<select id="routing-heatmap-activity"></select></label></div><p class="fine">Mapped trails and strong heat reduce travel costs and override slope limits. Water and missing terrain remain barriers.</p><label class="weight-row">Maximum route slope (°)<input id="max-route-slope" type="number" min="1" max="89" step="1" value="30"><span class="weight-help">Slope along your path. Switchbacks can reduce this.</span></label><div class="weight-row"><label for="max-slope">Maximum ground slope (°)</label><input id="max-slope" type="number" min="1" max="89" step="1" value="45" aria-describedby="max-slope-help"><input id="max-slope-slider" type="range" min="1" max="89" step="1" value="45" aria-label="Maximum ground slope slider" aria-describedby="max-slope-help"><span id="max-slope-help" class="weight-help">Steepness of the hillside in any direction. Switchbacks do not reduce this limit; trails and strong heat can override it.</span></div>
+        <details class="weight-panel"><summary>Routing weights</summary><p class="fine">Applied to all sections. Higher values give that factor more influence; these are relative costs, not walking speeds.</p><div id="weight-controls"></div><label class="compact-check smoothing-control"><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><p class="fine">Smoothing preserves required stops and checks each moved segment against the terrain.</p><button id="reset-weights" class="text-button">Reset routing settings</button></details>
+        </details><details class="cost-panel"><summary>Route cost breakdown</summary><p id="cost-breakdown" class="fine">Calculate a route to see its score.</p><p id="cost-note" class="fine">Relative cost, not a time estimate.</p></details><details class="attempt-assumptions"><summary>Provisional routing assumptions</summary><p id="attempt-terrain-assumptions"></p><p>It penalises climbing, descent, steep grades, sidehilling and gullies, and favours locally raised spur crests. Required waypoints are visited exactly, in order.</p><p>No vegetation or verified cliff-passability data. Mapped trails and Strava intensity are optional preferences. The result is a terrain experiment, constrained to this prepared crop; it has not learned your route choices.</p><p id="attempt-weights"></p></details>
       </section>
       <section class="sections-section">
         <div class="section-title"><h2 id="sections-title">Selected sections</h2><button id="add-section" class="text-button" disabled>＋ Add section</button></div>
@@ -94,16 +107,7 @@
         </div>
         <div class="note-footer"><button id="undo-all" class="text-button" disabled>Undo last edit</button><button id="export-sections" class="text-button" disabled>Export sections GPX ↓</button></div>
       </section>
-      <section class="attempt-section">
-        <div class="section-title"><h2><i class="swatch attempt"></i> Terrain attempt</h2><label class="compact-check"><input id="show-attempts" type="checkbox" checked> Show</label></div>
-        <p id="attempt-summary" class="muted" role="status">Loading selected sections…</p>
-        <table id="attempt-comparison" hidden><thead><tr><th>Route</th><th>km</th><th>↑ m</th><th>↓ m</th></tr></thead><tbody></tbody></table>
-        <div class="note-footer"><button id="retry-attempts" class="text-button" disabled>Recalculate</button><button id="export-attempt" class="text-button" disabled>Export attempt GPX ↓</button></div>
-        <div class="weight-row"><label for="max-slope">Maximum ground slope (°)</label><input id="max-slope" type="number" min="1" max="89" step="1" value="45" aria-describedby="max-slope-help"><input id="max-slope-slider" type="range" min="1" max="89" step="1" value="45" aria-label="Maximum ground slope slider" aria-describedby="max-slope-help"><span id="max-slope-help" class="weight-help">Hard limit on the steepest ground in each crossed DEM cell, in any direction. Applies to all sections. Explicit straight-line overrides bypass this limit.</span></div>
-        <details class="weight-panel"><summary>Routing weights</summary><p class="fine">Applied to all sections. Higher values give that factor more influence; these are relative costs, not walking speeds.</p><div id="weight-controls"></div><label class="compact-check smoothing-control"><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><p class="fine">Smoothing preserves required stops and checks each moved segment against the terrain.</p><button id="reset-weights" class="text-button">Reset routing settings</button></details>
-        <details class="attempt-assumptions"><summary>Provisional routing assumptions</summary><p id="attempt-terrain-assumptions"></p><p>It penalises climbing, descent, steep grades, sidehilling and gullies, and favours locally raised spur crests. Required waypoints are visited exactly, in order.</p><p>No vegetation, tracks or cliff-passability data. The result is a terrain experiment, constrained to this prepared crop; it has not learned your route choices.</p><p id="attempt-weights"></p></details>
-      </section>
-      <section class="routes-section">
+      <details class="routes-section compact-panel"><summary>Alternatives and notes</summary>
         <div class="section-title"><h2>Alternatives</h2><button id="new-route" class="text-button" disabled>＋ Draw alternative</button></div>
         <div id="route-list" class="route-list" aria-label="Select a route"></div>
         <div id="edit-controls" hidden>
@@ -116,11 +120,12 @@
         <label class="eyebrow" for="route-notes">WHY THIS ROUTE?</label>
         <textarea id="route-notes" rows="4" maxlength="10000" disabled placeholder="Explain the spur, gully, climb or traverse that influenced your choice…"></textarea>
         <div class="note-footer"><span id="save-state" role="status">Loading…</span><button id="export-gpx" class="text-button" disabled>Export GPX ↓</button></div>
-      </section>
+      </details>
       <details class="source-section"><summary>About this terrain</summary><p id="source-title"></p><p id="source-resolution"></p><p id="selection-note"></p><p id="source-processing"></p><p id="source-licence"></p><a id="source-link" target="_blank" rel="noreferrer">Source metadata ↗</a><p id="water-source"></p><a id="water-source-link" target="_blank" rel="noreferrer" hidden>Water source metadata ↗</a></details>
       <p class="storage-note">Sections, waypoints, notes and drawings stay in this browser. Export a review to keep a backup or share your choices. Terrain attempts are recalculated from your selections.</p>
     </aside>
     <div class="map-shell">
+      <div id="route-status" class="route-status" role="status" aria-live="polite" hidden><span id="route-status-message"></span><button id="route-status-retry" class="text-button" hidden>Retry</button><button id="route-settings-jump" class="text-button">Routing settings</button></div>
       <div class="map-stage">
       <div id="map" aria-label="Interactive terrain map"></div>
       <div id="study-preparation" class="study-preparation" role="status" aria-live="polite" hidden>

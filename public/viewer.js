@@ -1,3 +1,6 @@
+import {createMapOverlays,isBasemap,hillshadeProfile} from './map-overlays.mjs';
+import {attachOverlayControls} from './overlay-controls.mjs';
+import {overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from '/vendor/maplibre/maplibre-gl.mjs';
 import { createStateSelector, selectPreview } from './preview.mjs';
 import { attachMapSearch } from './map-search.mjs';
@@ -24,8 +27,11 @@ import { updateNavigation } from './navigation.mjs';
     let provider = catalog.providers.find(p => p.id === params.get('provider')) || catalog.providers[0];
     const findProfile = id => catalog.profiles.find(p => p.id === id || p.aliases?.includes(id));
     let profile = findProfile(location.pathname.replace(/\/$/, '') === '/classic' ? 'classic' : params.get('profile')) || findProfile(catalog.defaultProfile);
-    for (const p of catalog.profiles.filter(p => !p.hidden || p === profile)) $('profile').add(new Option(p.name, p.id));
+    if(!isBasemap(profile))profile=findProfile('readable');
+    for (const p of catalog.profiles.filter(p => isBasemap(p)&&(!p.hidden || p === profile))) $('profile').add(new Option(p.name, p.id));
     $('profile').value = profile.id;
+    let overlays;
+    const overlayControls=attachOverlayControls($('map-overlays'),{value:overlaysFromParams(params),onChange:()=>{void applyOverlays();if(selection)syncUI();}});
     let selection, currentStyle, currentBase, shownRelief, reliefChanged=false, revision = 0, stateSelector;
     const requestedRasterTiles=new Map();
     for (const p of catalog.providers) $('provider').add(new Option(p.name, p.id));
@@ -50,7 +56,7 @@ import { updateNavigation } from './navigation.mjs';
     const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, hash: true, maxZoom: catalog.automatic.maxzoom,
       transformRequest(url,type) {
         if(type!=='Tile')return {url};
-        const updated=reliefTileURL(url,profile.relief,location.origin);
+        const updated=overlays?.transform(url)||url;
         if(updated!==url)return {url:updated};
         // The browser's PNG preview also keeps its old pixels until replacements
         // arrive. Gaia still receives normal versioned server tile responses.
@@ -67,6 +73,15 @@ import { updateNavigation } from './navigation.mjs';
         }
         return {url};
       } });
+    overlays=createMapOverlays(map);
+    const applyOverlays=async()=>{if(!selection)return;const selected=selection,value=overlayControls.value;try{
+      const providerId=selected.provider.id==='auto'?(await loadStateSelector())(map.getCenter()):selected.provider.id;
+      if(selection!==selected)return;
+      return await overlays.update({provider:providerId,...value,profiles:catalog.profiles});
+    }catch(error){$('status').textContent=error.message;$('status').className='error';}};
+    function loadStateSelector(){return stateSelector ||= fetch('/assets/nsw-coverage.geojson').then(async response=>{
+      if(!response.ok)throw new Error('Could not load the state boundary.');return createStateSelector(await response.json());
+    }).catch(error=>{stateSelector=null;throw error;});}
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');
@@ -91,7 +106,7 @@ import { updateNavigation } from './navigation.mjs';
       $('mode-label').textContent = raster ? 'Raster' : 'Vector';
       $('mode').disabled = provider.type === 'raster';
       $('profile').disabled = provider.type === 'raster';
-      $('relief-status').hidden = !profile.rasterReady || provider.type === 'raster';
+      $('relief-status').hidden = !hillshadeProfile(overlayControls.value.hillshade);
       $('copy-url').textContent=profile.rasterReady?`Copy finished ${profile.name} URL for Gaia`:'Copy QLD + NSW tile URL';
       $('hillshade-delivery').hidden=!profile.rasterReady;
       $('hillshade-delivery').textContent=profile.overlay
@@ -105,6 +120,7 @@ import { updateNavigation } from './navigation.mjs';
         : `Interactive vectors · ${selected.name}${provider.id === 'auto' ? ' · selected by map centre' : ''} · ${selected.attribution}`;
       if(profile.overlay)$('tile-size').textContent=`Transparent hillshade only · ${raster?`${selected.tileSize} × ${selected.tileSize} PNG tiles`:'interactive preview'}`;
       $('status').textContent = ''; $('status').className = '';
+      overlaysToParams(params,overlayControls.value);
       params.set('profile', profile.id); params.set('provider', provider.id); params.set('mode', $('mode').value);
       history.replaceState(null, '', (profile.id === 'classic' ? '/classic' : '/') + '?' + params.toString() + location.hash);
     }
@@ -122,18 +138,14 @@ import { updateNavigation } from './navigation.mjs';
       try {
         let selectState;
         if (selected.id === 'auto' && mode === 'vector') {
-          stateSelector ||= fetch('/assets/nsw-coverage.geojson').then(async response => {
-            if (!response.ok) throw new Error('Could not load the state boundary.');
-            return createStateSelector(await response.json());
-          }).catch(error => { stateSelector = null; throw error; });
-          selectState = await stateSelector;
+          selectState = await loadStateSelector();
         }
         if (request !== revision) return;
         selection = selectPreview(selected, mode, catalog.providers, center, selectState);
         const contours = ['auto', 'nsw'].includes(selection.provider.id) ? profile.contourRevision || '' : '';
         const base = `${selection.provider.id}/${selection.mode}/${profile.id}/${contours}`;
         const key = `${base}/${reliefKey(profile, selection.provider.id)}`;
-        if (key === currentStyle) { syncUI(); return; }
+        if (key === currentStyle) { syncUI();await applyOverlays();return; }
         syncUI();
         const dataset=selection.mode==='raster'?profile.relief:profile.relief?.[selection.provider.id];
         if(base===currentBase && profile.rasterReady && (selection.mode==='raster'||map.getSource('qtopo-relief'))) {
@@ -154,15 +166,16 @@ import { updateNavigation } from './navigation.mjs';
         $('status').textContent = error.message; $('status').className = 'error';
       }
     }
-    map.on('style.load', () => { applyLayers(); showRegions(); });
-    map.on('error', e => { console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
+    map.on('style.load', () => { applyLayers(); showRegions();applyOverlays(); });
+    map.on('error', e => {console.error(e.error); $('status').textContent = e.sourceId==='strava-heatmap'?'Strava overlay could not load. Try again shortly.':'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
     attachMapCoordinates({ map, element: $('coordinates') });
     map.on('moveend', () => {
       // Selective refresh only touches visible tiles. On the next pan, discard
       // stale out-of-view relief cache while keeping visible textures in place.
+      overlays.moved();
       const source=selection?.mode==='raster'?'topo':'qtopo-relief';
       if(reliefChanged&&map.getSource(source)){map.refreshTiles(source);reliefChanged=false;}
-      if (provider.id === 'auto' && $('mode').value === 'vector') switchStyle();
+      if (provider.id === 'auto' && $('mode').value === 'vector') switchStyle();else void applyOverlays();
     });
     $('provider').addEventListener('change', () => {
       provider = catalog.providers.find(p => p.id === $('provider').value); switchStyle();
@@ -184,11 +197,12 @@ import { updateNavigation } from './navigation.mjs';
     await switchStyle();
     if (innerWidth < 600) $('map-controls').open = false;
     const updateProfiles = available => {
-      catalog.profiles = addAvailableProfiles($('profile'), catalog.profiles, available);
+      const merged=addAvailableProfiles($('profile'),catalog.profiles.filter(isBasemap),available.filter(isBasemap));
+      catalog.profiles=[...merged,...available.filter(p=>!isBasemap(p))];
       profile = catalog.profiles.find(p => p.id === profile.id);
       switchStyle();
     };
-    attachReliefUpdates({ onProfiles: updateProfiles, element: $('relief-status'), getView: () => ({provider:selection?.provider.id,zoom:map.getZoom(),profile:profile.id,overlay:profile.overlay}) });
+    attachReliefUpdates({ onProfiles: updateProfiles, element: $('relief-status'), getView: () => ({provider:selection?.provider.id,zoom:map.getZoom(),profile:hillshadeProfile(overlayControls.value.hillshade)||profile.id,overlay:overlayControls.value.hillshade!=='off'}) });
     attachContourStatus({ element: $('contour-status'), panel: $('map-controls'),
       available: catalog.profiles.some(p => p.id === 'nsw-2m'),
       revision: catalog.profiles.find(p => p.id === 'nsw-2m')?.contourRevision,

@@ -79,3 +79,10 @@ dialog { width:min(620px,calc(100% - 32px)); color:inherit; background:#fcfdf8; 
 .chunk-key { display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;font-size:10px; }.chunk-key span:nth-child(1) { color:#78887c; }.chunk-key span:nth-child(2) { color:#168eaf; }.chunk-key span:nth-child(3) { color:#318958; }.chunk-key span:nth-child(4) { color:#b78b32; }
 
 #attempt-comparison.recalculating { opacity:.45; } #attempt-summary { min-height:3.2em; }
+
+.route-status { flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:9px 14px;border-bottom:1px solid #cbd7c1;background:#f7faf3;font-size:12px;z-index:5; }.route-status[hidden] {display:none}.route-status>span {flex:1}.route-status.error {background:#fff2e9;color:#923b25}.route-status button {white-space:nowrap}.compact-panel>summary {font-weight:600;cursor:pointer;font-size:13px}.compact-panel[open]>summary {margin-bottom:12px}.trail-options {display:grid;gap:8px;margin:12px 0;font-size:12px}.checks select {width:auto;padding:4px 6px;font-size:12px}.cost-panel {margin:12px 0;font-size:12px}.creating-study .route-status,.empty-study .route-status,.preparing-study .route-status {display:none}
+
+.layers-section.compact-panel,.routes-section.compact-panel {padding:16px 22px;border-bottom:1px solid var(--line)} .local-layers {display:grid;gap:6px}.local-layers>label:not(.overlay-opacity) {margin-top:6px}.local-layers [hidden] {display:none} #routing-heatmap-options {font-size:11px} #routing-heatmap-options select {margin-top:6px;font-size:12px} #routing-relief-status dl {display:grid;grid-template-columns:1fr auto;font-size:11px;gap:4px} #routing-relief-status dd {margin:0}
+
+.attempt-section>.section-title {flex-wrap:wrap}.attempt-section>.section-title>.local-opacity {margin-top:3px!important}
+@media(min-width:621px){body {height:100dvh;overflow:hidden} main {min-height:0}}

@@ -149,7 +149,7 @@ test('directional cost distinguishes ascent from descent and charges level sideh
 test('steep native grade is penalized beyond total ascent alone', async () => {
   const { createTerrainRouter } = await routerModule;
   const s = scene(33, 1, x => 100 + x * 0.8);
-  const result = createTerrainRouter(s.grid, s.buffer).route({ start: s.coordinate(0, 0), end: s.coordinate(32, 0) });
+  const result = createTerrainRouter(s.grid, s.buffer,{maxRouteSlopeDegrees:45}).route({ start: s.coordinate(0, 0), end: s.coordinate(32, 0) });
   assert.equal(result.status, 'ok');
   assert.ok(result.metrics.cost > result.metrics.length + 14 * result.metrics.ascent + 90);
 });
@@ -241,10 +241,10 @@ test('a one-cell cliff cannot hide between coarse route nodes or in equal-height
     for(const latticeSpacingMetres of [4,20]) {
       const result=createTerrainRouter(s.grid,s.buffer,{smoothing,latticeSpacingMetres}).route(request);
       assert.equal(result.status,'no-route');assert.equal(result.points,undefined);
-      assert.match(result.message,/45° ground-slope limit/);
+      assert.match(result.message,/45° ground/);
     }
   }
-  const relaxed=createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees:80}).route(request);
+  const relaxed=createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees:80,maxRouteSlopeDegrees:80}).route(request);
   assert.equal(relaxed.status,'ok');assert.equal(relaxed.assumptions.maxSlopeDegrees,80);
   const reversed=createTerrainRouter(s.grid,s.buffer).route({start:request.end,end:request.start});
   assert.equal(reversed.status,'no-route','descending cannot bypass the same cliff limit');
@@ -307,4 +307,55 @@ test('slope limit validation does not accept missing numeric meaning or a disabl
   const {createTerrainRouter}=await routerModule,s=scene(9,9);
   for(const maxSlopeDegrees of [0,90,-1,NaN,Infinity,null,'45'])
     assert.throws(()=>createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees}),/Maximum ground slope/);
+});
+
+const trailCollection=coordinates=>({type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'LineString',coordinates}}]});
+test('route slope permits switchbacks while the separate ground limit remains enforced',async()=>{
+  const {createTerrainRouter}=await routerModule;const {distance,elevationSampler}=await coreModule;
+  const s=scene(81,81,(_x,y)=>100+.7*y),start=s.coordinate(40,5),end=s.coordinate(40,74);
+  const r=createTerrainRouter(s.grid,s.buffer,{maxRouteSlopeDegrees:20,maxSlopeDegrees:45}).route({start,end});
+  assert.equal(r.status,'ok',r.message);const sample=elevationSampler(s.grid,s.buffer);
+  assert.ok(r.metrics.length>130,'climb is spread over a longer zigzag path');
+  for(let i=1;i<r.points.length;i++)assert.ok(Math.abs(sample(r.points[i])-sample(r.points[i-1]))/distance(r.points[i-1],r.points[i])<=Math.tan(20*Math.PI/180)+1e-5);
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{maxRouteSlopeDegrees:20,maxSlopeDegrees:25}).route({start,end}).status,'blocked-slope');
+});
+test('mapped lines have lower horizontal and vertical cost and alone bypass slope limits',async()=>{
+  const {createTerrainRouter}=await routerModule;const s=scene(61,21,x=>100+.8*x),start=s.coordinate(5,10),end=s.coordinate(55,10);
+  const trails=trailCollection([start,end]);
+  const low=createTerrainRouter(s.grid,s.buffer,{trails,maxSlopeDegrees:15,maxRouteSlopeDegrees:10}).route({start,end});
+  assert.equal(low.status,'ok',low.message);assert.ok(low.metrics.trailLength>49);
+  const normal=createTerrainRouter(s.grid,s.buffer,{useTrails:false,maxSlopeDegrees:60,maxRouteSlopeDegrees:60}).route({start,end});
+  assert.equal(normal.status,'ok');assert.ok(Math.abs(low.metrics.breakdown.ascent/normal.metrics.breakdown.ascent-.2)<1e-5);
+  assert.ok(Math.abs(low.metrics.breakdown.distance/low.metrics.length-.2)<1e-5);
+  assert.ok(Math.abs(Object.values(low.metrics.breakdown).reduce((a,b)=>a+b,0)-low.metrics.cost)<1e-6);
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{trails,useTrails:false,maxSlopeDegrees:15}).route({start,end}).status,'blocked-slope');
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{trails,maxSlopeDegrees:15}).route({start:s.coordinate(5,12),end}).status,'blocked-slope','nearby ground does not inherit a trail slope exception');
+  for(const p of low.points)assert.ok(Math.abs(s.cell(p)[1]-10)<.001,'follows the published line');
+});
+test('trails cannot override water or missing native terrain',async()=>{
+  const {createTerrainRouter}=await routerModule;const s=scene(41,21),start=s.coordinate(4,10),end=s.coordinate(36,10),trails=trailCollection([start,end]);
+  const water={type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[s.coordinate(19,0),s.coordinate(21,0),s.coordinate(21,20),s.coordinate(19,20),s.coordinate(19,0)]]}}]};
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{trails,water}).route({start,end}).status,'no-route');
+  const missing=scene(41,21,x=>x===20?-9999:100);
+  assert.equal(createTerrainRouter(missing.grid,missing.buffer,{trails}).route({start,end}).status,'no-route');
+});
+
+function studyHeat(s,alpha){
+  const [lon,lat]=s.coordinate(0,0),n=2**15;
+  const minX=Math.floor((lon+180)/360*n),minY=Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n);
+  return {z:15,minX,minY,columns:2,rows:2,tileSize:512,data:new Uint8Array(1024*1024).fill(alpha)};
+}
+test('heat intensity discounts all costs, only strong enabled heat overrides slopes, and water/nodata remain barriers',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(61,21,x=>100+.8*x),start=s.coordinate(5,10),end=s.coordinate(55,10),heatmap=studyHeat(s,255);
+  const settings={heatmap,useHeatmap:true,maxSlopeDegrees:15,maxRouteSlopeDegrees:10};
+  const strong=createTerrainRouter(s.grid,s.buffer,settings).route({start,end});assert.equal(strong.status,'ok',strong.message);assert.ok(strong.metrics.heatmapLength>49);
+  const ordinary=createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees:60,maxRouteSlopeDegrees:60}).route({start,end});
+  assert.ok(Math.abs(strong.metrics.breakdown.ascent/ordinary.metrics.breakdown.ascent-.35)<1e-5);
+  assert.ok(Math.abs(strong.metrics.breakdown.distance/strong.metrics.length-.35)<1e-5);
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{...settings,useHeatmap:false}).route({start,end}).status,'blocked-slope');
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{...settings,heatmap:studyHeat(s,180)}).route({start,end}).status,'blocked-slope');
+  const water={type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[s.coordinate(29,0),s.coordinate(31,0),s.coordinate(31,20),s.coordinate(29,20),s.coordinate(29,0)]]}}]};
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{...settings,water}).route({start,end}).status,'no-route');
+  const missing=scene(61,21,(x)=>x===30?-9999:100+.8*x);
+  assert.equal(createTerrainRouter(missing.grid,missing.buffer,settings).route({start,end}).status,'no-route');
 });

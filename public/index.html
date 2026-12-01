@@ -6,6 +6,7 @@
   <link rel="icon" href="/assets/icons/favicon.ico">
   <link rel="stylesheet" href="/vendor/maplibre/maplibre-gl.css">
   <link rel="stylesheet" href="/viewer.css">
+  <link rel="stylesheet" href="/overlay-controls.css">
   <link rel="stylesheet" href="/navigation.css">
   <script src="/viewer.js" type="module"></script>
   <script src="/map-activity.js" defer></script>
@@ -35,7 +36,8 @@
         </form>
         <label for="mode">Map view</label>
         <select id="mode"><option value="vector">Vector · interactive map</option><option value="raster">Raster · GPS preview</option></select>
-        <label for="profile">Appearance</label><select id="profile" aria-label="Map appearance"></select>
+        <label for="profile">Basemap</label><select id="profile" aria-label="Basemap"></select>
+        <div id="map-overlays" role="group" aria-label="Overlays"></div>
         <div id="relief-status" class="hint relief-status" hidden></div>
         <p id="contour-status" class="contour-status" role="status" aria-live="polite" hidden></p>
         <button id="copy-url" type="button">Copy QLD + NSW tile URL</button>

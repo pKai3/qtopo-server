@@ -25,3 +25,5 @@ fieldset{border:0;padding:0;margin:15px 0 8px;display:grid;grid-template-columns
 @media(prefers-reduced-motion:reduce){.map-queue-bar>span{transition:none}}
 
 .relief-status { font-variant-numeric:tabular-nums; }.relief-summary { font-size:12px; }.relief-status details { margin-top:4px;font-size:11px; }.relief-status summary { cursor:pointer; }.relief-status dl { display:grid;grid-template-columns:1fr auto;gap:3px 12px;margin:8px 0; }.relief-status dt,.relief-status dd { margin:0; }.relief-status dd { text-align:right; }
+
+.overlay-controls {grid-template-columns:1fr;gap:6px}.overlay-controls label:not(.check){margin:0}.overlay-controls .check{margin-top:4px}

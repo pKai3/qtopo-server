@@ -570,15 +570,13 @@ def chunk_jobs(bounds, gt):
     width, height = last_col-first_col, last_row-first_row
     # Full source windows avoid the service's padded partial-edge responses.
     # The review preparer clips the joined source back to the planning bounds.
-    aligned_width=max(width,CHUNK_SIDE)
-    aligned_height=max(height,CHUNK_SIDE)
-    if aligned_width*aligned_height > MAX_CELLS:
-        raise ValueError(f'Terrain including the margin needs {aligned_width*aligned_height/1e6:.1f} million cells ({aligned_width:,} × {aligned_height:,}); the limit is 50 million. Reduce the terrain margin or split the study; source resolution is preserved.')
+    if width*height > MAX_CELLS:
+        raise ValueError(f'Terrain including the margin needs {width*height/1e6:.1f} million cells ({width:,} × {height:,}); the limit is 50 million. Reduce the terrain margin or split the study; source resolution is preserved.')
     jobs = []
-    # Keep full-size exports, but overlap the final window instead of padding
-    # the assembled region out to the next 512-cell boundary.
-    rows = sorted({min(row,max(first_row,last_row-CHUNK_SIDE)) for row in range(first_row,last_row,CHUNK_SIDE)})
-    cols = sorted({min(col,max(first_col,last_col-CHUNK_SIDE)) for col in range(first_col,last_col,CHUNK_SIDE)})
+    # Adjacent full-size windows never overlap. Download past the boundary,
+    # then copy only the requested cells into the assembled DEM.
+    rows = range(first_row,last_row,CHUNK_SIDE)
+    cols = range(first_col,last_col,CHUNK_SIDE)
     for row in rows:
         for col in cols:
             x1, x2 = gt[0]+col*gt[1], gt[0]+(col+CHUNK_SIDE)*gt[1]
@@ -590,7 +588,7 @@ def chunk_jobs(bounds, gt):
             jobs.append((len(jobs), [*geographic([x1+inset_x,y1+inset_y]), *geographic([x2-inset_x,y2-inset_y])]))
     # A normal first pass fits well below 1 GiB even at 50 M cells. Retries are
     # charged as they occur rather than reserving three 10 MiB bodies per tile.
-    if aligned_width*aligned_height*4 + len(jobs)*256*1024 > MAX_DOWNLOAD-DISCOVERY_BYTES:
+    if len(jobs)*(CHUNK_SIDE**2*4+256*1024) > MAX_DOWNLOAD-DISCOVERY_BYTES:
         raise ValueError('The bounded terrain-download plan exceeds 1 GiB')
     return jobs
 
@@ -607,7 +605,7 @@ def aligned_probe_bounds(meta,bbox):
     return [*geographic([left+.1*dx,top-255.9*dy]),*geographic([left+255.9*dx,top-.1*dy])]
 
 
-def joined_grid(records):
+def joined_grid(records, bounds=None):
     first = records[0][1]['crop']; base = first['geotransform']
     checked_grid(first['size'], base)
     boxes = []
@@ -623,6 +621,15 @@ def joined_grid(records):
     left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
     width = max(c+w for c,r,w,h in boxes)-left
     height = max(r+h for c,r,w,h in boxes)-top
+    if bounds:
+        # Allocate the exact requested lattice extent, not the padded union.
+        # Missing survey edges remain nodata; outside edge cells are discarded.
+        x1,y1=mercator(bounds[:2]); x2,y2=mercator(bounds[2:])
+        left=math.floor((x1-base[0])/base[1]+1e-7)
+        top=math.floor((y2-base[3])/base[5]+1e-7)
+        right=math.ceil((x2-base[0])/base[1]-1e-7)
+        bottom=math.ceil((y1-base[3])/base[5]-1e-7)
+        width,height=right-left,bottom-top
     gt = [base[0]+left*base[1],base[1],0,base[3]+top*base[5],0,base[5]]
     checked_grid([width,height],gt)
     return width, height, gt, [(c-left,r-top,w,h) for c,r,w,h in boxes]
@@ -632,33 +639,26 @@ def mosaic_chunks(records, directory, bounds=None):
     """Copy Float32 cells exactly; detect conflicting overlaps and keep nodata."""
     if not records:
         raise ValueError('No usable elevation chunks cover the requested region')
-    width, height, gt, boxes = joined_grid(records)
-    if bounds:
-        # Survey footprints can end inside the optional planning margin. Keep
-        # those cells explicitly unknown, including entire missing edge chunks.
-        x1,y1=mercator(bounds[:2]); x2,y2=mercator(bounds[2:])
-        left=min(0,math.floor((x1-gt[0])/gt[1])); top=min(0,math.floor((y2-gt[3])/gt[5]))
-        right=max(width,math.ceil((x2-gt[0])/gt[1])); bottom=max(height,math.ceil((y1-gt[3])/gt[5]))
-        width,height=right-left,bottom-top
-        gt=[gt[0]+left*gt[1],gt[1],0,gt[3]+top*gt[5],0,gt[5]]
-        checked_grid([width,height],gt)
-        boxes=[(c-left,r-top,w,h) for c,r,w,h in boxes]
+    width, height, gt, boxes = joined_grid(records,bounds)
     merged = array.array('f', [-9999]) * (width*height)
     previous = []
     for (_, meta, target), (col,row,w,h) in zip(records, boxes):
         values, _ = read_numeric_raster(target/'elevation.tif', meta['crop'])
-        # Only thin overlapping export borders normally need scalar work.
+        # Retain conflict checks for older cached chunks. New plans have no
+        # overlap, so assembly consists only of row copies and edge cropping.
         for pc,pr,pw,ph in previous:
-            for y in range(max(row,pr), min(row+h,pr+ph)):
-                for x in range(max(col,pc), min(col+w,pc+pw)):
+            for y in range(max(0,row,pr), min(height,row+h,pr+ph)):
+                for x in range(max(0,col,pc), min(width,col+w,pc+pw)):
                     new = (y-row)*w+x-col; old = merged[y*width+x]
                     if old != -9999:
                         if values[new] != -9999 and values[new] != old:
                             raise ValueError('Overlapping terrain chunks disagree; refusing an invented seam')
                         values[new] = old
-        for y in range(h):
-            start = (row+y)*width+col
-            merged[start:start+w] = values[y*w:(y+1)*w]
+        left,right=max(0,col),min(width,col+w)
+        for y in range(max(0,row),min(height,row+h)):
+            if right<=left: break
+            start=y*width+left; source=(y-row)*w+left-col
+            merged[start:start+right-left] = values[source:source+right-left]
         previous.append((col,row,w,h))
     terrain.validate_dem_texture(merged, width, height)
     with tempfile.TemporaryDirectory(prefix='.study-mosaic-', dir=directory) as tmp:

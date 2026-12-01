@@ -1,4 +1,6 @@
 export const WEIGHT_FIELDS = Object.freeze([
+  {key:'trailCost',label:'Trail cost multiplier',min:0.05,max:1,step:0.05,value:0.2,help:'0.2 charges 20% of normal distance, climb, descent and terrain costs on mapped trails.'},
+  {key:'heatmapCost',label:'Strong heat cost multiplier',min:0.05,max:1,step:0.05,value:0.35,help:'Cost at maximum heat intensity; weaker traces get a smaller discount.'},
   {key:'distance',label:'Distance',min:0.1,max:5,step:0.1,value:1,help:'Higher favours shorter routes.'},
   {key:'ascent',label:'Ascent',min:0,max:40,step:1,value:14,help:'Cost per metre climbed; higher avoids extra climbing.'},
   {key:'descent',label:'Descent',min:0,max:20,step:0.5,value:3,help:'Cost per metre descended.'},
@@ -10,13 +12,13 @@ export const WEIGHT_FIELDS = Object.freeze([
 export const DEFAULT_WEIGHTS = Object.freeze(Object.fromEntries(WEIGHT_FIELDS.map(f=>[f.key,f.value])));
 export const SLOPE_LIMIT = Object.freeze({min:1,max:89,step:1,value:45});
 export function routingSettings(value) {
-  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,maxSlopeDegrees:SLOPE_LIMIT.value};
+  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,maxSlopeDegrees:SLOPE_LIMIT.value,maxRouteSlopeDegrees:30,useTrails:true,useHeatmap:false,heatmapActivity:'all'};
   if(!value||typeof value!=='object'||Array.isArray(value)||!value.weights||typeof value.weights!=='object'
     ||Array.isArray(value.weights)||typeof value.smoothing!=='boolean')throw new Error('Invalid routing settings');
   if(Object.keys(value.weights).some(k=>!WEIGHT_FIELDS.some(f=>f.key===k)))throw new Error('Unknown routing weight');
   const weights={};
   for(const field of WEIGHT_FIELDS) {
-    const n=value.weights[field.key];
+    const n=value.weights[field.key]??(['trailCost','heatmapCost'].includes(field.key)?field.value:undefined);
     if(!Number.isFinite(n)||n<field.min||n>field.max)throw new Error(`${field.label} weight must be between ${field.min} and ${field.max}`);
     weights[field.key]=n;
   }
@@ -25,5 +27,10 @@ export function routingSettings(value) {
   const maxSlopeDegrees=value.maxSlopeDegrees===undefined?SLOPE_LIMIT.value:value.maxSlopeDegrees;
   if(!Number.isFinite(maxSlopeDegrees)||maxSlopeDegrees<SLOPE_LIMIT.min||maxSlopeDegrees>SLOPE_LIMIT.max)
     throw new Error(`Maximum ground slope must be between ${SLOPE_LIMIT.min}° and ${SLOPE_LIMIT.max}°`);
-  return {weights,smoothing:value.smoothing,maxSlopeDegrees};
+  const maxRouteSlopeDegrees=value.maxRouteSlopeDegrees??30;
+  if(!Number.isFinite(maxRouteSlopeDegrees)||maxRouteSlopeDegrees<1||maxRouteSlopeDegrees>89)throw new Error('Maximum route slope must be between 1° and 89°');
+  for(const key of ['useTrails','useHeatmap'])if(value[key]!==undefined&&typeof value[key]!=='boolean')throw new Error('Invalid trail usage setting');
+  const heatmapActivity=value.heatmapActivity??'all';if(!isHeatmapActivity(heatmapActivity))throw new Error('Unknown heatmap routing activity');
+  return {weights,smoothing:value.smoothing,maxSlopeDegrees,maxRouteSlopeDegrees,useTrails:value.useTrails??true,useHeatmap:value.useHeatmap??false,heatmapActivity};
 }
+import {isHeatmapActivity} from './heatmap-options.mjs';

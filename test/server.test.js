@@ -57,6 +57,25 @@ test('mosaic publications reuse unchanged PNGs and do not restart neighbourhood 
   assert.ok(await fs.stat(first.outPath),'old cached and in-flight tiles are preserved');
 });
 
+test('routing trails reuse basemap tile files and Strava variants use bounded, distinct cached sources',async t=>{
+  const calls=[],downloaded=new Set();let downloads=0;
+  const cache={stats:{active:0,queued:0},async get(job){
+    calls.push(job);if(job.url.includes('/winter/'))return {empty:true};
+    if(!downloaded.has(job.file)){downloaded.add(job.file);downloads++;await atomicWrite(job.file,job.provider==='strava'?PNG:Buffer.alloc(0));}
+    return {path:job.file};
+  }};
+  const s=await server(t,{cache,renderer:{stats:{},close(){},render(){throw new Error('No raster rendering expected');}}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  let r=await fetch(s.url+'/vector/qld/16/60512/38112.pbf');assert.equal(r.status,200);await r.arrayBuffer();const basemapFile=calls.at(-1).file;
+  r=await fetch(s.url+'/api/routing/trails/qld/16/60512/38112.json');assert.equal(r.status,200);assert.deepEqual(await r.json(),{type:'FeatureCollection',features:[]});
+  assert.equal(calls.at(-1).file,basemapFile);assert.equal(downloads,1,'trail decoding uses the already cached vector tile');
+  for(const variant of ['run/purple','run/purple','sport_Hike/orange']){r=await fetch(s.url+`/overlays/strava/${variant}/12/3789/2373.png`);assert.equal(r.status,200);await r.arrayBuffer();}
+  assert.equal(downloads,3);assert.match(calls.at(-1).url,/^https:\/\/strava\.csinger\.com\/sport_Hike\/orange\//);
+  r=await fetch(s.url+'/overlays/strava/winter/hot/12/3789/2373.png');assert.equal(r.status,200);assert.equal(r.headers.get('x-qtopo-empty'),'1');assert.equal(r.headers.get('content-type'),'image/png');
+  const length=calls.length;
+  for(const bad of ['unknown/purple/12/3789/2373','run/bad/12/3789/2373','run/purple/16/3789/2373','run/purple/12/99999/2373'])assert.equal((await fetch(s.url+`/overlays/strava/${bad}.png`)).status,400);
+  assert.equal(calls.length,length,'invalid paths never reach an upstream');
+});
+
 test('finished Hillshade URLs wait before rendering, capture the new revision and leave live URLs immediate',async t=>{
   let available=false,releaseCount=0,waitCount=0,pressure,resolve;
   const gate=new Promise(r=>{resolve=r;}),jobs=[];
