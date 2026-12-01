@@ -24,7 +24,8 @@
         <div class="section-title"><h2>Terrain</h2><button id="fit" class="text-button" disabled>Fit terrain ↗</button><button id="fit-recording" class="text-button" disabled>Full route ↗</button></div>
         <div class="contour-control"><span>Contour interval</span><div class="segments" aria-label="Contour interval"><button data-interval="1" aria-pressed="false">1 m</button><button data-interval="5" aria-pressed="true">5 m</button><button data-interval="10" aria-pressed="false">10 m</button></div></div>
         <p id="contour-detail" class="fine"></p>
-        <div class="checks"><label><input id="show-shade" type="checkbox" checked> Relief</label><label><input id="show-contours" type="checkbox" checked> Contours</label><label data-recording-only><input id="show-recorded" type="checkbox" checked><i class="swatch context"></i> Full route</label></div>
+        <div class="checks"><label><input id="show-shade" type="checkbox" checked> Relief</label><label><input id="show-contours" type="checkbox" checked> Contours</label><label id="water-toggle"><input id="show-water" type="checkbox" checked> Water</label><label data-recording-only><input id="show-recorded" type="checkbox" checked><i class="swatch context"></i> Full route</label></div>
+        <p id="water-detail" class="fine"></p>
       </section>
       <section class="sections-section">
         <div class="section-title"><h2 id="sections-title">Selected sections</h2><button id="add-section" class="text-button" disabled>＋ Add section</button></div>
@@ -38,8 +39,12 @@
           <div class="waypoint-heading"><h3>Required waypoints</h3><button id="add-waypoint" class="text-button">＋ Add waypoint</button></div>
           <ol id="waypoint-list" class="waypoint-list" aria-label="Required waypoints in visit order"></ol>
           <p class="fine">The terrain attempt visits these in order between A and B. Click the map to place a stop; drag its numbered marker to move it.</p>
-          <p class="fine" data-recording-only>Obvious summit visits in your recording become automatic stops. You can move or remove them like any waypoint.</p>
-          <button id="restore-summits" class="text-button" disabled>Restore removed summit stops</button>
+          <p class="fine" data-recording-only>Prominent summit visits and ridge crossings in your recording become automatic stops. You can move or remove them like any waypoint.</p>
+          <button id="restore-summits" class="text-button" disabled>Restore removed automatic stops</button>
+          <details class="override-panel"><summary>Straight-line overrides<span id="override-count"></span></summary>
+            <p class="fine">Choose legs to join directly. Add a waypoint on each side of a crossing, then enable the leg between them. Dashed legs bypass water and terrain checks.</p>
+            <div id="override-legs" class="override-legs"></div>
+          </details>
         </div>
         <div class="note-footer"><button id="undo-all" class="text-button" disabled>Undo last edit</button><button id="export-sections" class="text-button" disabled>Export sections GPX ↓</button></div>
       </section>
@@ -60,21 +65,30 @@
         </div>
         <p id="draw-help" class="muted">Select a route to review or draw an alternative.</p>
         <div id="route-stats" class="stats"><div><strong id="stat-length">—</strong><span>DISTANCE</span></div><div><strong id="stat-up">—</strong><span>ASCENT</span></div><div><strong id="stat-down">—</strong><span>DESCENT</span></div></div>
-        <div id="route-profile" class="profile-wrap"><svg id="profile" viewBox="0 0 300 94" role="img" aria-label="Elevation profile"></svg><div id="profile-labels" class="muted"></div></div>
         <p id="stats-note" class="fine">Elevations sampled from the DEM every 5 m along the route. Ascent and descent are estimates.</p>
         <label class="eyebrow" for="route-notes">WHY THIS ROUTE?</label>
         <textarea id="route-notes" rows="4" maxlength="10000" disabled placeholder="Explain the spur, gully, climb or traverse that influenced your choice…"></textarea>
         <div class="note-footer"><span id="save-state" role="status">Loading…</span><button id="export-gpx" class="text-button" disabled>Export GPX ↓</button></div>
       </section>
-      <details class="source-section"><summary>About this terrain</summary><p id="source-title"></p><p id="source-resolution"></p><p id="selection-note"></p><p id="source-processing"></p><p id="source-licence"></p><a id="source-link" target="_blank" rel="noreferrer">Source metadata ↗</a></details>
+      <details class="source-section"><summary>About this terrain</summary><p id="source-title"></p><p id="source-resolution"></p><p id="selection-note"></p><p id="source-processing"></p><p id="source-licence"></p><a id="source-link" target="_blank" rel="noreferrer">Source metadata ↗</a><p id="water-source"></p><a id="water-source-link" target="_blank" rel="noreferrer" hidden>Water source metadata ↗</a></details>
       <p class="storage-note">Sections, waypoints, notes and drawings stay in this browser. Export a review to keep a backup or share your choices. Terrain attempts are recalculated from your selections.</p>
     </aside>
     <div class="map-shell">
+      <div class="map-stage">
       <div id="map" aria-label="Interactive terrain map"></div>
       <div id="notice" class="notice" role="status">Loading your saved terrain…</div>
       <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full recording</span><span data-recording-only><i class="swatch recorded"></i> Selected</span><span><i class="swatch attempt"></i> Terrain attempt</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
       <div id="readout" class="readout">Move over the map for elevation</div>
       <div id="coverage-label" class="coverage-label">Prepared terrain extent</div>
+      </div>
+      <details id="elevation-panel" class="elevation-panel" open>
+        <summary>Elevation profile <span id="profile-legend" class="profile-legend"></span></summary>
+        <div class="profile-body">
+          <svg id="profile" role="img" tabindex="0" aria-label="Elevation profile" aria-describedby="profile-note"></svg>
+          <div id="profile-readout" class="profile-readout">Hover over the profile to locate heights on the map.</div>
+          <p id="profile-note" class="profile-note">Select a section to compare its GPX and calculated route.</p>
+        </div>
+      </details>
     </div>
   </main>
   <dialog id="export-dialog" aria-labelledby="export-title">

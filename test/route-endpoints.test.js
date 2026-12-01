@@ -29,7 +29,7 @@ test('endpoint stops and alternatives persist without recording or automatic sum
   assert.throws(()=>selectedGpx(entry,null),/no recorded GPX/);
   for(const change of [s=>{s.start=0;s.end=1;},s=>s.ignoredSummits=[1],s=>s.waypoints[0].autoSummit={recordingIndex:1,edited:false}]) {
     const invalid=structuredClone(review);change(invalid.cases.bc.segments[0]);
-    assert.throws(()=>validateReview(invalid,pack),/section range|summit/);
+    assert.throws(()=>validateReview(invalid,pack),/section range|summit|terrain stop/);
   }
   const removed=structuredClone(review);removed.cases.bc.segments=[];
   assert.throws(()=>validateReview(removed,pack),/selected sections/);

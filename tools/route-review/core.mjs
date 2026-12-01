@@ -18,6 +18,29 @@ export function sectionEndpoints(c, section, recording) {
   return { start: recording.points[section.start].slice(0, 2), end: recording.points[section.end].slice(0, 2) };
 }
 
+// Overrides belong to the identities of two adjacent anchors, never a numeric
+// leg position that could silently change meaning after a waypoint edit.
+export function sectionLegs(section) {
+  const anchors = [{id:'start',name:'A'}, ...(section.waypoints || []).map((w,i)=>({id:`waypoint:${w.id}`,name:`${i+1} · ${w.name || 'Unnamed stop'}`})), {id:'end',name:'B'}];
+  return anchors.slice(1).map((to,index)=>({index,from:anchors[index].id,to:to.id,
+    fromLabel:anchors[index].name,toLabel:to.name,
+    straight:(section.straightLegs || []).some(leg=>leg.from===anchors[index].id && leg.to===to.id)}));
+}
+export function straightLegModes(section) { return sectionLegs(section).map(leg=>leg.straight); }
+export function pruneStraightLegs(section) {
+  const copy = {...section};
+  const kept = sectionLegs(section).filter(leg=>leg.straight).map(({from,to})=>({from,to}));
+  if(kept.length)copy.straightLegs=kept;else delete copy.straightLegs;
+  return copy;
+}
+export function setStraightLeg(section, from, to, enabled) {
+  if(typeof enabled!=='boolean' || !sectionLegs(section).some(leg=>leg.from===from&&leg.to===to)) throw new Error('Choose two adjacent stops for a straight-line override');
+  const copy=pruneStraightLegs(section);
+  copy.straightLegs=(copy.straightLegs || []).filter(leg=>leg.from!==from||leg.to!==to);
+  if(enabled)copy.straightLegs.push({from,to});
+  return pruneStraightLegs(copy);
+}
+
 export function distance(a, b) {
   const dlat = radians(b[1] - a[1]), dlon = radians(b[0] - a[0]);
   const h = Math.sin(dlat / 2) ** 2 + Math.cos(radians(a[1])) * Math.cos(radians(b[1])) * Math.sin(dlon / 2) ** 2;
@@ -108,7 +131,7 @@ export function validateReview(value, manifest) {
     if (!Array.isArray(segments) || segments.length > 50 || (endpoint && !segments.length)) throw new Error('Invalid selected sections');
     const prior=manifest.previousSuggestions?.[value.datasetId]?.[c.id];
     if(!endpoint && value.datasetId!==manifest.datasetId && prior && JSON.stringify(prior)!==JSON.stringify(c.suggestedSegments)) {
-      const untouched=s=>prior.some(p=>s.id===p.id && s.name===p.name && s.start===p.start && s.end===p.end && !s.notes && !(s.waypoints?.length) && !(s.ignoredSummits?.length));
+      const untouched=s=>prior.some(p=>s.id===p.id && s.name===p.name && s.start===p.start && s.end===p.end && !s.notes && !(s.waypoints?.length) && !(s.ignoredSummits?.length) && !(s.straightLegs?.length));
       // Only refresh the complete old default set. If a user removed or edited
       // one of several suggestions, adding the whole new set would revive it.
       if(prior.length && prior.every(p=>segments.some(s=>s.id===p.id&&untouched(s)))) {
@@ -127,14 +150,26 @@ export function validateReview(value, manifest) {
       if (!Array.isArray(waypoints) || waypoints.length > 20) throw new Error('A section can have up to 20 required waypoints');
       if (endpoint && s.ignoredSummits?.length) throw new Error('Endpoint cases have no recording-derived summit stops');
       if(s.ignoredSummits!==undefined && (!Array.isArray(s.ignoredSummits)||s.ignoredSummits.length>2000||new Set(s.ignoredSummits).size!==s.ignoredSummits.length||s.ignoredSummits.some(i=>!Number.isInteger(i)||i<0||i>=c.fullPointCount))) throw new Error('Invalid ignored summit stops');
-      return {id:s.id,name:s.name,notes:s.notes,...(!endpoint?{start:s.start,end:s.end}:{}),...(s.ignoredSummits!==undefined?{ignoredSummits:[...s.ignoredSummits]}:{}),waypoints:waypoints.map(w => {
+      const selected={id:s.id,name:s.name,notes:s.notes,...(!endpoint?{start:s.start,end:s.end}:{}),...(s.ignoredSummits!==undefined?{ignoredSummits:[...s.ignoredSummits]}:{}),waypoints:waypoints.map(w => {
         if (!w || !text(w.id,100) || !w.id || waypointIds.has(w.id) || !text(w.name,160)
           || !Array.isArray(w.point) || w.point.length !== 2 || !w.point.every(Number.isFinite)
           || Math.abs(w.point[0]) > 180 || Math.abs(w.point[1]) >= 85.051129) throw new Error('Invalid required waypoint');
         waypointIds.add(w.id);
-        if(w.autoSummit!==undefined && (endpoint || !w.autoSummit || !Number.isInteger(w.autoSummit.recordingIndex) || w.autoSummit.recordingIndex<0 || w.autoSummit.recordingIndex>=c.fullPointCount || typeof w.autoSummit.edited!=='boolean')) throw new Error('Invalid automatic summit stop');
-        return {id:w.id,name:w.name,point:[...w.point],...(w.autoSummit!==undefined?{autoSummit:{recordingIndex:w.autoSummit.recordingIndex,edited:w.autoSummit.edited}}:{})};
+        if(w.autoSummit!==undefined && (endpoint || !w.autoSummit || !Number.isInteger(w.autoSummit.recordingIndex) || w.autoSummit.recordingIndex<0 || w.autoSummit.recordingIndex>=c.fullPointCount || typeof w.autoSummit.edited!=='boolean'||(w.autoSummit.kind!==undefined&&!['summit','ridge'].includes(w.autoSummit.kind)))) throw new Error('Invalid automatic summit/ridge stop');
+        return {id:w.id,name:w.name,point:[...w.point],...(w.autoSummit!==undefined?{autoSummit:{recordingIndex:w.autoSummit.recordingIndex,edited:w.autoSummit.edited,...(w.autoSummit.kind?{kind:w.autoSummit.kind}:{})}}:{})};
       })};
+      if(s.straightLegs!==undefined) {
+        const references=new Set(['start','end',...selected.waypoints.map(w=>`waypoint:${w.id}`)]),pairs=new Set();
+        if(!Array.isArray(s.straightLegs)||s.straightLegs.length>21)throw new Error('A section can have up to 21 straight-line overrides');
+        for(const leg of s.straightLegs) {
+          if(!leg||Object.keys(leg).some(key=>!['from','to'].includes(key))||!references.has(leg.from)||!references.has(leg.to)||leg.from===leg.to||leg.from==='end'||leg.to==='start')throw new Error('Invalid straight-line override anchors');
+          const key=JSON.stringify([leg.from,leg.to]);
+          if(pairs.has(key))throw new Error('Duplicate straight-line override');
+          pairs.add(key);
+        }
+        selected.straightLegs=s.straightLegs.map(({from,to})=>({from,to}));
+      }
+      return pruneStraightLegs(selected);
     }), routes: entry.routes.map(r => {
       if (!r || !text(r.id, 100) || !r.id || ids.has(r.id) || !text(r.name, 160) || !text(r.notes, 10000)
         || typeof r.draft !== 'boolean' || !Array.isArray(r.points) || r.points.length > MAX_POINTS || (!r.draft && r.points.length < 2)) throw new Error('Invalid alternative route');
@@ -174,7 +209,7 @@ export function mergeReviews(current, imported, manifest, newId) {
       a.routes.push(existing ? { ...route, id: newId(), name: importedName } : route);
     }
     for (const section of b.segments) {
-      if (a.segments.some(s => s.start===section.start && s.end===section.end && s.notes===section.notes && JSON.stringify(s.waypoints)===JSON.stringify(section.waypoints) && JSON.stringify(s.ignoredSummits||[])===JSON.stringify(section.ignoredSummits||[]) && (s.name===section.name || s.name===`${section.name.slice(0,149)} (imported)`))) continue;
+      if (a.segments.some(s => s.start===section.start && s.end===section.end && s.notes===section.notes && JSON.stringify(s.waypoints)===JSON.stringify(section.waypoints) && JSON.stringify(s.ignoredSummits||[])===JSON.stringify(section.ignoredSummits||[]) && JSON.stringify(s.straightLegs||[])===JSON.stringify(section.straightLegs||[]) && (s.name===section.name || s.name===`${section.name.slice(0,149)} (imported)`))) continue;
       a.segments.push(a.segments.some(s=>s.id===section.id) ? {...section,id:newId(),name:`${section.name.slice(0,149)} (imported)`} : section);
     }
   }
@@ -245,11 +280,14 @@ export function selectedGpx(entry, recording) {
 }
 
 const escapeXml = text => String(text).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
-export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from the selected DEM. Not a surveyed walking track.') {
+export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from the selected DEM. Not a surveyed walking track.', {overrides=[]}={}) {
   if (route.points.length < 2) throw new Error('Add at least two points before exporting');
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description)}</desc></metadata><trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map(p => {
+  if(!Array.isArray(overrides)||overrides.length>101||overrides.some(leg=>!Number.isInteger(leg.startPointIndex)||leg.startPointIndex<0||leg.endPointIndex!==leg.startPointIndex+1||leg.endPointIndex>=route.points.length))throw new Error('Invalid exported straight-line overrides');
+  const directPoints=new Set(overrides.flatMap(leg=>[leg.startPointIndex,leg.endPointIndex]));
+  const overrideNote=overrides.length?` User-directed straight-line overrides, not terrain/water-verified: ${overrides.map(leg=>`points ${leg.startPointIndex+1}–${leg.endPointIndex+1}`).join('; ')}. Missing elevations on these edges are omitted.`:'';
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description+overrideNote)}</desc></metadata><trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map((p,i) => {
     const z = sample(p);
-    if (z === null) throw new Error('Route leaves the available elevation data');
-    return `<trkpt lat="${p[1].toFixed(7)}" lon="${p[0].toFixed(7)}"><ele>${z.toFixed(2)}</ele></trkpt>`;
+    if (z === null&&!directPoints.has(i)) throw new Error('Route leaves the available elevation data');
+    return `<trkpt lat="${p[1].toFixed(7)}" lon="${p[0].toFixed(7)}">${z===null?'':`<ele>${z.toFixed(2)}</ele>`}</trkpt>`;
   }).join('\n')}\n</trkseg></trk></gpx>\n`;
 }

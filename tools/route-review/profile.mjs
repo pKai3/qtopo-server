@@ -1,0 +1,130 @@
+import { recordingDistances, routeStats } from './core.mjs';
+
+// A recording gap must remain a gap in the chart. Where the prepared DEM does
+// not cover the whole range, use the original GPX heights and identify them.
+export function recordedProfile(recording, sample, start=0, end=recording.points.length-1, distances=recordingDistances(recording.points)) {
+  const stats=routeStats(recording.points.slice(start,end+1),sample);
+  const breaks=new Set(recording.gaps.filter(g=>g.afterIndex>=start&&g.afterIndex<end).map(g=>g.afterIndex));
+  const coverage=stats.profile.length?stats.profile.filter(p=>Number.isFinite(p.elevation)).length/stats.profile.length:0;
+  const source=stats.complete&&!breaks.size?'dem':'gpx';
+  if(source==='gpx') {
+    stats.ascent=null;stats.descent=null;stats.complete=false;stats.profile=[];
+    let last=-Infinity;
+    for(let i=start;i<=end;i++) {
+      const distance=distances[i]-distances[start],point=recording.points[i];
+      if(distance-last>=5||i===end||breaks.has(i)||breaks.has(i-1)) {
+        stats.profile.push({distance,elevation:Number.isFinite(point[2])?point[2]:null,coordinate:point.slice(0,2)});last=distance;
+      }
+      if(breaks.has(i))stats.profile.push({distance,elevation:null});
+    }
+  }
+  return {...stats,source,coverage,gaps:breaks.size};
+}
+
+export function profileSegments(profile) {
+  const segments=[];let part=[];
+  for(const p of profile) {
+    if(Number.isFinite(p.elevation))part.push(p);
+    else if(part.length){segments.push(part);part=[];}
+  }
+  if(part.length)segments.push(part);
+  return segments;
+}
+
+// Binary search retains each path's own distance scale, and never bridges
+// missing elevations or extends the shorter path to the longer path's end.
+export function profileAt(profile, distance) {
+  if(!profile.length||distance<profile[0].distance||distance>profile.at(-1).distance)return null;
+  let lo=0,hi=profile.length-1;
+  while(lo<hi){const mid=(lo+hi)>>1;if(profile[mid].distance<distance)lo=mid+1;else hi=mid;}
+  const b=profile[lo];
+  if(b.distance===distance)return Number.isFinite(b.elevation)?b:null;
+  const a=profile[lo-1];
+  if(!a||!Number.isFinite(a.elevation)||!Number.isFinite(b.elevation))return null;
+  const t=(distance-a.distance)/(b.distance-a.distance);
+  return {distance,elevation:a.elevation+t*(b.elevation-a.elevation),coordinate:a.coordinate&&b.coordinate?a.coordinate.map((v,i)=>v+t*(b.coordinate[i]-v)):null};
+}
+
+export function profileBounds(series) {
+  let min=Infinity,max=-Infinity,length=0;
+  for(const s of series) {
+    length=Math.max(length,s.stats.length);
+    for(const p of s.stats.profile)if(Number.isFinite(p.elevation)){min=Math.min(min,p.elevation);max=Math.max(max,p.elevation);}
+  }
+  if(!Number.isFinite(min)||length<=0)return null;
+  const span=Math.max(20,max-min),scale=10**Math.floor(Math.log10(span/4));
+  const step=[1,2,5,10].map(n=>n*scale).find(n=>n>=span/4);
+  min=Math.floor(min/step)*step;max=Math.ceil(max/step)*step;
+  if(max===min)max+=step;
+  return {min,max,length,step};
+}
+
+export function createElevationChart({svg,legend,note,readout,onHover}) {
+  const ns='http://www.w3.org/2000/svg';
+  let series=[],guides=[],bounds=null,cursor=null,width=640;
+  const top=43,bottom=145,left=48,right=18,height=173;
+  const el=(tag,attrs,text)=>{const n=document.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))n.setAttribute(k,v);if(text!==undefined)n.textContent=text;return n;};
+  const x=d=>left+d/bounds.length*(width-left-right),y=z=>bottom-(z-bounds.min)/(bounds.max-bounds.min)*(bottom-top);
+  function hover(distance) {
+    cursor=distance;
+    svg.querySelector('.profile-cursor')?.remove();
+    if(!bounds||distance===null){readout.textContent='Hover over the profile to locate heights on the map.';onHover([]);return;}
+    const group=el('g',{class:'profile-cursor','pointer-events':'none'});
+    group.append(el('line',{x1:x(distance),x2:x(distance),y1:top,y2:bottom,stroke:'#8a9584','stroke-dasharray':'3 3'}));
+    const located=series.map(s=>({...s,point:profileAt(s.stats.profile,distance)}));
+    for(const s of located)if(s.point)group.append(el('circle',{cx:x(distance),cy:y(s.point.elevation),r:3.5,fill:s.color,stroke:'white','stroke-width':1.5}));
+    svg.append(group);
+    readout.textContent=`${(distance/1000).toFixed(2)} km · ${located.map(s=>`${s.label}: ${s.point?Math.round(s.point.elevation)+' m':'—'}`).join(' · ')}`;
+    onHover(located.filter(s=>s.point?.coordinate));
+  }
+  function draw() {
+    width=Math.max(260,svg.clientWidth||640);
+    svg.setAttribute('viewBox',`0 0 ${width} ${height}`);svg.replaceChildren();
+    bounds=profileBounds(series);
+    svg.toggleAttribute('hidden',!bounds);
+    if(!bounds){svg.setAttribute('aria-label','Elevation profile unavailable');hover(null);return;}
+    for(let z=bounds.min;z<=bounds.max+1e-6;z+=bounds.step) {
+      svg.append(el('line',{x1:left,x2:width-right,y1:y(z),y2:y(z),stroke:'#e0e5da'}),el('text',{x:left-7,y:y(z)+3,'text-anchor':'end',class:'profile-axis'},Math.round(z)));
+    }
+    svg.append(el('text',{x:2,y:12,class:'profile-axis'},'m'));
+    for(let i=0;i<=4;i++) {
+      const d=bounds.length*i/4;
+      svg.append(el('text',{x:x(d),y:height-8,'text-anchor':i===0?'start':i===4?'end':'middle',class:'profile-axis'},`${(d/1000).toFixed(1)}${i===4?' km':''}`));
+    }
+    for(const s of series)for(const part of profileSegments(s.stats.profile)) {
+      const path=el('polyline',{points:part.map(p=>`${x(p.distance).toFixed(2)},${y(p.elevation).toFixed(2)}`).join(' '),fill:'none',stroke:s.color,'stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round','data-profile':s.id});
+      if(s.id==='gpx')path.setAttribute('stroke-dasharray','5 2');
+      svg.append(path);
+    }
+    const lastLabel=[-Infinity,-Infinity];
+    for(const guide of guides) {
+      if(!Number.isFinite(guide.distance)||guide.distance<0||guide.distance>bounds.length)continue;
+      const row=x(guide.distance)-lastLabel[0]>=21?0:1,cy=10+row*18;
+      lastLabel[row]=x(guide.distance);
+      const group=el('g',{'data-waypoint':guide.number});
+      group.append(el('title',{},`${guide.number} · ${guide.name} · ${(guide.distance/1000).toFixed(2)} km along calculated route`),
+        el('line',{x1:x(guide.distance),x2:x(guide.distance),y1:cy+10,y2:bottom,stroke:'#7550b3','stroke-opacity':0.55,'stroke-dasharray':'4 4'}),
+        el('circle',{cx:x(guide.distance),cy,r:8,fill:'#7550b3'}),
+        el('text',{x:x(guide.distance),y:cy+3.5,'text-anchor':'middle',fill:'white','font-size':10},guide.number));
+      svg.append(group);
+    }
+    svg.setAttribute('aria-label',`${series.map(s=>`${s.label}, ${(s.stats.length/1000).toFixed(2)} kilometres`).join('; ')}. Elevation ${Math.round(bounds.min)} to ${Math.round(bounds.max)} metres. Use left and right arrows to inspect.`);
+    hover(cursor===null?null:Math.min(cursor,bounds.length));
+  }
+  svg.addEventListener('pointermove',event=>{if(bounds){const rect=svg.getBoundingClientRect();hover(Math.max(0,Math.min(bounds.length,((event.clientX-rect.left)*width/rect.width-left)/(width-left-right)*bounds.length)));}});
+  svg.addEventListener('pointerleave',()=>hover(null));
+  svg.addEventListener('blur',()=>hover(null));
+  svg.addEventListener('keydown',event=>{
+    if(!bounds||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+    event.preventDefault();
+    const d=event.key==='Home'?0:event.key==='End'?bounds.length:(cursor??0)+(event.key==='ArrowLeft'?-1:1)*bounds.length/100;
+    hover(Math.max(0,Math.min(bounds.length,d)));
+  });
+  new ResizeObserver(draw).observe(svg.parentElement);
+  return {update(next,message,nextGuides=[]) {
+    if(series.length===next.length&&series.every((s,i)=>s.stats===next[i].stats&&s.label===next[i].label)&&note.textContent===message&&JSON.stringify(guides)===JSON.stringify(nextGuides))return;
+    series=next;guides=nextGuides;cursor=null;note.textContent=message;
+    legend.replaceChildren(...series.map(s=>{const label=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=s.color;swatch.className='swatch';label.append(swatch,`${s.label} · ${(s.stats.length/1000).toFixed(2)} km`);return label;}));
+    draw();
+  }};
+}

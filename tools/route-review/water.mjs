@@ -1,0 +1,94 @@
+// Vector barriers stay independent of DEM resolution. Even a sliver narrower
+// than one elevation cell blocks an edge; island holes remain land.
+const R = 6378137, BIN = 256, EPS = 1e-6;
+const project = p => [R*p[0]*Math.PI/180, R*Math.asinh(Math.tan(p[1]*Math.PI/180))];
+const bbox = (a,b) => [Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])];
+const overlaps = (a,b) => a[0]<=b[2]+EPS&&a[2]+EPS>=b[0]&&a[1]<=b[3]+EPS&&a[3]+EPS>=b[1];
+const cross = (a,b,p) => (b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
+function onSegment(p,a,b) {
+  return overlaps(bbox(a,b),[...p,...p])&&Math.abs(cross(a,b,p))<=EPS*Math.max(1,Math.hypot(b[0]-a[0],b[1]-a[1]));
+}
+function intersects(a,b,c,d) {
+  if(!overlaps(bbox(a,b),bbox(c,d)))return false;
+  const abC=cross(a,b,c),abD=cross(a,b,d),cdA=cross(c,d,a),cdB=cross(c,d,b);
+  if(onSegment(c,a,b)||onSegment(d,a,b)||onSegment(a,c,d)||onSegment(b,c,d))return true;
+  return (abC>0)!==(abD>0)&&(cdA>0)!==(cdB>0);
+}
+
+export function createWaterBarrier(collection) {
+  if(!collection||collection.type!=='FeatureCollection'||!Array.isArray(collection.features)||collection.features.length>10000)
+    throw new Error('Invalid mapped water collection');
+  const polygons=[],edges=[],bins=new Map();
+  let vertices=0,indexEntries=0;
+  const coordinate=p=>Array.isArray(p)&&p.length>=2&&p.slice(0,2).every(Number.isFinite)&&Math.abs(p[0])<=180&&Math.abs(p[1])<85.051129;
+  for(const feature of collection.features) {
+    const g=feature?.geometry;
+    if(feature?.type!=='Feature'||!['Polygon','MultiPolygon'].includes(g?.type)||!Array.isArray(g.coordinates))throw new Error('Water barriers must be polygons');
+    const parts=g.type==='Polygon'?[g.coordinates]:g.coordinates;
+    if(!parts.length)throw new Error('Empty water geometry');
+    for(const rings of parts) {
+      if(!Array.isArray(rings)||!rings.length)throw new Error('Empty water polygon');
+      const polygon={bounds:[Infinity,Infinity,-Infinity,-Infinity],rows:new Map()};
+      for(const ring of rings) {
+        if(!Array.isArray(ring)||ring.length<4||!ring.every(coordinate)||ring[0][0]!==ring.at(-1)[0]||ring[0][1]!==ring.at(-1)[1])
+          throw new Error('Water rings must be finite and closed');
+        vertices+=ring.length;
+        if(vertices>500000)throw new Error('Mapped water exceeds the local vertex limit');
+        const points=ring.map(project);
+        for(let i=1;i<points.length;i++) {
+          if(Math.abs(ring[i][0]-ring[i-1][0])>180)throw new Error('Split antimeridian water polygons before routing');
+          const a=points[i-1],b=points[i];
+          if(a[0]===b[0]&&a[1]===b[1])continue;
+          const bounds=bbox(a,b),edge={a,b,bounds},id=edges.length;edges.push(edge);
+          polygon.bounds=[Math.min(polygon.bounds[0],bounds[0]),Math.min(polygon.bounds[1],bounds[1]),Math.max(polygon.bounds[2],bounds[2]),Math.max(polygon.bounds[3],bounds[3])];
+          const x1=Math.floor((bounds[0]-EPS)/BIN),x2=Math.floor((bounds[2]+EPS)/BIN);
+          const y1=Math.floor((bounds[1]-EPS)/BIN),y2=Math.floor((bounds[3]+EPS)/BIN);
+          indexEntries+=(x2-x1+1)*(y2-y1+1);
+          if(indexEntries>2000000)throw new Error('Clip mapped water to the local terrain before routing');
+          for(let y=y1;y<=y2;y++) {
+            if(!polygon.rows.has(y))polygon.rows.set(y,[]);
+            polygon.rows.get(y).push(edge);
+            for(let x=x1;x<=x2;x++) {
+              const key=`${x},${y}`;
+              if(!bins.has(key))bins.set(key,[]);
+              bins.get(key).push(id);
+            }
+          }
+        }
+      }
+      if(!polygon.rows.size)throw new Error('Degenerate water polygon');
+      polygons.push(polygon);
+    }
+  }
+  function pointBlockedProjected(p) {
+    for(const polygon of polygons) {
+      if(!overlaps(polygon.bounds,[...p,...p]))continue;
+      let inside=false;
+      // Even/odd across outer and inner rings respects island holes regardless
+      // of ring winding. The preparer validates polygon topology with GDAL.
+      for(const {a,b} of polygon.rows.get(Math.floor(p[1]/BIN))||[]) {
+        if(onSegment(p,a,b))return true;
+        if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])inside=!inside;
+      }
+      if(inside)return true;
+    }
+    return false;
+  }
+  function segmentBlocked(a,b) {
+    a=project(a);b=project(b);
+    if(pointBlockedProjected(a)||pointBlockedProjected(b))return true;
+    const bounds=bbox(a,b),checked=new Set();
+    for(let y=Math.floor((bounds[1]-EPS)/BIN);y<=Math.floor((bounds[3]+EPS)/BIN);y++) {
+      for(let x=Math.floor((bounds[0]-EPS)/BIN);x<=Math.floor((bounds[2]+EPS)/BIN);x++) {
+        for(const id of bins.get(`${x},${y}`)||[]) {
+          if(checked.has(id))continue;
+          checked.add(id);
+          const edge=edges[id];
+          if(overlaps(bounds,edge.bounds)&&intersects(a,b,edge.a,edge.b))return true;
+        }
+      }
+    }
+    return false;
+  }
+  return {pointBlocked:p=>pointBlockedProjected(project(p)),segmentBlocked,polygonCount:polygons.length};
+}

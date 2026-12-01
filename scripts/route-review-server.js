@@ -20,7 +20,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
     if (!file.startsWith(base + path.sep) || !fs.statSync(file).isFile()) throw new Error('Review assets must remain within their directory');
     files.set(url, file);
   }
-  for (const name of ['index.html', 'review.css', 'review.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs', 'routing-config.mjs', 'route-smoothing.mjs', 'summits.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
+  for (const name of ['index.html', 'review.css', 'review.mjs', 'profile.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs', 'routing-config.mjs', 'route-smoothing.mjs', 'summits.mjs', 'water.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
   for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
   add('/data/manifest.json', dataRoot, 'manifest.json');
@@ -40,6 +40,12 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
             && p[0] >= c.bounds[0] && p[0] <= c.bounds[2] && p[1] >= c.bounds[1] && p[1] <= c.bounds[3];
         }))) throw new Error('Invalid endpoint case anchors or coverage bounds');
     ids.add(c.id);
+    if(c.water!==undefined) {
+      if(c.water?.file!=='water.geojson'||!c.files?.['water.geojson'])throw new Error('Invalid mapped water asset');
+      add(`/data/${c.id}/water.geojson`,dataRoot,`${c.id}/water.geojson`);
+      const bytes=fs.readFileSync(files.get(`/data/${c.id}/water.geojson`));
+      if(bytes.length!==c.files['water.geojson'].bytes||createHash('sha256').update(bytes).digest('hex')!==c.files['water.geojson'].sha256)throw new Error('Mapped water checksum mismatch');
+    }
     for (const name of ['elevation.f32', 'hillshade.png', ...(endpoint ? [] : ['recorded.geojson'])]) add(`/data/${c.id}/${name}`, dataRoot, `${c.id}/${name}`);
     if (manifest.version >= 2) {
       if (!endpoint) add(`/data/${c.id}/full-route.json`, dataRoot, `${c.id}/full-route.json`);

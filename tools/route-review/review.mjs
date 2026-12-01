@@ -1,8 +1,9 @@
 import * as maplibregl from '/vendor/maplibre-gl.mjs';
-import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints } from './core.mjs';
+import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg } from './core.mjs';
 import { createAttemptQueue } from './attempts.mjs';
 import { WEIGHT_FIELDS, routingSettings } from './routing-config.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
+import { recordedProfile, createElevationChart } from './profile.mjs';
 
 const $ = id => document.getElementById(id);
 const empty = () => ({ type: 'FeatureCollection', features: [] });
@@ -13,6 +14,12 @@ const state = { manifest: null, review: null, c: null, data: null, selected: 're
 const cache = new Map();
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false;
 const attemptStats = new WeakMap();
+const profileMarkers=[];
+const elevationChart=createElevationChart({svg:$('profile'),legend:$('profile-legend'),note:$('profile-note'),readout:$('profile-readout'),onHover:values=>{
+  for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;
+  if(!state.ready||!map)return;
+  for(const value of values){const element=document.createElement('div');element.className='profile-map-marker';element.style.background=value.color;profileMarkers.push(new maplibregl.Marker({element}).setLngLat(value.point.coordinate.slice(0,2)).addTo(map));}
+}});
 const attempts = createAttemptQueue({
   makeWorker: () => new Worker(new URL('./routing-worker.mjs', import.meta.url), {type:'module'}),
   onUpdate: () => { if(state.ready) { renderAttemptGeometry(); renderAttempts(); } },
@@ -20,8 +27,8 @@ const attempts = createAttemptQueue({
 
 function updateAttempts(retry = false) {
   if (!state.ready) return;
-  attempts.update({caseId:state.c.id,grid:state.c.grid,buffer:state.data.buffer,settings:state.review.routing,sections:currentEntry().segments.map(s=>({
-    id:s.id,...sectionEndpoints(state.c,s,state.data.recording),waypoints:s.waypoints.map(w=>w.point),
+  attempts.update({caseId:state.c.id,dataKey:JSON.stringify([state.c.files['elevation.f32'].sha256,state.c.files['water.geojson']?.sha256]),water:state.data.water,grid:state.c.grid,buffer:state.data.buffer,settings:state.review.routing,sections:currentEntry().segments.map(s=>({
+    id:s.id,...sectionEndpoints(state.c,s,state.data.recording),waypoints:s.waypoints.map(w=>w.point),straightLegs:straightLegModes(s),
   }))}, retry);
 }
 
@@ -55,8 +62,7 @@ function checkpoint() {
   state.histories.set(state.c.id, history);
 }
 function syncSummits() {
-  if(!state.data?.recording)return;
-  currentEntry().segments=currentEntry().segments.map(s=>applySummitWaypoints(s,state.data.summits,state.data.recording.points,state.data.distances));
+  currentEntry().segments=currentEntry().segments.map(s=>pruneStraightLegs(state.data?.recording?applySummitWaypoints(s,state.data.summits,state.data.recording.points,state.data.distances):s));
 }
 function changed() { syncSummits(); save(); updateAttempts(); renderRoutes(); }
 function selectRoute(id) {
@@ -83,15 +89,37 @@ async function fetchAsset(c, name, signal) {
   return buffer;
 }
 async function loadData(c, signal) {
-  if (cache.has(c.id)) return cache.get(c.id);
+  if (cache.has(c.id)) {const data=cache.get(c.id);cache.delete(c.id);cache.set(c.id,data);return data;}
   const [grid, shade, full] = await Promise.all(['elevation.f32', 'hillshade.png', ...(!isEndpointCase(c)?['full-route.json']:[])].map(name => fetchAsset(c, name, signal)));
   const recording=full?JSON.parse(new TextDecoder().decode(full)):null;
   if(recording&&recording.points.length!==c.fullPointCount)throw new Error('Full recording does not match its manifest');
   const data = { buffer:grid, sample: elevationSampler(c.grid, grid), recording, distances:recording?recordingDistances(recording.points):null,
-    shade: URL.createObjectURL(new Blob([shade], { type: 'image/png' })) };
-  data.summits=recording?findRecordedSummits(recording,data.sample):[];
+    shade: URL.createObjectURL(new Blob([shade], { type: 'image/png' })),recordedProfiles:new Map(),
+    cacheBytes:grid.byteLength+shade.byteLength+(full?.byteLength||0)*4 };
+  if(c.water)data.water=JSON.parse(new TextDecoder().decode(await fetchAsset(c,'water.geojson',signal)));
+  data.summits=recording?findRecordedSummits(recording,data.sample,{includeRidgeCrossings:true,mappedPeaks:c.mappedPeaks||[]}):[];
   cache.set(c.id, data);
   return data;
+}
+function trimDataCache() {
+  let bytes=[...cache.values()].reduce((n,d)=>n+d.cacheBytes,0);
+  for(const [id,data]of cache) {
+    if(bytes<=256*1024*1024)break;
+    if(id===state.c.id)continue;
+    cache.delete(id);bytes-=data.cacheBytes;URL.revokeObjectURL(data.shade);
+  }
+}
+function recordingStats(start,end) {
+  const cache=state.data.recordedProfiles,key=`${start}:${end}`;
+  if(!cache.has(key)) {
+    cache.set(key,recordedProfile(state.data.recording,state.data.sample,start,end,state.data.distances));
+    while(cache.size>16)cache.delete(cache.keys().next().value);
+  }
+  return cache.get(key);
+}
+function calculatedStats(result) {
+  if(!attemptStats.has(result))attemptStats.set(result,routeStats(result.points,state.data.sample));
+  return attemptStats.get(result);
 }
 
 function caseStyle(c, data) {
@@ -100,12 +128,14 @@ function caseStyle(c, data) {
     version: 8, glyphs: `${location.origin}/fonts/{fontstack}/{range}.pbf`,
     sources: {
       relief: { type: 'image', url: data.shade, coordinates: [[w,n],[e,n],[e,s],[w,s]] },
+      water: {type:'geojson',data:data.water||empty(),attribution:c.water?.copyright||''},
       contours: { type: 'vector', tiles:[`${location.origin}/data/${c.id}/contours/{z}/{x}/{y}.pbf`], minzoom:c.contourMinZoom??12, maxzoom:c.contourMaxZoom??18, bounds:c.bounds, attribution:c.source.copyright||c.source.title },
       boundary: { type: 'geojson', data: line([[w,s],[e,s],[e,n],[w,n],[w,s]]) },
-      recorded: { type: 'geojson', data: data.recording?feature({type:'MultiLineString',coordinates:recordingParts(data.recording.points,data.recording.gaps)}):empty() },
+      recorded: { type: 'geojson', data: data.recording?feature({type:'MultiLineString',coordinates:recordingParts(data.recording.points,data.recording.gaps)}):empty(),attribution:c.routeEvidence?.copyright||c.sectionEvidence?.copyright||'' },
       gaps: {type:'geojson',data:{type:'FeatureCollection',features:data.recording?.gaps.map(g=>line([data.recording.points[g.afterIndex].slice(0,2),data.recording.points[g.afterIndex+1].slice(0,2)]))||[]}},
       sections: {type:'geojson',data:empty()},
       attempts: {type:'geojson',data:empty()},
+      overrides: {type:'geojson',data:empty()},
       waypoints: {type:'geojson',data:empty()},
       alternatives: { type: 'geojson', data: empty() },
       vertices: { type: 'geojson', data: empty() },
@@ -114,6 +144,8 @@ function caseStyle(c, data) {
     layers: [
       { id: 'background', type: 'background', paint: { 'background-color': '#e5e9dc' } },
       { id: 'relief', type: 'raster', source: 'relief', paint: { 'raster-opacity': 0.82, 'raster-fade-duration': 0 } },
+      { id:'water-fill',type:'fill',source:'water',paint:{'fill-color':'#9dcddd','fill-opacity':0.8}},
+      { id:'water-shore',type:'line',source:'water',paint:{'line-color':'#568fa3','line-width':1}},
       { id: 'contours', type: 'line', source: 'contours', 'source-layer':'contours', filter: ['==', ['%', ['get','elevation'], state.interval], 0],
         paint: { 'line-color': '#827953', 'line-width': ['case', ['==',['%',['get','elevation'],50],0],1.1,0.55], 'line-opacity': 0.68 } },
       { id: 'contour-labels', type: 'symbol', source: 'contours', 'source-layer':'contours', filter: ['==',['%',['get','elevation'],50],0],
@@ -127,6 +159,8 @@ function caseStyle(c, data) {
       { id:'sections',type:'line',source:'sections',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#c36728','line-width':['case',['get','selected'],3.5,2.5]}},
       { id:'attempts-halo',type:'line',source:'attempts',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff','line-width':5,'line-opacity':0.8}},
       { id:'attempts',type:'line',source:'attempts',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#7550b3','line-width':['case',['get','selected'],3,2],'line-opacity':['case',['get','selected'],1,0.7]}},
+      { id:'overrides-halo',type:'line',source:'overrides',paint:{'line-color':'white','line-width':6}},
+      { id:'overrides',type:'line',source:'overrides',paint:{'line-color':'#a34268','line-width':3,'line-dasharray':[3,2]}},
       { id:'alternatives-halo', type:'line', source:'alternatives', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'white','line-width':['case',['get','selected'],6,4],'line-opacity':0.8} },
       { id:'alternatives', type:'line', source:'alternatives', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'#007f84','line-width':['case',['get','selected'],3.3,2],'line-opacity':['case',['get','selected'],1,0.45]} },
       { id:'vertices', type:'circle', source:'vertices', paint:{'circle-radius':5,'circle-color':'white','circle-stroke-color':'#007f84','circle-stroke-width':2} },
@@ -139,7 +173,7 @@ function caseStyle(c, data) {
 }
 function applyLayers() {
   if (!state.ready) return;
-  for (const [control, layers] of [['show-shade',['relief']], ['show-contours',['contours','contour-labels']], ['show-recorded',['recorded','recorded-halo','gaps']], ['show-attempts',['attempts','attempts-halo']]]) {
+  for (const [control, layers] of [['show-shade',['relief']], ['show-water',['water-fill','water-shore']], ['show-contours',['contours','contour-labels']], ['show-recorded',['recorded','recorded-halo','gaps']], ['show-attempts',['attempts','attempts-halo','overrides','overrides-halo']]]) {
     for (const layer of layers) map.setLayoutProperty(layer, 'visibility', $(control).checked ? 'visible' : 'none');
   }
   map.setFilter('contours', ['==', ['%', ['get','elevation'], state.interval], 0]);
@@ -173,6 +207,7 @@ async function selectCase(id) {
   state.ready = false; state.drawing = false; state.picking=null; state.selected = 'recorded';
   for (const control of ['new-route','fit','fit-recording','add-section','route-notes','export-gpx','export-sections','retry-attempts','export-attempt']) $(control).disabled = true;
   $('attempt-summary').textContent='Loading terrain…';$('attempt-comparison').hidden=true;
+  elevationChart.update([],'Loading terrain…');
   $('route-list').replaceChildren(); $('edit-controls').hidden = true;
   $('section-list').replaceChildren();$('section-controls').hidden=true;
   notice('Loading local terrain…');
@@ -191,14 +226,20 @@ async function selectCase(id) {
     await new Promise(resolve => map.once('style.load', resolve));
     if (generation !== state.generation) return;
     state.ready = true;
+    trimDataCache();
     document.title=`${c.title} · Bushbash review`;
     $('source-resolution-label').textContent=`${sourceResolution(c)} · ${endpoint?'ENDPOINT STUDY':'RECORDED HIKES'}`;
     $('case-detail').textContent = endpoint?'Fixed start and end · editable required stops':`${(data.distances.at(-1)/1000).toFixed(2)} km full recording · ${c.fullPointCount.toLocaleString()} points`;
     $('source-title').textContent = c.source.title;
     $('source-resolution').textContent=`${c.source.nativeSpacingMetres} m is the source grid resolution. The contour buttons choose the vertical interval; contours are unsmoothed. ${c.source.resolutionNote||''}`;
     $('source-processing').textContent = [c.source.description,c.source.processing].filter(Boolean).join(' ');
-    $('source-licence').textContent = [c.source.copyright,c.source.licence].filter(Boolean).join('. ');
+    $('source-licence').textContent = [c.source.copyright,c.source.licence,c.routeEvidence?.copyright||c.sectionEvidence?.copyright].filter(Boolean).join('. ');
     $('source-link').href = c.source.metadataUrl;
+    $('water-toggle').hidden=!c.water;
+    $('water-detail').textContent=c.water?'Mapped water is excluded even when hidden, except on explicit straight-line overrides.':'Water exclusion unavailable: this case has no water polygons.';
+    $('water-source').textContent=c.water?`${c.water.title}. ${c.water.licence}. Mapped polygons are excluded; unmapped water and changing shorelines remain unknown. Crossings require an explicit straight-line override.`:'';
+    $('water-source-link').hidden=!c.water;
+    if(c.water)$('water-source-link').href=c.water.metadataUrl;
     $('selection-note').textContent = endpoint?'This case uses the supplied start and end coordinates. Required stops are editable. Terrain is available inside the shaded boundary.':'Suggested sections are editable. The full recording stays available, including approaches and creek travel. Dashed lines mark gaps between recorded points; they are not known paths. Terrain is only available inside the shaded boundary.';
     $('sections-title').textContent=endpoint?'Endpoint route':'Selected sections';
     $('section-list').setAttribute('aria-label',endpoint?'Endpoint route variants':'Selected recording sections');
@@ -235,15 +276,21 @@ function renderAttemptGeometry() {
     const result=attempts.result(s.id);
     return result?.status==='ok' ? [line(result.points,{id:s.id,selected:`section:${s.id}`===state.selected})] : [];
   })});
+  map.getSource('overrides').setData({type:'FeatureCollection',features:currentEntry().segments.flatMap(s=>{
+    if(attemptBeingEdited(s.id))return [];
+    const result=attempts.result(s.id);
+    return result?.status==='ok'?(result.overrides||[]).map(o=>line(result.points.slice(o.startPointIndex,o.endPointIndex+1),{id:s.id})):[];
+  })});
 }
 function attemptBeingEdited(id) { return drag&&(drag.boundary||drag.waypointId)&&section()?.id===id; }
 function renderAttempts() {
   if (!state.ready) return;
+  renderProfile();
   const s=section(),result=s&&attempts.result(s.id);
   const lattice=result?.assumptions?.lattice?.approximateGroundMetres;
   const spacing=lattice?.length===2?`The search grid is approximately ${lattice.map(n=>n.toFixed(1)).join(' × ')} m on the ground.`:'The search grid is no finer than the supplied elevation pixels.';
-  $('attempt-terrain-assumptions').textContent=`Uses the ${sourceResolution(state.c)}. ${spacing} Each route edge is checked against the supplied elevation grid. Interpolating or sampling more closely does not add finer terrain detail.`;
-  const labels={ok:'Ready',queued:'Queued',running:'Calculating…','outside-coverage':'Needs terrain','no-route':'No route','budget-exceeded':'Search limit',error:'Failed'};
+  $('attempt-terrain-assumptions').textContent=`Uses the ${sourceResolution(state.c)}. ${spacing} Terrain-routed edges are checked against the supplied elevation grid. ${state.c.water?'Mapped water is a hard barrier, including smoothing and waypoint connections.':'No water polygons are available for this case.'} Explicit straight-line overrides bypass these checks only between the selected stops. Interpolating or sampling more closely does not add finer terrain detail.`;
+  const labels={ok:'Ready',queued:'Queued',running:'Calculating…','outside-coverage':'Needs terrain','blocked-water':'Anchor in water','no-route':'No route','budget-exceeded':'Search limit',error:'Failed'};
   for (const tag of document.querySelectorAll('.attempt-status')) tag.textContent=attemptBeingEdited(tag.dataset.section)?'Editing…':labels[attempts.result(tag.dataset.section)?.status]||'Queued';
   if(s&&attemptBeingEdited(s.id)) {
     $('export-attempt').disabled=true;$('attempt-comparison').hidden=true;
@@ -259,11 +306,10 @@ function renderAttempts() {
     const done=entries.filter(r=>r?.status==='ok').length;
     $('attempt-summary').textContent=entries.length?`${done}/${entries.length} attempts ready. Each selected ${isEndpointCase(state.c)?'variant':'section'} is routed separately. Select one to see its statistics or add required waypoints.`:'Add a section of the full recording to calculate an attempt.';
   } else if (result?.status==='ok') {
-    if(!attemptStats.has(result)) attemptStats.set(result,routeStats(result.points,state.data.sample));
-    const calculated=attemptStats.get(result),rows=[];
+    const calculated=calculatedStats(result),rows=[];
     let gap=false;
     if(state.data.recording) {
-      const recorded=routeStats(state.data.recording.points.slice(s.start,s.end+1),state.data.sample);
+      const recorded=recordingStats(s.start,s.end);
       gap=state.data.recording.gaps.some(g=>g.afterIndex>=s.start&&g.afterIndex<s.end);
       if(gap){recorded.ascent=null;recorded.descent=null;}
       rows.push(['Recorded',recorded]);
@@ -275,11 +321,13 @@ function renderAttempts() {
       return row;
     }));
     $('attempt-summary').textContent=`A → ${s.waypoints.length?s.waypoints.map((_,i)=>i+1).join(' → ')+' → ':''}B · ${s.waypoints.length} required stop${s.waypoints.length===1?'':'s'}. ${isEndpointCase(state.c)?`Estimates sample the ${sourceResolution(state.c)} every 5 m along the attempt.`:'Comparison samples both routes every 5 m.'}${gap?' Recorded gain/loss omitted because the GPX has a gap.':''}`;
+    if(result.overrides?.length)$('attempt-summary').textContent+=` ${result.overrides.length} straight-line override${result.overrides.length===1?'':'s'} (dashed): water and terrain checks bypassed on those legs.`;
   } else {
     const progress=result?.progress;
     const count=progress?.expandedNodes??progress?.expanded;
-    const missing=result?.status==='outside-coverage'&&Number.isInteger(result.anchorIndex)
-      ?`${result.anchorIndex===0?'Start A':result.anchorIndex===s.waypoints.length+1?'End B':`Waypoint ${result.anchorIndex} (${s.waypoints[result.anchorIndex-1]?.name||'unnamed'})`} is outside the prepared ${sourceResolution(state.c)} or needs missing cells.`:null;
+    const anchorName=result&&Number.isInteger(result.anchorIndex)?(result.anchorIndex===0?'Start A':result.anchorIndex===s.waypoints.length+1?'End B':`Waypoint ${result.anchorIndex} (${s.waypoints[result.anchorIndex-1]?.name||'unnamed'})`):null;
+    const missing=result?.status==='outside-coverage'&&anchorName?`${anchorName} is outside the prepared ${sourceResolution(state.c)} or needs missing cells.`
+      :result?.status==='blocked-water'&&anchorName?`${anchorName} is in mapped water or on its shoreline. Move it onto land; it has not been snapped automatically.`:null;
     $('attempt-summary').textContent=missing||result?.message || (result?.status==='running'?`Calculating “${s.name}”…${Number.isFinite(count)?` ${count.toLocaleString()} cells searched.`:''}`:'Queued for terrain routing…');
   }
   const w=state.review.routing.weights;
@@ -315,9 +363,10 @@ function renderWaypoints() {
     const row=document.createElement('li'),number=document.createElement('span'),input=document.createElement('input'),label=document.createElement('div');
     label.className='waypoint-label';
     number.className='waypoint-number';number.textContent=i+1;input.value=w.name;input.maxLength=160;input.setAttribute('aria-label',`Waypoint ${i+1} name`);
-    input.oninput=()=>{w.name=input.value;if(w.autoSummit){w.autoSummit.edited=true;label.querySelector('.summit-tag').textContent='Auto summit · edited';}save();};
+    const automaticLabel=w.autoSummit?.kind==='ridge'?'Auto ridge crossing':'Auto summit';
+    input.oninput=()=>{w.name=input.value;if(w.autoSummit){w.autoSummit.edited=true;label.querySelector('.summit-tag').textContent=automaticLabel+' · edited';}save();renderProfile();};
     label.append(input);
-    if(w.autoSummit){const tag=document.createElement('small');tag.className='summit-tag';tag.textContent=w.autoSummit.edited?'Auto summit · edited':'Auto summit';label.append(tag);}
+    if(w.autoSummit){const tag=document.createElement('small');tag.className='summit-tag';tag.textContent=automaticLabel+(w.autoSummit.edited?' · edited':'');label.append(tag);}
     row.append(number,label);
     for(const [label,text,delta] of [['Move up','↑',-1],['Move down','↓',1],['Remove','×',0]]) {
       const button=document.createElement('button');button.textContent=text;button.setAttribute('aria-label',`${label} waypoint ${i+1}`);
@@ -337,49 +386,58 @@ function renderWaypoints() {
     }
     $('waypoint-list').append(row);
   });
+  $('override-legs').replaceChildren(...sectionLegs(s).map(leg=>{
+    const label=document.createElement('label'),input=document.createElement('input'),text=document.createElement('span');
+    input.type='checkbox';input.checked=leg.straight;input.dataset.from=leg.from;input.dataset.to=leg.to;
+    const a=leg.index===0?'A':String(leg.index),b=leg.index===s.waypoints.length?'B':String(leg.index+1);
+    input.setAttribute('aria-label',`Straight line ${a} to ${b}`);
+    text.textContent=`${a} → ${b}`;text.title=`${leg.fromLabel} → ${leg.toLabel}`;
+    label.append(input,text);
+    input.onchange=()=>{checkpoint();currentEntry().segments=currentEntry().segments.map(item=>item===s?setStraightLeg(s,leg.from,leg.to,input.checked):item);changed();};
+    return label;
+  }));
+  const count=sectionLegs(s).filter(leg=>leg.straight).length;
+  $('override-count').textContent=count?` · ${count} active`:'';
 }
 function renderStats() {
   const hidden=isEndpointCase(state.c)&&!alternative();
-  for(const id of ['route-stats','route-profile','stats-note'])$(id).hidden=hidden;
-  if(hidden){$('profile').replaceChildren();$('profile-labels').textContent='';return;}
-  const stats = routeStats(selectedPoints(), state.data.sample);
+  for(const id of ['route-stats','stats-note'])$(id).hidden=hidden;
+  if(hidden)return;
   const route=alternative(),[start,end]=selectedRange();
-  const gaps=route?[]:state.data.recording.gaps.filter(g=>g.afterIndex>=start&&g.afterIndex<end);
-  const covered=stats.profile.length?stats.profile.filter(p=>p.elevation!==null).length/stats.profile.length:1;
-  const useRecorded=!route&&(!stats.complete||gaps.length>0);
-  if(useRecorded) {
-    stats.ascent=null;stats.descent=null;
-    const breakIndices=new Set(gaps.map(g=>g.afterIndex));
-    stats.profile=[];let last=-Infinity;
-    for(let i=start;i<=end;i++) {
-      const distance=state.data.distances[i]-state.data.distances[start],p=state.data.recording.points[i];
-      if(distance-last>=5||i===end||breakIndices.has(i)||breakIndices.has(i-1)) {
-        stats.profile.push({distance,elevation:Number.isFinite(p[2])?p[2]:null});last=distance;
-      }
-      if(breakIndices.has(i))stats.profile.push({distance,elevation:null});
-    }
-  }
-  $('stats-note').textContent=useRecorded ? `Profile uses recorded GPX heights. The ${sourceResolution(state.c)} covers ${Math.round(covered*100)}% of this range.${gaps.length?` ${gaps.length} recording gap(s); distance includes straight gaps.`:''} DEM ascent/descent is unavailable for this range.` : `Profile and ascent/descent use the ${sourceResolution(state.c)} sampled every 5 m along the route. Gain and loss are estimates; closer sampling does not add terrain detail.`;
+  const stats=route?routeStats(route.points,state.data.sample):recordingStats(start,end);
+  $('stats-note').textContent=stats.source==='gpx' ? `Profile uses recorded GPX heights. The ${sourceResolution(state.c)} covers ${Math.round(stats.coverage*100)}% of this range.${stats.gaps?` ${stats.gaps} recording gap(s); distance includes straight gaps.`:''} DEM ascent/descent is unavailable for this range.` : `Profile and ascent/descent use the ${sourceResolution(state.c)} sampled every 5 m along the route. Gain and loss are estimates; closer sampling does not add terrain detail.`;
   $('stat-length').textContent = stats.length >= 1000 ? `${(stats.length/1000).toFixed(2)} km` : `${Math.round(stats.length)} m`;
   $('stat-up').textContent = stats.ascent === null ? '—' : `${Math.round(stats.ascent)} m`;
   $('stat-down').textContent = stats.descent === null ? '—' : `${Math.round(stats.descent)} m`;
-  const values = stats.profile.filter(p => p.elevation !== null);
-  const svg = $('profile'); svg.replaceChildren();
-  if (values.length >= 2 && stats.length > 0) {
-    const min = Math.floor(Math.min(...values.map(p=>p.elevation))/10)*10;
-    const max = Math.max(min+10,Math.ceil(Math.max(...values.map(p=>p.elevation))/10)*10);
-    const xy = p => `${(p.distance/stats.length*300).toFixed(2)},${(83-(p.elevation-min)/(max-min)*73).toFixed(2)}`;
-    const segments = []; let points = [];
-    for (const p of stats.profile) { if (p.elevation === null) { if(points.length) segments.push(points); points=[]; } else points.push(p); }
-    if (points.length) segments.push(points);
-    for (const segment of segments) {
-      const polyline = document.createElementNS('http://www.w3.org/2000/svg','polyline');
-      polyline.setAttribute('points', segment.map(xy).join(' ')); polyline.setAttribute('fill','none'); polyline.setAttribute('stroke',alternative()?'#007f84':'#c36728'); polyline.setAttribute('stroke-width','1.7'); svg.append(polyline);
-    }
-    $('profile-labels').replaceChildren(...[`${min}–${max} m elevation`, `A → B · ${Math.round(stats.length)} m`].map(text => {const span=document.createElement('span');span.textContent=text;return span;}));
-    svg.setAttribute('aria-label', `Elevation profile, ${min} to ${max} metres${stats.complete?'':', incomplete data'}`);
-  } else $('profile-labels').textContent = 'Add points to see the elevation profile';
 }
+function renderProfile() {
+  if(!state.ready)return;
+  const series=[],guides=[],s=section(),route=alternative();
+  let note='Distance from A along each path; heights use the same DEM.';
+  if(route) {
+    series.push({id:'drawn',label:'Drawn route',color:'#007f84',stats:routeStats(route.points,state.data.sample)});
+    note=`Drawn route · ${sourceResolution(state.c)} heights. Missing terrain leaves breaks.`;
+  } else {
+    if(state.data.recording) {
+      const [start,end]=selectedRange(),stats=recordingStats(start,end);
+      series.push({id:'gpx',label:s?'GPX section':'Full GPX',color:'#c36728',stats});
+      if(stats.source==='gpx')note=`GPX uses recorded heights because DEM coverage is incomplete or the recording has gaps. Gaps stay broken; distance includes straight gaps. Calculated route uses DEM heights.`;
+    }
+    if(s) {
+      const result=attempts.result(s.id);
+      if(!attemptBeingEdited(s.id)&&result?.status==='ok') {
+        series.push({id:'attempt',label:'Calculated route',color:'#7550b3',stats:calculatedStats(result)});
+        const distances=recordingDistances(result.points);
+        guides.push(...s.waypoints.map((w,i)=>({number:i+1,name:w.name,distance:distances[result.waypointIndices[i+1]]})));
+        if(guides.length)note+=' Numbered guides mark waypoints along the calculated route.';
+        if(result.overrides?.length)note+=' Includes your straight-line overrides; elevations there are DEM samples only.';
+      }
+      else note+=` ${attemptBeingEdited(s.id)?'Release the marker to recalculate.':result?.status==='queued'||result?.status==='running'?'Calculating route…':'No calculated route available.'}`;
+    } else if(!route)note+=' Select a section to compare with its calculated route.';
+  }
+  elevationChart.update(series,note,guides);
+}
+
 function renderRoutes() {
   if (!state.ready) return;
   const route = alternative(), selectedSection=section(),endpoint=isEndpointCase(state.c);
@@ -465,13 +523,13 @@ $('export-attempt').onclick=()=>{
   const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return;
   try {
     const route={name:`${s.name} — terrain attempt`,notes:[s.notes,`Required stops: ${s.waypoints.map(w=>w.name).join(' → ')||'none'}. Provisional DEM-only routing; no vegetation or passability validation.`,`Routing settings: ${JSON.stringify(state.review.routing)}`].filter(Boolean).join('\n'),points:result.points};
-    showExport(`${state.c.id}-terrain-attempt.gpx`,routeGpx(route,state.data.sample,`Provisional automated terrain attempt from ${state.c.source.title} (${sourceResolution(state.c)}), constrained to the prepared crop. Not a surveyed walking track.`),'application/gpx+xml');
+    showExport(`${state.c.id}-terrain-attempt.gpx`,routeGpx(route,state.data.sample,`Provisional terrain attempt from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[]}),'application/gpx+xml');
   } catch(error){notice(error.message,true,true);}
 };
 $('remove-section').onclick=()=>{const s=section();if(!s||(isEndpointCase(state.c)&&currentEntry().segments.length===1))return;checkpoint();currentEntry().segments=currentEntry().segments.filter(item=>item.id!==s.id);state.selected=defaultSelection();state.picking=null;changed();};
 $('export-sections').onclick=()=>{try{showExport(`${state.c.id}-selected-sections.gpx`,selectedGpx(currentEntry(),state.data.recording),'application/gpx+xml');}catch(error){notice(error.message,true,true);}};
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.picking){state.picking=null;notice('');renderGeometry();}});
-for (const id of ['show-shade','show-contours','show-recorded','show-attempts']) $(id).onchange = applyLayers;
+for (const id of ['show-shade','show-contours','show-water','show-recorded','show-attempts']) $(id).onchange = applyLayers;
 for (const button of document.querySelectorAll('[data-interval]')) button.onclick = () => {
   state.interval = Number(button.dataset.interval);
   for (const item of document.querySelectorAll('[data-interval]')) item.setAttribute('aria-pressed',String(item===button));
@@ -587,6 +645,7 @@ async function start() {
   $('case-select').disabled=false;
   const [west,south,east,north]=state.manifest.cases[0].bounds;
   map=new maplibregl.Map({container:'map',style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center:[(west+east)/2,(south+north)/2],zoom:15,maxZoom:18,minZoom:8,attributionControl:false,renderWorldCopies:false,pitchWithRotate:false,dragRotate:false});
+  new ResizeObserver(()=>map.resize()).observe($('map'));
   map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
   map.addControl(new maplibregl.ScaleControl({maxWidth:110,unit:'metric'}),'bottom-right');
   map.addControl(new maplibregl.AttributionControl({compact:true}),'bottom-right');

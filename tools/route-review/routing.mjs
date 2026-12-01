@@ -1,6 +1,7 @@
 import { distance, elevationSampler } from './core.mjs';
 import { DEFAULT_WEIGHTS, routingSettings } from './routing-config.mjs';
 import { smoothRouteLeg } from './route-smoothing.mjs';
+import { createWaterBarrier } from './water.mjs';
 
 const MERCATOR = 6378137;
 const EARTH = 6371008.8;
@@ -76,10 +77,13 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const { width, height, nodata, transform: [x0, dx, , y0, , dy] } = grid;
   const spacing = options.latticeSpacingMetres ?? 4;
   const maxExpanded = options.maxExpandedNodes ?? MAX_EXPANDED;
+  const maxLatticeNodes=options.maxLatticeNodes??2000000;
   const settings=routingSettings({weights:{...DEFAULT_WEIGHTS,...options.weights},smoothing:options.smoothing??true});
   const weights=Object.freeze(settings.weights);
+  const water=options.water===undefined?null:createWaterBarrier(options.water);
   if (!Number.isFinite(spacing) || spacing < 1 || spacing > 20
-      || !Number.isInteger(maxExpanded) || maxExpanded < 1 || maxExpanded > MAX_EXPANDED) {
+      || !Number.isInteger(maxExpanded) || maxExpanded < 1 || maxExpanded > MAX_EXPANDED
+      || !Number.isInteger(maxLatticeNodes)||maxLatticeNodes<16||maxLatticeNodes>2000000) {
     throw new Error('Invalid router spacing or expansion budget');
   }
   const view = new DataView(buffer);
@@ -88,11 +92,16 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   let missingCells = 0;
   for (let i = 0; i < width * height; i++) if (!validElevation(view.getFloat32(i * 4, true))) missingCells++;
   const centreScale = EARTH / MERCATOR / Math.cosh((y0 + height * dy / 2) / MERCATOR);
-  const strideX = Math.max(1, Math.round(spacing / (dx * centreScale)));
-  const strideY = Math.max(1, Math.round(spacing / (-dy * centreScale)));
+  let strideX = Math.max(1, Math.round(spacing / (dx * centreScale)));
+  let strideY = Math.max(1, Math.round(spacing / (-dy * centreScale)));
+  const axisCount=(size,stride)=>Math.ceil((size-1)/stride)+1;
+  const initialStride=[strideX,strideY];
+  while(axisCount(width,strideX)*axisCount(height,strideY)>maxLatticeNodes) {
+    if(width/strideX>=height/strideY)strideX++;else strideY++;
+  }
   const columns = latticeAxis(width, strideX), rows = latticeAxis(height, strideY);
   const nx = columns.length, ny = rows.length, count = nx * ny;
-  if (count > 2000000) throw new Error('Elevation crop is too large for this bounded local router');
+  if (count > maxLatticeNodes) throw new Error('Elevation crop is too large for this bounded local router');
   const lons = columns.map(x => longitude(x0 + (x + 0.5) * dx));
   const lats = rows.map(y => latitude(y0 + (y + 0.5) * dy));
   // Eight directed costs share each native evaluation with its reverse edge.
@@ -105,12 +114,13 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   let generation = 0;
 
   const assumptions = Object.freeze({
-    version: 2,
+    version: 4,
     kind: 'provisional-terrain-only-baseline',
     algorithm: 'A* on an 8-neighbour lattice; admissible spherical ground-distance plus unavoidable net elevation-cost lower bound; independent ordered waypoint legs',
     source: 'Float32 LE review DEM in EPSG:3857; original resolution and processing are recorded in case metadata; no recorded-line attraction or learned weights',
     lattice: Object.freeze({ requestedGroundMetres: spacing, strideCells: [strideX, strideY],
-      approximateGroundMetres: [strideX * dx * centreScale, strideY * -dy * centreScale], nodes: count }),
+      approximateGroundMetres: [strideX * dx * centreScale, strideY * -dy * centreScale], nodes: count,
+      adjustedForSize:strideX!==initialStride[0]||strideY!==initialStride[1],maxNodes:maxLatticeNodes }),
     maxExpandedNodes: maxExpanded,
     budget: 'Shared node-expansion cap across all legs of one request; no partial route on exhaustion',
     weights,
@@ -123,8 +133,10 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     spurRadiiMetres:SPUR_RADII,
     smoothing:settings.smoothing?'Two bounded local averaging passes, at most 2 ground m displacement; exact anchors retained; every moved edge rechecked for coverage, terrain cost, grade and gully strength.':'Disabled; raw lattice route.',
     validation: 'Every lattice edge and exact-anchor connector samples at at most half the smaller native pixel spacing; every crossed interpolation cell is checked when nodata exists, including diagonal corner supports',
-    anchors: 'Exact start, end and required waypoints in supplied order; native-verified connectors to nearby lattice nodes; no straight-line fallback',
+    anchors: 'Exact start, end and required waypoints in supplied order; native-verified connectors to nearby lattice nodes; no straight-line fallback. Explicit user-selected straight legs bypass search and checks only between their two anchors.',
     nativeMissingCells: missingCells,
+    water: water?`Mapped water is a hard vector barrier (${water.polygonCount} polygon parts). Shoreline intersections, anchors, lattice edges and smoothed edges are rejected; island holes remain land. No automatic bridge or ford exceptions. Explicit straight-line overrides bypass the barrier only on the chosen legs.`:'Water polygons were not supplied for this case; no water exclusion is available.',
+    straightOverrides: Object.freeze({legIndices:[],validation:'Explicit straight legs are user-directed geometry, not searched or terrain/water-verified. Their cost and gain/loss are excluded from verified terrain metrics.'}),
     approximation: 'Coarse lattice can miss narrow passages or better routes; native DEM noise can inflate climb cost; incomplete gully stencils omit unavailable bank pairs; crest preference requires coverage on both flanks and can miss or misclassify terrain forms',
     limitations: 'No vegetation, mapped tracks, cliffs/passability, water flow, land access or safety model; not a safe-route or continuous-terrain optimality claim',
   });
@@ -248,6 +260,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   }
 
   function evaluateEdge(a, b) {
+    if(water?.segmentBlocked(a.coordinate,b.coordinate))return null;
     let previousZ = sample(a.x, a.y);
     if (previousZ === null || sample(b.x, b.y) === null || !supportsCovered(a, b)) return null;
     const length = distance(a.coordinate, b.coordinate);
@@ -315,7 +328,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   function legRoute(start, end, state, progress) {
     if (start.coordinate.every((v, i) => v === end.coordinate[i])) return { status: 'ok', vertices: [start, end] };
     const starts = connections(start, true), ends = connections(end, false);
-    if (!starts.size || !ends.size) return { status: 'no-route', message: 'An anchor has no native-verified connection to the search lattice. A data gap or a passage narrower than the lattice may prevent routing.' };
+    if (!starts.size || !ends.size) return { status: 'no-route', message: 'An anchor has no verified connection to the search lattice. Mapped water, a data gap or a passage narrower than the lattice may prevent routing.' };
     generation = (generation + 1) >>> 0;
     if (!generation) { seen.fill(0); closed.fill(0); generation = 1; }
     const heap = new MinHeap();
@@ -358,7 +371,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       }
       if (state.expanded % 4096 === 0) progress?.({ expandedNodes: state.expanded, frontierNodes: heap.items.length });
     }
-    if (bestNode < 0) return { status: 'no-route', message: 'No route was found within the available DEM and coarse search lattice. Data gaps or narrow passages may disconnect the graph; this does not prove the terrain is impassable.' };
+    if (bestNode < 0) return { status: 'no-route', message: 'No route was found within the available DEM and coarse search lattice. Data gaps, mapped water or narrow passages may disconnect the graph; this does not prove the terrain is impassable.' };
     const vertices = [];
     for (let id = bestNode; id >= 0; id = parents[id]) vertices.push(vertex(id));
     vertices.reverse();
@@ -367,36 +380,56 @@ export function createTerrainRouter(grid, buffer, options = {}) {
 
   function route(request, onProgress) {
     const state = { expanded: 0 };
-    const result = (status, extra = {}) => ({ status, ...extra, assumptions, expandedNodes: state.expanded });
+    let requestAssumptions=assumptions;
+    const result = (status, extra = {}) => ({ status, ...extra, assumptions:requestAssumptions, expandedNodes: state.expanded });
     try {
       const { start, end, waypoints = [] } = request ?? {};
       if (!validCoordinate(start) || !validCoordinate(end) || !Array.isArray(waypoints)
           || waypoints.length > 100 || !waypoints.every(validCoordinate)) return result('error', { message: 'Provide valid start/end coordinates and at most 100 ordered waypoints.' });
+      const straightLegs=request.straightLegs===undefined?Array(waypoints.length+1).fill(false):request.straightLegs;
+      if(!Array.isArray(straightLegs)||straightLegs.length!==waypoints.length+1||!Array.from(straightLegs).every(v=>typeof v==='boolean'))return result('error',{message:'Provide one explicit true/false straight-line choice for every ordered leg.'});
+      const overriddenLegs=straightLegs.flatMap((enabled,index)=>enabled?[index]:[]);
+      if(overriddenLegs.length)requestAssumptions={...assumptions,straightOverrides:{...assumptions.straightOverrides,legIndices:overriddenLegs}};
       const anchors = [start, ...waypoints, end].map(anchor);
-      for (let i = 0; i < anchors.length; i++) if (sample(anchors[i].x, anchors[i].y) === null) {
+      // A wet/missing-data anchor may be used only when every adjacent leg is
+      // explicitly overridden. It can never become a connector for A* search.
+      const uncheckedAnchor=i=>(i===0||straightLegs[i-1])&&(i===anchors.length-1||straightLegs[i]);
+      for (let i = 0; i < anchors.length; i++) if (!uncheckedAnchor(i)&&sample(anchors[i].x, anchors[i].y) === null) {
         return result('outside-coverage', { message: `Required anchor ${i + 1} is outside the DEM or needs missing elevation cells.`, anchorIndex: i });
       }
-      const vertices = [], waypointIndices = [0];
+      for(let i=0;i<anchors.length;i++)if(!uncheckedAnchor(i)&&water?.pointBlocked(anchors[i].coordinate)) {
+        return result('blocked-water',{message:`Required anchor ${i+1} is in mapped water or on its shoreline. Move the anchor onto land; it has not been snapped automatically.`,anchorIndex:i});
+      }
+      const vertices = [], waypointIndices = [0],overrides=[];
       for (let i = 1; i < anchors.length; i++) {
         const progress = value => onProgress?.({ leg: i, legs: anchors.length - 1, maxExpandedNodes: maxExpanded, ...value });
         progress({ expandedNodes: state.expanded, frontierNodes: 0 });
-        const leg = legRoute(anchors[i - 1], anchors[i], state, progress);
+        const straight=straightLegs[i-1];
+        const leg = straight?{status:'ok',vertices:[anchors[i-1],anchors[i]]}:legRoute(anchors[i - 1], anchors[i], state, progress);
         if (leg.status !== 'ok') return result(leg.status, { message: leg.message, leg: i });
-        const legVertices=settings.smoothing?smoothRouteLeg(leg.vertices,{evaluateEdge,interpolate,distance:(a,b)=>distance(a.coordinate,b.coordinate)}):leg.vertices;
+        const legVertices=!straight&&settings.smoothing?smoothRouteLeg(leg.vertices,{evaluateEdge,interpolate,distance:(a,b)=>distance(a.coordinate,b.coordinate)}):leg.vertices;
+        const startPointIndex=Math.max(0,vertices.length-1);
         vertices.push(...(vertices.length ? legVertices.slice(1) : legVertices));
         waypointIndices.push(vertices.length - 1);
+        if(straight)overrides.push({legIndex:i-1,startPointIndex,endPointIndex:vertices.length-1,lengthMetres:distance(anchors[i-1].coordinate,anchors[i].coordinate)});
       }
       const metrics = { length: 0, ascent: 0, descent: 0, cost: 0 };
+      const directEdges=new Set(overrides.map(leg=>leg.endPointIndex));
+      let directLength=0;
       // Recheck the returned polyline, not merely its selected graph nodes.
       for (let i = 1; i < vertices.length; i++) {
+        if(directEdges.has(i)){directLength+=distance(vertices[i-1].coordinate,vertices[i].coordinate);continue;}
         const edge = evaluateEdge(vertices[i - 1], vertices[i]);
-        if (!edge) return result('error', { message: 'Final native DEM verification failed; no route is returned.' });
+        if (!edge) return result('error', { message: 'Final DEM or water-barrier verification failed; no route is returned.' });
         metrics.length += edge.length;
         metrics.ascent += edge.ascent;
         metrics.descent += edge.descent;
         metrics.cost += edge.forward;
       }
-      return result('ok', { points: vertices.map(v => [...v.coordinate]), waypointIndices, metrics });
+      if(metrics.length+directLength>100000)return result('error',{message:'Review routes are limited to 100 km; no partial route is returned.'});
+      return result('ok', { points: vertices.map(v => [...v.coordinate]), waypointIndices, overrides,
+        metrics:overrides.length?{length:metrics.length+directLength,ascent:null,descent:null,cost:null}:metrics,
+        ...(overrides.length?{verifiedTerrainMetrics:metrics}:{}) });
     } catch (error) {
       return result('error', { message: error instanceof Error ? error.message : String(error) });
     }

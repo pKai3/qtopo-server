@@ -71,3 +71,37 @@ test('removing a manual summit stop also suppresses its automatic replacement',a
   assert.equal(applySummitWaypoints(removed,peaks,recording.points).waypoints.length,0);
   assert.equal(section.waypoints.length,1);
 });
+
+test('a prominent ridge crossing can be a required stop without being called a summit',async()=>{
+  const {findRecordedSummits,applySummitWaypoints}=await summits;
+  const ridge=([lon,lat])=>hill([lon,0])+lat*metres*0.12;
+  assert.deepEqual(findRecordedSummits(recording,ridge),[]);
+  const stops=findRecordedSummits(recording,ridge,{includeRidgeCrossings:true});
+  assert.equal(stops.length,1);assert.equal(stops[0].kind,'ridge');
+  assert.equal(stops[0].recordingIndex,30);
+  const section=applySummitWaypoints({id:'s',start:0,end:60,waypoints:[]},stops,recording.points);
+  assert.match(section.waypoints[0].name,/Ridge crossing/);
+  assert.equal(section.waypoints[0].autoSummit.kind,'ridge');
+  const {emptyReview,validateReview}=await import('../tools/route-review/core.mjs');
+  const pack={datasetId:'ridge-pack',cases:[{id:'r',fullPointCount:61,suggestedSegments:[{id:'s',name:'Off-track',start:0,end:60}]}]};
+  const review=emptyReview(pack);review.cases.r.segments[0].waypoints=section.waypoints;
+  assert.deepEqual(validateReview(review,pack),review,'ridge classification survives saving');
+});
+
+test('minor bumps and unsupported flanks do not create automatic ridge stops',async()=>{
+  const {findRecordedSummits}=await summits;
+  const ridge=([lon,lat])=>100+(hill([lon,0])-100)*0.4+lat*metres*0.12;
+  assert.deepEqual(findRecordedSummits(recording,ridge,{includeRidgeCrossings:true}),[]);
+  assert.deepEqual(findRecordedSummits(recording,p=>p[1]>0.0001?null:hill([p[0],0])+p[1]*metres*0.12,{includeRidgeCrossings:true}),[]);
+});
+
+test('named mapped summits require an actual nearby recorded visit and supported heights',async()=>{
+  const {findRecordedSummits}=await summits;
+  const named={name:'Example Peak',point:point(0,5)};
+  const found=findRecordedSummits(recording,hill,{mappedPeaks:[named]});
+  assert.equal(found.length,1);assert.equal(found[0].name,'Example Peak');
+  assert.deepEqual(found[0].point,recording.points[30]);
+  const noVisit={points:[point(-200),point(200)],gaps:[]};
+  assert.equal(findRecordedSummits(noVisit,()=>100,{mappedPeaks:[named]}).length,0,'interpolated line crossing is not a recorded visit');
+  assert.equal(findRecordedSummits(recording,p=>p[1]===0?100:200,{mappedPeaks:[named]}).length,0,'height mismatch rejects nearby horizontal point');
+});

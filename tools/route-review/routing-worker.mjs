@@ -5,7 +5,7 @@ self.onmessage = ({ data }) => {
   if (data?.type === 'init') {
     router = undefined;
     try {
-      router = createTerrainRouter(data.grid, data.buffer, data.settings);
+      router = createTerrainRouter(data.grid, data.buffer, {...data.settings,water:data.water});
       self.postMessage({ type: 'ready', assumptions: router.assumptions });
     } catch (error) {
       self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });

@@ -253,6 +253,7 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   pack.cases.push({id:'endpoints',kind:'endpoints',source:{nativeSpacingMetres:30},bounds:[-127,51,-125,53],endpoints:{start:[-126.33,52.22],end:[-126.21,52.11]},contourIntervalMetres:10,contourMinZoom:10,contourMaxZoom:16,files:{}});
   const {DatabaseSync}=require('node:sqlite');const {createHash}=require('node:crypto');const {gzipSync}=require('node:zlib');
   const tileBytes=gzipSync(Buffer.from('vector-tile-fixture'));
+  pack.cases[0].water={file:'water.geojson'};
   for(const c of pack.cases){
     await fs.mkdir(path.join(dir,c.id));
     for(const name of ['elevation.f32','hillshade.png',...(c.kind==='endpoints'?[]:['full-route.json','recorded.geojson'])])await fs.writeFile(path.join(dir,c.id,name),'fixture');
@@ -262,6 +263,11 @@ test('local server serves only review assets and rejects foreign hosts, writes a
     if(c.kind==='endpoints')db.prepare('INSERT INTO tiles VALUES (?,?,?,?)').run(10,1,1021,tileBytes);
     db.close();
     c.files['contours.mbtiles']={sha256:createHash('sha256').update(await fs.readFile(dbPath)).digest('hex')};
+    if(c.water) {
+      const bytes=Buffer.from(JSON.stringify({type:'FeatureCollection',features:[]}));
+      await fs.writeFile(path.join(dir,c.id,'water.geojson'),bytes);
+      c.files['water.geojson']={bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+    }
   }
   await fs.writeFile(path.join(dir,'manifest.json'),JSON.stringify(pack));
   const vendor=path.join(dir,'vendor');await fs.mkdir(vendor);for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendor,name),'fixture');
@@ -281,6 +287,9 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.equal((await request('/vendor/maplibre-gl-worker.mjs?v=6.19.0')).status,200);
   assert.equal((await request('/routing-worker.mjs')).status,200);
   assert.equal((await request('/routing.mjs')).status,200);
+  assert.equal((await request('/water.mjs')).status,200);
+  assert.equal((await request('/data/one/water.geojson')).status,200);
+  assert.equal((await request('/data/two/water.geojson')).status,404);
   const tile=await request('/data/one/contours/12/1/2.pbf');assert.equal(tile.status,200);assert.equal(tile.headers['content-encoding'],'gzip');
   assert.equal((await request('/data/endpoints/contours/12/1/2.pbf')).status,200);
   assert.equal((await request('/data/endpoints/contours/10/1/2.pbf')).status,200);
@@ -297,4 +306,6 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.equal((await request('/',{'Sec-Fetch-Site':'cross-site'})).status,403);
   assert.equal((await request('/',{},'POST')).status,405);
   const health=await request('/healthz');assert.equal(health.status,200);assert.equal(JSON.parse(health.body).cases,4);
+  await fs.writeFile(path.join(dir,'one','water.geojson'),'corrupted');
+  assert.throws(()=>createReviewServer({dataDir:dir,vendorDir:vendor}),/water checksum/);
 });

@@ -3,7 +3,7 @@ import { distance, indexAtDistance, recordingDistances, routeStats } from './cor
 // These are conservative recorded summit visits, not a catalogue of named peaks.
 // Elevations come only from the DEM; GPX heights and interpolated recording gaps
 // cannot create a stop. A required stop stays on an actual original GPX point.
-export function findRecordedSummits(recording, sample) {
+export function findRecordedSummits(recording, sample, {includeRidgeCrossings=false,mappedPeaks=[]}={}) {
   const {points} = recording, distances = recordingDistances(points), candidates = [];
   const breaks = new Set((recording.gaps || []).map(g => g.afterIndex));
   const valid = z => Number.isFinite(z);
@@ -43,14 +43,27 @@ export function findRecordedSummits(recording, sample) {
           }
           const point=points[index].slice(0,2);
           let lower=0,confirmed=true;
-          for(const radius of [30,60]) for(let bearing=0;bearing<16;bearing++) {
+          const rings=[];
+          for(const radius of [30,60]) {
+            const ring=[];rings.push(ring);
+            for(let bearing=0;bearing<16;bearing++) {
             const angle=bearing*Math.PI/8;
             const location=[point[0]+radius*Math.cos(angle)/(111195.08*Math.cos(point[1]*Math.PI/180)),point[1]+radius*Math.sin(angle)/111195.08];
             const z=sample(location);
+            ring.push(z);
             if(!valid(z)||z>elevation+4) confirmed=false;
             if(radius===60&&valid(z)&&z<=elevation-5) lower++;
+            }
           }
-          if(confirmed&&lower>=12) candidates.push({recordingIndex:index,point,elevation,prominenceMetres:drop});
+          if(confirmed&&lower>=12)candidates.push({recordingIndex:index,point,elevation,prominenceMetres:drop});
+          else if(includeRidgeCrossings&&drop>=75&&rings.every(r=>r.every(valid))) {
+            // A substantial profile high can be a ridge crossing below a summit.
+            // Require opposing downhill flanks at both scales, and label it as
+            // a crossing rather than inventing a mountain-top visit.
+            const crest=Array.from({length:8},(_,i)=>i).some(i=>
+              rings[0][i]<=elevation-2&&rings[0][i+8]<=elevation-2&&rings[1][i]<=elevation-5&&rings[1][i+8]<=elevation-5);
+            if(crest)candidates.push({recordingIndex:index,point,elevation,prominenceMetres:drop,kind:'ridge'});
+          }
         }
       }
       first=last+1;
@@ -58,8 +71,24 @@ export function findRecordedSummits(recording, sample) {
   }
   let start=0;
   for(let i=0;i<points.length;i++) if(breaks.has(i)||i===points.length-1){examine(start,i);start=i+1;}
+  // A visited, mapped summit can be rounded away by a coarse DEM. Require an
+  // actual recording point within 40 m and consistent sampled terrain heights.
+  for(const peak of mappedPeaks.slice(0,2000)) {
+    if(!peak||typeof peak.name!=='string'||!peak.name||peak.name.length>140||!Array.isArray(peak.point)||peak.point.length!==2||!peak.point.every(Number.isFinite))continue;
+    const elevation=sample(peak.point);
+    if(!valid(elevation))continue;
+    let index=-1,closest=40;
+    for(let i=0;i<points.length;i++) {
+      const d=distance(points[i],peak.point);
+      if(d<closest){index=i;closest=d;}
+    }
+    if(index<0)continue;
+    const recordedElevation=sample(points[index]);
+    if(!valid(recordedElevation)||Math.abs(recordedElevation-elevation)>15)continue;
+    candidates.push({recordingIndex:index,point:points[index].slice(0,2),elevation:recordedElevation,name:peak.name});
+  }
   const kept=[];
-  for(const candidate of candidates.sort((a,b)=>b.elevation-a.elevation)) {
+  for(const candidate of candidates.sort((a,b)=>Number(!!b.name)-Number(!!a.name)||b.elevation-a.elevation)) {
     if(kept.some(p=>p.recordingIndex===candidate.recordingIndex || (Math.abs(distances[p.recordingIndex]-distances[candidate.recordingIndex])<300 && distance(p.point,candidate.point)<100))) continue;
     kept.push(candidate);
   }
@@ -96,7 +125,7 @@ export function applySummitWaypoints(section, candidates, points, distances=reco
     if(index<=section.start||index>=section.end||ignored.has(index)||waypoints.length>=20) continue;
     if(distance(peak.point,points[section.start])<40||distance(peak.point,points[section.end])<40) continue;
     if(waypoints.some(w=>w.autoSummit?.recordingIndex===index || (distance(w.point,peak.point)<40 && Math.abs(distances[nearestIndex(w.point)]-distances[index])<300))) continue;
-    const waypoint={id:`auto-summit-${index}`,name:`Summit · ${Math.round(peak.elevation)} m`,point:[...peak.point],autoSummit:{recordingIndex:index,edited:false}};
+    const waypoint={id:`auto-summit-${index}`,name:`${peak.name||(peak.kind==='ridge'?'Ridge crossing':'Summit')} · ${Math.round(peak.elevation)} m`,point:[...peak.point],autoSummit:{recordingIndex:index,edited:false,...(peak.kind?{kind:peak.kind}:{})}};
     // Preserve all existing manual ordering; insert new peaks according to their
     // position along the recording, rather than appending after the last stop.
     const insert=waypoints.findIndex(w=>(w.autoSummit&&!w.autoSummit.edited?w.autoSummit.recordingIndex:nearestIndex(w.point))>index);
