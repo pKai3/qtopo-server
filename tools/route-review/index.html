@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Queensland · Bushbash review</title>
+  <title>Terrain · Bushbash review</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/vendor/maplibre-gl.css">
   <link rel="stylesheet" href="/review.css">
 </head>
 <body>
   <header>
-    <div class="identity"><span class="mark" aria-hidden="true">⌁</span><div><h1>Bushbash review</h1><p>QUEENSLAND <span>·</span> 1 M LIDAR</p></div></div>
+    <div class="identity"><span class="mark" aria-hidden="true">⌁</span><div><h1>Bushbash review</h1><p id="source-resolution-label">TERRAIN ROUTE STUDIES</p></div></div>
     <div class="header-actions"><span class="offline"><i></i> Local terrain</span><button id="export-review" disabled>Export review</button><button id="open-import" disabled>Import</button></div>
   </header>
   <main>
@@ -24,20 +24,21 @@
         <div class="section-title"><h2>Terrain</h2><button id="fit" class="text-button" disabled>Fit terrain ↗</button><button id="fit-recording" class="text-button" disabled>Full route ↗</button></div>
         <div class="contour-control"><span>Contour interval</span><div class="segments" aria-label="Contour interval"><button data-interval="1" aria-pressed="false">1 m</button><button data-interval="5" aria-pressed="true">5 m</button><button data-interval="10" aria-pressed="false">10 m</button></div></div>
         <p id="contour-detail" class="fine"></p>
-        <div class="checks"><label><input id="show-shade" type="checkbox" checked> Relief</label><label><input id="show-contours" type="checkbox" checked> Contours</label><label><input id="show-recorded" type="checkbox" checked><i class="swatch context"></i> Full route</label></div>
+        <div class="checks"><label><input id="show-shade" type="checkbox" checked> Relief</label><label><input id="show-contours" type="checkbox" checked> Contours</label><label data-recording-only><input id="show-recorded" type="checkbox" checked><i class="swatch context"></i> Full route</label></div>
       </section>
       <section class="sections-section">
-        <div class="section-title"><h2>Selected sections</h2><button id="add-section" class="text-button" disabled>＋ Add section</button></div>
+        <div class="section-title"><h2 id="sections-title">Selected sections</h2><button id="add-section" class="text-button" disabled>＋ Add section</button></div>
         <div id="section-list" class="route-list" aria-label="Selected recording sections"></div>
         <div id="section-controls" hidden>
           <label class="sr-only" for="section-name">Section name</label><input id="section-name" maxlength="160">
-          <div class="section-range"><label>Start (km)<input id="section-start" type="number" min="0" step="0.01"></label><label>End (km)<input id="section-end" type="number" min="0" step="0.01"></label></div>
+          <div class="section-range" data-recording-only><label>Start (km)<input id="section-start" type="number" min="0" step="0.01"></label><label>End (km)<input id="section-end" type="number" min="0" step="0.01"></label></div>
           <div class="edit-actions"><button id="pick-start">Pick start on map</button><button id="pick-end">Pick end on map</button><button id="fit-section">Fit section</button><button id="remove-section" class="danger">Remove</button></div>
-          <p class="fine">Drag A/B along the recording, pick endpoints on the map, or enter distances from the start of the full GPX.</p>
+          <p class="fine" data-recording-only>Drag A/B along the recording, pick endpoints on the map, or enter distances from the start of the full GPX.</p>
+          <p id="endpoint-help" class="fine" hidden></p>
           <div class="waypoint-heading"><h3>Required waypoints</h3><button id="add-waypoint" class="text-button">＋ Add waypoint</button></div>
           <ol id="waypoint-list" class="waypoint-list" aria-label="Required waypoints in visit order"></ol>
           <p class="fine">The terrain attempt visits these in order between A and B. Click the map to place a stop; drag its numbered marker to move it.</p>
-          <p class="fine">Obvious summit visits in your recording become automatic stops. You can move or remove them like any waypoint.</p>
+          <p class="fine" data-recording-only>Obvious summit visits in your recording become automatic stops. You can move or remove them like any waypoint.</p>
           <button id="restore-summits" class="text-button" disabled>Restore removed summit stops</button>
         </div>
         <div class="note-footer"><button id="undo-all" class="text-button" disabled>Undo last edit</button><button id="export-sections" class="text-button" disabled>Export sections GPX ↓</button></div>
@@ -48,7 +49,7 @@
         <table id="attempt-comparison" hidden><thead><tr><th>Route</th><th>km</th><th>↑ m</th><th>↓ m</th></tr></thead><tbody></tbody></table>
         <div class="note-footer"><button id="retry-attempts" class="text-button" disabled>Recalculate</button><button id="export-attempt" class="text-button" disabled>Export attempt GPX ↓</button></div>
         <details class="weight-panel"><summary>Routing weights</summary><p class="fine">Applied to all sections. Higher values give that factor more influence; these are relative costs, not walking speeds.</p><div id="weight-controls"></div><label class="compact-check smoothing-control"><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><p class="fine">Smoothing preserves required stops and checks each moved segment against the terrain.</p><button id="reset-weights" class="text-button">Reset weights and smoothing</button></details>
-        <details class="attempt-assumptions"><summary>Provisional routing assumptions</summary><p>Uses the 1 m DEM with an approximately 4 m search grid. It penalises climbing, descent, steep grades, sidehilling and gullies, and favours locally raised spur crests. Required waypoints are visited exactly, in order.</p><p>No vegetation, tracks or cliff-passability data. The result is a terrain experiment, constrained to this prepared crop; it has not learned your route choices.</p><p id="attempt-weights"></p></details>
+        <details class="attempt-assumptions"><summary>Provisional routing assumptions</summary><p id="attempt-terrain-assumptions"></p><p>It penalises climbing, descent, steep grades, sidehilling and gullies, and favours locally raised spur crests. Required waypoints are visited exactly, in order.</p><p>No vegetation, tracks or cliff-passability data. The result is a terrain experiment, constrained to this prepared crop; it has not learned your route choices.</p><p id="attempt-weights"></p></details>
       </section>
       <section class="routes-section">
         <div class="section-title"><h2>Alternatives</h2><button id="new-route" class="text-button" disabled>＋ Draw alternative</button></div>
@@ -57,21 +58,21 @@
           <label class="sr-only" for="route-name">Alternative name</label><input id="route-name" maxlength="160" placeholder="Alternative name">
           <div class="edit-actions"><button id="finish" class="primary">Finish drawing</button><button id="undo">Undo</button><button id="reverse" title="Reverse the route direction">Reverse</button><button id="delete" class="danger">Delete</button></div>
         </div>
-        <p id="draw-help" class="muted">Choose the recorded route or draw an alternative to compare.</p>
-        <div class="stats"><div><strong id="stat-length">—</strong><span>DISTANCE</span></div><div><strong id="stat-up">—</strong><span>ASCENT</span></div><div><strong id="stat-down">—</strong><span>DESCENT</span></div></div>
-        <div class="profile-wrap"><svg id="profile" viewBox="0 0 300 94" role="img" aria-label="Elevation profile"></svg><div id="profile-labels" class="muted"></div></div>
+        <p id="draw-help" class="muted">Select a route to review or draw an alternative.</p>
+        <div id="route-stats" class="stats"><div><strong id="stat-length">—</strong><span>DISTANCE</span></div><div><strong id="stat-up">—</strong><span>ASCENT</span></div><div><strong id="stat-down">—</strong><span>DESCENT</span></div></div>
+        <div id="route-profile" class="profile-wrap"><svg id="profile" viewBox="0 0 300 94" role="img" aria-label="Elevation profile"></svg><div id="profile-labels" class="muted"></div></div>
         <p id="stats-note" class="fine">Elevations sampled from the DEM every 5 m along the route. Ascent and descent are estimates.</p>
         <label class="eyebrow" for="route-notes">WHY THIS ROUTE?</label>
         <textarea id="route-notes" rows="4" maxlength="10000" disabled placeholder="Explain the spur, gully, climb or traverse that influenced your choice…"></textarea>
         <div class="note-footer"><span id="save-state" role="status">Loading…</span><button id="export-gpx" class="text-button" disabled>Export GPX ↓</button></div>
       </section>
-      <details class="source-section"><summary>About this terrain</summary><p id="source-title"></p><p>1 m is the source grid resolution. The contour buttons choose the vertical interval. Contours are unsmoothed.</p><p id="selection-note"></p><p id="source-processing"></p><p id="source-licence"></p><a id="source-link" target="_blank" rel="noreferrer">Survey metadata ↗</a></details>
+      <details class="source-section"><summary>About this terrain</summary><p id="source-title"></p><p id="source-resolution"></p><p id="selection-note"></p><p id="source-processing"></p><p id="source-licence"></p><a id="source-link" target="_blank" rel="noreferrer">Source metadata ↗</a></details>
       <p class="storage-note">Sections, waypoints, notes and drawings stay in this browser. Export a review to keep a backup or share your choices. Terrain attempts are recalculated from your selections.</p>
     </aside>
     <div class="map-shell">
       <div id="map" aria-label="Interactive terrain map"></div>
-      <div id="notice" class="notice" role="status">Loading your saved Queensland terrain…</div>
-      <div class="map-key"><span><i class="swatch context"></i> Full recording</span><span><i class="swatch recorded"></i> Selected</span><span><i class="swatch attempt"></i> Terrain attempt</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction">Dashed = recording gap</span></div>
+      <div id="notice" class="notice" role="status">Loading your saved terrain…</div>
+      <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full recording</span><span data-recording-only><i class="swatch recorded"></i> Selected</span><span><i class="swatch attempt"></i> Terrain attempt</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
       <div id="readout" class="readout">Move over the map for elevation</div>
       <div id="coverage-label" class="coverage-label">Prepared terrain extent</div>
     </div>

@@ -4,6 +4,19 @@ const EARTH = 6371008.8;
 const MERCATOR = 6378137;
 const radians = value => value * Math.PI / 180;
 export const MAX_POINTS = 2000;
+export const isEndpointCase = c => c.kind === 'endpoints';
+export const sourceResolution = c => `${c.source.nativeSpacingMetres} m DEM`;
+export const contourIntervals = c => [1, 5, 10].map(n => n * (c.contourIntervalMetres ?? 1));
+export function visibleContourInterval(c, zoom, requested) {
+  const levels=c.contourLevels??[{minZoom:12,intervalMetres:50},{minZoom:14,intervalMetres:10},{minZoom:15,intervalMetres:1}];
+  const available=levels.filter(level=>zoom>=level.minZoom).sort((a,b)=>a.minZoom-b.minZoom).at(-1);
+  return zoom<(c.contourMinZoom??12)||!available?null:Math.max(available.intervalMetres,requested);
+}
+
+export function sectionEndpoints(c, section, recording) {
+  if (isEndpointCase(c)) return { start: [...c.endpoints.start], end: [...c.endpoints.end] };
+  return { start: recording.points[section.start].slice(0, 2), end: recording.points[section.end].slice(0, 2) };
+}
 
 export function distance(a, b) {
   const dlat = radians(b[1] - a[1]), dlon = radians(b[0] - a[0]);
@@ -69,7 +82,8 @@ export function routeStats(points, sample, spacing = 5) {
 
 export function emptyReview(manifest) {
   return { version: 2, datasetId: manifest.datasetId, routing:routingSettings(), cases: Object.fromEntries(manifest.cases.map(c => [c.id, {
-    recordedNotes: '', routes: [], segments: (c.suggestedSegments || []).map(s => ({...s, notes: '', waypoints: []})),
+    recordedNotes: '', routes: [], segments: (isEndpointCase(c) ? [{id:'endpoint-route',name:'Start to end'}] : c.suggestedSegments || [])
+      .map(s => ({...s, notes: '', waypoints: []})),
   }])) };
 }
 
@@ -81,14 +95,19 @@ export function validateReview(value, manifest) {
   output.routing=routingSettings(value.routing);
   const text = (s, max) => typeof s === 'string' && s.length <= max;
   if (Object.keys(value.cases).some(id => !manifest.cases.some(c => c.id === id))) throw new Error('Unknown case in review');
+  const priorIds = manifest.previousCaseIds?.[value.datasetId];
   for (const c of manifest.cases) {
     const entry = value.cases[c.id];
+    // Only a proven addition to a compatible older pack may be initialised.
+    // Missing data for an old case (or this exact pack) remains an error.
+    if (entry === undefined && value.datasetId !== manifest.datasetId && Array.isArray(priorIds) && !priorIds.includes(c.id)) continue;
     if (!entry || !text(entry.recordedNotes, 10000) || !Array.isArray(entry.routes) || entry.routes.length > 50) throw new Error('Invalid case notes or route count');
+    const endpoint = isEndpointCase(c);
     const ids = new Set();
     let segments = value.version === 1 ? output.cases[c.id].segments : entry.segments;
-    if (!Array.isArray(segments) || segments.length > 50) throw new Error('Invalid selected sections');
+    if (!Array.isArray(segments) || segments.length > 50 || (endpoint && !segments.length)) throw new Error('Invalid selected sections');
     const prior=manifest.previousSuggestions?.[value.datasetId]?.[c.id];
-    if(value.datasetId!==manifest.datasetId && prior && JSON.stringify(prior)!==JSON.stringify(c.suggestedSegments)) {
+    if(!endpoint && value.datasetId!==manifest.datasetId && prior && JSON.stringify(prior)!==JSON.stringify(c.suggestedSegments)) {
       const untouched=s=>prior.some(p=>s.id===p.id && s.name===p.name && s.start===p.start && s.end===p.end && !s.notes && !(s.waypoints?.length) && !(s.ignoredSummits?.length));
       // Only refresh the complete old default set. If a user removed or edited
       // one of several suggestions, adding the whole new set would revive it.
@@ -101,17 +120,19 @@ export function validateReview(value, manifest) {
     const segmentIds = new Set();
     output.cases[c.id] = { recordedNotes: entry.recordedNotes, segments: segments.map(s => {
       if (!s || !text(s.id,100) || !s.id || segmentIds.has(s.id) || !text(s.name,160) || !text(s.notes,10000)
-        || !Number.isInteger(s.start) || !Number.isInteger(s.end) || s.start < 0 || s.start >= s.end || s.end >= c.fullPointCount) throw new Error('Invalid selected section range');
+        || (endpoint ? s.start !== undefined || s.end !== undefined
+          : !Number.isInteger(s.start) || !Number.isInteger(s.end) || s.start < 0 || s.start >= s.end || s.end >= c.fullPointCount)) throw new Error('Invalid selected section range');
       segmentIds.add(s.id);
       const waypointIds = new Set(), waypoints = s.waypoints ?? [];
       if (!Array.isArray(waypoints) || waypoints.length > 20) throw new Error('A section can have up to 20 required waypoints');
+      if (endpoint && s.ignoredSummits?.length) throw new Error('Endpoint cases have no recording-derived summit stops');
       if(s.ignoredSummits!==undefined && (!Array.isArray(s.ignoredSummits)||s.ignoredSummits.length>2000||new Set(s.ignoredSummits).size!==s.ignoredSummits.length||s.ignoredSummits.some(i=>!Number.isInteger(i)||i<0||i>=c.fullPointCount))) throw new Error('Invalid ignored summit stops');
-      return {id:s.id,name:s.name,notes:s.notes,start:s.start,end:s.end,...(s.ignoredSummits!==undefined?{ignoredSummits:[...s.ignoredSummits]}:{}),waypoints:waypoints.map(w => {
+      return {id:s.id,name:s.name,notes:s.notes,...(!endpoint?{start:s.start,end:s.end}:{}),...(s.ignoredSummits!==undefined?{ignoredSummits:[...s.ignoredSummits]}:{}),waypoints:waypoints.map(w => {
         if (!w || !text(w.id,100) || !w.id || waypointIds.has(w.id) || !text(w.name,160)
           || !Array.isArray(w.point) || w.point.length !== 2 || !w.point.every(Number.isFinite)
           || Math.abs(w.point[0]) > 180 || Math.abs(w.point[1]) >= 85.051129) throw new Error('Invalid required waypoint');
         waypointIds.add(w.id);
-        if(w.autoSummit!==undefined && (!w.autoSummit || !Number.isInteger(w.autoSummit.recordingIndex) || w.autoSummit.recordingIndex<0 || w.autoSummit.recordingIndex>=c.fullPointCount || typeof w.autoSummit.edited!=='boolean')) throw new Error('Invalid automatic summit stop');
+        if(w.autoSummit!==undefined && (endpoint || !w.autoSummit || !Number.isInteger(w.autoSummit.recordingIndex) || w.autoSummit.recordingIndex<0 || w.autoSummit.recordingIndex>=c.fullPointCount || typeof w.autoSummit.edited!=='boolean')) throw new Error('Invalid automatic summit stop');
         return {id:w.id,name:w.name,point:[...w.point],...(w.autoSummit!==undefined?{autoSummit:{recordingIndex:w.autoSummit.recordingIndex,edited:w.autoSummit.edited}}:{})};
       })};
     }), routes: entry.routes.map(r => {
@@ -139,6 +160,9 @@ export function mergeReviews(current, imported, manifest, newId) {
   // Legacy reviews without settings preserve the current model selection.
   if(imported.routing!==undefined)merged.routing=incoming.routing;
   for (const c of manifest.cases) {
+    // An older import contains no decisions about a newly added case. Do not
+    // merge its initialised blank section into the user's current work.
+    if (imported.cases[c.id] === undefined) continue;
     const a = merged.cases[c.id], b = incoming.cases[c.id];
     const separator = '\n\n— Imported notes —\n\n';
     if (b.recordedNotes && !a.recordedNotes.split(separator).includes(b.recordedNotes)) a.recordedNotes = [a.recordedNotes, b.recordedNotes].filter(Boolean).join(separator);
@@ -203,6 +227,7 @@ export function recordingParts(points, gaps, start=0, end=points.length-1) {
 }
 
 export function selectedGpx(entry, recording) {
+  if (!recording || !Array.isArray(recording.points) || entry.segments.some(s => !Number.isInteger(s.start) || !Number.isInteger(s.end))) throw new Error('This case has no recorded GPX sections to export');
   if (!entry.segments.length) throw new Error('Select at least one section');
   const waypoints=entry.segments.flatMap(s=>(s.waypoints||[]).map((w,i)=>`<wpt lat="${w.point[1]}" lon="${w.point[0]}"><name>${escapeXml(w.name)}</name><desc>${escapeXml(`${s.name}: required stop ${i+1}`)}</desc></wpt>`));
   const tracks = entry.segments.map(section => {
@@ -220,7 +245,7 @@ export function selectedGpx(entry, recording) {
 }
 
 const escapeXml = text => String(text).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
-export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from Queensland 1 m LiDAR. Not a surveyed walking track.') {
+export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from the selected DEM. Not a surveyed walking track.') {
   if (route.points.length < 2) throw new Error('Add at least two points before exporting');
   return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description)}</desc></metadata><trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map(p => {
     const z = sample(p);

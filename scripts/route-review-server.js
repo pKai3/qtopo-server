@@ -12,7 +12,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 
 function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts') }) {
   const dataRoot = fs.realpathSync(dataDir);
   const manifest = JSON.parse(fs.readFileSync(path.join(dataRoot, 'manifest.json'), 'utf8'));
-  if (![1,2].includes(manifest.version) || !/^[a-f0-9]{64}$/.test(manifest.datasetId) || !Array.isArray(manifest.cases) || manifest.cases.length !== 3) throw new Error('Invalid QLD review pack');
+  if (![1,2].includes(manifest.version) || !/^[a-f0-9]{64}$/.test(manifest.datasetId) || !Array.isArray(manifest.cases) || !manifest.cases.length || manifest.cases.length > 50) throw new Error('Invalid terrain review pack');
   const files = new Map();
   const tileDatabases = new Map();
   function add(url, root, name) {
@@ -26,18 +26,30 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
   add('/data/manifest.json', dataRoot, 'manifest.json');
   const ids = new Set();
   for (const c of manifest.cases) {
-    if (!/^[a-z0-9-]+$/.test(c.id) || ids.has(c.id) || c.source?.nativeSpacingMetres !== 1) throw new Error('Invalid review case');
+    if (!/^[a-z0-9-]+$/.test(c.id) || ids.has(c.id) || !Number.isFinite(c.source?.nativeSpacingMetres) || c.source.nativeSpacingMetres <= 0
+        || (c.kind !== undefined && !['recording','endpoints'].includes(c.kind))
+        || (c.contourIntervalMetres !== undefined && (!Number.isFinite(c.contourIntervalMetres) || c.contourIntervalMetres <= 0))) throw new Error('Invalid review case');
+    const minzoom=c.contourMinZoom??12,maxzoom=c.contourMaxZoom??18;
+    if(!Number.isInteger(minzoom)||!Number.isInteger(maxzoom)||minzoom<0||maxzoom>22||minzoom>maxzoom)throw new Error('Invalid contour zoom range');
+    const endpoint = c.kind === 'endpoints';
+    if (endpoint && (manifest.version < 2 || !Array.isArray(c.bounds) || c.bounds.length !== 4 || !c.bounds.every(Number.isFinite)
+        || c.bounds[0] >= c.bounds[2] || c.bounds[1] >= c.bounds[3]
+        || !['start','end'].every(key => {
+          const p = c.endpoints?.[key];
+          return Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) < 85.051129
+            && p[0] >= c.bounds[0] && p[0] <= c.bounds[2] && p[1] >= c.bounds[1] && p[1] <= c.bounds[3];
+        }))) throw new Error('Invalid endpoint case anchors or coverage bounds');
     ids.add(c.id);
-    for (const name of ['elevation.f32', 'hillshade.png', 'recorded.geojson']) add(`/data/${c.id}/${name}`, dataRoot, `${c.id}/${name}`);
+    for (const name of ['elevation.f32', 'hillshade.png', ...(endpoint ? [] : ['recorded.geojson'])]) add(`/data/${c.id}/${name}`, dataRoot, `${c.id}/${name}`);
     if (manifest.version >= 2) {
-      add(`/data/${c.id}/full-route.json`, dataRoot, `${c.id}/full-route.json`);
+      if (!endpoint) add(`/data/${c.id}/full-route.json`, dataRoot, `${c.id}/full-route.json`);
       add(`/data/${c.id}/contours.mbtiles`, dataRoot, `${c.id}/contours.mbtiles`);
       const dbFile = files.get(`/data/${c.id}/contours.mbtiles`);
       files.delete(`/data/${c.id}/contours.mbtiles`);
       if (createHash('sha256').update(fs.readFileSync(dbFile)).digest('hex') !== c.files['contours.mbtiles'].sha256) throw new Error('Contour tiles checksum mismatch');
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(dbFile, { readOnly: true });
-      tileDatabases.set(c.id, { db, query: db.prepare('SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?') });
+      tileDatabases.set(c.id, { db, minzoom, maxzoom, query: db.prepare('SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?') });
     } else add(`/data/${c.id}/contours.geojson`, dataRoot, `${c.id}/contours.geojson`);
   }
   const server = http.createServer((req, res) => {
@@ -56,7 +68,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
       const tile = /^\/data\/([a-z0-9-]+)\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
       if (tile) {
         const db = tileDatabases.get(tile[1]), z=Number(tile[2]), x=Number(tile[3]), y=Number(tile[4]);
-        if (!db || z<12 || z>18 || x>=2**z || y>=2**z) return fail(404, 'Not found');
+        if (!db || z<db.minzoom || z>db.maxzoom || x>=2**z || y>=2**z) return fail(404, 'Not found');
         const row=db.query.get(z,x,2**z-1-y);
         if (!row) { res.writeHead(204); return res.end(); }
         const data=Buffer.from(row.tile_data);
@@ -84,10 +96,10 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
 }
 
 if (require.main === module) {
-  if (!process.env.REVIEW_DATA_DIR) throw new Error('Set REVIEW_DATA_DIR to a prepared private QLD review pack');
+  if (!process.env.REVIEW_DATA_DIR) throw new Error('Set REVIEW_DATA_DIR to a prepared private terrain review pack');
   const port = Number(process.env.PORT || 8789);
   const server = createReviewServer({ dataDir: process.env.REVIEW_DATA_DIR, vendorDir: process.env.REVIEW_VENDOR_DIR });
-  server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`QLD terrain review listening on port ${port}; private data: ${process.env.REVIEW_DATA_DIR}`));
+  server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`Terrain review listening on port ${port}; private data: ${process.env.REVIEW_DATA_DIR}`));
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.close(() => process.exit(0)));
 }
 module.exports = { createReviewServer };

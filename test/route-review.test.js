@@ -250,14 +250,17 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-review-test-'));
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const pack={version:2,datasetId:'a'.repeat(64),cases:['one','two','three'].map(id=>({id,source:{nativeSpacingMetres:1},files:{}}))};
+  pack.cases.push({id:'endpoints',kind:'endpoints',source:{nativeSpacingMetres:30},bounds:[-127,51,-125,53],endpoints:{start:[-126.33,52.22],end:[-126.21,52.11]},contourIntervalMetres:10,contourMinZoom:10,contourMaxZoom:16,files:{}});
   const {DatabaseSync}=require('node:sqlite');const {createHash}=require('node:crypto');const {gzipSync}=require('node:zlib');
   const tileBytes=gzipSync(Buffer.from('vector-tile-fixture'));
   for(const c of pack.cases){
     await fs.mkdir(path.join(dir,c.id));
-    for(const name of ['elevation.f32','full-route.json','hillshade.png','recorded.geojson'])await fs.writeFile(path.join(dir,c.id,name),'fixture');
+    for(const name of ['elevation.f32','hillshade.png',...(c.kind==='endpoints'?[]:['full-route.json','recorded.geojson'])])await fs.writeFile(path.join(dir,c.id,name),'fixture');
     const dbPath=path.join(dir,c.id,'contours.mbtiles'),db=new DatabaseSync(dbPath);
     db.exec('CREATE TABLE tiles (zoom_level INTEGER,tile_column INTEGER,tile_row INTEGER,tile_data BLOB)');
-    db.prepare('INSERT INTO tiles VALUES (?,?,?,?)').run(12,1,4093,tileBytes);db.close();
+    db.prepare('INSERT INTO tiles VALUES (?,?,?,?)').run(12,1,4093,tileBytes);
+    if(c.kind==='endpoints')db.prepare('INSERT INTO tiles VALUES (?,?,?,?)').run(10,1,1021,tileBytes);
+    db.close();
     c.files['contours.mbtiles']={sha256:createHash('sha256').update(await fs.readFile(dbPath)).digest('hex')};
   }
   await fs.writeFile(path.join(dir,'manifest.json'),JSON.stringify(pack));
@@ -271,10 +274,19 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   const home=await request('/');assert.equal(home.status,200);assert.match(home.body,/Bushbash review/);
   assert.match(home.headers['content-security-policy'],/connect-src 'self'/);
   assert.equal((await request('/data/one/elevation.f32')).status,200);
+  assert.equal((await request('/data/endpoints/elevation.f32')).status,200);
+  assert.equal((await request('/data/endpoints/hillshade.png')).status,200);
+  assert.equal((await request('/data/endpoints/full-route.json')).status,404);
+  assert.equal((await request('/data/endpoints/recorded.geojson')).status,404);
   assert.equal((await request('/vendor/maplibre-gl-worker.mjs?v=6.19.0')).status,200);
   assert.equal((await request('/routing-worker.mjs')).status,200);
   assert.equal((await request('/routing.mjs')).status,200);
   const tile=await request('/data/one/contours/12/1/2.pbf');assert.equal(tile.status,200);assert.equal(tile.headers['content-encoding'],'gzip');
+  assert.equal((await request('/data/endpoints/contours/12/1/2.pbf')).status,200);
+  assert.equal((await request('/data/endpoints/contours/10/1/2.pbf')).status,200);
+  assert.equal((await request('/data/endpoints/contours/9/1/2.pbf')).status,404);
+  assert.equal((await request('/data/endpoints/contours/16/1/2.pbf')).status,204);
+  assert.equal((await request('/data/endpoints/contours/17/1/2.pbf')).status,404);
   assert.equal((await request('/data/one/contours/12/1/3.pbf')).status,204);
   assert.equal((await request('/data/one/contours/19/1/2.pbf')).status,404);
   assert.equal((await request('/data/one/contours.mbtiles')).status,404);
@@ -284,5 +296,5 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.equal((await request('/',{Origin:'https://evil.example'})).status,403);
   assert.equal((await request('/',{'Sec-Fetch-Site':'cross-site'})).status,403);
   assert.equal((await request('/',{},'POST')).status,405);
-  assert.equal((await request('/healthz')).status,200);
+  const health=await request('/healthz');assert.equal(health.status,200);assert.equal(JSON.parse(health.body).cases,4);
 });

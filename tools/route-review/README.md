@@ -1,10 +1,10 @@
-# Queensland terrain review
+# Terrain route review
 
-A private local map for three Queensland bushbash examples. It shows verified **1 m LiDAR** terrain, full original GPXs, editable sections, required waypoints, manually drawn alternatives and a provisional automated terrain attempt for every selected section.
+A private local map for terrain-routing case studies. Recording cases show the full original GPX and editable sections; endpoint cases use supplied coordinates with fixed start/end anchors. Both support required waypoints, manually drawn alternatives and provisional automated terrain attempts. Source resolution, credits and contour intervals are shown per case; the Queensland examples use verified **1 m LiDAR**, while the British Columbia endpoint example uses **30 m MRDEM** terrain.
 
 The tool has its own Docker image and loopback server. Personal GPXs, DEMs and reviews stay outside Git and outside the image. Production QTopo and its release workflows are unchanged. Once the pack is prepared, the viewer makes no external map requests.
 
-## Prepare the private pack
+## Prepare the Queensland recording pack
 
 Requirements: Python 3, GDAL command-line tools and [Tippecanoe](https://github.com/felt/tippecanoe). The source folder must contain `{lizard-point,middle-ridge,barney-gwayala}-terrain/{elevation.tif,metadata.json}` and `trimmed/{id}-example.{gpx,json}`. Full originals are supplied separately or in `SOURCE/originals`. Inputs are deliberately not distributed with this repository.
 
@@ -24,6 +24,14 @@ The pack contains numeric Float32 elevations, relief PNGs, full recorded coordin
 
 Contours use `gdal_contour`. Tippecanoe simplifies only below maximum zoom; contours are not smoothed. Tiles progressively show 50 m at z12–13, 10 m at z14 and all 1 m lines from z15 through z18. The 5 m and 10 m buttons can reduce line density. Rebuild older packs to enable the finer lines at z15–16. Zoom is capped at 18. Relief uses [GDAL hillshade](https://gdal.org/en/stable/programs/gdaldem.html#hillshade) with local Mercator scale compensation; elevation values stay unchanged. Browser loading verifies asset sizes/checksums, and the server verifies the MBTiles checksum before opening it read-only.
 
+## Endpoint cases
+
+`scripts/add-endpoint-review.py` appends an endpoint study to an existing pack using a previously downloaded numeric DEM and provenance. It preserves the old cases and assets. Run the script with `--help` for its input contract. Endpoint entries declare `kind: "endpoints"`, `endpoints: {start: [longitude, latitude], end: [longitude, latitude]}`, normal grid/bounds/files/source metadata, and `source.nativeSpacingMetres`. They contain no fabricated GPX or recording assets. `contourIntervalMetres`, `contourMinZoom`, `contourMaxZoom` and `contourLevels: [{minZoom, intervalMetres}]` describe the actual tiles; omitted fields retain Queensland defaults.
+
+The initial `endpoint-route` section keeps the supplied anchors exact and allows ordered required stops and notes. Recording range controls, automatic summit stops, the full-recording profile and recorded-track comparisons are absent. The statistics table shows the calculated attempt only. Drawn alternatives retain their own profiles and export controls. Imported conflicting endpoint choices are kept as separate variants with the same fixed anchors.
+
+Compatible packs declare `previousCaseIds`, mapping each prior dataset ID to its complete case-ID list. A missing case is initialized only when that list proves it was newly added; missing old case data remains an error. Importing an old review does not add blank defaults to a new case already being edited. Existing saved reviews remain unchanged.
+
 ## Run locally
 
 With Docker running and the project's pinned MapLibre dependency installed:
@@ -42,7 +50,7 @@ The **full recording** is grey, selected sections are orange, automatic attempts
 
 Select a section to edit its start/end distances, pick new endpoints on the recording or drag A/B. **Add section** takes two clicks on the full recording; multiple sections can overlap and are routed separately. Distance fields disambiguate overlapping out-and-back lines. **Remove** and **Undo last edit** allow revision. The supplied selections are suggestions, not definitive classifications of off-trail travel.
 
-Within a section, **Add waypoint** then click a required stop anywhere on the map, such as a summit. Name it, drag its numbered marker, reorder it with the arrows or remove it. The attempt must visit A, each numbered stop in order, then B. A stop outside the available 1 m terrain is retained, but the attempt reports missing coverage. Editing endpoints or stops cancels obsolete work and recalculates; changing names/notes does not.
+Within a section, **Add waypoint** then click a required stop anywhere on the map, such as a summit. Name it, drag its numbered marker, reorder it with the arrows or remove it. The attempt must visit A, each numbered stop in order, then B. A stop outside the available terrain is retained, but the attempt reports missing coverage. Editing endpoints or stops cancels obsolete work and recalculates; changing names/notes does not.
 
 Obvious summit visits in the original recording are automatically added as **Auto summit** stops. Detection uses a 5 m DEM profile with a five-sample median and at least 25 m of profile drop on both sides, looking up to 2 km each way. At recording/coverage boundaries the available side is used. Every candidate must also be a local terrain high point: complete samples on 30 m and 60 m rings, none more than 4 m higher, and at least 12 of 16 samples on the outer ring at least 5 m lower. Stops use actual recorded coordinates, never an interpolated gap or GPX elevation spike. This conservative heuristic can miss broad or subtle summits; it does not infer mountain names.
 
@@ -52,7 +60,7 @@ Stops already within 40 m of a peak, including section endpoints, avoid redundan
 
 ## Preliminary routing model
 
-This is a configurable terrain baseline for discussion, not a model trained on the recorded hikes. It receives only endpoints and required waypoints; the recorded line does not attract the search. Each waypoint leg uses A* on an eight-neighbour lattice approximately 4 ground metres apart, derived from the 1 m DEM. Every edge and endpoint connector is checked at at most half-native-pixel spacing, including interpolation support around nodata. Exact anchors remain in the returned geometry. There is no straight-line fallback or coarse elevation fill.
+This is a configurable terrain baseline for discussion, not a model trained on the recorded hikes. It receives only endpoints and required waypoints; the recorded line does not attract the search. Each waypoint leg uses A* on an eight-neighbour lattice targeting approximately 4 ground metres, never finer than the supplied DEM pixels. The viewer reports the actual lattice spacing: about 4 m for Queensland and 30 m for this British Columbia crop. Every edge and endpoint connector is checked at at most half the supplied pixel spacing, including interpolation support around nodata. Reprojection, interpolation and closer sampling do not create finer source terrain detail. Exact anchors remain in the returned geometry. There is no straight-line fallback or coarse elevation fill.
 
 Expand **Routing weights** to adjust distance, ascent, descent, sidehilling, spur preference, gully avoidance and steep-grade penalties. Sliders and numeric inputs use the same values. Settings apply to every case, recalculate automatically, autosave and are included in review JSON and attempt GPX descriptions. **Reset weights and smoothing** restores the defaults. Changing a setting cancels obsolete calculations and uses a separate cache key, so a path computed with old weights cannot be labelled as a new result.
 
@@ -60,7 +68,7 @@ Defaults are distance 1, ascent 14, descent 3, sidehilling 12, spur preference 8
 
 Spur preference adds a nonnegative flank penalty, reduced where the centre is higher than both sides across the terrain gradient. It examines 12, 32 and 64 m radii, using an 8 m gradient to reduce sensitivity to single-cell bumps. If `c` is the largest positive minimum flank drop divided by radius and `s` is the gradient magnitude, the penalty per metre is `min(1, s / 0.15) / (1 + c / 0.08)`. Flat terrain is neutral; unknown gradient uses an undiscounted penalty instead of pretending it is flat. This is a local crest proxy, not a connected ridge network. Increasing the weight can justify extra distance or climbing to stay on a crest. All terms remain nonnegative; the A* lower bound uses the configured distance and unavoidable net-elevation costs.
 
-**Smooth route bends** applies two local averaging passes after each waypoint leg. Each interior point can move at most 2 ground metres from its lattice position. Both changed edges are checked against the native DEM; local and whole-leg cost may increase at most 0.5%, maximum grade at most 0.02 and local gully strength at most 0.01 relative to the original neighbouring edges. Anchors stay exact, there are no long shortcuts or unchecked splines, and final geometry is revalidated before display/export. Disable smoothing to inspect the raw lattice route. The original recording is never smoothed.
+**Smooth route bends** applies two local averaging passes after each waypoint leg. Each interior point can move at most 2 ground metres from its lattice position. Both changed edges are checked against the supplied DEM; local and whole-leg cost may increase at most 0.5%, maximum grade at most 0.02 and local gully strength at most 0.01 relative to the original neighbouring edges. Anchors stay exact, there are no long shortcuts or unchecked splines, and final geometry is revalidated before display/export. Disable smoothing to inspect the raw lattice route. The original recording is never smoothed.
 
 Search runs in a browser worker, sequentially for selected sections. It has a shared 400,000-node expansion limit across all waypoint legs of a section. A coarse lattice may miss narrow passages, and the best path within this crop may differ from one using a wider region. Missing coverage, disconnected paths and exhausted budgets are explicit failures, with no partial route drawn. There is no vegetation, track, water-flow, land-access or cliff/passability model and no hard slope cutoff. A plotted attempt is an experiment, not a validated hiking route.
 
@@ -77,7 +85,7 @@ Browser edits are not written to the server or automatically sent to an agent. S
 ## Validation
 
 ```sh
-node --test test/route-review.test.js test/terrain-routing.test.js test/route-smoothing.test.js test/route-summits.test.js
+node --test test/route-review.test.js test/route-endpoints.test.js test/terrain-routing.test.js test/route-smoothing.test.js test/route-summits.test.js
 python3 -m unittest discover -s test -p test_prepare_qld_review.py
 ```
 

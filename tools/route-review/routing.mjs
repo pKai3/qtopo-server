@@ -108,7 +108,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     version: 2,
     kind: 'provisional-terrain-only-baseline',
     algorithm: 'A* on an 8-neighbour lattice; admissible spherical ground-distance plus unavoidable net elevation-cost lower bound; independent ordered waypoint legs',
-    source: 'Native Float32 LE DEM in EPSG:3857; no recorded-line attraction or learned weights',
+    source: 'Float32 LE review DEM in EPSG:3857; original resolution and processing are recorded in case metadata; no recorded-line attraction or learned weights',
     lattice: Object.freeze({ requestedGroundMetres: spacing, strideCells: [strideX, strideY],
       approximateGroundMetres: [strideX * dx * centreScale, strideY * -dy * centreScale], nodes: count }),
     maxExpandedNodes: maxExpanded,
