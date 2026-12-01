@@ -87,13 +87,13 @@ function atomicJson(file, value) {
   fs.renameSync(temporary, file);
 }
 function readJson(file) {return JSON.parse(fs.readFileSync(file, 'utf8'));}
-function directoryBytes(directory) {
+function directoryBytes(directory,seen=new Set()) {
   let total=0;
   for(const entry of fs.readdirSync(directory,{withFileTypes:true})) {
     const file=path.join(directory,entry.name);
     if(entry.isSymbolicLink())throw error('Study storage contains an unexpected link',503);
-    if(entry.isDirectory())total+=directoryBytes(file);
-    else if(entry.isFile())total+=fs.statSync(file).size;
+    if(entry.isDirectory())total+=directoryBytes(file,seen);
+    else if(entry.isFile()){const stat=fs.statSync(file),key=`${stat.dev}:${stat.ino}`;if(!seen.has(key)){seen.add(key);total+=stat.size;}}
   }
   return total;
 }

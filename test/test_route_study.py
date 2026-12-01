@@ -149,7 +149,8 @@ class InputTests(TemporaryTest):
             r0,r1=math.floor((top-gt[3])/gt[5]),math.ceil((bottom-gt[3])/gt[5])
             self.assertEqual((c1-c0,r1-r0),(512,512))
             cells.append((c0,r0,c1,r1))
-        self.assertEqual(len(jobs),72)
+        self.assertEqual(len(jobs),78)
+        self.assertTrue(all(c0 % 512 == 0 and r0 % 512 == 0 for c0,r0,_,_ in cells))
         actual=[*study.geographic([gt[0]+min(c[0] for c in cells)*gt[1],gt[3]+max(c[3] for c in cells)*gt[5]]),
                 *study.geographic([gt[0]+max(c[2] for c in cells)*gt[1],gt[3]+min(c[1] for c in cells)*gt[5]])]
         self.assertTrue(study.contains(actual,bounds))
@@ -328,7 +329,7 @@ class ReuseTests(TemporaryTest):
         self.assertFalse((self.job/'output').exists())
 
     def test_download_failure_retains_completed_chunk_progress(self):
-        def fetch(spec,target,fetcher,progress,*args):
+        def fetch(spec,target,fetcher,progress,*args,**kwargs):
             progress('download','Downloading terrain',completed=2,total=4,downloadedBytes=4096,activeDownloads=2,
                      chunks=[{'id':0,'bounds':[152,-28,152.001,-27.999],'state':'ready'}])
             raise ValueError('Repeated invalid upstream elevations')
@@ -518,6 +519,49 @@ class NumericTests(TemporaryTest):
 
 @unittest.skipUnless(shutil.which('gdalinfo') and shutil.which('gdal_translate'),'GDAL CLI fixture checks')
 class FreshFetchTests(TemporaryTest):
+    def test_expanding_west_and_north_downloads_only_new_windows(self):
+        fetcher=self.root/'fetcher';fetcher.mkdir();(fetcher/'dem_arcgis.py').write_text('# offline adapter')
+        x,y=study.mercator([152.4,-28.0]);x,y=math.floor(x),math.ceil(y)
+        def bounds(w,s,e,n):
+            return [*study.geographic([x+w,y+s]),*study.geographic([x+e,y+n])]
+        original={'bounds':bounds(1,-400,400,-1)}
+        expanded={'bounds':bounds(-300,-400,400,300)}
+        calls=[]
+        class HTTP:
+            def get(self,*args):pass
+        arc=SimpleNamespace(_HTTPBudget=HTTP,list_qld_surveys=lambda *a,**kw:[{'raster_id':503,'native_spacing_metres':1,'attributes':{'is_public':1}}])
+        def fetch(provider,bbox,output,**kwargs):
+            calls.append(bbox)
+            left,bottom=study.mercator(bbox[:2]);right,top=study.mercator(bbox[2:])
+            col,row=math.floor(left-x),math.floor(y-top)
+            w,h=math.ceil(right-x)-col,math.ceil(y-bottom)-row
+            gt=[x+col,1,0,y-row,0,-1]
+            file=make_tif(output,[100+(col+i)/4+(row+j)/8 for j in range(h) for i in range(w)],[w,h],gt)
+            meta={'source':{'id':provider,'url':'https://example.test','native_spacing_metres':1,'survey':{'raster_id':503}},
+                  'request':{'bbox_epsg4326':bbox},'crop':{'size':[w,h],'geotransform':gt,'sha256':study.terrain.sha(file),'nodata':-9999,'band_type':'Float32'}}
+            write_json(output/'metadata.json',meta);return meta
+        arc.fetch_arcgis_region=fetch
+        fake=SimpleNamespace(loader=SimpleNamespace(exec_module=lambda _:None))
+        def run(spec,target,reuse=()):
+            target.mkdir();events=[]
+            points=[[sum(spec['bounds'][i::2])/2,sum(spec['bounds'][1::2])/2] for i in [0]]
+            with patch.object(study.importlib.util,'spec_from_file_location',return_value=fake),patch.object(study.importlib.util,'module_from_spec',return_value=arc):
+                study.fetch_region(spec,target,fetcher,lambda *a,**kw:events.append(kw),lambda *a:None,points,reuse_dirs=reuse)
+            return next(e for e in reversed(events) if 'reused' in e)
+        first=self.root/'first';run(original,first)
+        initial=list(calls);self.assertEqual(len(initial),2,'one probe and one source chunk')
+        second=self.root/'second';event=run(expanded,second,[first])
+        self.assertEqual(len(calls)-len(initial),3,'only three new windows need network bodies')
+        self.assertEqual(event['reused'],1);self.assertEqual(event['total'],4)
+        self.assertFalse(any(study.chunk_identity(b,'qld',503,1) in [study.chunk_identity(a,'qld',503,1) for a in initial] for b in calls[len(initial):]))
+        old=first/'chunks'/'0'/'elevation.tif'
+        linked=[p for p in (second/'chunks').glob('*/elevation.tif') if p.stat().st_ino==old.stat().st_ino]
+        self.assertEqual(len(linked),1,'retained immutable pixels use the same disk bytes')
+        # A corrupted source must be downloaded again, never silently accepted.
+        with old.open('ab') as stream:stream.write(b'corrupt')
+        before=len(calls);third=self.root/'third';event=run(expanded,third,[first])
+        self.assertEqual(len(calls)-before,4);self.assertEqual(event['reused'],0)
+
     def test_only_explicit_no_coverage_becomes_an_unknown_chunk(self):
         fetcher=self.root/'fetcher';fetcher.mkdir();(fetcher/'dem_arcgis.py').write_text('# test adapter')
         spec={'bounds':[152,-28,152.01,-27.99]};missing=[152.005,-28,152.01,-27.99]

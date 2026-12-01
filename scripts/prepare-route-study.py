@@ -537,7 +537,7 @@ def read_numeric_cli(path,width,height):
 
 
 def checked_chunk(target, bbox, provider, raster_id, spacing):
-    if target.is_symlink():
+    if target.is_symlink() or (target/'metadata.json').is_symlink():
         raise ValueError('Unexpected terrain chunk link')
     meta = json.loads((target/'metadata.json').read_text())
     source, crop = meta['source'], meta['crop']
@@ -562,6 +562,57 @@ def checked_chunk(target, bbox, provider, raster_id, spacing):
     return meta
 
 
+def chunk_identity(bbox, provider, raster_id, spacing):
+    # A sub-millimetre tolerance only absorbs degree/Mercator roundoff; it
+    # cannot turn a neighbouring pixel or another survey into a cache hit.
+    return (provider,raster_id,spacing,*(round(v,9) for v in bbox))
+
+
+def retained_chunks(directories):
+    entries=[]
+    for directory in directories:
+        folder=directory/'chunks'
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        for target in sorted(folder.iterdir()):
+            if not re.fullmatch(r'(?:\d+|probe(?:-[a-z0-9-]+)?)',target.name) or target.is_symlink():
+                continue
+            try:
+                file=target/'metadata.json'
+                if file.is_symlink() or file.stat().st_size>2*MIB:
+                    continue
+                meta=json.loads(file.read_text()); source=meta['source']; bbox=meta['request']['bbox_epsg4326']
+                if len(bbox)!=4 or not all(type(v) in (int,float) and math.isfinite(v) for v in bbox):
+                    continue
+                checked_grid(meta['crop']['size'],meta['crop']['geotransform'])
+                key=chunk_identity(bbox,source['id'],source.get('survey',{}).get('raster_id'),source['native_spacing_metres'])
+                entries.append((key,target,meta))
+            except (ValueError,KeyError,TypeError,OSError):
+                continue
+    return entries
+
+
+def reuse_chunk(entry, target, bbox, selection):
+    key,source,meta=entry
+    expected=chunk_identity(bbox,selection['provider'],selection['rasterId'],selection['spacing'])
+    if key!=expected:
+        return None
+    checked=checked_chunk(source,meta['request']['bbox_epsg4326'],*expected[:3])
+    temporary=target.parent/('.reuse-'+target.name+'-'+uuid.uuid4().hex)
+    temporary.mkdir()
+    try:
+        # Chunks are immutable. Hard links retain their verified bytes without
+        # another download or duplicate disk space when a study is extended.
+        os.link(source/'elevation.tif',temporary/'elevation.tif')
+        checked=copy.deepcopy(checked);checked['request']['bbox_epsg4326']=bbox
+        atomic_json(temporary/'metadata.json',checked)
+        temporary.rename(target)
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary)
+    return checked,target,True
+
+
 def chunk_jobs(bounds, gt):
     """Partition the actual service lattice, not an assumed ground-metre grid."""
     left, bottom = mercator(bounds[:2]); right, top = mercator(bounds[2:])
@@ -575,8 +626,10 @@ def chunk_jobs(bounds, gt):
     jobs = []
     # Adjacent full-size windows never overlap. Download past the boundary,
     # then copy only the requested cells into the assembled DEM.
-    rows = range(first_row,last_row,CHUNK_SIDE)
-    cols = range(first_col,last_col,CHUNK_SIDE)
+    # Anchor whole windows to the retained lattice, not the current bounding
+    # box. Moving any side of the box must not shift every cached window.
+    rows = range(math.floor(first_row/CHUNK_SIDE)*CHUNK_SIDE,last_row,CHUNK_SIDE)
+    cols = range(math.floor(first_col/CHUNK_SIDE)*CHUNK_SIDE,last_col,CHUNK_SIDE)
     for row in rows:
         for col in cols:
             x1, x2 = gt[0]+col*gt[1], gt[0]+(col+CHUNK_SIDE)*gt[1]
@@ -704,7 +757,7 @@ def footprint_covers(geometry, bounds):
     return True
 
 
-def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
+def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_dirs=()):
     if not fetcher_dir or not (fetcher_dir / 'dem_arcgis.py').is_file():
         raise ValueError('The shared terrain fetcher is not configured for this viewer')
     module_spec = importlib.util.spec_from_file_location('study_dem_acquisition', fetcher_dir/'dem_arcgis.py')
@@ -727,11 +780,13 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
     preferred_resource = threading.Event()
     ledger.meter(arc)
     chunks = directory/'chunks'; chunks.mkdir(exist_ok=True)
+    retained=retained_chunks([directory,*reuse_dirs])
+    retained_by_key={key:(key,target,meta) for key,target,meta in retained}
 
     class NoCoverage(ValueError):
         pass
 
-    def fetch_one(label, bbox, selection):
+    def fetch_one(label, bbox, selection, on_download=lambda:None):
         provider, raster_id, spacing = selection['provider'], selection['rasterId'], selection['spacing']
         target = chunks/str(label)
         is_probe=str(label).startswith('probe')
@@ -742,6 +797,13 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
                 if is_probe and (target/'metadata.json').is_file():
                     bbox=aligned_probe_bounds(json.loads((target/'metadata.json').read_text()),bbox)
                 target.rename(chunks/('rejected-'+str(label)+'-'+uuid.uuid4().hex))
+        entry=retained_by_key.get(chunk_identity(bbox,provider,raster_id,spacing))
+        if entry and entry[1]!=target:
+            try:
+                return reuse_chunk(entry,target,bbox,selection)
+            except (ValueError,KeyError,OSError):
+                pass  # A corrupt retained file is never trusted or published.
+        on_download()
         last,resource_retry = None,preferred_resource.is_set()
         for attempt in range(CHUNK_ATTEMPTS):
             guard(8*MIB)
@@ -832,6 +894,9 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
             try:
                 phase,message='probe','Downloading and checking an elevation sample…'; report(True)
                 probe_label = 'probe-'+str(selection['rasterId'] or selection['provider'])
+                previous=next((meta for key,target,meta in retained if target.name.startswith('probe') and key[:3]==(selection['provider'],selection['rasterId'],selection['spacing'])),None)
+                if previous:
+                    probe_bbox=previous['request']['bbox_epsg4326']
                 probe,_,_ = fetch_one(probe_label,probe_bbox,selection)
                 probe_bbox=probe['request']['bbox_epsg4326']
                 extent = probe['source'].get('service_raster_info',{}).get('extent')
@@ -847,16 +912,34 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
                 failures.append({'source':selection,'message':str(error)})
         else:
             raise ValueError('No usable survey among the bounded source candidates: ' + '; '.join(f['message'] for f in failures))
-    jobs = chunk_jobs(bounds,probe['crop']['geotransform'])
+    saved=json.loads(selection_file.read_text())
+    plan_grid=saved.get('planGrid')
+    if plan_grid is None:
+        probe_grid=probe['crop']['geotransform']
+        left,_=mercator(bounds[:2]);_,top=mercator(bounds[2:])
+        plan_grid=[*probe_grid]
+        plan_grid[0]+=math.floor((left-probe_grid[0])/probe_grid[1])*probe_grid[1]
+        plan_grid[3]+=math.floor((top-probe_grid[3])/probe_grid[5])*probe_grid[5]
+        for key,target,meta in retained:
+            gt=meta['crop']['geotransform']
+            if target.name.isdigit() and key[:3]==(selection['provider'],selection['rasterId'],selection['spacing']) and meta['crop']['size']==[CHUNK_SIDE,CHUNK_SIDE]:
+                if all(math.isclose(gt[i],probe_grid[i],rel_tol=0,abs_tol=1e-9) for i in (1,2,4,5)) and all(abs((gt[i]-probe_grid[i])/probe_grid[d]-round((gt[i]-probe_grid[i])/probe_grid[d]))<1e-5 for i,d in ((0,1),(3,5))):
+                    plan_grid=gt;break
+        saved['planGrid']=plan_grid;atomic_json(selection_file,saved)
+    jobs = chunk_jobs(bounds,plan_grid)
     completed, reused, records, missing = 0, 0, [], []
     chunk_states=[{'id':index,'bounds':bbox,'state':'queued'} for index,bbox in jobs]
     phase='download'; transfer['total']=len(jobs); report(True)
     def download(index,bbox):
-        with report_lock:
-            transfer['activeDownloads'] += 1; chunk_states[index]['state']='downloading'
-        report(True)
+        active=False
+        def downloading():
+            nonlocal active
+            active=True
+            with report_lock:
+                transfer['activeDownloads'] += 1; chunk_states[index]['state']='downloading'
+            report(True)
         try:
-            result=fetch_one(index,bbox,selection)
+            result=fetch_one(index,bbox,selection,downloading)
             with report_lock: chunk_states[index]['state']='ready'
             return result
         except NoCoverage as error:
@@ -868,7 +951,8 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
             with report_lock: chunk_states[index]['state']='error'
             raise
         finally:
-            with report_lock: transfer['activeDownloads'] -= 1
+            if active:
+                with report_lock: transfer['activeDownloads'] -= 1
             report(True)
     with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
         futures = {pool.submit(download,index,bbox):index for index,bbox in jobs}
@@ -913,7 +997,7 @@ def storage_guard(job_dir, studies_dir):
         if shutil.disk_usage(job_dir).free-extra < min_free:
             raise ValueError(f'Terrain preparation needs at least {min_free/1024**3:g} GiB free on the study disk')
         root = studies_dir or job_dir
-        used = 0
+        used = 0; seen=set()
         def walk_error(error):
             if not isinstance(error,FileNotFoundError):
                 raise error
@@ -926,7 +1010,9 @@ def storage_guard(job_dir, studies_dir):
                     if p.is_symlink():
                         raise ValueError('Study storage contains an unexpected link')
                     if p.is_file():
-                        used += p.stat().st_size
+                        stat=p.stat();identity=(stat.st_dev,stat.st_ino)
+                        if identity not in seen:
+                            seen.add(identity);used += stat.st_size
                 except FileNotFoundError:
                     continue
         if used+extra > max_retained:
@@ -1003,7 +1089,8 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             break
     else:
         target = job_dir/'terrain'; target.mkdir(exist_ok=True)
-        spacing = fetch_region(spec,target,fetcher_dir,progress,guard,points)
+        reusable=[original_dir.parent.parent/'terrain'] if coverage and original_dir.parent.name=='output' else []
+        spacing = fetch_region(spec,target,fetcher_dir,progress,guard,points,reuse_dirs=reusable)
         spec['contourIntervalMetres'] = 1 if spacing <= 1 else 5
         progress('preparation',f'Preparing {spec["contourIntervalMetres"]} m contours and hillshade…')
         if coverage:
