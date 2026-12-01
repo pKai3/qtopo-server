@@ -6,7 +6,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const L = require('./lib/logger');
 const { loadConfig } = require('./lib/config');
 const { createProfileCatalog } = require('./lib/profile-files');
-const { usesNswContours } = require('./lib/profiles');
+const { usesNswContours, usesRelief } = require('./lib/profiles');
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
 const { cachedRaster, httpError } = require('./lib/utils');
@@ -30,6 +30,7 @@ const { mergeClientQueues } = require('./lib/client-queues');
 const { createRenderFlyby } = require('./lib/render-flyby');
 const { normalizeVectorValues } = require('./lib/vector-values');
 const { createNswContours } = require('./lib/nsw-contours');
+const { createRelief } = require('./lib/relief');
 
 async function createApp(config = loadConfig(), dependencies = {}) {
   const admin = createAdminAccess(config);
@@ -41,8 +42,14 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   if (!profileCatalog.get(config.defaultProfile)) throw new Error(`Unknown DEFAULT_PROFILE: ${config.defaultProfile}`);
   const contours = dependencies.contours || createNswContours(config, L);
   await contours.refresh();
+  const relief = dependencies.relief || createRelief(config, L);
+  await relief.refresh();
   function currentProfile(id) {
-    const profile = profileCatalog.get(id);
+    let profile = profileCatalog.get(id);
+    if (usesRelief(profile?.id)) {
+      const reliefDatasets = relief.datasets;
+      profile = { ...profile, reliefDatasets, token: hash(`${profile.token}/${JSON.stringify(reliefDatasets)}`) };
+    }
     if (!usesNswContours(profile?.id)) return profile;
     const contourDataset = contours.dataset;
     return contourDataset ? { ...profile, contourDataset, token: hash(`${profile.token}/${contourDataset.revision}`) }
@@ -116,7 +123,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const profileTile = /^\/([a-z][a-z0-9-]*)\/(\d+)\/(\d+)\/(\d+)\.png$/;
   // Public map data can be used directly by Gaia and other browser clients.
   // Keep status/log endpoints outside this policy, and never enable credentials.
-  app.use(['/raster', '/vector', '/contours', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
+  app.use(['/raster', '/vector', '/contours', '/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile');
     if (req.method === 'OPTIONS') {
@@ -151,7 +158,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     return p;
   }
   async function profileFor(req) {
-    await Promise.all([profileCatalog.refresh(), contours.refresh()]);
+    await Promise.all([profileCatalog.refresh(), contours.refresh(), relief.refresh()]);
     const defaultId = config.defaultProfile === 'nsw-2m' && !contours.dataset ? 'readable' : config.defaultProfile;
     const id = req.params.profile || defaultId;
     const profile = currentProfile(id);
@@ -312,7 +319,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   }
 
   app.get('/api/providers', async (req, res) => {
-    await Promise.all([profileCatalog.refresh(), contours.refresh()]);
+    await Promise.all([profileCatalog.refresh(), contours.refresh(), relief.refresh()]);
     const available = profileCatalog.list().map(p => currentProfile(p.id)).filter(Boolean);
     const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x']);
     res.set('Cache-Control', 'no-cache').json({
@@ -321,7 +328,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         const id = p.id === 'mobile-3x' ? 'mobile' : p.id;
         return { id, name: id === 'mobile' ? 'Mobile' : p.name, aliases: p.id === 'mobile-3x' ? ['mobile-3x'] : [],
           hidden: hidden.has(id), factor: p.factor, refined: p.refined, raster: `${origin(req)}/${id}/{z}/{x}/{y}.png`,
-          ...(p.contourDataset ? { contourRevision: p.contourDataset.revision } : {}) };
+          ...(p.contourDataset ? { contourRevision: p.contourDataset.revision } : {}),
+          ...(p.reliefDatasets ? { relief: p.reliefDatasets } : {}) };
       }),
       automatic: { raster: `${origin(req)}/raster/{z}/{x}/{y}.png`, tileSize: config.tilePx, maxzoom: Math.min(MAX_MAP_ZOOM, providers.qld.maxzoom), bounds: [137.8, -37.6, 162.7, -9], attribution: `${providers.qld.attribution}; ${providers.nsw.attribution}` },
       providers: Object.values(providers).map(p => ({
@@ -367,6 +375,15 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.type('application/x-protobuf');
     if (data[0] === 0x1f && data[1] === 0x8b) res.set('Content-Encoding', 'gzip');
     res.send(data);
+  });
+  app.get('/relief/:provider/:revision/:z/:x/:y.png', async (req, res) => {
+    const tile = parseTile(req.params, MAX_MAP_ZOOM);
+    if (!tile) throw httpError('Invalid relief tile coordinates', 400);
+    const result = await relief.readTile(req.params.provider, req.params.revision, tile);
+    // Even absent/corrupt relief is a valid transparent raster, never a native
+    // renderer error or a sparse-source ancestor retry. Faults are not immutable.
+    res.set('Cache-Control', result.immutable ? 'public, max-age=31536000, immutable' : 'no-store');
+    res.type('image/png').send(result.data);
   });
   app.get('/vector/:provider/:z/:x/:y.pbf', vector);
   app.get('/vector/:z/:x/:y.pbf', vector);
@@ -480,7 +497,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const healthTimer = setInterval(status, 5000); healthTimer.unref();
   return { app, providers, actions, storage, start: () => contours.start(), close() {
     stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); cache.close?.();
-    return Promise.all([storage.close(), contours.close()]);
+    return Promise.all([storage.close(), contours.close(), relief.close()]);
   } };
 }
 async function main() {

@@ -85,6 +85,7 @@ The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DE
 |---|---|
 | `/classic/{z}/{x}/{y}.png` | Existing colours, symbols and desktop sizing |
 | `/readable/{z}/{x}/{y}.png` | Revised colours, water masking and icon-label placement, with prepared NSW 2 m contours when available |
+| `/hillshade/{z}/{x}/{y}.png` | Readable with subtle DEM terrain shading where prepared; ordinary Readable elsewhere |
 | `/mobile/{z}/{x}/{y}.png` | Mobile sizing (formerly Mobile 3×) |
 | `/nsw-2m/{z}/{x}/{y}.png` | Readable with official NSW 2 m derived contours; available after preparation |
 
@@ -95,6 +96,102 @@ These names always select the current recipe; no version suffix is required. QLD
 Readable and Mobile use softer land/contour colours and stronger text halos. Power lines are thin grey dashes at every display scale. In QLD, opaque water polygons cover waterway skeleton lines inside permanent water bodies while keeping external creek segments and drawing shorelines, roads and bridges above them. QLD point symbols that previously centred icon and text together let their label choose a clear side; the icon remains at its actual location. Existing custom label offsets are respected. NSW uses its own published ordering and collision rules, with larger features and revised water/contour colours. Pre-rendered NSW map sheets cannot be restyled.
 
 Advanced clients can request `/raster/{profile}/{provider}/{z}/{x}/{y}.png` or `/styles/{profile}/{provider}.json`. Legacy provider-specific routes follow the configured default. `/api/providers` lists profiles, aliases, retired-choice visibility and absolute tile templates; `/?profile=mobile&mode=raster` opens the Mobile preview.
+
+### Optional DEM hillshade
+
+Choose **Hillshade** in Appearance (`/?profile=hillshade`), or use
+`/hillshade/{z}/{x}/{y}.png` in Gaia. `DEFAULT_PROFILE` remains `readable`.
+Browser vectors and server PNGs use the same transparent raster overlay. It is
+placed above initial land fills and below all strokes, contours and labels;
+later water/urban fills keep their existing masking. It follows the live
+Readable base unless `/data/styles/hillshade.json` supplies an explicit editable
+base. Profile export/sync works as usual; generated relief is never saved in
+style files. Prepared NSW contours are also used when available.
+
+Shading uses **numeric raster elevations**, not the retained NSW 2 m contour
+catalogue. No DEM is downloaded at boot or during map requests. An unprepared
+provider gets the unchanged base style. Missing tiles inside a prepared extent
+return a valid transparent PNG, including in the native renderer; corrupt or
+unavailable relief fails open to the base map, with bounded diagnostics and no
+upstream elevation requests. Coverage holes remain transparent. The map display
+limit stays z18; the default relief pyramid is z10–17, overzoomed at z18.
+
+`RELIEF_DIR` defaults to `/data/relief`, outside the disposable cache. To prepare
+a bounded local DEM publication, supply an input JSON like this (paths relative
+to that JSON, or absolute container paths):
+
+```json
+{
+  "provider": "qld",
+  "attribution": "Publisher, survey title and applicable licence",
+  "sources": [{
+    "file": "elevation.tif",
+    "sha256": "<verified 64-character SHA-256>",
+    "verticalUnits": "metres",
+    "provenance": "metadata.json"
+  }]
+}
+```
+
+```sh
+# Run in a separate, resource-limited container from the same built image.
+# Input is read-only; retained sources, staging and publications use /data/relief.
+docker run --rm --cpus=1 --memory=768m --entrypoint python3 \
+  -v /absolute/dem-input:/input:ro -v /absolute/qtopo-data:/data \
+  qtopo:local scripts/prepare-relief.py --input /input/relief.json
+```
+
+The initial importer accepts unrotated EPSG:3857 numeric DEMs with explicitly
+verified metre elevations, a checksum and source provenance. Other CRSs must
+first be explicitly reprojected with their provenance retained. It validates
+units and nodata, preserves original DEMs and metadata, normalizes invalid
+samples, and shades globally aligned tiles with neighbour pixels. GDAL
+multidirectional hillshade uses explicit `scale=1` and
+`zFactor=1/cos(midlatitude)` to compensate Web Mercator horizontal scale. Each
+publication is limited to two degrees in each direction so that this local
+scale approximation remains reasonable. Shadow opacity is capped at 90/255;
+flat terrain and unlit coverage gaps do not acquire an opaque grey/white sheet.
+See the [GDAL hillshade documentation](https://gdal.org/en/stable/programs/gdaldem.html)
+and [MapLibre raster specification](https://maplibre.org/maplibre-style-spec/layers/#raster).
+
+Preparation is serial, runs at low CPU priority, caps GDAL cache at 64 MiB,
+and checks free space before large writes and during tiling. It defaults to
+50 million source pixels, 20,000 candidate tiles, and the configured
+`CACHE_MIN_FREE_GIB` floor (5 GiB). `--min-zoom`, `--max-zoom` (at most 18),
+`--max-pixels`, `--max-tiles`, and `--min-free-bytes` set explicit bounds. A
+pressure failure or interruption exits without automatic retries or changing
+the current map. Source data is retained for a subsequent run. Use a bounded
+regional mosaic, not a statewide job alongside foreground rendering.
+
+Each input lists **all DEMs for that provider's new publication** (up to 32).
+Later entries take precedence in overlaps; an invocation replaces the provider's
+published coverage, rather than appending to it. Adjacent exports should use the
+same aligned grid/survey. Build all desired regions together to retain them.
+The completed MBTiles and manifest are published under immutable revisions;
+only then is `qld/current.json` or `nsw/current.json` switched atomically. Earlier
+publications remain for in-flight requests and rollback. New requests refresh
+within a second, and the visible viewer checks for revisions every 15 seconds.
+Only the affected Hillshade provider's style/PNG cache identity changes; existing
+base-map caches and live style files are preserved. Gaia's saved/offline tiles
+still need refreshing. To roll back, atomically replace `current.json` with an
+older `published/<revision>.json`; retain the corresponding MBTiles.
+
+No DEMs or private crops are bundled in the repository or image. The verified
+local QLD examples use Scenic Rim 2023 LGA, nominal 1 m, from the
+[QLD elevation service](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/DEM_TimeSeries_AllUsers/ImageServer).
+That service contains mixed surveys/resolutions: selecting survey 503 does not
+establish 1 m coverage elsewhere. Its retained metadata records CC BY-NC 4.0
+and potentially different individual source terms; preserve those records and
+verify publisher/survey terms before distributing new data. NSW numeric DEMs
+are separate inputs; this implementation does not fetch or claim statewide NSW
+1 m/2 m raster coverage.
+
+Validation: `npm test`; inside the image,
+`python3 test/relief-preparation.test.py` verifies synthetic nodata, seams,
+checksums, budgets and atomic replacement. For native checks in an isolated
+test container, first run `python3 test/fixtures/prepare-relief.py /data/relief`,
+start the server with `NSW_CONTOURS_ENABLED=0 PREFETCH_RADIUS=0`, then run
+`node scripts/smoke-relief.js`. Comparison images go to `/tmp/smoke/relief`.
 
 ### Retained NSW 2 m contours
 

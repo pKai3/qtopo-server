@@ -2,6 +2,7 @@ import * as maplibregl from '/vendor/maplibre/maplibre-gl.mjs';
 import { createStateSelector, selectPreview } from './preview.mjs';
 import { attachMapSearch } from './map-search.mjs';
 import { attachContourStatus, addAvailableProfiles } from './contour-status.mjs';
+import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-status.mjs';
 import { attachMapCoordinates } from './map-coordinates.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
@@ -31,9 +32,12 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
       if (mode === 'vector') return `/styles/${profile.id}/${selected.id}.json`;
       let rasterURL = selected.id === 'auto' ? profile.raster : `${location.origin}/raster/${profile.id}/${selected.id}/{z}/{x}/{y}.png`;
       if (profile.contourRevision && ['auto', 'nsw'].includes(selected.id)) rasterURL += `?contours=${profile.contourRevision}`;
+      const relief = reliefKey(profile, selected.id);
+      if (relief) rasterURL += `${rasterURL.includes('?') ? '&' : '?'}relief=${encodeURIComponent(relief)}`;
+      const attribution = [selected.attribution, reliefAttribution(profile, selected.id)].filter(Boolean).join('; ');
       return {
         version: 8, glyphs: location.origin + '/fonts/{fontstack}/{range}.pbf',
-        sources: { topo: { type: 'raster', tiles: [rasterURL], tileSize: selected.id === 'nsw-topo' ? 256 : 512, bounds: selected.bounds, maxzoom: selected.maxzoom, attribution: selected.attribution } },
+        sources: { topo: { type: 'raster', tiles: [rasterURL], tileSize: selected.id === 'nsw-topo' ? 256 : 512, bounds: selected.bounds, maxzoom: selected.maxzoom, attribution } },
         layers: [{ id: 'topographic-map', type: 'raster', source: 'topo' }],
       };
     }
@@ -64,6 +68,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
       $('mode-label').textContent = raster ? 'Raster' : 'Vector';
       $('mode').disabled = provider.type === 'raster';
       $('profile').disabled = provider.type === 'raster';
+      $('relief-status').hidden = profile.id !== 'hillshade' || provider.type === 'raster';
       $('layers').disabled = raster;
       $('layers').style.opacity = raster ? '0.45' : '1';
       $('tile-size').textContent = raster ? `${selected.tileSize} × ${selected.tileSize} raster tiles · ${selected.attribution}`
@@ -95,7 +100,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
         if (request !== revision) return;
         selection = selectPreview(selected, mode, catalog.providers, center, selectState);
         const contours = ['auto', 'nsw'].includes(selection.provider.id) ? profile.contourRevision || '' : '';
-        const key = `${selection.provider.id}/${selection.mode}/${profile.id}/${contours}`;
+        const key = `${selection.provider.id}/${selection.mode}/${profile.id}/${contours}/${reliefKey(profile, selection.provider.id)}`;
         if (key === currentStyle) { syncUI(); return; }
         syncUI();
         // Keep the camera and layer preferences when the selected state changes.
@@ -124,14 +129,16 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
     });
     await switchStyle();
     if (innerWidth < 600) $('map-controls').open = false;
+    const updateProfiles = available => {
+      catalog.profiles = addAvailableProfiles($('profile'), catalog.profiles, available);
+      profile = catalog.profiles.find(p => p.id === profile.id);
+      switchStyle();
+    };
+    attachReliefUpdates({ onProfiles: updateProfiles });
     attachContourStatus({ element: $('contour-status'), panel: $('map-controls'),
       available: catalog.profiles.some(p => p.id === 'nsw-2m'),
       revision: catalog.profiles.find(p => p.id === 'nsw-2m')?.contourRevision,
-      onProfiles: available => {
-        catalog.profiles = addAvailableProfiles($('profile'), catalog.profiles, available);
-        profile = catalog.profiles.find(p => p.id === profile.id);
-        switchStyle();
-      },
+      onProfiles: updateProfiles,
     });
   } catch (err) { $('status').textContent = err.message; $('status').className = 'error'; }
 })();

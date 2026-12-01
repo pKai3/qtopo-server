@@ -718,7 +718,7 @@ test('named profile URLs isolate renders and aliases follow the configured defau
   } } }, { DEFAULT_PROFILE: 'readable' });
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'readable');
-  assert.deepEqual(catalog.profiles.map(p => p.id), ['classic', 'readable', 'size-2x', 'size-3x', 'mobile-2x', 'mobile']);
+  assert.deepEqual(catalog.profiles.map(p => p.id), ['classic', 'readable', 'hillshade', 'size-2x', 'size-3x', 'mobile-2x', 'mobile']);
   const tile = '/13/7578/4746.png';
   for (const profile of catalog.profiles) {
     const response = await fetch(s.url + '/' + profile.id + tile);
@@ -726,13 +726,13 @@ test('named profile URLs isolate renders and aliases follow the configured defau
     await response.arrayBuffer();
     assert.equal((await fetch(s.url + '/' + profile.id + tile, { method: 'OPTIONS' })).status, 204);
   }
-  assert.equal(jobs.length, 6); assert.equal(new Set(jobs.map(j => j.outPath)).size, 6);
+  assert.equal(jobs.length, catalog.profiles.length); assert.equal(new Set(jobs.map(j => j.outPath)).size, catalog.profiles.length);
   const oldRevision = styleRevision(await getStyle(s.config, s.providers.qld), s.config, s.providers.qld);
   assert.ok(jobs[0].outPath.includes('/qld/' + oldRevision + '/'), 'Classic retains its existing cache path');
   for (const prefix of ['', '/raster', '/raster/qld', '/raster/readable/qld', '/readable']) {
     assert.equal((await fetch(s.url + prefix + tile)).status, 200);
   }
-  assert.equal(jobs.length, 6, 'default aliases must reuse Readable, not render another copy');
+  assert.equal(jobs.length, catalog.profiles.length, 'default aliases must reuse Readable, not render another copy');
   const original = await (await fetch(s.url + '/styles/classic/qld.json')).json();
   const mobile = await (await fetch(s.url + '/styles/mobile-3x/qld.json')).json();
   assert.deepEqual(await (await fetch(s.url + '/style.json')).json(), await (await fetch(s.url + '/styles/readable/qld.json')).json());
@@ -761,7 +761,7 @@ test('Readable is the default and Mobile aliases preserve live styles and cache 
   } } }, { DEFAULT_PROFILE: undefined });
   let catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'readable');
-  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['readable', 'Readable · desktop size'], ['mobile', 'Mobile']]);
+  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['readable', 'Readable · desktop size'], ['hillshade', 'Hillshade'], ['mobile', 'Mobile']]);
   assert.equal((await fetch(s.url + '/classic')).status, 200);
   const tile = '/13/7578/4746.png';
   for (const prefix of ['', '/readable', '/raster']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);
