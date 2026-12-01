@@ -4,7 +4,8 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { loadConfig } = require('../lib/config');
-const { createProviders } = require('../lib/providers');
+const { createProviders, hash } = require('../lib/providers');
+const preparedRevision=(style,config,provider)=>provider.type==='raster'?styleRevision(style,config,provider):hash(JSON.stringify({revision:styleRevision(style,config,provider),profile:'readable',recipe:getProfile('readable').revision}));
 const { seedStyles, getStyle, styleRevision, createStyleCache } = require('../lib/styles');
 const { getProfile, NSW_CONTOUR_SOURCE } = require('../lib/profiles');
 const { validateStyleMin, featureFilter } = require('@maplibre/maplibre-gl-style-spec');
@@ -37,12 +38,13 @@ test('reuse prepared styles, revision raster settings, and isolate NSW zoom vari
   for (const provider of Object.values(providers)) {
     const [a, b] = await Promise.all([cache.get(provider), cache.get(provider)]);
     assert.equal(a, b);
-    assert.equal(a.revision, styleRevision(await getStyle(config, provider), config, provider));
+    assert.equal(a, await cache.get(provider, 'readable'), 'unspecified and retired Classic profiles use Readable');
+    assert.equal(a, await cache.get(provider, 'classic'));
     assert.deepEqual(a.atZoom(null).style, { version: 8, sources: {}, layers: [] }, 'existing providers keep their absent-coverage behavior');
-    assert.equal(a.revision, styleRevision(a.style, { ...config, pngCompression: 6 }, provider), 'lossless compression does not invalidate existing pixels');
+    assert.equal(a.revision, preparedRevision(a.style, { ...config, pngCompression: 6 }, provider), 'lossless compression does not invalidate existing pixels');
     if (provider.type === 'vector') {
-      assert.notEqual(a.revision, styleRevision(a.style, { ...config, metatileSize: 1 }, provider));
-      assert.notEqual(a.revision, styleRevision(a.style, { ...config, renderBufferPx: 0 }, provider));
+      assert.notEqual(a.revision, preparedRevision(a.style, { ...config, metatileSize: 1 }, provider));
+      assert.notEqual(a.revision, preparedRevision(a.style, { ...config, renderBufferPx: 0 }, provider));
     }
   }
   const nsw = await cache.get(providers.nsw), original = JSON.stringify(nsw.style);
@@ -50,7 +52,7 @@ test('reuse prepared styles, revision raster settings, and isolate NSW zoom vari
   assert.equal(sixteen, nsw.atZoom(16)); assert.notEqual(sixteen.revision, twelve.revision);
   const oldStyle = structuredClone(nsw.style);
   for (const source of Object.values(oldStyle.sources)) if (source.type === 'vector') source.maxzoom = Math.min(source.maxzoom, 16);
-  assert.equal(sixteen.revision, styleRevision(oldStyle, config, providers.nsw));
+  assert.equal(sixteen.revision, preparedRevision(oldStyle, config, providers.nsw));
   assert.equal(JSON.stringify(nsw.style), original);
   assert.deepEqual(nsw.atZoom(null).style, { version: 8, sources: {}, layers: [] });
   assert.equal(cache.stats.loads, 3);

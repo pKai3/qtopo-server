@@ -26,7 +26,7 @@ import { updateNavigation } from './navigation.mjs';
     catalog.providers.unshift({ ...catalog.automatic, id: 'auto', name: 'QLD + NSW — automatic', type: 'vector', center: initial.center, zoom: initial.zoom });
     let provider = catalog.providers.find(p => p.id === params.get('provider')) || catalog.providers[0];
     const findProfile = id => catalog.profiles.find(p => p.id === id || p.aliases?.includes(id));
-    let profile = findProfile(location.pathname.replace(/\/$/, '') === '/classic' ? 'classic' : params.get('profile')) || findProfile(catalog.defaultProfile);
+    let profile = findProfile(params.get('profile')==='classic'?'readable':params.get('profile')) || findProfile(catalog.defaultProfile);
     if(!isBasemap(profile))profile=findProfile('readable');
     for (const p of catalog.profiles.filter(p => isBasemap(p)&&(!p.hidden || p === profile))) $('profile').add(new Option(p.name, p.id));
     $('profile').value = profile.id;
@@ -122,7 +122,7 @@ import { updateNavigation } from './navigation.mjs';
       $('status').textContent = ''; $('status').className = '';
       overlaysToParams(params,overlayControls.value);
       params.set('profile', profile.id); params.set('provider', provider.id); params.set('mode', $('mode').value);
-      history.replaceState(null, '', (profile.id === 'classic' ? '/classic' : '/') + '?' + params.toString() + location.hash);
+      history.replaceState(null, '', '/?' + params.toString() + location.hash);
     }
     async function showRegions() {
       if (!selection || !map.isStyleLoaded()) return;

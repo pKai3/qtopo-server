@@ -18,7 +18,7 @@ const { createRenderer } = require('../lib/render');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/YYbL4QAAAAASUVORK5CYII=', 'base64');
 async function server(t, dependencies = {}, env = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-app-test-'));
-  const config = loadConfig({ DATA_DIR: dir, PORT: '0', CLEANUP_INTERVAL_MINUTES: '0', CACHE_MAX_GIB: '0', CACHE_MIN_FREE_GIB: '0', PREFETCH_RADIUS: '0', ADMIN_ALLOWED_NETWORKS: '127.0.0.1/32', DEFAULT_PROFILE: 'classic', ...env });
+  const config = loadConfig({ DATA_DIR: dir, PORT: '0', CLEANUP_INTERVAL_MINUTES: '0', CACHE_MAX_GIB: '0', CACHE_MIN_FREE_GIB: '0', PREFETCH_RADIUS: '0', ADMIN_ALLOWED_NETWORKS: '127.0.0.1/32', DEFAULT_PROFILE: 'readable', ...env });
   const instance = await createApp(config, dependencies);
   const listener = await new Promise(resolve => { const s = instance.app.listen(0, '127.0.0.1', () => resolve(s)); });
   const url = 'http://127.0.0.1:' + listener.address().port;
@@ -366,9 +366,8 @@ test('browser sparse overzoom is limited to NSW base sources and leaves contour 
   assert.equal(jobs[0].style.sources.esri.maxzoom, 16);
   assert.equal(jobs[0].style.sources.esri.sparse, undefined);
   assert.deepEqual(jobs[0].style.sources.esri.tiles, [s.url + '/vector/nsw/{z}/{x}/{y}.pbf']);
-  const expected = await getStyle(s.config, s.providers.nsw);
-  expected.sources.esri.maxzoom = 16;
-  assert.equal(jobs[0].styleKey, styleRevision(expected, s.config, s.providers.nsw), 'existing raster cache identity is preserved');
+  await fetch(s.url + '/raster/readable/nsw/17/120262/78590.png');
+  assert.equal(jobs.length,1,'retired Classic and Readable use the same native render and cache identity');
 });
 test('public status is read-only: web controls are absent even with spoofed proxy headers', async t => {
   let renders = 0;
@@ -530,7 +529,8 @@ test('browser preview loads its MapLibre module from an existing JavaScript asse
 test('public map endpoints support cross-origin clients without allowing cross-origin status or log reads', async t => {
   const s = await server(t, { renderer: { close() {}, async render(job) { await atomicWrite(job.outPath, PNG); } } });
   const headers = { Origin: 'https://www.gaiagps.com' };
-  for (const route of ['/raster/qld/3/7/4.png', '/styles/qld.json', '/api/providers', '/fonts/Open%20Sans%20Regular,Arial%20Unicode%20MS%20Regular/0-255.pbf', '/fonts/Open%20Sans%20Regular,Arial%20Unicode%20MS%20Regular/8192-8447.pbf']) {
+  for (const route of ['/raster/qld/3/7/4.png', '/styles/qld.json', '/api/providers', '/fonts/Open%20Sans%20Regular,Arial%20Unicode%20MS%20Regular/0-255.pbf', '/fonts/Open%20Sans%20Regular,Arial%20Unicode%20MS%20Regular/8192-8447.pbf',
+    '/resources/qld/fonts/Open%20Sans%20Regular,Arial%20Unicode%20MS%20Regular/0-255.pbf', '/resources/nsw/fonts/Open%20Sans%20Regular,Arial%20Unicode%20MS%20Regular/0-255.pbf']) {
     const result = await fetch(s.url + route, { headers });
     assert.equal(result.status, 200); assert.equal(result.headers.get('access-control-allow-origin'), '*');
     assert.equal(result.headers.get('access-control-allow-credentials'), null);
@@ -574,7 +574,7 @@ test('render failure is retryable, uncached and cannot become a long-lived blank
 });
 test('editing a style invalidates raster cache without touching the existing user file', async t => {
   const paths = [];
-  const s = await server(t, { renderer: { close() {}, async render(job) { paths.push(job.outPath); await atomicWrite(job.outPath, PNG); } } });
+  const s = await server(t, { renderer: { close() {}, async render(job) { paths.push(job.outPath); await atomicWrite(job.outPath, PNG); } } }, {DEFAULT_PROFILE:'size-2x'});
   const url = s.url + '/raster/qld/3/7/4.png';
   await fetch(url);
   const style = JSON.parse(await fs.readFile(s.config.stylePath)); style.layers[0].paint['fill-color'] = '#abcdef';
@@ -876,7 +876,7 @@ test('named profile URLs isolate renders and aliases follow the configured defau
   } } }, { DEFAULT_PROFILE: 'readable' });
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'readable');
-  assert.deepEqual(catalog.profiles.map(p => p.id), ['classic', 'readable', 'hillshade', 'hillshade-mosaic', 'hillshade-overlay', 'hillshade-mosaic-overlay', 'size-2x', 'size-3x', 'mobile-2x', 'mobile']);
+  assert.deepEqual(catalog.profiles.map(p => p.id), ['readable', 'hillshade', 'hillshade-mosaic', 'hillshade-overlay', 'hillshade-mosaic-overlay', 'size-2x', 'size-3x', 'mobile-2x', 'mobile', 'mobile-light', 'readable-light']);
   const tile = '/13/7578/4746.png';
   for (const profile of catalog.profiles) {
     const response = await fetch(s.url + '/' + profile.id + tile);
@@ -885,9 +885,7 @@ test('named profile URLs isolate renders and aliases follow the configured defau
     assert.equal((await fetch(s.url + '/' + profile.id + tile, { method: 'OPTIONS' })).status, 204);
   }
   assert.equal(jobs.length, catalog.profiles.length); assert.equal(new Set(jobs.map(j => j.outPath)).size, catalog.profiles.length);
-  const oldRevision = styleRevision(await getStyle(s.config, s.providers.qld), s.config, s.providers.qld);
-  assert.ok(jobs[0].outPath.includes('/qld/' + oldRevision + '/'), 'Classic retains its existing cache path');
-  for (const prefix of ['', '/raster', '/raster/qld', '/raster/readable/qld', '/readable']) {
+  for (const prefix of ['', '/raster', '/raster/qld', '/raster/readable/qld', '/readable', '/classic']) {
     assert.equal((await fetch(s.url + prefix + tile)).status, 200);
   }
   assert.equal(jobs.length, catalog.profiles.length, 'default aliases must reuse Readable, not render another copy');
@@ -908,7 +906,8 @@ test('named profile URLs isolate renders and aliases follow the configured defau
   const nswJobs = jobs.filter(j => j.kind === 'vector' && j.outPath.includes('/nsw/'));
   assert.ok(nswJobs.length >= 2);
   assert.ok(nswJobs.every(j => Object.values(j.style.sources).every(source => source.maxzoom === 12)), 'profile retains NSW indexed parent zoom');
-  assert.deepEqual(new Set(nswJobs.map(j => j.style.layers.find(l => l.layout?.['icon-image']).layout['icon-size'] ?? 1)), new Set([1, 3]));
+  const expectedSizes=await Promise.all(['readable','mobile'].map(async id=>(await (await fetch(s.url+`/styles/${id}/nsw.json`)).json()).layers.find(l=>l.layout?.['icon-image']).layout['icon-size']??1));
+  assert.deepEqual(new Set(nswJobs.map(j=>j.style.layers.find(l=>l.layout?.['icon-image']).layout['icon-size']??1)),new Set(expectedSizes));
   assert.ok(jobs.some(j => j.kind === 'composite'), 'exercise automatic border composition');
 });
 
@@ -919,7 +918,7 @@ test('Readable is the default and Mobile aliases preserve live styles and cache 
   } } }, { DEFAULT_PROFILE: undefined });
   let catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'readable');
-  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['readable', 'Readable · desktop size'], ['hillshade', 'Hillshade'], ['hillshade-mosaic', 'Mosaic Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['hillshade-mosaic-overlay', 'Mosaic Hillshade overlay'], ['mobile', 'Mobile']]);
+  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['readable', 'Readable · desktop size'], ['hillshade', 'Hillshade'], ['hillshade-mosaic', 'Mosaic Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['hillshade-mosaic-overlay', 'Mosaic Hillshade overlay'], ['mobile', 'Mobile'], ['mobile-light', 'Hiking Light · mobile 3×'], ['readable-light', 'Readable Light · desktop']]);
   assert.equal((await fetch(s.url + '/classic')).status, 200);
   const tile = '/13/7578/4746.png';
   for (const prefix of ['', '/readable', '/raster']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);
@@ -955,11 +954,12 @@ test('prefetch keeps the requested profile for neighbouring tiles', async t => {
   }
   const background = jobs.filter(j => j.priority === 1);
   assert.ok(background.length > 0);
-  const sizes = new Set(background.map(j => j.style.layers.find(l => l.id === 'homesteads').layout['text-size']));
-  assert.deepEqual(sizes, new Set([10, 20]));
+  const labelSize=style=>JSON.stringify(style.layers.find(l=>l.layout?.['text-field']).layout['text-size']);
+  const expected=await Promise.all(['readable','mobile-2x'].map(async id=>labelSize(await (await fetch(s.url+`/styles/${id}/qld.json`)).json())));
+  assert.deepEqual(new Set(background.map(j=>labelSize(j.style))),new Set(expected));
 });
 
-test('profile files create and update public URLs without restart while Classic stays untouched', async t => {
+test('profile files create and update public URLs without restart while unrelated profiles stay untouched', async t => {
   const jobs = [];
   const s = await server(t, { renderer: { stats: {}, close() {}, async render(job) {
     jobs.push(job); for (const output of job.outputs || [job]) await atomicWrite(output.outPath, PNG);
@@ -986,7 +986,7 @@ test('profile files create and update public URLs without restart while Classic 
   await fs.writeFile(path.join(s.config.profileDir, 'live-test.json'), '{invalid'); await sleep(270);
   assert.equal((await fetch(s.url + '/live-test' + tile)).status, 200);
   await fetch(s.url + '/classic' + tile); await fetch(s.url + tile);
-  assert.equal(jobs.length, count, 'invalid upload keeps prior pixels; Classic aliases still hit their old cache');
+  assert.equal(jobs.length, count, 'invalid upload keeps prior pixels; Classic aliases still hit the Readable cache');
   assert.ok(await fs.stat(classicPath)); assert.ok(await fs.stat(firstPath), 'old profile tiles are retained');
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.ok(catalog.profiles.some(p => p.id === 'live-test' && p.raster === s.url + '/live-test/{z}/{x}/{y}.png'));

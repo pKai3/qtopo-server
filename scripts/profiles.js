@@ -29,7 +29,6 @@ async function main(args = process.argv.slice(2), config = loadConfig(), stdin =
   if (command === 'export' && args.length === 3) {
     const profile = catalog.get(input);
     if (!profile) throw new Error('Unknown profile');
-    if (input === 'classic') throw new Error('Classic is protected. Export another profile as a starting point.');
     const providers = createProviders(config), cache = createStyleCache(config), styles = {};
     // Export the editable base, not a snapshot of generated contours or their
     // dataset revision. The original ID below restores composition on import.

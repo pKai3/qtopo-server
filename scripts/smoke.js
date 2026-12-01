@@ -76,11 +76,11 @@ async function main() {
   }
   await fs.writeFile('/tmp/smoke/contact-' + size + '.png', contact.toBuffer('image/png'));
   await fs.writeFile('/tmp/smoke/timings-' + size + '.json', JSON.stringify(timings, null, 2));
-  // Classic keeps the ordinary empty-tile TTL. Mutable Readable revalidates
-  // immediately so a contour publication cannot leave stale client tiles.
+  // Retired Classic links follow Readable, including immediate revalidation
+  // so a contour publication cannot leave stale client tiles.
   const blank = await fetch(origin + '/raster/classic/qld/5/1/1.png');
   assert.equal(blank.status, 200);
-  assert.equal(blank.headers.get('cache-control'), 'public, max-age=1800');
+  assert.equal(blank.headers.get('cache-control'), 'public, max-age=0');
   const readableBlank = await fetch(origin + '/raster/readable/qld/5/1/1.png');
   assert.equal(readableBlank.status, 200);
   assert.equal(readableBlank.headers.get('cache-control'), 'public, max-age=0');

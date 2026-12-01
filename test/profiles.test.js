@@ -9,7 +9,7 @@ const { createProviders } = require('../lib/providers');
 const { seedStyles, createStyleCache, getStyle, styleRevision, renderStyle } = require('../lib/styles');
 const { profiles, isReliefOverlay } = require('../lib/profiles');
 
-test('profiles validate for both states, preserve Classic and keep independent cache identities', async t => {
+test('profiles validate for both states, keep independent cache identities', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-profiles-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const config = loadConfig({ DATA_DIR: dir }), providers = createProviders(config);
@@ -37,18 +37,14 @@ test('profiles validate for both states, preserve Classic and keep independent c
           assert.deepEqual(layer.paint['line-dasharray'], before.paint['line-dasharray']);
         }
       }
-      for (const layer of prepared.style.layers) {
+      for (const layer of prepared.style.layers.filter(l=>!l.metadata?.['qtopo:trail-original'])) {
         const before = original.layers.find(l => l.id === layer.id);
         assert.deepEqual([layer.filter, layer.minzoom, layer.maxzoom], [before.filter, before.minzoom, before.maxzoom]);
       }
-      if (profile.id === 'classic') {
-        assert.deepEqual(prepared.style, original);
-        assert.equal(prepared.revision, styleRevision(original, config, provider), 'reuse existing Classic tiles');
-      }
-      if (profile.factor === 1) for (const layer of prepared.style.layers) {
+      if (profile.factor === 1) for (const layer of prepared.style.layers.filter(l=>!l.metadata?.['qtopo:trail-original'])) {
         const before = original.layers.find(l => l.id === layer.id);
         for (const key of ['text-size', 'icon-size']) assert.deepEqual(layer.layout?.[key], before.layout?.[key], `${profile.id}/${layer.id}/${key}`);
-        if (profile.id === 'classic' || !layer.id.startsWith('powerlines-')) assert.deepEqual(layer.paint?.['line-width'], before.paint?.['line-width'], `${profile.id}/${layer.id}/line-width`);
+        if (!layer.id.startsWith('powerlines-') && !prepared.style.layers.some(l=>l.metadata?.['qtopo:trail-original']===layer.id)) assert.deepEqual(layer.paint?.['line-width'], before.paint?.['line-width'], `${profile.id}/${layer.id}/line-width`);
       }
     }
     assert.equal(revisions.size, appearanceProfiles.length);

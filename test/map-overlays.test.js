@@ -39,7 +39,7 @@ test('normal basemaps create no hillshade sources; explicit overlays have indepe
   await controller.update({heatmapColor:'orange'});assert.match(map.getSource('strava-heatmap').tiles[0],/orange/);
   await controller.update({hillshade:'off',heatmap:false});assert.equal(map.getSource('qtopo-relief'),undefined);assert.equal(map.getSource('strava-heatmap'),undefined);
   await controller.update({hillshade:'light'});assert.ok(map.getSource('world-hillshade'));assert.equal(map.getSource('qtopo-relief'),undefined,'ready-made tiles do not use automatic DEM preparation');
-  const light=map.getSource('world-hillshade');assert.equal(light.maxzoom,13);assert.match(light.tiles[0],/World_Hillshade\/MapServer\/tile\/\{z\}\/\{y\}\/\{x\}/);
+  const light=map.getSource('world-hillshade');assert.equal(light.maxzoom,13);assert.equal(light.tiles[0],'/overlays/hillshade/light-v1/{z}/{x}/{y}.png');
   await controller.update({hillshade:'off'});assert.equal(map.getSource('world-hillshade'),undefined);
 });
 test('all documented activity and colour options have safe distinct URLs and persist in shared map links',async()=>{
@@ -51,6 +51,15 @@ test('all documented activity and colour options have safe distinct URLs and per
   const params=new URLSearchParams('profile=readable');overlaysToParams(params,value);assert.deepEqual(overlaysFromParams(params),value);assert.equal(params.get('profile'),'readable');
   const bad=overlaySettings({hillshade:'unknown',heatmapOpacity:Infinity,hillshadeOpacity:-2,heatmapActivity:'../x'});assert.equal(bad.hillshade,'off');assert.equal(bad.hillshadeOpacity,0);assert.equal(bad.heatmapActivity,'all');
 });
+test('active overlay copy URLs preserve activity and colour and select transparent hillshade endpoints',async()=>{
+  const {overlayTileURL}=await import('../public/heatmap-options.mjs');
+  const origin='https://topo.example';
+  assert.equal(overlayTileURL('hillshade',{},origin),null);
+  assert.equal(overlayTileURL('strava',{},origin),null);
+  for(const [mode,path]of [['light','overlays/hillshade/light-v1'],['compute','ready/hillshade-overlay'],['mosaic','ready/hillshade-mosaic-overlay']])
+    assert.equal(overlayTileURL('hillshade',{hillshade:mode},origin+'/'),`${origin}/${path}/{z}/{x}/{y}.png`);
+  assert.equal(overlayTileURL('strava',{heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'orange'},origin),`${origin}/overlays/strava/sport_Hike/orange/{z}/{x}/{y}.png`);
+});
 test('full basemap trails and labels survive prepared and draft styles above terrain overlays',async()=>{
   const {composeReviewStyle,composeDraftStyle}=await import('../tools/route-review/study-map.mjs');
   const empty={type:'FeatureCollection',features:[]},base={version:8,sources:{map:{type:'geojson',data:empty}},layers:[{id:'land',type:'fill',source:'map'},{id:'trail',type:'line',source:'map'},{id:'place',type:'symbol',source:'map'}]};
@@ -59,4 +68,17 @@ test('full basemap trails and labels survive prepared and draft styles above ter
   assert.ok(composed.layers.findIndex(l=>l.id==='relief')<composed.layers.findIndex(l=>l.id==='study-base-trail'));
   assert.ok(composed.layers.findIndex(l=>l.id==='route')>composed.layers.findIndex(l=>l.id==='study-base-place'));
   const draft=composeDraftStyle(null,composed);assert.ok(draft.sources['study-base-map']);assert.equal(draft.sources.route,undefined);assert.ok(draft.sources['study-draft']);
+});
+
+test('study contours replace base line and label layers and restore their original visibility',async()=>{
+  const {composeReviewStyle,syncStudyContours}=await import('../tools/route-review/study-map.mjs');
+  const base={sources:{},layers:[{id:'contours',type:'line','source-layer':'Contours'},
+    {id:'height-labels',type:'symbol','source-layer':'Contour',layout:{visibility:'none'}},
+    {id:'paths',type:'line','source-layer':'Paths'}]};
+  const style=composeReviewStyle(base),changes=[];
+  const map={getStyle:()=>style,setLayoutProperty:(...args)=>changes.push(args)};
+  syncStudyContours(map,true);
+  assert.deepEqual(changes,[['study-base-contours','visibility','none'],['study-base-height-labels','visibility','none']]);
+  changes.length=0;syncStudyContours(map,false);
+  assert.deepEqual(changes,[['study-base-contours','visibility','visible'],['study-base-height-labels','visibility','none']]);
 });

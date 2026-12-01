@@ -1,8 +1,8 @@
 import {reliefTileURL,refreshReliefTiles} from './relief-refresh.mjs';
-import {heatmapURL,overlaySettings} from './heatmap-options.mjs';
+import {heatmapURL,overlaySettings,LIGHT_HILLSHADE_TILE} from './heatmap-options.mjs';
 export const isBasemap=profile=>!profile?.rasterReady&&!profile?.overlay&&!profile?.id?.startsWith('hillshade');
 export const hillshadeProfile=mode=>mode==='compute'?'hillshade-overlay':mode==='mosaic'?'hillshade-mosaic-overlay':null;
-export const LIGHT_HILLSHADE={type:'raster',tiles:['https://services.arcgisonline.com/arcgis/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}'],tileSize:256,maxzoom:13,
+export const LIGHT_HILLSHADE={type:'raster',tiles:[LIGHT_HILLSHADE_TILE],tileSize:256,maxzoom:13,
   attribution:'Hillshade: Esri, Vantor, Airbus DS, USGS, NGA, NASA, CGIAR, N Robinson, NCEAS, NLS, OS, NMA, Geodatastyrelsen, Rijkswaterstaat, GSA, Geoland, FEMA, Intermap and the GIS user community'};
 export function createMapOverlays(map) {
   let active=null,provider=null,revision=0,dataset=null,profiles=[],settings=overlaySettings(),dirty=false;

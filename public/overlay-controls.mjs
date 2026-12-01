@@ -1,14 +1,14 @@
-import {HEATMAP_ACTIVITIES,HEATMAP_GROUPS,HEATMAP_COLORS,overlaySettings} from './heatmap-options.mjs';
+import {HEATMAP_ACTIVITIES,HEATMAP_GROUPS,HEATMAP_COLORS,overlaySettings,overlayTileURL} from './heatmap-options.mjs';
 
 export function attachOverlayControls(element,{value={},onChange=()=>{}}={}) {
   const doc=element.ownerDocument;let settings=overlaySettings(value);
   const node=(tag,className,text)=>{const el=doc.createElement(tag);if(className)el.className=className;if(text)el.textContent=text;return el;};
   element.classList.add('map-overlay-controls');
-  function segments(label,items,key) {
+  function segments(label,items,key,onSelect) {
     const group=node('div','overlay-segments');group.setAttribute('role','group');group.setAttribute('aria-label',label);
     for(const item of items){const button=node('button','',item.label);button.type='button';button.dataset.value=item.id;
       if(item.swatch){const swatch=node('i','palette-swatch');swatch.style.background=item.swatch;swatch.setAttribute('aria-hidden','true');button.prepend(swatch);}
-      button.onclick=()=>{settings[key]=item.id;changed();};group.append(button);
+      button.onclick=()=>{if(onSelect)onSelect(item.id);else settings[key]=item.id;changed();};group.append(button);
     }return group;
   }
   function opacity(label,key) {
@@ -16,12 +16,26 @@ export function attachOverlayControls(element,{value={},onChange=()=>{}}={}) {
     input.type='range';input.min=0;input.max=100;input.step=1;input.setAttribute('aria-label',label);
     input.oninput=()=>{settings[key]=Number(input.value)/100;changed();};row.append(caption,input,output);return {row,input,output};
   }
+  function copyURL(kind,label) {
+    const row=node('div','overlay-copy'),button=node('button','',label),status=node('span'),fallback=node('input');
+    button.type='button';status.setAttribute('role','status');fallback.type='text';fallback.readOnly=true;fallback.hidden=true;fallback.setAttribute('aria-label',`${label} value`);
+    button.title='Transparent overlay tiles. Adjust opacity in the receiving map app.';
+    button.onclick=async()=>{
+      const url=overlayTileURL(kind,settings,doc.defaultView.location.origin);if(!url)return;
+      fallback.hidden=true;status.textContent='';
+      try{await doc.defaultView.navigator.clipboard.writeText(url);status.textContent='Copied';}
+      catch{fallback.value=url;fallback.hidden=false;fallback.focus();fallback.select();status.textContent='Select and copy';}
+    };
+    row.append(button,status,fallback);return {row,reset(){status.textContent='';fallback.hidden=true;}};
+  }
   const shadeTitle=node('div','overlay-heading','Hillshade'),shade=segments('Hillshade',[{id:'off',label:'Off'},{id:'light',label:'Light'},{id:'compute',label:'Compute'},{id:'mosaic',label:'Mosaic'}],'hillshade');
   const shadeOpacity=opacity('Hillshade opacity','hillshadeOpacity');
-  const heatLabel=node('label','overlay-heading'),heatCheck=node('input');heatCheck.type='checkbox';heatLabel.append(heatCheck,'Strava heatmap');
-  heatCheck.onchange=()=>{settings.heatmap=heatCheck.checked;changed();};
-  const heatOptions=node('div','heatmap-options'),activityTitle=node('div','overlay-subtitle','Activities');
-  const groups=segments('Strava activity group',HEATMAP_GROUPS,'heatmapActivity');
+  const shadeCopy=copyURL('hillshade','Copy hillshade tile URL');
+  const heatLabel=node('div','overlay-heading','Strava heatmap');
+  const heatOptions=node('div','heatmap-options');
+  const groups=segments('Strava activity group',[{id:'off',label:'Off'},...HEATMAP_GROUPS],null,id=>{
+    settings.heatmap=id!=='off';if(settings.heatmap)settings.heatmapActivity=id;
+  });
   const activity=node('select');activity.setAttribute('aria-label','Strava activity');
   const aggregate=node('optgroup');aggregate.label='Activity groups';
   for(const a of HEATMAP_ACTIVITIES.filter(a=>!a.id.startsWith('sport_'))){const o=node('option','',a.label);o.value=a.id;aggregate.append(o);}activity.append(aggregate);
@@ -32,15 +46,17 @@ export function attachOverlayControls(element,{value={},onChange=()=>{}}={}) {
   activity.onchange=()=>{settings.heatmapActivity=activity.value;changed();};
   const colorTitle=node('div','overlay-subtitle','Colour'),colors=segments('Strava colour',HEATMAP_COLORS,'heatmapColor');colors.classList.add('palette-options');
   const heatOpacity=opacity('Strava opacity','heatmapOpacity');
-  heatOptions.append(activityTitle,groups,activity,colorTitle,colors,heatOpacity.row);
+  const heatCopy=copyURL('strava','Copy Strava tile URL');
+  heatOptions.append(activity,colorTitle,colors,heatOpacity.row,heatCopy.row);
   const shadeNote=node('small','overlay-subtitle');
-  element.replaceChildren(shadeTitle,shade,shadeOpacity.row,shadeNote,heatLabel,heatOptions);
+  element.replaceChildren(shadeTitle,shade,shadeOpacity.row,shadeNote,shadeCopy.row,heatLabel,groups,heatOptions);
   function sync() {
-    const activityGroup=HEATMAP_ACTIVITIES.find(a=>a.id===settings.heatmapActivity)?.group;
+    const activityGroup=settings.heatmap?HEATMAP_ACTIVITIES.find(a=>a.id===settings.heatmapActivity)?.group:'off';
     for(const [group,value]of [[shade,settings.hillshade],[groups,activityGroup],[colors,settings.heatmapColor]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
-    heatCheck.checked=settings.heatmap;heatOptions.hidden=!settings.heatmap;activity.value=settings.heatmapActivity;
+    heatOptions.hidden=!settings.heatmap;activity.value=settings.heatmapActivity;
     shadeOpacity.row.hidden=settings.hillshade==='off';
-    shadeNote.hidden=settings.hillshade!=='light';shadeNote.textContent='Esri World Hillshade · ready-made tiles, coarser at close zoom.';
+    shadeCopy.row.hidden=settings.hillshade==='off';shadeCopy.reset();heatCopy.reset();
+    shadeNote.hidden=settings.hillshade!=='light';shadeNote.textContent='Esri World Hillshade · transparent shadows, coarser at close zoom.';
     for(const [control,key]of [[shadeOpacity,'hillshadeOpacity'],[heatOpacity,'heatmapOpacity']]){control.input.value=Math.round(settings[key]*100);control.output.value=`${control.input.value}%`;}
   }
   function changed(){sync();onChange({...settings});}

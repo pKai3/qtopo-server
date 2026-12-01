@@ -9,6 +9,7 @@ const { createProfileCatalog } = require('./lib/profile-files');
 const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay, usesMosaicRelief } = require('./lib/profiles');
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
+const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
 const { cachedRaster, httpError } = require('./lib/utils');
 const { seedStyles, createStyleCache, absoluteStyle, renderStyle } = require('./lib/styles');
 const { createRenderer } = require('./lib/render');
@@ -80,6 +81,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   if (config.clearRaster) await fs.rm(path.join(config.rasterDir, 'v2'), { recursive: true, force: true });
   const files = createCacheFiles(), fileScopes = new AsyncLocalStorage();
   const cache = dependencies.cache || createCache({ timeoutMs: config.upstreamTimeoutMs, emptyTTL: config.emptyTTL, concurrency: config.upstreamConcurrency, logger: L, files });
+  const lightHillshade = createLightHillshade(config, cache, files, dependencies.lightHillshadeTransform);
   const flyby = dependencies.flyby || createRenderFlyby();
   const renderer = dependencies.renderer || createRenderer(config, undefined, flyby, {}, files);
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
@@ -455,6 +457,13 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.set('Cache-Control', result.immutable ? 'public, max-age=31536000, immutable' : 'no-store');
     res.type('image/png').send(result.data);
   });
+  app.get('/overlays/hillshade/light-v1/:z/:x/:y.png', fileRequest(async (req, res, signal) => {
+    const tile = parseTile(req.params, MAX_MAP_ZOOM);
+    if (!tile) throw httpError('Invalid Light hillshade tile', 400);
+    const result = await lightHillshade.readTile(tile, holdFile);
+    signal.throwIfAborted(); headers(res, (result.empty ? config.emptyTTL : LIGHT_HILLSHADE_TTL) / 1000);
+    await sendFile(res, result.path, 'image/png');
+  }));
   const stravaTile=fileRequest(async(req,res,signal)=>{
     const tile=parseTile(req.params,15);if(!tile)throw httpError('Invalid heatmap tile',400);
     const {activity='all',color='bluered'}=req.params;
@@ -514,6 +523,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const { fontstack, range } = req.params;
     const match = /^(\d+)-(\d+)$/.exec(range);
     if (!match || Number(match[1]) % 256 || Number(match[2]) !== Number(match[1]) + 255 || Number(match[2]) > 65535 || !/^[\p{L}\p{N} ,_-]{1,200}$/u.test(fontstack)) throw httpError('Invalid font resource', 400);
+    // Review contour labels share the basemap's glyph URL. Their bundled font
+    // is not present in the state publisher's font service.
+    if(fontstack==='Open Sans Regular,Arial Unicode MS Regular') {
+      const bundled=path.join(config.fontDir,fontstack,`${range}.pbf`);
+      if(await fs.stat(bundled).then(s=>s.isFile()).catch(()=>false)){headers(res);return sendFile(res,bundled,'application/x-protobuf');}
+    }
     const url = `${p.resourceBase}/fonts/${encodeURIComponent(fontstack)}/${range}.pbf`;
     const file = path.join(config.resourceDir, 'v2', p.id, hash(url), `${range}.pbf`);
     await holdFile(file);
@@ -588,7 +603,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     app.use('/routing',routeReview.handle);
   }
   app.get('/raster', (_req, res) => res.redirect(302, '/?mode=raster'));
-  app.get('/classic', (_req, res) => res.sendFile(path.join(config.root, 'public/index.html')));
+  app.get('/classic', (_req, res) => res.redirect(302,'/?profile=readable'));
   app.use(express.static(path.join(config.root, 'public')));
   app.use((err, req, res, next) => {
     // A cancelled map download is already counted/logged by the close handler.

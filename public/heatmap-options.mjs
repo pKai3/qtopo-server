@@ -27,6 +27,13 @@ export function heatmapURL(activity='all',color='bluered') {
   if(!isHeatmapActivity(activity)||!isHeatmapColor(color))throw new Error('Unknown Strava activity or colour');
   return `/overlays/strava/${activity}/${color}/{z}/{x}/{y}.png`;
 }
+export const LIGHT_HILLSHADE_TILE='/overlays/hillshade/light-v1/{z}/{x}/{y}.png';
+export function overlayTileURL(kind,value,origin=globalThis.location?.origin||'') {
+  const s=overlaySettings(value);
+  const tile=kind==='strava'?(s.heatmap?heatmapURL(s.heatmapActivity,s.heatmapColor):null)
+    :kind==='hillshade'?({light:LIGHT_HILLSHADE_TILE,compute:'/ready/hillshade-overlay/{z}/{x}/{y}.png',mosaic:'/ready/hillshade-mosaic-overlay/{z}/{x}/{y}.png'}[s.hillshade]||null):null;
+  return tile?origin.replace(/\/$/,'')+tile:null;
+}
 export const DEFAULT_OVERLAYS=Object.freeze({hillshade:'off',hillshadeOpacity:0.6,heatmap:false,heatmapOpacity:0.7,heatmapActivity:'all',heatmapColor:'bluered'});
 export function overlaySettings(value={}) {
   const opacity=(key)=>Number.isFinite(value[key])?Math.max(0,Math.min(1,value[key])):DEFAULT_OVERLAYS[key];

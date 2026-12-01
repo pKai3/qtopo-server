@@ -195,7 +195,6 @@ test('maintained Mobile and Light styles adopt new contour revisions, including 
     before.set(id, { path: s.jobs.at(-1).outPath, style: nswStyle, qldStyle: await style(id, 'qld') });
     assert.equal((await raster(id, 'qld', qld)).status, 200);
   }
-  const classic = await style('classic', 'nsw');
   await publish(s.root); await s.contours.refresh(true);
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   for (const id of ids) {
@@ -219,7 +218,7 @@ test('maintained Mobile and Light styles adopt new contour revisions, including 
     assert.notEqual(s.jobs.at(-1).outPath, before.get(id).path);
     assert.equal(s.jobs.at(-1).style.sources[SOURCE].maxzoom, 16);
   }
-  assert.deepEqual(await style('classic', 'nsw'), classic);
+  assert.deepEqual(await style('classic', 'nsw'), await style('readable','nsw'),'retired Classic follows Readable including prepared contours');
   assert.deepEqual(await style('mobile-3x', 'nsw'), await style('mobile', 'nsw'));
   const count = s.jobs.length;
   assert.equal((await raster('mobile-3x', 'nsw', nsw)).headers.get('x-qtopo-profile'), 'mobile-3x');
