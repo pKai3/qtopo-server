@@ -46,13 +46,16 @@ export function reliefAttribution(profile, provider) {
 export function reliefStatus(status,view={}) {
   if(!status.enabled)return view.overlay?'Shading where prepared; transparent elsewhere.':'Shading where prepared.';
   const paused={'waiting-space':'Reclaiming cache space','waiting-memory':'Waiting for memory','waiting-map':'Waiting for map rendering','waiting-resources':'Waiting for resources'}[status.phase];
-  if(paused)return paused;
+  if(paused)return status.active?`${status.downloading??0} downloading · ${status.processing||0} processing · ${paused.toLowerCase()}`:paused;
   if(status.active||status.queued)return `${status.downloading??status.active??0} downloading · ${status.processing||0} processing · ${status.queued||0} queued`;
   return status.failed?'Shading ready · some areas unavailable':'Shading ready';
 }
 export function reliefDetails(status,view={}) {
   const rows=[];
   if(status.downloading!=null)rows.push(['Download workers',`${status.downloading} / ${status.downloadConcurrency}`],['Processing workers',`${status.processing} / ${status.processingConcurrency}`]);
+  if(status.memory){const m=status.memory,gib=bytes=>(bytes/1024**3).toFixed(2)+' GiB';
+    rows.push(['Memory at last admission check',`${gib(m.workingBytes)} / ${gib(m.limitBytes)}`],['Worker growth reserved',gib(m.reservedBytes)],
+      ['Shading capacity reserved',gib(m.processingReserveBytes)],['Memory headroom',gib(m.headroomBytes)]);}
   rows.push(['Cached tiles',String(status.ready||0)]);
   if(status.failed)rows.push(['Unavailable areas',String(status.failed)]);
   if(status.prefetchQueued||status.prefetchActive)rows.push(['Nearby areas',`${status.prefetchActive||0} active · ${status.prefetchQueued||0} queued`]);

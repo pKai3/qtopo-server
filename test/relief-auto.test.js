@@ -54,7 +54,7 @@ async function fixture(t,changes={},behavior={}){
     else {finishes.push(finish);if(!behavior.hold)scheduled=setTimeout(finish,5);}
     return child;
   };
-  const deps={spawn:launch,now:()=>clock,memory:()=>memory,pool:behavior.pool};
+  const deps={spawn:launch,now:()=>clock,memory:()=>memory,pool:behavior.pool,reclaimMemory:()=>behavior.reclaimMemory?.()};
   const service=await createReliefAuto(config,{},deps);
   t.after(async()=>{await service.close();await fs.rm(dir,{recursive:true,force:true});});
   return {service,config,deps,root:path.join(config.reliefDir,config.reliefQldSource==='mosaic'?'automatic-mosaic':'automatic'),get calls(){return calls;},get renders(){return renders;},finishRender:(i=renderFinishes.length-1)=>renderFinishes[i](),progress:(i=progresses.length-1)=>progresses[i](),finish:(i=finishes.length-1)=>finishes[i](),memory:value=>{memory=value;},advance:n=>{clock+=n;}};
@@ -182,6 +182,36 @@ test('parallel admission leaves memory headroom before adding workers',async t=>
   f.memory({limitBytes:1024**3,workingBytes:250*1024**2});s.start();
   s.request('qld',tile);s.request('qld',{...tile,x:tile.x+4});
   await until(()=>f.calls===1&&s.status().phase==='waiting-memory');assert.equal(s.status().active,1);
+});
+
+test('concurrent downloads preserve memory for the other source to shade completed terrain',async t=>{
+  const pool=createReliefPool(),MIB=1024**2;
+  const f=await fixture(t,{reliefDownloadConcurrency:32},{hold:true,pool});
+  const g=await fixture(t,{reliefQldSource:'mosaic',reliefDownloadConcurrency:32},{holdRender:true,pool});
+  for(const item of [f,g])item.memory({limitBytes:1536*MIB,workingBytes:128*MIB});
+  f.service.start();for(let i=0;i<6;i++)f.service.request('qld',{...tile,x:tile.x+i*4});
+  await until(()=>f.calls===4&&f.service.status().phase==='waiting-memory');
+  assert.equal(f.service.status().memory.processingReserveBytes,256*MIB);
+  g.service.request('qld',tile);
+  const db=new DatabaseSync(path.join(g.root,'index.sqlite'));
+  db.exec("UPDATE block_jobs SET stage='render'");db.close();
+  g.service.start();await until(()=>g.renders===1);
+  assert.equal(f.calls,4);assert.equal(g.calls,0,'already downloaded mosaic requires no acquisition');
+  assert.equal(g.service.status().sharedPool.downloading,4);
+  assert.equal(g.service.status().sharedPool.processing,1);
+  await g.finishRender();await until(()=>g.service.status().ready===21);
+});
+
+test('terrain waits for idle map memory to be released, rechecks usage and keeps its safety budget',async t=>{
+  const behavior={hold:true},f=await fixture(t,{},behavior),MIB=1024**2;let released=0;
+  f.memory({limitBytes:1024*MIB,workingBytes:500*MIB});
+  behavior.reclaimMemory=async()=>{assert.equal(f.calls,0);released++;await new Promise(r=>setTimeout(r,5));f.memory({limitBytes:1024*MIB,workingBytes:100*MIB});return true;};
+  f.service.start();f.service.request('qld',tile);await until(()=>f.calls===1);
+  assert.equal(released,1);assert.equal(f.service.status().memory.workingBytes,100*MIB);
+  assert.equal(f.service.status().memory.headroomBytes,512*MIB);assert.equal(f.service.status().memory.limited,false);
+  behavior.reclaimMemory=()=>false;f.memory({limitBytes:1024*MIB,workingBytes:900*MIB});
+  f.service.request('qld',{...tile,x:tile.x+4});await until(()=>f.service.status().phase==='waiting-memory');
+  assert.equal(f.calls,1,'actual pressure still blocks admission');
 });
 
 test('rejected numeric exports get a short bounded recovery delay without retrying indefinitely',async t=>{

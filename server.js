@@ -47,7 +47,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const relief = dependencies.relief || createRelief(config, L);
   await relief.refresh();
   const reliefPool=createReliefPool();
-  const openRelief=options=>createReliefAuto(options,L,{pool:reliefPool}).catch(async error=>{
+  const openRelief=options=>createReliefAuto(options,L,{pool:reliefPool,reclaimMemory:()=>renderer.releaseIdleForTerrain?.()}).catch(async error=>{
     L.warn('RELIEF', `Automatic DEM index unavailable: ${error.message}; using prepared relief/base map`);
     const fallback=await createReliefAuto({...options,reliefAutoEnabled:false},L,{pool:reliefPool});
     if(options.reliefAutoEnabled)fallback.acquireMap=async()=>{throw httpError('Terrain preparation is unavailable',503);};

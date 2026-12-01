@@ -269,6 +269,15 @@ slot or makes upstream requests. Each acquisition process makes one service
 request at a time, so the slot count is an upper bound on simultaneous HTTP
 transfers. Both survey and mosaic modes use exactly the same scheduler.
 
+These are concurrency ceilings. Memory admission also reserves room for active
+workers to grow, so “Waiting for memory” can appear before Docker's measured
+usage reaches the container limit. Terrain can release idle PNG workers, keeping
+one warm and leaving active/queued map work alone. Concurrent downloads reserve
+room for a shading worker so completed blocks can make progress. The terrain
+details show measured usage at the last admission check, worker growth reserves,
+shading capacity and safety headroom separately; active downloads and processing
+remain visible while further work waits.
+
 Processing prioritizes explicitly requested tiles within each block, publishing
 small completed batches before the remaining tiles and other zoom levels finish.
 The browser refreshes only the changed relief tiles using MapLibre's supported
