@@ -288,6 +288,7 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.equal((await request('/routing-worker.mjs')).status,200);
   assert.equal((await request('/routing.mjs')).status,200);
   assert.equal((await request('/water.mjs')).status,200);
+  assert.equal((await request('/waypoints.mjs')).status,200);
   assert.equal((await request('/data/one/water.geojson')).status,200);
   assert.equal((await request('/data/two/water.geojson')).status,404);
   const tile=await request('/data/one/contours/12/1/2.pbf');assert.equal(tile.status,200);assert.equal(tile.headers['content-encoding'],'gzip');

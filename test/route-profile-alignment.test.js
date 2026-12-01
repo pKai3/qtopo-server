@@ -39,6 +39,17 @@ test('raw-distance comparison still inserts exact interior anchors omitted by re
   assert.equal(result.rawCalculated.length,args.calculated.length);assert.equal(result.rawRecorded.length,args.recorded.length);
 });
 
+test('length-scaled alignment keeps a short first leg short while shared heights still match',async()=>{
+  const {alignProfiles}=await alignment,{profileAt}=await profile;
+  const points=[point(0),point(2),point(100)],args=await example({points,route:points,waypoints:[{id:'early',name:'Early stop',point:points[1]}],indices:[0,1,2]});
+  const scaled=alignProfiles({...args,scaleByLength:true}),equal=alignProfiles(args);
+  assert.ok(Math.abs(scaled.anchors[1].position-0.02)<1e-8);
+  assert.equal(equal.anchors[1].position,0.5);
+  for(const anchor of scaled.anchors)assert.equal(profileAt(scaled.recorded.profile,anchor.position).elevation,profileAt(scaled.calculated.profile,anchor.position).elevation);
+  assert.equal(scaled.guides[0].distance,scaled.anchors[1].position);
+  assert.equal(scaled.calculated.actualLength,args.calculated.length);
+});
+
 test('a manual stop off the original GPX is not falsely aligned or inserted into its profile',async()=>{
   const {alignProfiles}=await alignment;
   const off=point(40,2),args=await example({route:[point(0),off,point(100)],waypoints:[{id:'off',name:'Off the GPX',point:off,autoSummit:{recordingIndex:1,edited:true}}],indices:[0,1,2]});

@@ -24,6 +24,10 @@ textarea { width:100%; display:block; background:#fff; padding:10px; resize:vert
 .waypoint-number { background:#7550b3; color:white; border-radius:50%; width:20px; height:20px; line-height:20px; text-align:center; flex-shrink:0; font-size:11px; }
 .waypoint-list input { min-width:0; width:100%; border:1px solid #ccd7c6; border-radius:4px; padding:5px; background:white; color:inherit; font-size:11px; }
 .waypoint-label { flex:1; min-width:0; } .summit-tag { display:block; color:#7550b3; font-size:10px; margin:2px 4px 0; }
+.waypoint-placement { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:9px 0; color:#6c796f; font-size:11px; }
+.waypoint-placement select { width:auto; min-width:112px; padding:4px 6px; font-size:11px; font-weight:400; }
+.waypoint-label .waypoint-position { margin-top:3px; padding:3px 5px; font-size:10px; font-weight:400; background:#f6f8f2; }
+.waypoint-position:disabled,.waypoint-placement select:disabled { color:#6c796f; cursor:default; }
 .waypoint-list button { padding:3px 6px; font-size:11px; } .attempt-assumptions { font-size:10px; color:#798775; margin-top:12px; } .attempt-assumptions summary { cursor:pointer; color:#53684f; font-size:11px; }
 #attempt-summary { font-size:11px; margin:0 0 10px; } #attempt-summary.error { color:#985b43; }
 #attempt-comparison { width:100%; border-collapse:collapse; font-size:11px; } #attempt-comparison th { color:#788876; font-size:10px; font-weight:500; } #attempt-comparison td,#attempt-comparison th { padding:4px 3px; text-align:right; } #attempt-comparison th:first-child,#attempt-comparison td:first-child { text-align:left; } #attempt-comparison tr:last-child td { color:#7550b3; }
@@ -44,6 +48,14 @@ dialog { width:min(620px,calc(100% - 32px)); color:inherit; background:#fcfdf8; 
 .profile-readout { font-size:11px; min-height:17px; color:#385441; }
 .profile-note { font-size:10px; color:#6c796f; margin:3px 0 0; }
 .profile-align { display:flex; align-items:center; gap:5px; font-size:11px; margin-bottom:5px; }
+.profile-controls { display:flex; flex-wrap:wrap; gap:0 16px; }
+.case-section .section-title { margin-bottom:8px; } .case-section .eyebrow { margin:0; }
+.study-field { display:block; margin:14px 0 6px; color:#51634e; font-size:12px; }
+.study-field input,#study-endpoint-editor input { display:block; width:100%; padding:8px; margin-top:5px; border:1px solid #ccd7c6; border-radius:5px; color:#21382e; background:white; }
+.study-field select { margin-top:5px; font-size:12px; } .study-error { color:#985b43; }
+.study-jobs { margin-top:12px; font-size:11px; } .study-jobs summary { cursor:pointer; color:#53684f; }
+.study-job { padding:10px 0; border-bottom:1px solid var(--line); } .study-job strong { font-size:11px; } .study-job .fine { margin:3px 0; overflow-wrap:anywhere; } .study-job progress { width:100%; accent-color:var(--green); } .study-job small { display:block; color:var(--muted); }
+#study-endpoint-editor label { display:block; margin:8px 0; font-size:11px; color:#73826e; }
 .profile-map-marker { width:12px; height:12px; border:2px solid white; border-radius:50%; box-shadow:0 0 0 1px #24392d50; pointer-events:none; }
 .override-panel { margin-top:12px; font-size:12px; } .override-panel summary { cursor:pointer; color:#8d3b5b; } .override-legs { display:flex; flex-wrap:wrap; gap:7px; } .override-legs label { display:flex; align-items:center; gap:5px; padding:5px 8px; border:1px solid #e0d3d7; border-radius:5px; cursor:pointer; } .override-legs input { accent-color:#a34268; }
 @media(max-width:620px) { .map-shell { height:72dvh; min-height:480px; } .elevation-panel { padding:0 9px; } .profile-legend { display:flex; margin:4px 0 0 12px; } }

@@ -1,0 +1,362 @@
+"""Private study inputs, resumable budgets, real numeric joins and pack reuse."""
+import array
+import copy
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location('route_study', Path(__file__).parents[1]/'scripts/prepare-route-study.py')
+study = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(study)
+
+
+def request(kind='endpoints'):
+    return {'id':'study-test','title':'A private study','kind':kind,'marginMetres':100,
+            **({'endpoints':{'start':[-126.33,52.22],'end':[-126.32,52.215]}} if kind=='endpoints' else {})}
+
+
+def write_json(path,value):
+    path.write_text(json.dumps(value))
+
+
+def gpx(points, second=None):
+    def segment(values):
+        return '<trkseg>'+''.join(f'<trkpt lon="{p[0]}" lat="{p[1]}"><ele>100</ele></trkpt>' for p in values)+'</trkseg>'
+    return '<gpx xmlns="http://www.topografix.com/GPX/1/1"><trk>'+segment(points)+(segment(second) if second else '')+'</trk></gpx>'
+
+
+def make_tif(directory,values,size,gt):
+    directory.mkdir(parents=True,exist_ok=True)
+    raw = directory/'fixture.bin'
+    numbers = array.array('f',values)
+    with raw.open('wb') as stream:
+        numbers.tofile(stream)
+    raw.with_suffix('.hdr').write_text(f'ENVI\nsamples = {size[0]}\nlines = {size[1]}\nbands = 1\nheader offset = 0\ndata type = 4\ninterleave = bsq\nbyte order = {0 if sys.byteorder=="little" else 1}\n')
+    output = directory/'elevation.tif'
+    study.terrain.run('gdal_translate','-q','-of','GTiff','-a_srs','EPSG:3857','-a_nodata','-9999','-a_ullr',
+                      gt[0],gt[3],gt[0]+size[0]*gt[1],gt[3]+size[1]*gt[5],raw,output)
+    raw.unlink(); raw.with_suffix('.hdr').unlink()
+    return output
+
+
+class TemporaryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+
+class InputTests(TemporaryTest):
+    def read(self,text):
+        file = self.root/'input.gpx'; file.write_text(text)
+        return study.read_gpx(file)
+
+    def test_sparse_points_are_continuous_only_explicit_segments_split(self):
+        points = [[152,-28],[152.01,-28],[152.02,-28]]
+        full = self.read(gpx(points,[[152.03,-28],[152.04,-28]]))
+        self.assertEqual(len(full['points']),5)
+        self.assertEqual(full['gaps'],[{'afterIndex':2,'reason':'GPX segment boundary'}])
+        self.assertEqual(full['points'][0],[152,-28,100])
+        route = self.read('<gpx><rte><rtept lon="152" lat="-28"/><rtept lon="152.01" lat="-28"/></rte></gpx>')
+        self.assertEqual(route['gaps'],[])
+
+    def test_dtd_bad_xml_coordinates_and_elevation_fail_clearly(self):
+        invalid = ['<!DOCTYPE gpx [<!ENTITY x "oops">]><gpx>&x;</gpx>', '<gpx>', '<other/>',
+                   '<gpx><trk><trkseg><trkpt lon="NaN" lat="-28"/></trkseg></trk></gpx>',
+                   '<gpx><trk><trkseg><trkpt lon="152"/></trkseg></trk></gpx>',
+                   '<gpx><rte><rtept lon="152" lat="-28"><ele>NaN</ele></rtept></rte></gpx>']
+        for text in invalid:
+            with self.subTest(text=text),self.assertRaises(ValueError):
+                self.read(text)
+        with self.assertRaisesRegex(ValueError,'100 km'):
+            self.read(gpx([[152,-28],[154,-28]]))
+
+    def test_file_size_limit_before_parse(self):
+        file = self.root/'input.gpx'; file.write_bytes(b'123456')
+        with patch.object(study,'MAX_GPX_BYTES',5),self.assertRaisesRegex(ValueError,'25 MiB'):
+            study.read_gpx(file)
+
+    def test_request_validation_and_margin_are_not_only_server_side(self):
+        for change in ({'marginMetres':True},{'marginMetres':0},{'marginMetres':2001},{'id':'../escape'},
+                       {'kind':'other'},{'title':' '},{'endpoints':{'start':[False,20],'end':[1,21]}},
+                       {'endpoints':{'start':[1,20],'end':[1,20]}},
+                       {'endpoints':{'start':[1,20],'end':[1,21],'other':[1,22]}}):
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                study.study_spec({**request(),**change})
+        spec = study.study_spec(request())
+        self.assertEqual(spec['endpoints'],request()['endpoints'])
+        self.assertLess(spec['bounds'][0],-126.33)
+
+    def test_native_grid_budget_allows_more_than_34_chunks_but_not_50m_cells(self):
+        bounds = [*study.geographic([0,0]),*study.geographic([6900,6900])]
+        jobs = study.chunk_jobs(bounds,[0,1,0,6900,0,-1])
+        self.assertGreater(len(jobs),34)
+        with self.assertRaisesRegex(ValueError,'50 million'):
+            study.chunk_jobs([*study.geographic([0,0]),*study.geographic([7100,7100])],[0,1,0,7100,0,-1])
+
+
+class BudgetTests(TemporaryTest):
+    def test_failed_partial_reads_and_discovery_count_and_resume(self):
+        ledger = study.DownloadLedger(self.root/'budget.json','same',100)
+        class HTTP:
+            def __init__(self,limit):
+                self.downloaded = 0
+            def get(self,data,fail=False):
+                self.downloaded += len(data)
+                if fail:
+                    raise OSError('interrupted body')
+                return data
+        arc = SimpleNamespace(_HTTPBudget=HTTP)
+        ledger.meter(arc)
+        with ledger.reserve(30,'discovery'):
+            arc._HTTPBudget(30).get(b'1234')
+        with self.assertRaises(OSError):
+            with ledger.reserve(60,'failed raster'):
+                arc._HTTPBudget(60).get(b'1234567',fail=True)
+        self.assertEqual(ledger.downloaded,11)
+        self.assertEqual(ledger.charged,11)
+        resumed = study.DownloadLedger(ledger.path,'same',100)
+        self.assertEqual(resumed.downloaded,11)
+        with self.assertRaisesRegex(ValueError,'exhausted'):
+            with resumed.reserve(90,'over budget'):
+                self.fail('must not fetch')
+        self.assertEqual(len(resumed.data['attempts']),2)
+
+    def test_interrupted_call_keeps_worst_case_reservation(self):
+        file = self.root/'budget.json'
+        write_json(file,{'version':1,'identity':'same','limit':100,'attempts':[
+            {'label':'killed','state':'active','limit':80,'bodyBytes':12}]})
+        ledger = study.DownloadLedger(file,'same',100)
+        self.assertEqual(ledger.charged,80)
+        self.assertEqual(ledger.downloaded,12)
+        self.assertEqual(ledger.data['attempts'][0]['state'],'interrupted')
+        with self.assertRaisesRegex(ValueError,'exhausted'):
+            with ledger.reserve(21,'next'):
+                pass
+        with self.assertRaisesRegex(ValueError,'does not match'):
+            study.DownloadLedger(file,'changed',100)
+
+    def test_worker_uses_job_agents_storage_environment_names(self):
+        with patch.dict(os.environ,{'REVIEW_STUDIES_MIN_FREE_BYTES':'0','REVIEW_STUDIES_MAX_BYTES':'10',
+                                    'REVIEW_MIN_FREE_BYTES':str(10**20),'REVIEW_MAX_STUDY_BYTES':str(10**20)}):
+            guard = study.storage_guard(self.root,None)
+            guard(10)
+            with self.assertRaisesRegex(ValueError,'retained'):
+                guard(11)
+        with patch.dict(os.environ,{'REVIEW_STUDIES_MIN_FREE_BYTES':'500','REVIEW_STUDIES_MAX_BYTES':'10000'}),\
+                patch.object(study.shutil,'disk_usage',return_value=SimpleNamespace(free=499)):
+            with self.assertRaisesRegex(ValueError,'free'):
+                study.storage_guard(self.root,None)()
+
+
+class ReuseTests(TemporaryTest):
+    def setUp(self):
+        super().setUp()
+        self.pack = self.root/'pack'; self.pack.mkdir()
+        self.studies = self.root/'studies'; self.studies.mkdir()
+        self.job = self.studies/'study-test'; self.job.mkdir()
+        self.donor = self.pack/'bc-donor'; self.donor.mkdir()
+        x,y = study.mercator([-126.325,52.2175])
+        gt = [x-2500,50,0,y+2500,0,-50]
+        data = array.array('f',(100+i/1000 for i in range(10000)))
+        if sys.byteorder!='little':
+            data.byteswap()
+        (self.donor/'elevation.f32').write_bytes(data.tobytes())
+        (self.donor/'hillshade.png').write_bytes(b'preserved shade')
+        (self.donor/'contours.mbtiles').write_bytes(b'preserved contours')
+        write_json(self.donor/'water.geojson',{'type':'FeatureCollection','features':[]})
+        self.case = {'id':'bc-donor','title':'Prepared 30 m BC terrain','kind':'endpoints',
+            'bounds':[*study.geographic([gt[0],gt[3]-5000]),*study.geographic([gt[0]+5000,gt[3]])],
+            'grid':{'width':100,'height':100,'transform':gt,'encoding':'float32-le','crs':'EPSG:3857','nodata':-9999},
+            'source':{'nativeSpacingMetres':30,'copyright':'NRCan','title':'MRDEM'},
+            'water':{'featureCount':0,'source':{'title':'Preserved water evidence'}},'files':{},
+            'contourIntervalMetres':10,'contourMinZoom':10,'contourMaxZoom':16,
+            'contourLevels':[{'minZoom':10,'intervalMetres':50},{'minZoom':12,'intervalMetres':10}]}
+        for file in self.donor.iterdir():
+            self.case['files'][file.name] = {'bytes':file.stat().st_size,'sha256':study.terrain.sha(file)}
+        write_json(self.pack/'manifest.json',{'version':2,'cases':[self.case]})
+        write_json(self.job/'request.json',request())
+        env = patch.dict(os.environ,{'REVIEW_STUDIES_MIN_FREE_BYTES':'0','REVIEW_STUDIES_MAX_BYTES':str(10**9)})
+        env.start(); self.addCleanup(env.stop)
+
+    def test_real_cli_endpoint_reuse_and_recover_completed_publication(self):
+        args = [sys.executable,str(Path(study.__file__)),'--job-dir',str(self.job),'--base-pack',str(self.pack),'--studies-dir',str(self.studies)]
+        completed = subprocess.run(args,capture_output=True,text=True)
+        self.assertEqual(completed.returncode,0,completed.stderr)
+        result = json.loads((self.job/'output/case.json').read_text())
+        self.assertEqual(result['kind'],'endpoints')
+        self.assertEqual(result['endpoints'],request()['endpoints'])
+        self.assertEqual(result['source']['nativeSpacingMetres'],30)
+        self.assertEqual(result['water'],self.case['water'])
+        self.assertEqual(result['contourLevels'],self.case['contourLevels'])
+        self.assertFalse((self.job/'output/study-test/full-route.json').exists())
+        self.assertEqual(result,study.prepare(self.job,self.pack,self.studies))
+        self.assertEqual(json.loads((self.job/'progress.json').read_text())['state'],'ready')
+        write_json(self.job/'request.json',{**request(),'title':'Changed inputs'})
+        with self.assertRaisesRegex(ValueError,'different inputs'):
+            study.prepare(self.job,self.pack,self.studies)
+        self.assertEqual(json.loads((self.job/'output/case.json').read_text()),result)
+
+    def test_gpx_reuse_retains_original_and_only_segment_gaps(self):
+        write_json(self.job/'request.json',request('recording'))
+        text = gpx([[-126.33,52.22],[-126.326,52.218]],[[-126.324,52.217],[-126.32,52.215]])
+        (self.job/'original.gpx').write_text(text)
+        result = study.prepare(self.job,self.pack,self.studies)
+        full = json.loads((self.job/'output/study-test/full-route.json').read_text())
+        self.assertEqual(len(full['points']),4)
+        self.assertEqual(full['gaps'],[{'afterIndex':1,'reason':'GPX segment boundary'}])
+        self.assertEqual(result['suggestedSegments'][0]['end'],3)
+        self.assertEqual(result['recorded']['sourceSha256'],study.terrain.sha(self.job/'original.gpx'))
+        self.assertEqual((self.job/'original.gpx').read_text(),text)
+        self.assertNotIn('endpoints',result)
+        self.assertNotIn('full-route.json',self.case['files'])
+
+    def test_corrupt_donor_and_nodata_are_not_reused(self):
+        with (self.donor/'hillshade.png').open('ab') as stream:
+            stream.write(b'bad')
+        with self.assertRaisesRegex(ValueError,'checksum'):
+            study.reuse_case(self.case,self.donor,study.study_spec(request()),None,self.job)
+        broken = copy.deepcopy(self.case)
+        data = array.array('f',[-9999])*10000
+        (self.donor/'elevation.f32').write_bytes(data.tobytes())
+        broken['files']['elevation.f32']['sha256'] = study.terrain.sha(self.donor/'elevation.f32')
+        self.assertFalse(study.supported_points(broken,self.donor,list(request()['endpoints'].values())))
+
+    def test_failure_progress_contains_the_actual_error(self):
+        write_json(self.job/'request.json',{**request(),'marginMetres':0})
+        with self.assertRaisesRegex(ValueError,'100–2,000'):
+            study.prepare(self.job,self.pack,self.studies)
+        progress = json.loads((self.job/'progress.json').read_text())
+        self.assertEqual(progress['state'],'error')
+        self.assertEqual(progress['phase'],'error')
+        self.assertIn('100–2,000',progress['message'])
+        self.assertFalse((self.job/'output').exists())
+
+
+@unittest.skipUnless(shutil.which('gdalinfo') and shutil.which('gdal_translate'),'GDAL CLI fixture checks')
+class NumericTests(TemporaryTest):
+    def record(self,index,values,size,gt):
+        directory = self.root/str(index)
+        file = make_tif(directory,values,size,gt)
+        crop = {'size':size,'geotransform':gt,'sha256':study.terrain.sha(file),'nodata':-9999,'band_type':'Float32'}
+        return (index,{'crop':crop},directory)
+
+    def test_real_float32_join_keeps_values_nodata_and_valid_overlap(self):
+        a = self.record(0,[1,2,-9999,4,5,6],[3,2],[0,1,0,2,0,-1])
+        b = self.record(1,[-9999,3,7,6,8,9],[3,2],[2,1,0,2,0,-1])
+        crop = study.mosaic_chunks([a,b],self.root)
+        values,info = study.read_numeric_raster(self.root/'elevation.tif',crop)
+        self.assertEqual(info['size'],[5,2])
+        self.assertEqual(list(values),[1,2,-9999,3,7,4,5,6,8,9])
+        # A null border in the second tile may not erase the first tile.
+        b = self.record(1,[-9999,3,7,-9999,8,9],[3,2],[2,1,0,2,0,-1])
+        study.mosaic_chunks([a,b],self.root)
+        values,_ = study.read_numeric_raster(self.root/'elevation.tif')
+        self.assertEqual(values[7],6)
+
+    def test_conflicting_overlap_offset_or_spacing_is_rejected(self):
+        a = self.record(0,[1,2,3,4],[2,2],[0,1,0,2,0,-1])
+        b = self.record(1,[99,5,4,6],[2,2],[1,1,0,2,0,-1])
+        with self.assertRaisesRegex(ValueError,'disagree'):
+            study.mosaic_chunks([a,b],self.root)
+        for gt in ([1.5,1,0,2,0,-1],[1,2,0,2,0,-1]):
+            changed = copy.deepcopy(b); changed[1]['crop']['geotransform'] = gt
+            with self.assertRaisesRegex(ValueError,'aligned|spacing'):
+                study.joined_grid([a,changed])
+
+    def test_real_checkerboard_and_wrong_source_resume_are_rejected(self):
+        bbox = [152,-28,152.01,-27.99]
+        values = [8.45 if (x+y)%2 else 1370.66 for y in range(32) for x in range(32)]
+        _,meta,directory = self.record(0,values,[32,32],[0,1,0,32,0,-1])
+        meta.update(source={'id':'qld','native_spacing_metres':1,'survey':{'raster_id':503}},request={'bbox_epsg4326':bbox})
+        write_json(directory/'metadata.json',meta)
+        with self.assertRaisesRegex(ValueError,'checkerboard'):
+            study.checked_chunk(directory,bbox,'qld',503,1)
+        with self.assertRaisesRegex(ValueError,'selected source'):
+            study.checked_chunk(directory,bbox,'qld',502,1)
+
+
+@unittest.skipUnless(shutil.which('gdalinfo') and shutil.which('gdal_translate'),'GDAL CLI fixture checks')
+class FreshFetchTests(TemporaryTest):
+    def test_shared_adapter_fresh_fetch_retry_and_resume_with_real_tiffs(self):
+        target = self.root/'terrain'; target.mkdir()
+        fetcher = self.root/'fetcher'; fetcher.mkdir(); (fetcher/'dem_arcgis.py').write_text('# fake public API for an offline test')
+        start,end = [152.958,-27.481],[152.959,-27.479]
+        spec = study.study_spec({**request(),'endpoints':{'start':start,'end':end}})
+        anchor = study.mercator(start); origin = [math.floor(anchor[0]),math.ceil(anchor[1])]
+        calls,progress,guards = [],[],[]
+        class HTTP:
+            def __init__(self,limit):
+                self.downloaded=0
+            def get(self,data):
+                self.downloaded += len(data)
+                return data
+        arc = SimpleNamespace(_HTTPBudget=HTTP)
+        def surveys(bounds,**kwargs):
+            arc._HTTPBudget(kwargs['max_download_bytes']).get(b'catalogue')
+            return [{'raster_id':999,'native_spacing_metres':5,'attributes':{'is_public':1}},
+                    {'raster_id':900,'native_spacing_metres':1,'attributes':{'is_public':0}},
+                    {'raster_id':502,'native_spacing_metres':1,'attributes':{'is_public':1}},
+                    {'raster_id':503,'native_spacing_metres':1,'attributes':{'is_public':1}}]
+        def fetch(provider,bbox,output,**kwargs):
+            calls.append((provider,bbox,kwargs))
+            left,bottom = study.mercator(bbox[:2]); right,top = study.mercator(bbox[2:])
+            col,row = math.floor((left-origin[0])/1.13),math.floor((origin[1]-top)/1.13)
+            width,height = math.ceil((right-origin[0])/1.13)-col,math.ceil((origin[1]-bottom)/1.13)-row
+            gt = [origin[0]+col*1.13,1.13,0,origin[1]-row*1.13,0,-1.13]
+            # First full-size export is a valid TIFF containing the upstream
+            # checkerboard failure. It must be retained but never mosaicked.
+            bad = '.attempt-0-' in output.name and not any(p.name.startswith('.attempt-0-') for p in output.parent.iterdir())
+            values = [(8.45 if (x+y)%2 else 1370.66) if bad else 100+(col+x)/4+(row+y)/8 for y in range(height) for x in range(width)]
+            file = make_tif(output,values,[width,height],gt)
+            http = arc._HTTPBudget(kwargs['max_download_bytes']); http.get(b'metadata'); http.get(file.read_bytes())
+            meta = {'source':{'id':provider,'native_spacing_metres':1,'survey':{'raster_id':kwargs['raster_id'],'title':'Test public 1 m survey'},
+                              'url':'https://example.test/terrain','licence':'Test licence','copyright':'Test publisher'},
+                    'request':{'bbox_epsg4326':bbox},'crop':{'size':[width,height],'geotransform':gt,'sha256':study.terrain.sha(file),
+                              'nodata':-9999,'band_type':'Float32'},'download':{'body_bytes':http.downloaded}}
+            if kwargs['raster_id']==502:
+                meta['source']['service_raster_info']={'extent':{'xmin':0,'ymin':0,'xmax':100,'ymax':100}}
+            write_json(output/'metadata.json',meta)
+            return meta
+        arc.fetch_arcgis_region=fetch; arc.list_qld_surveys=surveys
+        fake_spec = SimpleNamespace(loader=SimpleNamespace(exec_module=lambda _:None))
+        def run():
+            with patch.object(study.importlib.util,'spec_from_file_location',return_value=fake_spec),\
+                    patch.object(study.importlib.util,'module_from_spec',return_value=arc),patch.object(study.time,'sleep'):
+                return study.fetch_region(spec,target,fetcher,lambda *a,**kw:progress.append((a,kw)),guards.append,[start,end])
+        self.assertEqual(run(),1)
+        meta = json.loads((target/'metadata.json').read_text())
+        self.assertEqual(meta['source']['nominal_grid_spacing_metres'],1)
+        self.assertIn('without resampling',meta['source']['resolution_note'])
+        self.assertEqual(len(calls),4)  # unsuitable survey, probe, rejected export, checked retry
+        self.assertEqual(meta['source']['survey']['raster_id'],503)
+        self.assertEqual({c[2]['raster_id'] for c in calls},{502,503})
+        selection = json.loads((target/'selection.json').read_text())
+        self.assertEqual(len(selection['rejectedCandidates']),1)
+        self.assertIn('full route',selection['rejectedCandidates'][0]['message'])
+        ledger = json.loads((target/'download-budget.json').read_text())
+        expected_bytes = sum(a['bodyBytes'] for a in ledger['attempts'])
+        self.assertEqual(meta['download']['body_bytes'],expected_bytes)
+        self.assertGreater(expected_bytes,9)
+        self.assertEqual(progress[-1][1]['downloadedBytes'],expected_bytes)
+        self.assertTrue(list((target/'chunks').glob('.attempt-0-*')))
+        # Mimic importing a fresh shared module in a restarted worker; the
+        # checked probe/chunk are reused and no HTTP body is fetched again.
+        arc._HTTPBudget=HTTP
+        before = len(calls)
+        self.assertEqual(run(),1)
+        self.assertEqual(len(calls),before)
+        self.assertEqual(json.loads((target/'metadata.json').read_text())['download']['body_bytes'],expected_bytes)
+        self.assertIn('1 reused',progress[-2][0][1])
+
+
+if __name__=='__main__':
+    unittest.main()

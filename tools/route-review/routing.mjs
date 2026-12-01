@@ -6,7 +6,7 @@ import { createWaterBarrier } from './water.mjs';
 const MERCATOR = 6378137;
 const EARTH = 6371008.8;
 const MAX_EXPANDED = 2000000;
-const EXPANDED_PER_LEG = 400000;
+const EXPANDED_PER_LEG = 500000;
 const EPSILON = 1e-7;
 const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 const GENTLE_GRADE = 0.35;
@@ -71,7 +71,7 @@ function lowerCell(values, value) {
  * No recorded GPX geometry is read, and failure never produces a straight line.
  *
  * Options: latticeSpacingMetres (default 4), maxExpandedNodes (explicit shared
- * cap up to 2M; otherwise 400k per terrain-routed leg, capped at 2M per request).
+ * cap up to 2M; otherwise 500k per terrain-routed leg, capped at 2M per request).
  * route() is synchronous; use routing-worker.mjs to keep the UI responsive.
  */
 export function createTerrainRouter(grid, buffer, options = {}) {
@@ -124,7 +124,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       approximateGroundMetres: [strideX * dx * centreScale, strideY * -dy * centreScale], nodes: count,
       adjustedForSize:strideX!==initialStride[0]||strideY!==initialStride[1],maxNodes:maxLatticeNodes }),
     maxExpandedNodes: configuredMaxExpanded??MAX_EXPANDED,
-    budget: configuredMaxExpanded===undefined?'Shared request cap: 400,000 node expansions per terrain-routed leg, up to 2,000,000 total; straight overrides do not add search budget; no partial route on exhaustion':'Explicit shared node-expansion cap across all legs of one request; no partial route on exhaustion',
+    budget: configuredMaxExpanded===undefined?'Shared request cap: 500,000 node expansions per terrain-routed leg, up to 2,000,000 total; straight overrides do not add search budget; no partial route on exhaustion':'Explicit shared node-expansion cap across all legs of one request; no partial route on exhaustion',
     weights,
     costFormula: 'distance*ground metres + ascent*cumulative rise + descent*cumulative fall + steepGrade*integral(max(0,abs(along-grade)-0.35)^2 ds) + crossSlope*integral(abs(cross-slope grade) ds) + gully*integral(local gully strength ds) + spur*integral(flank penalty ds)',
     grade: 'Rise/run in ground metres, not degrees; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade; no hard slope/passability threshold',

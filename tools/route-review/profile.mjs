@@ -83,8 +83,11 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
     }
     svg.append(el('text',{x:2,y:12,class:'profile-axis'},'m'));
     const ticks=axis.aligned?axis.anchors.map(a=>({distance:a.position,label:a.label})):Array.from({length:5},(_,i)=>({distance:bounds.length*i/4,label:`${(bounds.length*i/4000).toFixed(1)}${i===4?' km':''}`}));
+    let lastTick=-Infinity;
     for(let i=0;i<ticks.length;i++) {
       const tick=ticks[i];
+      if(axis.aligned&&i>0&&i<ticks.length-1&&(x(tick.distance)-lastTick<22||x(ticks.at(-1).distance)-x(tick.distance)<22))continue;
+      lastTick=x(tick.distance);
       svg.append(el('text',{x:x(tick.distance),y:height-8,'text-anchor':i===0?'start':i===ticks.length-1?'end':'middle',class:'profile-axis'},tick.label));
     }
     for(const s of series)for(const part of profileSegments(s.stats.profile)) {
@@ -98,7 +101,7 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
       const row=x(guide.distance)-lastLabel[0]>=21?0:1,cy=10+row*18;
       lastLabel[row]=x(guide.distance);
       const group=el('g',{'data-waypoint':guide.number});
-      group.append(el('title',{},`${guide.number} · ${guide.name} · ${((guide.travelDistance??guide.distance)/1000).toFixed(2)} km along calculated route${guide.shared===false?' · not a shared GPX point':''}`),
+      group.append(el('title',{},`${guide.number} · ${guide.name} · ${((guide.travelDistance??guide.distance)/1000).toFixed(2)} km along calculated route${guide.shared===false?' · not matched as a shared GPX anchor':''}`),
         el('line',{x1:x(guide.distance),x2:x(guide.distance),y1:cy+10,y2:bottom,stroke:'#7550b3','stroke-opacity':0.55,'stroke-dasharray':'4 4'}),
         el('circle',{cx:x(guide.distance),cy,r:8,fill:guide.shared===false?'#fcfdf8':'#7550b3',stroke:'#7550b3','stroke-width':1.5}),
         el('text',{x:x(guide.distance),y:cy+3.5,'text-anchor':'middle',fill:guide.shared===false?'#7550b3':'white','font-size':10},guide.number));

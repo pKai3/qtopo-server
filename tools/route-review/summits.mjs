@@ -117,7 +117,7 @@ export function removeRequiredWaypoint(section,id,candidates,points,distances=re
 export function applySummitWaypoints(section, candidates, points, distances=recordingDistances(points)) {
   // A user's moved or reordered auto stop is an explicit choice. Only untouched
   // automatic stops are pruned when the selected recording range changes.
-  const waypoints=section.waypoints.filter(w=>!w.autoSummit || w.autoSummit.edited || (w.autoSummit.recordingIndex>section.start && w.autoSummit.recordingIndex<section.end));
+  const waypoints=section.waypoints.filter(w=>!w.autoSummit || w.autoSummit.edited || w.positionMode==='free' || (w.autoSummit.recordingIndex>section.start && w.autoSummit.recordingIndex<section.end));
   const ignored=new Set(section.ignoredSummits||[]);
   const nearestIndex=point=>nearestRecordingIndex(point,points,section.start,section.end);
   for(const peak of candidates) {

@@ -4,12 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pipeline } = require('node:stream');
 const { createHash } = require('node:crypto');
+const {createStudyJobs,readStudyBody} = require('./route-study-jobs');
 
 const ROOT = path.resolve(__dirname, '..');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.json': 'application/json', '.geojson': 'application/geo+json', '.png': 'image/png', '.pbf': 'application/x-protobuf', '.f32': 'application/octet-stream' };
 
-function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts') }) {
+function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
+  studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs }) {
   const dataRoot = fs.realpathSync(dataDir);
   const manifest = JSON.parse(fs.readFileSync(path.join(dataRoot, 'manifest.json'), 'utf8'));
   if (![1,2].includes(manifest.version) || !/^[a-f0-9]{64}$/.test(manifest.datasetId) || !Array.isArray(manifest.cases) || !manifest.cases.length || manifest.cases.length > 50) throw new Error('Invalid terrain review pack');
@@ -20,12 +22,36 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
     if (!file.startsWith(base + path.sep) || !fs.statSync(file).isFile()) throw new Error('Review assets must remain within their directory');
     files.set(url, file);
   }
-  for (const name of ['index.html', 'review.css', 'review.mjs', 'profile.mjs', 'profile-alignment.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs', 'routing-config.mjs', 'route-smoothing.mjs', 'summits.mjs', 'water.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
+  for (const name of ['index.html', 'review.css', 'review.mjs', 'profile.mjs', 'profile-alignment.mjs', 'waypoints.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs', 'routing-config.mjs', 'route-smoothing.mjs', 'summits.mjs', 'water.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
   for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
-  add('/data/manifest.json', dataRoot, 'manifest.json');
+  if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
   const ids = new Set();
-  for (const c of manifest.cases) {
+  function registerCase(c, root, strict=false) {
+    const pendingFiles=new Map();
+    let pendingDatabase;
+    function asset(name) {
+      const base=fs.realpathSync(root),file=fs.realpathSync(path.join(base,c.id,name));
+      if(!file.startsWith(base+path.sep)||!fs.statSync(file).isFile())throw new Error('Review assets must remain within their directory');
+      if(strict) {
+        const proof=c.files?.[name];
+        if(!proof||!Number.isSafeInteger(proof.bytes)||proof.bytes<1||fs.statSync(file).size!==proof.bytes
+          ||!(/^[a-f0-9]{64}$/).test(proof.sha256)||createHash('sha256').update(fs.readFileSync(file)).digest('hex')!==proof.sha256)throw new Error('Prepared study asset checksum mismatch');
+      }
+      pendingFiles.set(`/data/${c.id}/${name}`,file);return file;
+    }
+    if(strict) {
+      if(!c.userStudy||!['recording','endpoints'].includes(c.kind)||typeof c.title!=='string'||!c.title.trim()||c.title.length>160
+        ||!Array.isArray(c.bounds)||c.bounds.length!==4||!c.bounds.every(Number.isFinite)||c.bounds[0]>=c.bounds[2]||c.bounds[1]>=c.bounds[3]
+        ||c.bounds[0]<-180||c.bounds[2]>180||c.bounds[1]<=-85.051129||c.bounds[3]>=85.051129
+        ||!Number.isInteger(c.grid?.width)||!Number.isInteger(c.grid?.height)||c.grid.width<2||c.grid.height<2||c.grid.width*c.grid.height>50_000_000
+        ||c.grid.crs!=='EPSG:3857'||c.grid.encoding!=='float32-le'||!Number.isFinite(c.grid.nodata)
+        ||!Array.isArray(c.grid.transform)||c.grid.transform.length!==6||!c.grid.transform.every(Number.isFinite)
+        ||c.grid.transform[1]<=0||c.grid.transform[5]>=0||c.grid.transform[2]!==0||c.grid.transform[4]!==0
+        ||c.files?.['elevation.f32']?.bytes!==c.grid.width*c.grid.height*4)throw new Error('Invalid prepared study terrain');
+      if(c.kind==='recording'&&(!Number.isInteger(c.fullPointCount)||c.fullPointCount<2||c.fullPointCount>200000
+        ||!Array.isArray(c.suggestedSegments)||!c.suggestedSegments.length||c.suggestedSegments.some(s=>!Number.isInteger(s.start)||!Number.isInteger(s.end)||s.start<0||s.start>=s.end||s.end>=c.fullPointCount)))throw new Error('Invalid prepared study recording');
+    }
     if (!/^[a-z0-9-]+$/.test(c.id) || ids.has(c.id) || !Number.isFinite(c.source?.nativeSpacingMetres) || c.source.nativeSpacingMetres <= 0
         || (c.kind !== undefined && !['recording','endpoints'].includes(c.kind))
         || (c.contourIntervalMetres !== undefined && (!Number.isFinite(c.contourIntervalMetres) || c.contourIntervalMetres <= 0))) throw new Error('Invalid review case');
@@ -39,38 +65,60 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
           return Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) < 85.051129
             && p[0] >= c.bounds[0] && p[0] <= c.bounds[2] && p[1] >= c.bounds[1] && p[1] <= c.bounds[3];
         }))) throw new Error('Invalid endpoint case anchors or coverage bounds');
-    ids.add(c.id);
     if(c.water!==undefined) {
       if(c.water?.file!=='water.geojson'||!c.files?.['water.geojson'])throw new Error('Invalid mapped water asset');
-      add(`/data/${c.id}/water.geojson`,dataRoot,`${c.id}/water.geojson`);
-      const bytes=fs.readFileSync(files.get(`/data/${c.id}/water.geojson`));
+      const bytes=fs.readFileSync(asset('water.geojson'));
       if(bytes.length!==c.files['water.geojson'].bytes||createHash('sha256').update(bytes).digest('hex')!==c.files['water.geojson'].sha256)throw new Error('Mapped water checksum mismatch');
     }
-    for (const name of ['elevation.f32', 'hillshade.png', ...(endpoint ? [] : ['recorded.geojson'])]) add(`/data/${c.id}/${name}`, dataRoot, `${c.id}/${name}`);
+    for (const name of ['elevation.f32', 'hillshade.png', ...(endpoint ? [] : ['recorded.geojson'])]) asset(name);
     if (manifest.version >= 2) {
-      if (!endpoint) add(`/data/${c.id}/full-route.json`, dataRoot, `${c.id}/full-route.json`);
-      add(`/data/${c.id}/contours.mbtiles`, dataRoot, `${c.id}/contours.mbtiles`);
-      const dbFile = files.get(`/data/${c.id}/contours.mbtiles`);
-      files.delete(`/data/${c.id}/contours.mbtiles`);
+      if (!endpoint) asset('full-route.json');
+      const dbFile=asset('contours.mbtiles');
+      pendingFiles.delete(`/data/${c.id}/contours.mbtiles`);
       if (createHash('sha256').update(fs.readFileSync(dbFile)).digest('hex') !== c.files['contours.mbtiles'].sha256) throw new Error('Contour tiles checksum mismatch');
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(dbFile, { readOnly: true });
-      tileDatabases.set(c.id, { db, minzoom, maxzoom, query: db.prepare('SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?') });
-    } else add(`/data/${c.id}/contours.geojson`, dataRoot, `${c.id}/contours.geojson`);
+      try{pendingDatabase={db,minzoom,maxzoom,query:db.prepare('SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?')};}catch(e){db.close();throw e;}
+    } else asset('contours.geojson');
+    for(const [url,file]of pendingFiles)files.set(url,file);
+    if(pendingDatabase)tileDatabases.set(c.id,pendingDatabase);
+    ids.add(c.id);
   }
-  const server = http.createServer((req, res) => {
+  for(const c of manifest.cases)registerCase(c,dataRoot);
+  const studies=studiesDir?createStudyJobs({studiesDir,basePack:dataRoot,workerScript,fetcherDir,maxRetainedBytes,minFreeBytes,runner:studyRunner,statfs:studyStatfs,initialCaseCount:manifest.cases.length,
+    onReady(c,root){if(manifest.cases.length>=50)throw new Error('Study limit reached');registerCase(c,root,true);manifest.cases.push(c);}}):null;
+  const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
     const fail = (code, message) => { res.writeHead(code, { 'Content-Type': 'text/plain' }); res.end(message); };
+    const json=(code,value)=>{const bytes=Buffer.from(JSON.stringify(value));res.writeHead(code,{'Content-Type':'application/json','Content-Length':bytes.length});res.end(req.method==='HEAD'?undefined:bytes);};
     try {
       const origin = new URL(`http://${req.headers.host}`);
       if (!['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname) || req.headers['sec-fetch-site'] === 'cross-site'
           || (req.headers.origin && req.headers.origin !== origin.origin)) return fail(403, 'Local review only');
-      if (!['GET', 'HEAD'].includes(req.method)) return fail(405, 'Read-only server');
       const url = new URL(req.url, origin);
+      if(url.pathname==='/api/studies'||url.pathname.startsWith('/api/studies/')) {
+        try {
+          if(!studies)return json(req.method==='GET'||req.method==='HEAD'?200:503,{enabled:false,jobs:[],message:'Study creation is not configured'});
+          if(url.pathname==='/api/studies'&&['GET','HEAD'].includes(req.method))return json(200,studies.list());
+          const match=/^\/api\/studies\/(study-[a-f0-9-]{36})(\/retry)?$/.exec(url.pathname);
+          if(match&&!match[2]&&['GET','HEAD'].includes(req.method))return json(200,studies.get(match[1]));
+          if(req.method!=='POST')return json(405,{error:'Method not allowed'});
+          if(req.headers.origin!==origin.origin)return json(403,{error:'Study changes require the same local origin'});
+          const body=await readStudyBody(req);
+          if(url.pathname==='/api/studies')return json(202,studies.create(body));
+          if(match&&match[2]) {
+            if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length)return json(400,{error:'Retry expects an empty JSON object'});
+            return json(202,studies.retry(match[1]));
+          }
+          return json(404,{error:'Study not found'});
+        }catch(e){return json(e.statusCode||500,{error:e.statusCode?e.message:'Could not prepare the study request'});}
+      }
+      if (!['GET', 'HEAD'].includes(req.method)) return fail(405, 'Read-only server');
+      if(url.pathname==='/data/manifest.json')return json(200,manifest);
       const tile = /^\/data\/([a-z0-9-]+)\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
       if (tile) {
         const db = tileDatabases.get(tile[1]), z=Number(tile[2]), x=Number(tile[3]), y=Number(tile[4]);
@@ -97,14 +145,15 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
       else res.destroy();
     }
   });
-  server.on('close', () => { for(const {db} of tileDatabases.values())db.close(); });
+  server.on('close', () => { studies?.close();for(const {db} of tileDatabases.values())db.close(); });
   return server;
 }
 
 if (require.main === module) {
   if (!process.env.REVIEW_DATA_DIR) throw new Error('Set REVIEW_DATA_DIR to a prepared private terrain review pack');
   const port = Number(process.env.PORT || 8789);
-  const server = createReviewServer({ dataDir: process.env.REVIEW_DATA_DIR, vendorDir: process.env.REVIEW_VENDOR_DIR });
+  const server = createReviewServer({ dataDir: process.env.REVIEW_DATA_DIR, vendorDir: process.env.REVIEW_VENDOR_DIR,studiesDir:process.env.REVIEW_STUDIES_DIR,fetcherDir:process.env.REVIEW_DEM_FETCHER_DIR||process.env.REVIEW_FETCHER_DIR,
+    maxRetainedBytes:process.env.REVIEW_STUDIES_MAX_BYTES?Number(process.env.REVIEW_STUDIES_MAX_BYTES):undefined,minFreeBytes:process.env.REVIEW_STUDIES_MIN_FREE_BYTES?Number(process.env.REVIEW_STUDIES_MIN_FREE_BYTES):undefined });
   server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`Terrain review listening on port ${port}; private data: ${process.env.REVIEW_DATA_DIR}`));
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.close(() => process.exit(0)));
 }

@@ -49,10 +49,12 @@ def validate_dem_texture(values, width, height, nodata=-9999, source_statistics=
              and source_statistics[1] > source_statistics[0])
     side_x, side_y = min(width, 256), min(height, 256)
     starts = lambda length, side: sorted({round((length-side)*i/8) for i in range(9)})
+    # An odd stride cannot alias a one-pixel checkerboard into one flat value.
+    stride = lambda side: math.ceil(side/64) | 1
     for top in starts(height, side_y):
         for left in starts(width, side_x):
-            xs = range(left, left+side_x, max(1, math.ceil(side_x/64)))
-            ys = range(top, top+side_y, max(1, math.ceil(side_y/64)))
+            xs = range(left, left+side_x, stride(side_x))
+            ys = range(top, top+side_y, stride(side_y))
             rows = [[values[y*width+x] for x in xs] for y in ys]
             valid = [v for row in rows for v in row if math.isfinite(v) and v != nodata]
             if len(valid) < 64:
@@ -230,9 +232,13 @@ def prepare_terrain(spec, terrain, destination, required_points):
                 stream.write(json.dumps(contour, separators=(',', ':')) + '\n')
                 count+=1
         print(f"{spec['title']}: tiling {count:,} contour lines with 8 workers (z{minzoom}–{maxzoom})…",flush=True)
-        subprocess.run(['tippecanoe', '-q', '-o', str(case_dir / 'contours.mbtiles'), '-l', 'contours', '-Z', str(minzoom), '-z', str(maxzoom),
-                        '--no-feature-limit', '--no-tile-size-limit', '--simplify-only-low-zooms', str(tmp / 'contours.ndjson')],
-                       env=dict(os.environ, TIPPECANOE_MAX_THREADS='8'), check=True, capture_output=True)
+        try:
+            subprocess.run(['tippecanoe', '-q', '-t', str(tmp), '-o', str(case_dir / 'contours.mbtiles'), '-l', 'contours', '-Z', str(minzoom), '-z', str(maxzoom),
+                            '--no-feature-limit', '--no-tile-size-limit', '--simplify-only-low-zooms', str(tmp / 'contours.ndjson')],
+                           env=dict(os.environ, TIPPECANOE_MAX_THREADS='8'), check=True, capture_output=True)
+        except subprocess.CalledProcessError as error:
+            print(error.stderr.decode(errors='replace'), file=sys.stderr, flush=True)
+            raise ValueError('Contour tiling failed; downloaded source data is saved for retry') from error
         run('gdaldem', 'hillshade', warped, tmp / 'shade.tif', '-q', '-compute_edges', '-multidirectional', '-s', '1', '-z', scale)
         run('gdal_translate', '-q', '-of', 'PNG', '-ot', 'Byte', '-scale', '0', '255', '125', '255', tmp / 'shade.tif', case_dir / 'hillshade.png')
         for aux in case_dir.glob('*.aux.xml'):

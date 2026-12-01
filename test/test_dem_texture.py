@@ -26,6 +26,11 @@ class DemTexture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'checkerboard'):
             endpoint.validate_dem_texture(self.grid(elevation), 256, 256)
 
+    def test_sampling_does_not_alias_single_pixel_checkerboard_to_a_flat(self):
+        values = self.grid(lambda x, y: (10, 1370)[(x+y) % 2])
+        with self.assertRaisesRegex(ValueError, 'checkerboard'):
+            endpoint.validate_dem_texture(values, 256, 256)
+
     def test_retains_flat_sloping_cliff_and_nodata_terrain(self):
         surfaces = [lambda x, y: 550,
                     lambda x, y: 100+x*4+y*.2,

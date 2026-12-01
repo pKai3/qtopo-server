@@ -1,4 +1,5 @@
 import {distance,recordingDistances} from './core.mjs';
+import {resolveGpxAnchor,waypointIsSnapped} from './waypoints.mjs';
 
 const MATCH_METRES=0.01;
 const DISTANCE_EPSILON=1e-6;
@@ -38,10 +39,10 @@ function warpedStats(stats,anchors,key) {
   return {...stats,length:1,profile:stats.profile.map(p=>({...p,distance:warpDistance(p.distance,anchors,key),travelDistance:p.travelDistance??p.distance}))};
 }
 
-// Align only genuinely shared original GPX vertices in the same visit order.
-// No nearest-line projection, route attraction or interpolation through GPX
-// gaps is used. Unmatched required stops still appear on the calculated path.
-export function alignProfiles({recorded,calculated,recording,section,result,sample,distances}) {
+// Align actual original GPX vertices or explicitly snapped segment positions
+// in the same visit order. Free stops are never projected onto a GPX line, and
+// no stop can be aligned through a recording gap.
+export function alignProfiles({recorded,calculated,recording,section,result,sample,distances,scaleByLength=false}) {
   const waypoints=section?.waypoints||[],sharedNumbers=[],unmatchedNumbers=[],guides=[],anchors=[];
   const fallback=()=>({recorded:rawRecorded,calculated:rawCalculated,rawRecorded,rawCalculated,guides,rawGuides:guides,sharedNumbers,unmatchedNumbers,anchors,aligned:false});
   let rawRecorded=recorded?profileWithAnchors(recorded):recorded,rawCalculated=calculated?profileWithAnchors(calculated):calculated;
@@ -70,28 +71,39 @@ export function alignProfiles({recorded,calculated,recording,section,result,samp
   const recordingDistance=i=>distances[i]-distances[start];
   const recordedAnchors=[{...calculatedAnchors[0],distance:0},{...calculatedAnchors.at(-1),distance:recorded.length}];
   anchors.push({number:'A',label:'A',recordedDistance:0,calculatedDistance:0,recordingIndex:start});
-  let previousIndex=start,previousCalculatedDistance=0,previousRecordedDistance=0;
+  let previousPosition=start,previousCalculatedDistance=0,previousRecordedDistance=0;
   for(let i=0;i<waypoints.length;i++) {
     const w=waypoints[i],anchor=calculatedAnchors[i+1],number=i+1;
-    let index=-1;
-    const eligible=j=>j>previousIndex&&j<end&&recordingDistance(j)>previousRecordedDistance+DISTANCE_EPSILON&&recordingDistance(j)<recorded.length-DISTANCE_EPSILON
+    let index=-1,position=-1,rd=null,gpxAnchor=null;
+    const eligible=j=>j>previousPosition&&j<end&&recordingDistance(j)>previousRecordedDistance+DISTANCE_EPSILON&&recordingDistance(j)<recorded.length-DISTANCE_EPSILON
       &&distance(recording.points[j],anchor.coordinate)<=MATCH_METRES;
     // An edited stop may retain its provenance index, so recheck its location.
     if(coordinate(w.point)&&distance(w.point,anchor.coordinate)<=MATCH_METRES
         &&anchor.distance>previousCalculatedDistance+DISTANCE_EPSILON&&anchor.distance<calculated.length-DISTANCE_EPSILON) {
-      const fast=w.autoSummit?.recordingIndex;
-      if(Number.isInteger(fast)&&eligible(fast))index=fast;
-      else for(let j=previousIndex+1;j<end;j++)if(eligible(j)){index=j;break;}
+      if(waypointIsSnapped(w)) {
+        const snapped=resolveGpxAnchor(w,recording,section,distances);
+        if(snapped&&distance(snapped.point,anchor.coordinate)<=MATCH_METRES&&snapped.recordingPosition>previousPosition
+            &&snapped.distance>previousRecordedDistance+DISTANCE_EPSILON&&snapped.distance<recorded.length-DISTANCE_EPSILON) {
+          position=snapped.recordingPosition;rd=snapped.distance;
+          gpxAnchor={afterIndex:snapped.afterIndex,fraction:snapped.fraction};
+          if(Number.isInteger(position))index=position;
+        }
+      } else {
+        const fast=w.autoSummit?.recordingIndex;
+        if(Number.isInteger(fast)&&eligible(fast))index=fast;
+        else for(let j=Math.floor(previousPosition)+1;j<end;j++)if(eligible(j)){index=j;break;}
+        if(index>=0){position=index;rd=recordingDistance(index);}
+      }
     }
-    if(index<0){unmatchedNumbers.push(number);continue;}
-    const rd=recordingDistance(index);
-    previousIndex=index;previousRecordedDistance=rd;previousCalculatedDistance=anchor.distance;
+    if(position<0){unmatchedNumbers.push(number);continue;}
+    previousPosition=position;previousRecordedDistance=rd;previousCalculatedDistance=anchor.distance;
     recordedAnchors.push({...anchor,distance:rd});
-    anchors.push({number,label:String(number),recordedDistance:rd,calculatedDistance:anchor.distance,recordingIndex:index});
+    anchors.push({number,label:String(number),recordedDistance:rd,calculatedDistance:anchor.distance,recordingPosition:position,
+      ...(index>=0?{recordingIndex:index}:{}),...(gpxAnchor?{gpxAnchor}:{})});
     sharedNumbers.push(number);guides[i].shared=true;
   }
   anchors.push({number:'B',label:'B',recordedDistance:recorded.length,calculatedDistance:calculated.length,recordingIndex:end});
-  anchors.forEach((anchor,i)=>{anchor.position=i/(anchors.length-1);});
+  anchors.forEach((anchor,i)=>{anchor.position=scaleByLength?anchor.calculatedDistance/calculated.length:i/(anchors.length-1);});
   rawRecorded=profileWithAnchors(recorded,recordedAnchors);
   return {recorded:warpedStats(rawRecorded,anchors,'recordedDistance'),calculated:warpedStats(rawCalculated,anchors,'calculatedDistance'),rawRecorded,rawCalculated,
     guides:guides.map(guide=>({...guide,distance:warpDistance(guide.distance,anchors,'calculatedDistance')})),rawGuides:guides,sharedNumbers,unmatchedNumbers,anchors,aligned:true};

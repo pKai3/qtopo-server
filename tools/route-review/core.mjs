@@ -14,7 +14,10 @@ export function visibleContourInterval(c, zoom, requested) {
 }
 
 export function sectionEndpoints(c, section, recording) {
-  if (isEndpointCase(c)) return { start: [...c.endpoints.start], end: [...c.endpoints.end] };
+  if (isEndpointCase(c)) {
+    const anchors=c.userStudy&&section.endpoints?section.endpoints:c.endpoints;
+    return { start: [...anchors.start], end: [...anchors.end] };
+  }
   return { start: recording.points[section.start].slice(0, 2), end: recording.points[section.end].slice(0, 2) };
 }
 
@@ -123,7 +126,7 @@ export function validateReview(value, manifest) {
     const entry = value.cases[c.id];
     // Only a proven addition to a compatible older pack may be initialised.
     // Missing data for an old case (or this exact pack) remains an error.
-    if (entry === undefined && value.datasetId !== manifest.datasetId && Array.isArray(priorIds) && !priorIds.includes(c.id)) continue;
+    if (entry === undefined && (c.userStudy===true || (value.datasetId !== manifest.datasetId && Array.isArray(priorIds) && !priorIds.includes(c.id)))) continue;
     if (!entry || !text(entry.recordedNotes, 10000) || !Array.isArray(entry.routes) || entry.routes.length > 50) throw new Error('Invalid case notes or route count');
     const endpoint = isEndpointCase(c);
     const ids = new Set();
@@ -156,8 +159,21 @@ export function validateReview(value, manifest) {
           || Math.abs(w.point[0]) > 180 || Math.abs(w.point[1]) >= 85.051129) throw new Error('Invalid required waypoint');
         waypointIds.add(w.id);
         if(w.autoSummit!==undefined && (endpoint || !w.autoSummit || !Number.isInteger(w.autoSummit.recordingIndex) || w.autoSummit.recordingIndex<0 || w.autoSummit.recordingIndex>=c.fullPointCount || typeof w.autoSummit.edited!=='boolean'||(w.autoSummit.kind!==undefined&&!['summit','ridge'].includes(w.autoSummit.kind)))) throw new Error('Invalid automatic summit/ridge stop');
-        return {id:w.id,name:w.name,point:[...w.point],...(w.autoSummit!==undefined?{autoSummit:{recordingIndex:w.autoSummit.recordingIndex,edited:w.autoSummit.edited,...(w.autoSummit.kind?{kind:w.autoSummit.kind}:{})}}:{})};
+        if(w.positionMode!==undefined&&!['free','gpx'].includes(w.positionMode))throw new Error('Invalid waypoint position mode');
+        if(w.positionMode==='gpx'&&(endpoint||!w.gpxAnchor||Object.keys(w.gpxAnchor).some(k=>!['afterIndex','fraction'].includes(k))
+            ||!Number.isInteger(w.gpxAnchor.afterIndex)||w.gpxAnchor.afterIndex<0||w.gpxAnchor.afterIndex>=c.fullPointCount-1
+            ||!Number.isFinite(w.gpxAnchor.fraction)||w.gpxAnchor.fraction<0||w.gpxAnchor.fraction>1))throw new Error('Invalid snapped GPX waypoint anchor');
+        if(w.gpxAnchor!==undefined&&w.positionMode!=='gpx')throw new Error('GPX anchor requires snapped waypoint mode');
+        return {id:w.id,name:w.name,point:[...w.point],...(w.autoSummit!==undefined?{autoSummit:{recordingIndex:w.autoSummit.recordingIndex,edited:w.autoSummit.edited,...(w.autoSummit.kind?{kind:w.autoSummit.kind}:{})}}:{}),
+          ...(w.positionMode!==undefined?{positionMode:w.positionMode}:{}),...(w.positionMode==='gpx'?{gpxAnchor:{afterIndex:w.gpxAnchor.afterIndex,fraction:w.gpxAnchor.fraction}}:{})};
       })};
+      if(s.endpoints!==undefined) {
+        const [w,south,e,n]=c.bounds;
+        if(!endpoint||!c.userStudy||!s.endpoints||Object.keys(s.endpoints).length!==2
+          ||!['start','end'].every(key=>{const p=s.endpoints[key];return Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&p[0]>=w&&p[0]<=e&&p[1]>=south&&p[1]<=n;})
+          ||distance(s.endpoints.start,s.endpoints.end)<0.01)throw new Error('Invalid study endpoints');
+        selected.endpoints={start:[...s.endpoints.start],end:[...s.endpoints.end]};
+      }
       if(s.straightLegs!==undefined) {
         const references=new Set(['start','end',...selected.waypoints.map(w=>`waypoint:${w.id}`)]),pairs=new Set();
         if(!Array.isArray(s.straightLegs)||s.straightLegs.length>21)throw new Error('A section can have up to 21 straight-line overrides');
@@ -209,7 +225,7 @@ export function mergeReviews(current, imported, manifest, newId) {
       a.routes.push(existing ? { ...route, id: newId(), name: importedName } : route);
     }
     for (const section of b.segments) {
-      if (a.segments.some(s => s.start===section.start && s.end===section.end && s.notes===section.notes && JSON.stringify(s.waypoints)===JSON.stringify(section.waypoints) && JSON.stringify(s.ignoredSummits||[])===JSON.stringify(section.ignoredSummits||[]) && JSON.stringify(s.straightLegs||[])===JSON.stringify(section.straightLegs||[]) && (s.name===section.name || s.name===`${section.name.slice(0,149)} (imported)`))) continue;
+      if (a.segments.some(s => s.start===section.start && s.end===section.end && JSON.stringify(s.endpoints)===JSON.stringify(section.endpoints) && s.notes===section.notes && JSON.stringify(s.waypoints)===JSON.stringify(section.waypoints) && JSON.stringify(s.ignoredSummits||[])===JSON.stringify(section.ignoredSummits||[]) && JSON.stringify(s.straightLegs||[])===JSON.stringify(section.straightLegs||[]) && (s.name===section.name || s.name===`${section.name.slice(0,149)} (imported)`))) continue;
       a.segments.push(a.segments.some(s=>s.id===section.id) ? {...section,id:newId(),name:`${section.name.slice(0,149)} (imported)`} : section);
     }
   }
@@ -264,7 +280,11 @@ export function recordingParts(points, gaps, start=0, end=points.length-1) {
 export function selectedGpx(entry, recording) {
   if (!recording || !Array.isArray(recording.points) || entry.segments.some(s => !Number.isInteger(s.start) || !Number.isInteger(s.end))) throw new Error('This case has no recorded GPX sections to export');
   if (!entry.segments.length) throw new Error('Select at least one section');
-  const waypoints=entry.segments.flatMap(s=>(s.waypoints||[]).map((w,i)=>`<wpt lat="${w.point[1]}" lon="${w.point[0]}"><name>${escapeXml(w.name)}</name><desc>${escapeXml(`${s.name}: required stop ${i+1}`)}</desc></wpt>`));
+  const waypoints=entry.segments.flatMap(s=>(s.waypoints||[]).map((w,i)=>{
+    const mode=['free','gpx'].includes(w.positionMode)?w.positionMode:null;
+    const extension=mode?`<extensions><qtopo:positionMode>${mode}</qtopo:positionMode>${mode==='gpx'&&w.gpxAnchor?`<qtopo:gpxAnchor afterIndex="${escapeXml(w.gpxAnchor.afterIndex)}" fraction="${escapeXml(w.gpxAnchor.fraction)}"/>`:''}</extensions>`:'';
+    return `<wpt lat="${w.point[1]}" lon="${w.point[0]}"><name>${escapeXml(w.name)}</name><desc>${escapeXml(`${s.name}: required stop ${i+1}${mode?' · '+(mode==='gpx'?'Snap to GPX':'Free'):''}`)}</desc>${extension}</wpt>`;
+  }));
   const tracks = entry.segments.map(section => {
     const breaks = new Set(recording.gaps.map(g=>g.afterIndex));
     const parts = []; let part=[];
@@ -276,7 +296,7 @@ export function selectedGpx(entry, recording) {
     if(part.length)parts.push(part);
     return `<trk><name>${escapeXml(section.name)}</name><desc>${escapeXml(section.notes)}</desc>${parts.map(p=>`<trkseg>\n${p.join('\n')}\n</trkseg>`).join('')}</trk>`;
   });
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>Selected sections of the original GPX; original coordinates and recorded elevations. Recording gaps split track segments. Required stops are separate waypoints.</desc></metadata>${waypoints.join('\n')}${tracks.join('\n')}</gpx>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1" xmlns:qtopo="urn:qtopo:route-review:1"><metadata><desc>Selected sections of the original GPX; original coordinates and recorded elevations. Recording gaps split track segments. Required stops are separate waypoints.</desc></metadata>${waypoints.join('\n')}${tracks.join('\n')}</gpx>\n`;
 }
 
 const escapeXml = text => String(text).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
