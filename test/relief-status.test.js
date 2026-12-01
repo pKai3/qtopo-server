@@ -40,6 +40,10 @@ test('automatic preparation and resource limits have useful viewer messages',asy
   assert.match(reliefStatus({enabled:true,phase:'preparing',active:1,queued:4,ready:10}),/10 tiles ready · 4 queued/);
   assert.match(reliefStatus({enabled:true,phase:'waiting-space'}),/reclaiming cache space/);
   assert.match(reliefStatus({enabled:false}),/where prepared/);
+  for(const status of [{enabled:false},{enabled:true,phase:'waiting-space'},{enabled:true,failed:1}]) {
+    assert.match(reliefStatus(status,{overlay:true}),/transparent/);
+    assert.doesNotMatch(reliefStatus(status,{overlay:true}),/usual map/);
+  }
   const text=reliefStatus({enabled:true,transferredBytes:1024**2,coverage:[{provider:'qld',zoom:16,areaKm2:12.3}],
     lastTile:{areaKm2:.29,elapsedMs:2400,downloadedBytes:512*1024}},{provider:'qld',zoom:14.9});
   assert.match(text,/12.30 km² in QLD/);assert.match(text,/Downloaded: 1.0 MiB/);assert.match(text,/0.29 km² · 2.4 s · 0.50 MiB/);

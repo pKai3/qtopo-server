@@ -89,6 +89,8 @@ The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DE
 | `/ready/hillshade/{z}/{x}/{y}.png` | Same appearance; waits for completed terrain before delivering a PNG to Gaia or another external client |
 | `/hillshade-mosaic/{z}/{x}/{y}.png` | Mosaic Hillshade live preview, using the QLD elevation mosaic |
 | `/ready/hillshade-mosaic/{z}/{x}/{y}.png` | Mosaic Hillshade; waits for completed terrain before delivering the PNG |
+| `/ready/hillshade-overlay/{z}/{x}/{y}.png` | Transparent survey hillshade only, for layering over another map |
+| `/ready/hillshade-mosaic-overlay/{z}/{x}/{y}.png` | Transparent mosaic hillshade only, for layering over another map |
 | `/mobile/{z}/{x}/{y}.png` | Mobile sizing (formerly Mobile 3×) |
 | `/nsw-2m/{z}/{x}/{y}.png` | Readable with official NSW 2 m derived contours; available after preparation |
 
@@ -101,6 +103,22 @@ Readable and Mobile use softer land/contour colours and stronger text halos. Pow
 Advanced clients can request `/raster/{profile}/{provider}/{z}/{x}/{y}.png` or `/styles/{profile}/{provider}.json`. Legacy provider-specific routes follow the configured default. `/api/providers` lists profiles, aliases, retired-choice visibility and absolute tile templates; `/?profile=mobile&mode=raster` opens the Mobile preview.
 
 ### Optional DEM hillshade
+
+**Hillshade overlay** and **Mosaic Hillshade overlay** contain only translucent
+black terrain shadows, with no background, contours, labels, roads or water
+fills. Choose either in Appearance and copy its finished Gaia URL to add above
+your existing map. Missing elevation is fully transparent. They share the same
+prepared DEMs, downloads and limits as their corresponding full-map appearances;
+no extra elevation copy or download is needed. They also use the usual PNG size,
+automatic QLD/NSW boundary and z18 display limit.
+
+The finished URLs are `/ready/hillshade-overlay/{z}/{x}/{y}.png` and
+`/ready/hillshade-mosaic-overlay/{z}/{x}/{y}.png`. Omit `/ready` for live tiles
+that return immediately and stay transparent while terrain prepares. Both have
+provider-specific variants, such as
+`/ready/hillshade-overlay/nsw/{z}/{x}/{y}.png`. In the browser, these appearances
+show shading alone and update as tiles arrive. They do not request vector tiles,
+glyphs, sprites or the NSW vector coverage index.
 
 Choose **Hillshade** in Appearance (`/?profile=hillshade`). **Copy finished
 Hillshade URL for Gaia** supplies `/ready/hillshade/{z}/{x}/{y}.png` for external

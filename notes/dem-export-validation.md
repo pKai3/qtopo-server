@@ -262,3 +262,21 @@ DEM attempt spent 21.87 s in export and 0.59 s in local preparation. An earlier
 45-second upstream read timeout plus the bounded retry delay pushed the first
 finished request past its 120-second deadline; the fix removes the grid, but does
 not claim to solve source latency or external-client timeout behaviour.
+
+### Transparent hillshade overlays
+
+`hillshade-overlay` and `hillshade-mosaic-overlay` expose live and finished PNG
+URLs plus standalone browser styles. They contain only the existing alpha-masked
+relief, use the same acquisition services and snapshots as their full-map
+counterparts, and omit vector coverage lookups, vector sources, glyphs, sprites,
+contours and backgrounds. Missing coverage is transparent. The finished path
+retains its bounded wait and completed-terrain guarantee. Live style edits and
+ordinary map caches remain separate.
+
+267 JavaScript tests passed. Native checks cover both overlay profiles in covered
+and uncovered QLD/NSW tiles: 1024-pixel dimensions, black-only RGB, translucent
+alpha, completely transparent missing coverage, and matching live/finished
+pixels. An isolated native border-compositor check preserved alpha 60 on one
+side and 90 on the other, without stacking shadows. Local browser vector and
+raster previews showed only shading, the new selectors and finished-link button,
+with no console errors. Both local preview containers use this implementation.

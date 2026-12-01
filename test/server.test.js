@@ -132,6 +132,16 @@ test('Mosaic Hillshade has separate live and finished URLs while NSW uses the sh
   assert.equal((await get('/relief-auto-mosaic/qld/mosaic-1/16/60516/38108.png')).status,200);
   assert.ok(calls.includes('mosaic:read:qld'));
   const cors=await fetch(s.url+'/ready/hillshade-mosaic/15/30258/19054.png',{method:'OPTIONS'});assert.equal(cors.status,204);
+  for(const id of ['hillshade-overlay','hillshade-mosaic-overlay']) {
+    calls.length=0;
+    const response=await get(`/ready/${id}/15/30258/19054.png`);assert.equal(response.status,200);
+    assert.ok(calls.includes(`${id==='hillshade-overlay'?'survey':'mosaic'}:wait:qld`));
+    assert.equal(jobs.at(-1).style.layers.length,1);
+    assert.equal(jobs.at(-1).style.layers[0].source,'qtopo-relief');
+    assert.equal((await get(`/ready/${id}/nsw/15/30065/19647.png`)).status,200);
+    assert.ok(calls.includes('survey:wait:nsw'));assert.ok(!calls.includes('mosaic:wait:nsw'));
+    assert.equal((await fetch(`${s.url}/ready/${id}/15/30258/19054.png`,{method:'OPTIONS'})).status,204);
+  }
 });
 
 test('readiness reports rendering and disk faults while liveness stays available', async t => {
@@ -821,7 +831,7 @@ test('named profile URLs isolate renders and aliases follow the configured defau
   } } }, { DEFAULT_PROFILE: 'readable' });
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'readable');
-  assert.deepEqual(catalog.profiles.map(p => p.id), ['classic', 'readable', 'hillshade', 'hillshade-mosaic', 'size-2x', 'size-3x', 'mobile-2x', 'mobile']);
+  assert.deepEqual(catalog.profiles.map(p => p.id), ['classic', 'readable', 'hillshade', 'hillshade-mosaic', 'hillshade-overlay', 'hillshade-mosaic-overlay', 'size-2x', 'size-3x', 'mobile-2x', 'mobile']);
   const tile = '/13/7578/4746.png';
   for (const profile of catalog.profiles) {
     const response = await fetch(s.url + '/' + profile.id + tile);
@@ -864,7 +874,7 @@ test('Readable is the default and Mobile aliases preserve live styles and cache 
   } } }, { DEFAULT_PROFILE: undefined });
   let catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'readable');
-  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['readable', 'Readable · desktop size'], ['hillshade', 'Hillshade'], ['hillshade-mosaic', 'Mosaic Hillshade'], ['mobile', 'Mobile']]);
+  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['readable', 'Readable · desktop size'], ['hillshade', 'Hillshade'], ['hillshade-mosaic', 'Mosaic Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['hillshade-mosaic-overlay', 'Mosaic Hillshade overlay'], ['mobile', 'Mobile']]);
   assert.equal((await fetch(s.url + '/classic')).status, 200);
   const tile = '/13/7578/4746.png';
   for (const prefix of ['', '/readable', '/raster']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);

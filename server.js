@@ -6,7 +6,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const L = require('./lib/logger');
 const { loadConfig } = require('./lib/config');
 const { createProfileCatalog } = require('./lib/profile-files');
-const { usesNswContours, usesRelief } = require('./lib/profiles');
+const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay, usesMosaicRelief } = require('./lib/profiles');
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
 const { cachedRaster, httpError } = require('./lib/utils');
@@ -56,12 +56,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const mosaicRelief=config.reliefQldSource==='mosaic'?automaticRelief:dependencies.mosaicRelief||await openRelief({...config,reliefQldSource:'mosaic',reliefUrlPrefix:'/relief-auto-mosaic'});
   const reliefServices=[...new Set([automaticRelief,mosaicRelief])];
   // Only the QLD source differs. NSW preparation and its cache are shared.
-  const terrainFor=(profile,provider)=>profile==='hillshade-mosaic'&&provider==='qld'?mosaicRelief:automaticRelief;
+  const terrainFor=(profile,provider)=>usesMosaicRelief(profile)&&provider==='qld'?mosaicRelief:automaticRelief;
   function currentProfile(id) {
     let profile = profileCatalog.get(id);
     if (usesRelief(profile?.id)) {
       const reliefDatasets = {...automaticRelief.datasets(relief.datasets)};
-      if(profile.id==='hillshade-mosaic') {
+      if(usesMosaicRelief(profile.id)) {
         const qld=mosaicRelief.datasets(relief.datasets).qld;
         if(qld)reliefDatasets.qld=qld;else delete reliefDatasets.qld;
       }
@@ -141,7 +141,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const profileTile = /^\/([a-z][a-z0-9-]*)\/(\d+)\/(\d+)\/(\d+)\.png$/;
   // Public map data can be used directly by Gaia and other browser clients.
   // Keep status/log endpoints outside this policy, and never enable credentials.
-  app.use(['/raster', '/ready/hillshade', '/ready/hillshade-mosaic', '/vector', '/contours', '/relief', '/relief-auto', '/relief-auto-mosaic', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
+  app.use(['/raster', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/relief-auto-mosaic', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain');
     if (req.method === 'OPTIONS') {
@@ -229,7 +229,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   });
   async function styleForRaster(p, tile, profile) {
     const prepared = await styles.get(p, profile);
-    return p.tileMap ? prepared.atZoom(await nativeZoom(p, tile)) : prepared;
+    return p.tileMap && !isReliefOverlay(profile.id) ? prepared.atZoom(await nativeZoom(p, tile)) : prepared;
   }
   const renderTag = priority => ['RDR', 'PREFETCH', 'PREFETCH-Z'][priority];
   async function rasterFile(p, tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
@@ -276,7 +276,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   }
   async function deliverRaster(res, result, profile) {
     if (result.empty) L.log('RDR', `Empty tile: ${result.path}`);
-    headers(res, profile.styles || usesNswContours(profile.id) ? 0 : result.empty ? Math.floor(config.emptyTTL / 1000) : 3600);
+    headers(res, profile.styles || usesNswContours(profile.id) || usesRelief(profile.id) ? 0 : result.empty ? Math.floor(config.emptyTTL / 1000) : 3600);
     res.set('X-QTopo-Profile', profile.id);
     await sendFile(res, result.path, 'image/png');
   }
@@ -369,7 +369,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
           hidden: hidden.has(id), factor: p.factor, refined: p.refined, raster: `${origin(req)}/${id}/{z}/{x}/{y}.png`,
           ...(p.contourDataset ? { contourRevision: p.contourDataset.revision } : {}),
           ...(p.reliefDatasets ? { relief: p.reliefDatasets } : {}),
-          ...(usesRelief(p.id)?{rasterReady:`${origin(req)}/ready/${id}/{z}/{x}/{y}.png`}:{}) };
+          ...(usesRelief(p.id)?{rasterReady:`${origin(req)}/ready/${id}/{z}/{x}/{y}.png`,overlay:isReliefOverlay(p.id),reliefSource:usesMosaicRelief(p.id)?'mosaic':'survey'}:{}) };
       }),
       automatic: { raster: `${origin(req)}/raster/{z}/{x}/{y}.png`, tileSize: config.tilePx, maxzoom: Math.min(MAX_MAP_ZOOM, providers.qld.maxzoom), bounds: [137.8, -37.6, 162.7, -9], attribution: `${providers.qld.attribution}; ${providers.nsw.attribution}` },
       providers: Object.values(providers).map(p => ({
@@ -443,7 +443,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   app.get('/vector/:provider/:z/:x/:y.pbf', vector);
   app.get('/vector/:z/:x/:y.pbf', vector);
   app.get('/raster/:profile/:provider/:z/:x/:y.png', raster);
-  for(const profile of ['hillshade','hillshade-mosaic']) {
+  for(const profile of reliefProfiles) {
     app.get(`/ready/${profile}/:provider/:z/:x/:y.png`, (req,res)=>{
       req.params.profile=profile;req.terrainComplete=true;return raster(req,res);
     });
