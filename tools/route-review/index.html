@@ -37,6 +37,8 @@
           <div class="waypoint-heading"><h3>Required waypoints</h3><button id="add-waypoint" class="text-button">＋ Add waypoint</button></div>
           <ol id="waypoint-list" class="waypoint-list" aria-label="Required waypoints in visit order"></ol>
           <p class="fine">The terrain attempt visits these in order between A and B. Click the map to place a stop; drag its numbered marker to move it.</p>
+          <p class="fine">Obvious summit visits in your recording become automatic stops. You can move or remove them like any waypoint.</p>
+          <button id="restore-summits" class="text-button" disabled>Restore removed summit stops</button>
         </div>
         <div class="note-footer"><button id="undo-all" class="text-button" disabled>Undo last edit</button><button id="export-sections" class="text-button" disabled>Export sections GPX ↓</button></div>
       </section>
@@ -45,7 +47,8 @@
         <p id="attempt-summary" class="muted" role="status">Loading selected sections…</p>
         <table id="attempt-comparison" hidden><thead><tr><th>Route</th><th>km</th><th>↑ m</th><th>↓ m</th></tr></thead><tbody></tbody></table>
         <div class="note-footer"><button id="retry-attempts" class="text-button" disabled>Recalculate</button><button id="export-attempt" class="text-button" disabled>Export attempt GPX ↓</button></div>
-        <details class="attempt-assumptions"><summary>Provisional routing assumptions</summary><p>Uses the 1 m DEM with an approximately 4 m search grid. It penalises climbing, descent, steep grades, sidehilling and local gully shapes. Required waypoints are visited exactly, in order.</p><p>No vegetation, tracks or cliff-passability data. The result is a terrain experiment, constrained to this prepared crop; it has not learned your route choices.</p><p id="attempt-weights"></p></details>
+        <details class="weight-panel"><summary>Routing weights</summary><p class="fine">Applied to all sections. Higher values give that factor more influence; these are relative costs, not walking speeds.</p><div id="weight-controls"></div><label class="compact-check smoothing-control"><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><p class="fine">Smoothing preserves required stops and checks each moved segment against the terrain.</p><button id="reset-weights" class="text-button">Reset weights and smoothing</button></details>
+        <details class="attempt-assumptions"><summary>Provisional routing assumptions</summary><p>Uses the 1 m DEM with an approximately 4 m search grid. It penalises climbing, descent, steep grades, sidehilling and gullies, and favours locally raised spur crests. Required waypoints are visited exactly, in order.</p><p>No vegetation, tracks or cliff-passability data. The result is a terrain experiment, constrained to this prepared crop; it has not learned your route choices.</p><p id="attempt-weights"></p></details>
       </section>
       <section class="routes-section">
         <div class="section-title"><h2>Alternatives</h2><button id="new-route" class="text-button" disabled>＋ Draw alternative</button></div>
@@ -80,7 +83,7 @@
     <p id="export-status" class="muted" role="status"></p>
   </dialog>
   <dialog id="import-dialog" aria-labelledby="import-title">
-    <h2 id="import-title">Import a review</h2><p class="muted">Choose an exported JSON file or paste its contents. Existing notes and alternatives are kept.</p>
+    <h2 id="import-title">Import a review</h2><p class="muted">Choose an exported JSON file or paste its contents. Existing notes and alternatives are kept. Routing settings from the imported review are applied.</p>
     <label class="button" for="import-review">Choose file<input id="import-review" type="file" accept=".json,application/json"></label>
     <label class="eyebrow import-label" for="import-content">REVIEW JSON</label><textarea id="import-content" rows="10" spellcheck="false" placeholder="Paste an exported review here…"></textarea>
     <div class="dialog-actions"><button id="merge-import" class="primary">Import review</button><button id="close-import">Cancel</button></div><p id="import-status" class="muted" role="status"></p>

@@ -1,3 +1,5 @@
+import { routingSettings } from './routing-config.mjs';
+
 const EARTH = 6371008.8;
 const MERCATOR = 6378137;
 const radians = value => value * Math.PI / 180;
@@ -66,7 +68,7 @@ export function routeStats(points, sample, spacing = 5) {
 }
 
 export function emptyReview(manifest) {
-  return { version: 2, datasetId: manifest.datasetId, cases: Object.fromEntries(manifest.cases.map(c => [c.id, {
+  return { version: 2, datasetId: manifest.datasetId, routing:routingSettings(), cases: Object.fromEntries(manifest.cases.map(c => [c.id, {
     recordedNotes: '', routes: [], segments: (c.suggestedSegments || []).map(s => ({...s, notes: '', waypoints: []})),
   }])) };
 }
@@ -76,14 +78,26 @@ export function validateReview(value, manifest) {
     throw new Error('This review belongs to a different terrain pack or uses an unsupported format');
   }
   const output = emptyReview(manifest);
+  output.routing=routingSettings(value.routing);
   const text = (s, max) => typeof s === 'string' && s.length <= max;
   if (Object.keys(value.cases).some(id => !manifest.cases.some(c => c.id === id))) throw new Error('Unknown case in review');
   for (const c of manifest.cases) {
     const entry = value.cases[c.id];
     if (!entry || !text(entry.recordedNotes, 10000) || !Array.isArray(entry.routes) || entry.routes.length > 50) throw new Error('Invalid case notes or route count');
     const ids = new Set();
-    const segments = value.version === 1 ? output.cases[c.id].segments : entry.segments;
+    let segments = value.version === 1 ? output.cases[c.id].segments : entry.segments;
     if (!Array.isArray(segments) || segments.length > 50) throw new Error('Invalid selected sections');
+    const prior=manifest.previousSuggestions?.[value.datasetId]?.[c.id];
+    if(value.datasetId!==manifest.datasetId && prior && JSON.stringify(prior)!==JSON.stringify(c.suggestedSegments)) {
+      const untouched=s=>prior.some(p=>s.id===p.id && s.name===p.name && s.start===p.start && s.end===p.end && !s.notes && !(s.waypoints?.length) && !(s.ignoredSummits?.length));
+      // Only refresh the complete old default set. If a user removed or edited
+      // one of several suggestions, adding the whole new set would revive it.
+      if(prior.length && prior.every(p=>segments.some(s=>s.id===p.id&&untouched(s)))) {
+        segments=segments.filter(s=>!untouched(s));
+        for(const suggestion of c.suggestedSegments||[]) if(!segments.some(s=>s.id===suggestion.id || (s.start===suggestion.start&&s.end===suggestion.end))) segments.push({...suggestion,notes:'',waypoints:[]});
+        if(segments.length>50) throw new Error('Invalid selected sections');
+      }
+    }
     const segmentIds = new Set();
     output.cases[c.id] = { recordedNotes: entry.recordedNotes, segments: segments.map(s => {
       if (!s || !text(s.id,100) || !s.id || segmentIds.has(s.id) || !text(s.name,160) || !text(s.notes,10000)
@@ -91,12 +105,14 @@ export function validateReview(value, manifest) {
       segmentIds.add(s.id);
       const waypointIds = new Set(), waypoints = s.waypoints ?? [];
       if (!Array.isArray(waypoints) || waypoints.length > 20) throw new Error('A section can have up to 20 required waypoints');
-      return {id:s.id,name:s.name,notes:s.notes,start:s.start,end:s.end,waypoints:waypoints.map(w => {
+      if(s.ignoredSummits!==undefined && (!Array.isArray(s.ignoredSummits)||s.ignoredSummits.length>2000||new Set(s.ignoredSummits).size!==s.ignoredSummits.length||s.ignoredSummits.some(i=>!Number.isInteger(i)||i<0||i>=c.fullPointCount))) throw new Error('Invalid ignored summit stops');
+      return {id:s.id,name:s.name,notes:s.notes,start:s.start,end:s.end,...(s.ignoredSummits!==undefined?{ignoredSummits:[...s.ignoredSummits]}:{}),waypoints:waypoints.map(w => {
         if (!w || !text(w.id,100) || !w.id || waypointIds.has(w.id) || !text(w.name,160)
           || !Array.isArray(w.point) || w.point.length !== 2 || !w.point.every(Number.isFinite)
           || Math.abs(w.point[0]) > 180 || Math.abs(w.point[1]) >= 85.051129) throw new Error('Invalid required waypoint');
         waypointIds.add(w.id);
-        return {id:w.id,name:w.name,point:[...w.point]};
+        if(w.autoSummit!==undefined && (!w.autoSummit || !Number.isInteger(w.autoSummit.recordingIndex) || w.autoSummit.recordingIndex<0 || w.autoSummit.recordingIndex>=c.fullPointCount || typeof w.autoSummit.edited!=='boolean')) throw new Error('Invalid automatic summit stop');
+        return {id:w.id,name:w.name,point:[...w.point],...(w.autoSummit!==undefined?{autoSummit:{recordingIndex:w.autoSummit.recordingIndex,edited:w.autoSummit.edited}}:{})};
       })};
     }), routes: entry.routes.map(r => {
       if (!r || !text(r.id, 100) || !r.id || ids.has(r.id) || !text(r.name, 160) || !text(r.notes, 10000)
@@ -119,6 +135,9 @@ export function validateReview(value, manifest) {
 export function mergeReviews(current, imported, manifest, newId) {
   const merged = validateReview(current, manifest);
   const incoming = validateReview(imported, manifest);
+  // Imported geometry is evaluated using the incoming review's explicit model.
+  // Legacy reviews without settings preserve the current model selection.
+  if(imported.routing!==undefined)merged.routing=incoming.routing;
   for (const c of manifest.cases) {
     const a = merged.cases[c.id], b = incoming.cases[c.id];
     const separator = '\n\n— Imported notes —\n\n';
@@ -131,7 +150,7 @@ export function mergeReviews(current, imported, manifest, newId) {
       a.routes.push(existing ? { ...route, id: newId(), name: importedName } : route);
     }
     for (const section of b.segments) {
-      if (a.segments.some(s => s.start===section.start && s.end===section.end && s.notes===section.notes && JSON.stringify(s.waypoints)===JSON.stringify(section.waypoints) && (s.name===section.name || s.name===`${section.name.slice(0,149)} (imported)`))) continue;
+      if (a.segments.some(s => s.start===section.start && s.end===section.end && s.notes===section.notes && JSON.stringify(s.waypoints)===JSON.stringify(section.waypoints) && JSON.stringify(s.ignoredSummits||[])===JSON.stringify(section.ignoredSummits||[]) && (s.name===section.name || s.name===`${section.name.slice(0,149)} (imported)`))) continue;
       a.segments.push(a.segments.some(s=>s.id===section.id) ? {...section,id:newId(),name:`${section.name.slice(0,149)} (imported)`} : section);
     }
   }
@@ -157,7 +176,10 @@ export function restoreGeometryKeepingNotes(previous, current) {
     section.notes=now.notes;section.name=now.name;
     for(const waypoint of section.waypoints) {
       const named=now.waypoints.find(w=>w.id===waypoint.id);
-      if(named)waypoint.name=named.name;
+      if(named){
+        if(waypoint.autoSummit && named.name!==waypoint.name)waypoint.autoSummit.edited=true;
+        waypoint.name=named.name;
+      }
     }
   }
   return restored;

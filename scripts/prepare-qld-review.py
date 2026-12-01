@@ -172,12 +172,12 @@ def prepare_case(root, originals, dest, case_id, title, suggestions):
         run("ogr2ogr", "-f", "GeoJSON", "-t_srs", "EPSG:4326", "-lco", "COORDINATE_PRECISION=7",
             tmp / "contours.geojson", tmp / "contours.gpkg")
         # Keep fine lines at useful viewing scales; every 1 m line is retained
-        # at z17–18. Avoid parsing a whole multi-million-cell contour file in JS.
+        # from z15. Avoid parsing a whole multi-million-cell contour file in JS.
         with (tmp / "contours.ndjson").open("w") as stream:
             for contour in json.loads((tmp / "contours.geojson").read_text())["features"]:
                 elevation = contour["properties"]["elevation"]
                 contour["properties"] = {"elevation": elevation}
-                contour["tippecanoe"] = {"minzoom": 12 if elevation % 50 == 0 else 14 if elevation % 10 == 0 else 15 if elevation % 5 == 0 else 17}
+                contour["tippecanoe"] = {"minzoom": 12 if elevation % 50 == 0 else 14 if elevation % 10 == 0 else 15}
                 stream.write(json.dumps(contour, separators=(",", ":")) + "\n")
         env = dict(os.environ, TIPPECANOE_MAX_THREADS="8")
         subprocess.run(["tippecanoe", "-q", "-o", str(case_dir / "contours.mbtiles"), "-l", "contours", "-Z", "12", "-z", "18",
@@ -240,6 +240,7 @@ def main():
         cases = [prepare_case(args.source.resolve(), originals, staging, case_id, title, suggestions) for case_id, title in CASES]
         fingerprint = hashlib.sha256(json.dumps({"version": FORMAT_VERSION, "cases": cases}, sort_keys=True).encode()).hexdigest()
         compatible = []
+        previous_suggestions = {}
         if args.previous_pack:
             previous = json.loads((args.previous_pack / "manifest.json").read_text())
             for case in cases:
@@ -252,7 +253,10 @@ def main():
                 if w > a + 1e-8 or s > b + 1e-8 or e < c - 1e-8 or n < d - 1e-8:
                     raise ValueError("New terrain must include the previous terrain extent for review migration")
             compatible = [previous["datasetId"], *previous.get("compatibleDatasetIds", [])]
-        write_json(staging / "manifest.json", {"version": FORMAT_VERSION, "datasetId": fingerprint, "cases": cases, "compatibleDatasetIds": compatible})
+            previous_suggestions = dict(previous.get("previousSuggestions", {}))
+            previous_suggestions[previous["datasetId"]] = {case["id"]: case.get("suggestedSegments", []) for case in previous["cases"]}
+        write_json(staging / "manifest.json", {"version": FORMAT_VERSION, "datasetId": fingerprint, "cases": cases,
+            "compatibleDatasetIds": compatible, "previousSuggestions": previous_suggestions})
         staging.rename(output)
     print(f"Ready: {output} ({sum(p.stat().st_size for p in output.rglob('*') if p.is_file()) / 1024**2:.1f} MiB)")
 

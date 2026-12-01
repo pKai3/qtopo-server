@@ -110,6 +110,40 @@ test('known earlier packs migrate notes and drawings while keeping the old revie
   assert.throws(()=>validateReview({...old,datasetId:'unrelated'},pack),/different terrain/);
 });
 
+test('expanded suggestions replace untouched old defaults without replacing user edits or removals',async()=>{
+  const {emptyReview,validateReview}=await core;
+  const oldPack={datasetId:'old',cases:[{id:'case',bounds:[150,-30,154,-26],fullPointCount:100,suggestedSegments:[{id:'tiny',name:'Small suggestion',start:20,end:30}]}]};
+  const fresh={...oldPack,datasetId:'new',compatibleDatasetIds:['old'],previousSuggestions:{old:{case:oldPack.cases[0].suggestedSegments}},cases:[{...oldPack.cases[0],suggestedSegments:[{id:'upper',name:'Upper ridge',start:10,end:40},{id:'lower',name:'Lower ridge',start:60,end:90}]}]};
+  const review=emptyReview(oldPack);
+  assert.deepEqual(validateReview(review,fresh).cases.case.segments.map(s=>s.id),['upper','lower']);
+  assert.equal(review.cases.case.segments[0].id,'tiny','source remains intact');
+  for(const changes of [{start:21},{name:'My section'},{notes:'Explanation'},{waypoints:[{id:'w',name:'Stop',point:[152,-28]}]},{ignoredSummits:[24]}]) {
+    const edited=structuredClone(review);Object.assign(edited.cases.case.segments[0],changes);
+    assert.deepEqual(validateReview(edited,fresh).cases.case.segments,edited.cases.case.segments);
+  }
+  const removed=structuredClone(review);removed.cases.case.segments=[];
+  assert.deepEqual(validateReview(removed,fresh).cases.case.segments,[]);
+  const second={id:'second',name:'Second',start:50,end:70};
+  const partialPack={...oldPack,cases:[{...oldPack.cases[0],suggestedSegments:[...oldPack.cases[0].suggestedSegments,second]}]};
+  const partial=emptyReview(partialPack);partial.cases.case.segments.shift();
+  const next={...fresh,previousSuggestions:{old:{case:partialPack.cases[0].suggestedSegments}}};
+  assert.deepEqual(validateReview(partial,next).cases.case.segments,partial.cases.case.segments,'a partially removed default set is not restored');
+});
+
+test('summit source and removal choices round trip, remain distinct on import and reject invalid metadata',async()=>{
+  const {emptyReview,validateReview,mergeReviews}=await core;
+  const pack={...manifest,cases:[{...manifest.cases[0],fullPointCount:100,suggestedSegments:[{id:'s',name:'Ridge',start:0,end:99}]}]};
+  const review=emptyReview(pack),s=review.cases.case.segments[0];
+  s.waypoints=[{id:'auto-summit-30',name:'Summit',point:[152,-28],autoSummit:{recordingIndex:30,edited:true}}];s.ignoredSummits=[60];
+  assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),pack),review);
+  const other=structuredClone(review);other.cases.case.segments[0].ignoredSummits=[];
+  assert.equal(mergeReviews(review,other,pack,()=> 'other').cases.case.segments.length,2);
+  const invalid=structuredClone(review);invalid.cases.case.segments[0].waypoints[0].autoSummit.recordingIndex=100;
+  assert.throws(()=>validateReview(invalid,pack),/summit/);
+  invalid.cases.case.segments[0].waypoints=[];invalid.cases.case.segments[0].ignoredSummits=[-1];
+  assert.throws(()=>validateReview(invalid,pack),/summit/);
+});
+
 test('required waypoints round trip in order, migrate, export and preserve conflicting edits',async()=>{
   const {emptyReview,validateReview,mergeReviews,selectedGpx}=await core;
   const pack={...manifest,cases:[{...manifest.cases[0],fullPointCount:3,suggestedSegments:[{id:'s',name:'Mountain',start:0,end:2}]}]};
@@ -168,6 +202,40 @@ test('geometry undo keeps subsequent waypoint names and explanations without mut
   assert.equal(restored.recordedNotes,'Later explanation');assert.equal(restored.segments[0].notes,'Visit summit');
   assert.equal(restored.segments[0].waypoints[0].name,'Summit');assert.deepEqual(restored.segments[0].waypoints[0].point,[152,-28]);
   assert.equal(before.segments[0].waypoints[0].name,'Stop 1');
+  const autoBefore=structuredClone(before);autoBefore.segments[0].waypoints[0].autoSummit={recordingIndex:1,edited:false};
+  const autoNow=structuredClone(autoBefore);autoNow.segments[0].waypoints[0].name='My summit';autoNow.segments[0].waypoints[0].autoSummit.edited=true;
+  assert.equal(restoreGeometryKeepingNotes(autoBefore,autoNow).segments[0].waypoints[0].autoSummit.edited,true,'preserved renamed summit remains an explicit choice');
+  autoNow.segments[0].waypoints[0].name=autoBefore.segments[0].waypoints[0].name;
+  assert.equal(restoreGeometryKeepingNotes(autoBefore,autoNow).segments[0].waypoints[0].autoSummit.edited,false,'undo of a move may still restore untouched status');
+});
+
+test('routing settings are validated, migrated and retained in review exports and imports',async()=>{
+  const {emptyReview,validateReview,mergeReviews}=await core;
+  const review=emptyReview(manifest);review.routing.weights.spur=18;review.routing.smoothing=false;
+  assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest),review);
+  const older=structuredClone(review);delete older.routing;
+  assert.equal(validateReview(older,manifest).routing.smoothing,true);
+  const imported=emptyReview(manifest);imported.routing.weights.ascent=24;
+  assert.equal(mergeReviews(review,imported,manifest,()=>assert.fail()).routing.weights.ascent,24);
+  assert.equal(mergeReviews(review,older,manifest,()=>assert.fail()).routing.weights.spur,18,'legacy imports do not reset current preferences');
+  const invalid=structuredClone(review);invalid.routing.weights.distance=0;
+  assert.throws(()=>validateReview(invalid,manifest),/Distance weight/);
+  invalid.routing.weights.distance=1;invalid.routing.weights.spur=Infinity;
+  assert.throws(()=>validateReview(invalid,manifest),/Spur preference/);
+});
+
+test('routing settings participate in worker initialization and cached-result identity',async t=>{
+  const {createAttemptQueue}=await import('../tools/route-review/attempts.mjs');const workers=[];
+  const queue=createAttemptQueue({delay:0,onUpdate(){},makeWorker(){const w={messages:[],postMessage(m){this.messages.push(m);},terminate(){}};workers.push(w);return w;}});t.after(()=>queue.reset());
+  const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
+  const plan={caseId:'case',grid,buffer:buffer([1]),settings:{weights:{spur:8},smoothing:true},sections:[{id:'s',start:[152,-28],end:[152.1,-28],waypoints:[]}]};
+  queue.update(plan);await tick();workers[0].onmessage({data:{type:'ready'}});
+  const old=workers[0].messages[1];assert.deepEqual(workers[0].messages[0].settings,plan.settings);
+  const changed={...plan,settings:{weights:{spur:18},smoothing:false}};queue.update(changed);await tick();
+  workers[0].onmessage({data:{type:'result',requestId:old.requestId,status:'ok',points:[old.start,old.end]}});
+  assert.equal(queue.result('s').status,'queued');
+  assert.deepEqual(workers[1].messages[0].settings,changed.settings);
+  workers[1].onmessage({data:{type:'ready'}});const now=workers[1].messages[1];assert.notEqual(now.requestId,old.requestId);
 });
 
 test('routing queue surfaces worker failure on every pending section',async t=>{

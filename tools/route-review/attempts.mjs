@@ -4,7 +4,7 @@ export function createAttemptQueue({ makeWorker, onUpdate, delay = 300 }) {
   const cache = new Map();
   let plan = null, signature = '', worker = null, timer, epoch = 0, active = null;
   let jobs = [], pending = new Map();
-  const keyFor = (caseId, s) => JSON.stringify([caseId, s.start, s.end, s.waypoints]);
+  const keyFor = (caseId, s, settings) => JSON.stringify([caseId, s.start, s.end, s.waypoints, settings]);
   function stop() {
     clearTimeout(timer); epoch++; worker?.terminate(); worker = null; active = null;
   }
@@ -40,15 +40,15 @@ export function createAttemptQueue({ makeWorker, onUpdate, delay = 300 }) {
       };
       worker.onerror = event => { if (generation === epoch) fail(event.message || 'Terrain routing worker failed'); };
       const buffer = plan.buffer.slice(0);
-      worker.postMessage({type:'init',grid:plan.grid,buffer}, [buffer]);
+      worker.postMessage({type:'init',grid:plan.grid,buffer,settings:plan.settings}, [buffer]);
     } catch (error) { fail(error.message); }
   }
   return {
     update(value, retry = false) {
-      const nextSignature = JSON.stringify([value.caseId, value.sections.map(s => [s.id,s.start,s.end,s.waypoints])]);
+      const nextSignature = JSON.stringify([value.caseId, value.sections.map(s => [s.id,s.start,s.end,s.waypoints]),value.settings]);
       if (!retry && nextSignature === signature) return;
       stop(); plan = value; signature = nextSignature;
-      jobs = value.sections.map(s => ({...s,key:keyFor(value.caseId,s)})); pending = new Map();
+      jobs = value.sections.map(s => ({...s,key:keyFor(value.caseId,s,value.settings)})); pending = new Map();
       if (retry) for (const job of jobs) cache.delete(job.key);
       for (const job of jobs) if (!cache.has(job.key)) pending.set(job.key,{status:'queued'});
       onUpdate(); timer = setTimeout(start, delay);

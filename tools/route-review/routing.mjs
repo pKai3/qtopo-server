@@ -1,13 +1,15 @@
 import { distance, elevationSampler } from './core.mjs';
+import { DEFAULT_WEIGHTS, routingSettings } from './routing-config.mjs';
+import { smoothRouteLeg } from './route-smoothing.mjs';
 
 const MERCATOR = 6378137;
 const EARTH = 6371008.8;
 const MAX_EXPANDED = 400000;
 const EPSILON = 1e-7;
 const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
-const WEIGHTS = Object.freeze({ distance: 1, ascent: 14, descent: 3, steepGrade: 16, crossSlope: 8, gully: 8 });
 const GENTLE_GRADE = 0.35;
 const GULLY_RADIUS = 8;
+const SPUR_RADII = [12,32,64];
 const radians = degrees => degrees * Math.PI / 180;
 const longitude = x => x / MERCATOR * 180 / Math.PI;
 const latitude = y => Math.atan(Math.sinh(y / MERCATOR)) * 180 / Math.PI;
@@ -74,6 +76,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const { width, height, nodata, transform: [x0, dx, , y0, , dy] } = grid;
   const spacing = options.latticeSpacingMetres ?? 4;
   const maxExpanded = options.maxExpandedNodes ?? MAX_EXPANDED;
+  const settings=routingSettings({weights:{...DEFAULT_WEIGHTS,...options.weights},smoothing:options.smoothing??true});
+  const weights=Object.freeze(settings.weights);
   if (!Number.isFinite(spacing) || spacing < 1 || spacing > 20
       || !Number.isInteger(maxExpanded) || maxExpanded < 1 || maxExpanded > MAX_EXPANDED) {
     throw new Error('Invalid router spacing or expansion budget');
@@ -94,13 +98,14 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   // Eight directed costs share each native evaluation with its reverse edge.
   const edgeCosts = new Float64Array(count * 8).fill(NaN);
   const gullies = new Float64Array(count).fill(NaN);
+  const spurCosts = new Float64Array(count).fill(NaN);
   const scores = new Float64Array(count);
   const parents = new Int32Array(count);
   const seen = new Uint32Array(count), closed = new Uint32Array(count);
   let generation = 0;
 
   const assumptions = Object.freeze({
-    version: 1,
+    version: 2,
     kind: 'provisional-terrain-only-baseline',
     algorithm: 'A* on an 8-neighbour lattice; admissible spherical ground-distance plus unavoidable net elevation-cost lower bound; independent ordered waypoint legs',
     source: 'Native Float32 LE DEM in EPSG:3857; no recorded-line attraction or learned weights',
@@ -108,16 +113,19 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       approximateGroundMetres: [strideX * dx * centreScale, strideY * -dy * centreScale], nodes: count }),
     maxExpandedNodes: maxExpanded,
     budget: 'Shared node-expansion cap across all legs of one request; no partial route on exhaustion',
-    weights: WEIGHTS,
-    costFormula: 'ground metres + 14*ascent + 3*descent + 16*integral(max(0,abs(along-grade)-0.35)^2 ds) + 8*integral(abs(cross-slope grade) ds) + 8*distance*mean local gully strength',
+    weights,
+    costFormula: 'distance*ground metres + ascent*cumulative rise + descent*cumulative fall + steepGrade*integral(max(0,abs(along-grade)-0.35)^2 ds) + crossSlope*integral(abs(cross-slope grade) ds) + gully*integral(local gully strength ds) + spur*integral(flank penalty ds)',
     grade: 'Rise/run in ground metres, not degrees; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade; no hard slope/passability threshold',
     crossSlope: 'Gradient perpendicular to travel from native neighbouring cells; centred differences where available, otherwise one-sided differences within coverage',
     gully: 'Maximum positive min(opposing bank elevations)-centre elevation, divided by an 8 m radius, over four axes; only valid opposing samples count; a local concavity proxy, not mapped hydrology',
     gullyRadiusMetres: GULLY_RADIUS,
+    spur: 'Flank penalty min(1,slope/0.15)/(1+crestStrength/0.08); crestStrength is the largest positive min(centre-left,centre-right)/radius perpendicular to the 8 m terrain gradient, at radii 12,32,64 m. Unknown gradient uses an undiscounted penalty of1, not a flat-ground assumption. This is a local crest proxy, not a mapped ridge network or recorded-GPX attraction.',
+    spurRadiiMetres:SPUR_RADII,
+    smoothing:settings.smoothing?'Two bounded local averaging passes, at most 2 ground m displacement; exact anchors retained; every moved edge rechecked for coverage, terrain cost, grade and gully strength.':'Disabled; raw lattice route.',
     validation: 'Every lattice edge and exact-anchor connector samples at at most half the smaller native pixel spacing; every crossed interpolation cell is checked when nodata exists, including diagonal corner supports',
     anchors: 'Exact start, end and required waypoints in supplied order; native-verified connectors to nearby lattice nodes; no straight-line fallback',
     nativeMissingCells: missingCells,
-    approximation: 'Coarse lattice can miss narrow passages or better routes; no smoothing; native DEM noise can inflate climb cost; incomplete gully stencils omit unavailable bank pairs',
+    approximation: 'Coarse lattice can miss narrow passages or better routes; native DEM noise can inflate climb cost; incomplete gully stencils omit unavailable bank pairs; crest preference requires coverage on both flanks and can miss or misclassify terrain forms',
     limitations: 'No vegetation, mapped tracks, cliffs/passability, water flow, land access or safety model; not a safe-route or continuous-terrain optimality claim',
   });
 
@@ -151,6 +159,39 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     return { x: (MERCATOR * radians(coordinate[0]) - x0) / dx - 0.5,
       y: (MERCATOR * Math.asinh(Math.tan(radians(coordinate[1]))) - y0) / dy - 0.5,
       coordinate: [...coordinate], id: -1 };
+  }
+
+  function interpolate(a,b,t) {
+    const x=a.x+(b.x-a.x)*t,y=a.y+(b.y-a.y)*t;
+    return {x,y,id:-1,coordinate:[longitude(x0+(x+0.5)*dx),latitude(y0+(y+0.5)*dy)]};
+  }
+
+  function spurCost(v) {
+    if(v.id>=0&&!Number.isNaN(spurCosts[v.id]))return spurCosts[v.id];
+    const z=sample(v.x,v.y);
+    if(z===null)return 0;
+    const scale=EARTH/MERCATOR/Math.cosh((y0+(v.y+0.5)*dy)/MERCATOR);
+    const px=dx*scale,py=-dy*scale,r=8;
+    const west=sample(v.x-r/px,v.y),east=sample(v.x+r/px,v.y);
+    const north=sample(v.x,v.y-r/py),south=sample(v.x,v.y+r/py);
+    if((west===null&&east===null)||(north===null&&south===null)) {
+      if(v.id>=0)spurCosts[v.id]=1;
+      return 1;
+    }
+    // Missing flanks supply no crest discount; they never become synthetic data.
+    const gx=west!==null&&east!==null?(east-west)/(2*r):east!==null?(east-z)/r:west!==null?(z-west)/r:0;
+    const gy=north!==null&&south!==null?(north-south)/(2*r):north!==null?(north-z)/r:south!==null?(z-south)/r:0;
+    const slope=Math.hypot(gx,gy);
+    let crest=0;
+    if(slope>1e-6)for(const radius of SPUR_RADII) {
+      const tx=-gy/slope*radius/px,ty=-gx/slope*radius/py;
+      const a=sample(v.x+tx,v.y+ty),b=sample(v.x-tx,v.y-ty);
+      if(a!==null&&b!==null)crest=Math.max(crest,Math.max(0,Math.min(z-a,z-b))/radius);
+    }
+    // Flat ground stays neutral. Keep every term nonnegative for A*'s bound.
+    const cost=Math.min(1,slope/0.15)*(1/(1+crest/0.08));
+    if(v.id>=0)spurCosts[v.id]=cost;
+    return cost;
   }
 
   function gully(v) {
@@ -210,19 +251,20 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     let previousZ = sample(a.x, a.y);
     if (previousZ === null || sample(b.x, b.y) === null || !supportsCovered(a, b)) return null;
     const length = distance(a.coordinate, b.coordinate);
-    if (length < 1e-9) return { forward: 0, reverse: 0, length: 0, ascent: 0, descent: 0 };
+    if (length < 1e-9) return { forward: 0, reverse: 0, length: 0, ascent: 0, descent: 0, maxGrade:0,maxGully:0 };
     const px = (b.x - a.x) * dx, py = (b.y - a.y) * dy;
     const projected = Math.hypot(px, py), scale = length / projected;
     const east = px / projected, north = py / projected;
     const steps = Math.max(1, Math.ceil(projected / (0.5 * Math.min(dx, -dy))));
     const ds = length / steps;
-    let ascent = 0, descent = 0, steep = 0, cross = 0;
+    let ascent = 0, descent = 0, steep = 0, cross = 0,maxGrade=0;
     let previousCross = crossSlope(a.x, a.y, east, north, scale);
     for (let i = 1; i <= steps; i++) {
       const t = i / steps, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
       const z = sample(x, y);
       if (z === null) return null;
       const change = z - previousZ, grade = Math.abs(change) / ds;
+      maxGrade=Math.max(maxGrade,grade);
       ascent += Math.max(0, change);
       descent += Math.max(0, -change);
       steep += ds * Math.max(0, grade - GENTLE_GRADE) ** 2;
@@ -231,10 +273,21 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       previousCross = currentCross;
       previousZ = z;
     }
-    const base = length + WEIGHTS.steepGrade * steep + WEIGHTS.crossSlope * cross
-      + WEIGHTS.gully * length * (gully(a) + gully(b)) / 2;
-    return { forward: base + WEIGHTS.ascent * ascent + WEIGHTS.descent * descent,
-      reverse: base + WEIGHTS.ascent * descent + WEIGHTS.descent * ascent, length, ascent, descent };
+    let gullyIntegral=0,spurIntegral=0,maxGully=0;
+    const terrainSteps=Math.max(1,Math.ceil(length/4));
+    let previousGully=gully(a),previousSpur=weights.spur?spurCost(a):0;
+    maxGully=previousGully;
+    for(let i=1;i<=terrainSteps;i++) {
+      const v=i===terrainSteps?b:interpolate(a,b,i/terrainSteps);
+      const g=gully(v),s=weights.spur?spurCost(v):0;
+      gullyIntegral+=(previousGully+g)*0.5*length/terrainSteps;
+      spurIntegral+=(previousSpur+s)*0.5*length/terrainSteps;
+      maxGully=Math.max(maxGully,g);previousGully=g;previousSpur=s;
+    }
+    const base = weights.distance*length + weights.steepGrade*steep + weights.crossSlope*cross
+      + weights.gully*gullyIntegral + weights.spur*spurIntegral;
+    return { forward: base + weights.ascent*ascent + weights.descent*descent,
+      reverse: base + weights.ascent*descent + weights.descent*ascent, length, ascent, descent,maxGrade,maxGully };
   }
 
   function neighbourCost(id, next, direction) {
@@ -272,8 +325,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     // so their sum remains an admissible, consistent lower bound.
     const heuristic = id => {
       const v = vertex(id), delta = endElevation - read(v.x, v.y);
-      return distance(v.coordinate, end.coordinate)
-        + WEIGHTS.ascent * Math.max(0, delta) + WEIGHTS.descent * Math.max(0, -delta);
+      return weights.distance*distance(v.coordinate, end.coordinate)
+        + weights.ascent * Math.max(0, delta) + weights.descent * Math.max(0, -delta);
     };
     for (const [id, g] of starts) {
       seen[id] = generation;
@@ -329,7 +382,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         progress({ expandedNodes: state.expanded, frontierNodes: 0 });
         const leg = legRoute(anchors[i - 1], anchors[i], state, progress);
         if (leg.status !== 'ok') return result(leg.status, { message: leg.message, leg: i });
-        vertices.push(...(vertices.length ? leg.vertices.slice(1) : leg.vertices));
+        const legVertices=settings.smoothing?smoothRouteLeg(leg.vertices,{evaluateEdge,interpolate,distance:(a,b)=>distance(a.coordinate,b.coordinate)}):leg.vertices;
+        vertices.push(...(vertices.length ? legVertices.slice(1) : legVertices));
         waypointIndices.push(vertices.length - 1);
       }
       const metrics = { length: 0, ascent: 0, descent: 0, cost: 0 };

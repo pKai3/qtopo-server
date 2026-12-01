@@ -1,6 +1,8 @@
 import * as maplibregl from '/vendor/maplibre-gl.mjs';
 import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes } from './core.mjs';
 import { createAttemptQueue } from './attempts.mjs';
+import { WEIGHT_FIELDS, routingSettings } from './routing-config.mjs';
+import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 
 const $ = id => document.getElementById(id);
 const empty = () => ({ type: 'FeatureCollection', features: [] });
@@ -18,7 +20,7 @@ const attempts = createAttemptQueue({
 
 function updateAttempts(retry = false) {
   if (!state.ready) return;
-  attempts.update({caseId:state.c.id,grid:state.c.grid,buffer:state.data.buffer,sections:currentEntry().segments.map(s=>({
+  attempts.update({caseId:state.c.id,grid:state.c.grid,buffer:state.data.buffer,settings:state.review.routing,sections:currentEntry().segments.map(s=>({
     id:s.id,start:state.data.recording.points[s.start].slice(0,2),end:state.data.recording.points[s.end].slice(0,2),waypoints:s.waypoints.map(w=>w.point),
   }))}, retry);
 }
@@ -51,7 +53,11 @@ function checkpoint() {
   if (history.length > 30) history.shift();
   state.histories.set(state.c.id, history);
 }
-function changed() { save(); updateAttempts(); renderRoutes(); }
+function syncSummits() {
+  if(!state.data)return;
+  currentEntry().segments=currentEntry().segments.map(s=>applySummitWaypoints(s,state.data.summits,state.data.recording.points,state.data.distances));
+}
+function changed() { syncSummits(); save(); updateAttempts(); renderRoutes(); }
 function selectRoute(id) {
   state.selected = id;
   state.drawing = alternative()?.draft ?? false;
@@ -82,6 +88,7 @@ async function loadData(c, signal) {
   if(recording.points.length!==c.fullPointCount)throw new Error('Full recording does not match its manifest');
   const data = { buffer:grid, sample: elevationSampler(c.grid, grid), recording, distances:recordingDistances(recording.points),
     shade: URL.createObjectURL(new Blob([shade], { type: 'image/png' })) };
+  data.summits=findRecordedSummits(recording,data.sample);
   cache.set(c.id, data);
   return data;
 }
@@ -152,7 +159,7 @@ function fitSection() {
 }
 function contourDetail() {
   if(!state.ready)return;
-  const zoom=map.getZoom(),native=zoom>=17?1:zoom>=15?5:zoom>=14?10:50;
+  const zoom=map.getZoom(),native=zoom>=15?1:zoom>=14?10:50;
   $('contour-detail').textContent=zoom<12?'Zoom in for contours.':`Showing ${Math.max(native,state.interval)} m lines at this zoom${native>state.interval?' · zoom in for finer contours':''}.`;
 }
 
@@ -172,6 +179,7 @@ async function selectCase(id) {
     const data = await loadData(c, abort.signal);
     if (generation !== state.generation) return;
     state.c = c; state.data = data;
+    syncSummits();save();
     map.setStyle(caseStyle(c, data), { diff: false });
     await new Promise(resolve => map.once('style.load', resolve));
     if (generation !== state.generation) return;
@@ -244,24 +252,60 @@ function renderAttempts() {
   } else {
     const progress=result?.progress;
     const count=progress?.expandedNodes??progress?.expanded;
-    $('attempt-summary').textContent=result?.message || (result?.status==='running'?`Calculating “${s.name}”…${Number.isFinite(count)?` ${count.toLocaleString()} cells searched.`:''}`:'Queued for terrain routing…');
+    const missing=result?.status==='outside-coverage'&&Number.isInteger(result.anchorIndex)
+      ?`${result.anchorIndex===0?'Start A':result.anchorIndex===s.waypoints.length+1?'End B':`Waypoint ${result.anchorIndex} (${s.waypoints[result.anchorIndex-1]?.name||'unnamed'})`} is outside the prepared 1 m terrain or needs missing cells.`:null;
+    $('attempt-summary').textContent=missing||result?.message || (result?.status==='running'?`Calculating “${s.name}”…${Number.isFinite(count)?` ${count.toLocaleString()} cells searched.`:''}`:'Queued for terrain routing…');
   }
-  $('attempt-weights').textContent='Current cost: distance + 14 × ascent + 3 × descent, with additional steep-grade, cross-slope and gully penalties. Up to 400,000 search expansions. These fixed starting weights are for comparison and have not been fitted to your hikes.';
+  const w=state.review.routing.weights;
+  $('attempt-weights').textContent=`Current cost starts with ${w.distance} × distance + ${w.ascent} × ascent + ${w.descent} × descent. Additional weights: sidehilling ${w.crossSlope}, spur preference ${w.spur}, gullies ${w.gully}, steep grades ${w.steepGrade}. Spur shape looks 12, 32 and 64 m to each side of a point. ${state.review.routing.smoothing?'Smoothing moves points at most 2 m, while preserving required stops.':'Smoothing is off.'} Up to 400,000 search expansions. These starting weights have not been fitted to your hikes.`;
+}
+function renderWeightControls() {
+  $('weight-controls').replaceChildren(...WEIGHT_FIELDS.map(field=>{
+    const row=document.createElement('div');row.className='weight-row';
+    const label=document.createElement('label'),number=document.createElement('input'),slider=document.createElement('input'),help=document.createElement('span');
+    number.type='number';number.id=`weight-${field.key}`;label.htmlFor=number.id;label.textContent=field.label;
+    slider.type='range';slider.setAttribute('aria-label',`${field.label} slider`);
+    help.id=`weight-help-${field.key}`;help.className='weight-help';help.textContent=field.help;
+    for(const input of [number,slider]){input.min=field.min;input.max=field.max;input.step=field.step;input.value=state.review.routing.weights[field.key];input.setAttribute('aria-describedby',help.id);}
+    const apply=input=>{
+      try {
+        const value=input.value===''?NaN:Number(input.value);
+        state.review.routing=routingSettings({...state.review.routing,weights:{...state.review.routing.weights,[field.key]:value}});
+        number.value=value;slider.value=value;number.setCustomValidity('');save();updateAttempts();renderAttempts();
+      }catch(error){number.setCustomValidity(error.message);notice(error.message,true,true);}
+    };
+    number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
+    row.append(label,number,slider,help);return row;
+  }));
+  $('smooth-attempt').checked=state.review.routing.smoothing;
 }
 function renderWaypoints() {
   const s=section();
   $('waypoint-list').replaceChildren();
   if(!s)return;
   $('add-waypoint').disabled=s.waypoints.length>=20;
+  $('restore-summits').disabled=!(s.ignoredSummits?.length);
   s.waypoints.forEach((w,i)=>{
-    const row=document.createElement('li'),number=document.createElement('span'),input=document.createElement('input');
+    const row=document.createElement('li'),number=document.createElement('span'),input=document.createElement('input'),label=document.createElement('div');
+    label.className='waypoint-label';
     number.className='waypoint-number';number.textContent=i+1;input.value=w.name;input.maxLength=160;input.setAttribute('aria-label',`Waypoint ${i+1} name`);
-    input.oninput=()=>{w.name=input.value;save();};
-    row.append(number,input);
+    input.oninput=()=>{w.name=input.value;if(w.autoSummit){w.autoSummit.edited=true;label.querySelector('.summit-tag').textContent='Auto summit · edited';}save();};
+    label.append(input);
+    if(w.autoSummit){const tag=document.createElement('small');tag.className='summit-tag';tag.textContent=w.autoSummit.edited?'Auto summit · edited':'Auto summit';label.append(tag);}
+    row.append(number,label);
     for(const [label,text,delta] of [['Move up','↑',-1],['Move down','↓',1],['Remove','×',0]]) {
       const button=document.createElement('button');button.textContent=text;button.setAttribute('aria-label',`${label} waypoint ${i+1}`);
       button.disabled=delta!==0&&(i+delta<0||i+delta>=s.waypoints.length);
-      button.onclick=()=>{checkpoint();if(delta)[s.waypoints[i],s.waypoints[i+delta]]=[s.waypoints[i+delta],s.waypoints[i]];else s.waypoints.splice(i,1);changed();};
+      button.onclick=()=>{
+        checkpoint();
+        if(delta){
+          for(const moved of [s.waypoints[i],s.waypoints[i+delta]])if(moved.autoSummit)moved.autoSummit.edited=true;
+          [s.waypoints[i],s.waypoints[i+delta]]=[s.waypoints[i+delta],s.waypoints[i]];
+        }else{
+          Object.assign(s,removeRequiredWaypoint(s,w.id,state.data.summits,state.data.recording.points,state.data.distances));
+        }
+        changed();
+      };
       row.append(button);
     }
     $('waypoint-list').append(row);
@@ -380,11 +424,14 @@ $('add-waypoint').onclick=()=>{
   state.drawing=false;state.picking={type:'waypoint'};renderGeometry();
   notice('Click the required stop on the map. It can be off the recorded line. Escape cancels.');
 };
+$('restore-summits').onclick=()=>{const s=section();if(!s)return;checkpoint();s.ignoredSummits=[];changed();};
 $('retry-attempts').onclick=()=>updateAttempts(true);
+$('smooth-attempt').onchange=e=>{state.review.routing.smoothing=e.target.checked;save();updateAttempts();renderAttempts();};
+$('reset-weights').onclick=()=>{state.review.routing=routingSettings();renderWeightControls();save();updateAttempts();renderAttempts();};
 $('export-attempt').onclick=()=>{
   const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return;
   try {
-    const route={name:`${s.name} — terrain attempt`,notes:[s.notes,`Required stops: ${s.waypoints.map(w=>w.name).join(' → ')||'none'}. Provisional DEM-only routing; no vegetation or passability validation.`].filter(Boolean).join('\n'),points:result.points};
+    const route={name:`${s.name} — terrain attempt`,notes:[s.notes,`Required stops: ${s.waypoints.map(w=>w.name).join(' → ')||'none'}. Provisional DEM-only routing; no vegetation or passability validation.`,`Routing settings: ${JSON.stringify(state.review.routing)}`].filter(Boolean).join('\n'),points:result.points};
     showExport(`${state.c.id}-terrain-attempt.gpx`,routeGpx(route,state.data.sample,'Provisional automated terrain attempt from Queensland 1 m LiDAR, constrained to the prepared crop. Not a surveyed walking track.'),'application/gpx+xml');
   } catch(error){notice(error.message,true,true);}
 };
@@ -435,7 +482,7 @@ $('merge-import').onclick = () => {
     const text=$('import-content').value;
     if(new Blob([text]).size>5*1024*1024)throw new Error('Review files must be smaller than 5 MiB');
     state.review=mergeReviews(state.review,JSON.parse(text),state.manifest,()=>crypto.randomUUID());
-    state.histories.clear();changed();notice('Review imported. Existing notes and alternatives have been kept.',false,true);
+    state.histories.clear();renderWeightControls();changed();notice('Review imported. Existing notes and alternatives have been kept.',false,true);
     $('import-dialog').close();
   } catch(error){$('import-status').textContent=`Import failed: ${error.message}`;}
 };
@@ -500,6 +547,7 @@ async function start() {
   }
   $('export-review').disabled=false;
   $('open-import').disabled=false;
+  renderWeightControls();
   $('case-select').replaceChildren(...state.manifest.cases.map(c=>{const o=document.createElement('option');o.value=c.id;o.textContent=c.title;return o;}));
   $('case-select').disabled=false;
   map=new maplibregl.Map({container:'map',style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center:[152.48,-28.21],zoom:15,maxZoom:18,minZoom:8,attributionControl:false,renderWorldCopies:false,pitchWithRotate:false,dragRotate:false});
@@ -560,6 +608,7 @@ async function start() {
     const move=ev=>{
       if(!drag)return;const waypoint=section()?.waypoints.find(w=>w.id===drag.waypointId);if(!waypoint)return;
       waypoint.point=[ev.lngLat.lng,ev.lngLat.lat];renderGeometry();renderAttempts();
+      if(waypoint.autoSummit)waypoint.autoSummit.edited=true;
     };
     const stop=()=>{if(!drag)return;drag=null;map.off('mousemove',move);map.off('mouseup',stop);window.removeEventListener('mouseup',stop);map.dragPan.enable();changed();setTimeout(()=>{suppressClick=false;},0);};
     map.on('mousemove',move);map.once('mouseup',stop);window.addEventListener('mouseup',stop,{once:true});

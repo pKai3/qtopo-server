@@ -165,3 +165,45 @@ test('worker initializes, preserves request IDs and returns explicit failure mes
     else global.self = previous;
   }
 });
+
+test('the configurable spur preference follows a curved crest instead of a flat shortcut',async()=>{
+  const {createTerrainRouter}=await routerModule;
+  const crest=x=>65+32*Math.sin((x-12)/216*Math.PI);
+  const s=scene(241,161,(x,y)=>100+0.12*x+18*Math.exp(-(((y-crest(x))/18)**2)));
+  const request={start:s.coordinate(12,crest(12)),end:s.coordinate(228,crest(228))};
+  const base={distance:1,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0};
+  const shortcut=createTerrainRouter(s.grid,s.buffer,{weights:base,smoothing:false}).route(request);
+  const ridge=createTerrainRouter(s.grid,s.buffer,{weights:{...base,spur:12},smoothing:false}).route(request);
+  assert.equal(shortcut.status,'ok');assert.equal(ridge.status,'ok');
+  const deviation=result=>result.points.reduce((sum,p)=>{const [x,y]=s.cell(p);return sum+Math.abs(y-crest(x));},0)/result.points.length;
+  assert.ok(deviation(ridge)<deviation(shortcut)*0.5,`crest deviation ${deviation(shortcut)} -> ${deviation(ridge)}`);
+  assert.ok(ridge.metrics.length>shortcut.metrics.length,'crest preference may justify a longer route');
+  assert.equal(ridge.assumptions.weights.spur,12);
+});
+
+test('configured weights affect costs, invalid values are rejected, and smoothing preserves stops',async()=>{
+  const {createTerrainRouter}=await routerModule;
+  const {distance}=await coreModule;
+  const s=scene(65,65),request={start:s.coordinate(5,5),end:s.coordinate(59,52),waypoints:[s.coordinate(37.2,17.4)]};
+  const raw=createTerrainRouter(s.grid,s.buffer,{smoothing:false}).route(request);
+  const smooth=createTerrainRouter(s.grid,s.buffer,{smoothing:true}).route(request);
+  assert.equal(raw.status,'ok');assert.equal(smooth.status,'ok');assert.equal(raw.points.length,smooth.points.length);
+  assert.deepEqual(smooth.waypointIndices.map(i=>smooth.points[i]),[request.start,...request.waypoints,request.end]);
+  assert.ok(smooth.points.every((p,i)=>distance(p,raw.points[i])<=2+1e-7));
+  assert.ok(smooth.points.some((p,i)=>distance(p,raw.points[i])>0.05));
+  assert.ok(smooth.metrics.cost<=raw.metrics.cost*1.005+1e-6);
+  const expensive=createTerrainRouter(s.grid,s.buffer,{smoothing:false,weights:{distance:2}}).route(request);
+  assert.ok(Math.abs(expensive.metrics.cost-2*raw.metrics.cost)<1e-5);
+  for(const weights of [{distance:0},{ascent:-1},{spur:Infinity},{crossSlope:100}])assert.throws(()=>createTerrainRouter(s.grid,s.buffer,{weights}),/weight/);
+});
+
+test('missing terrain around a narrow corridor does not create a free flat-ground spur discount',async()=>{
+  const {createTerrainRouter}=await routerModule;
+  const wide=scene(65,65,(x)=>100+0.12*x);
+  const narrow=scene(65,65,(x,y)=>Math.abs(y-32)<=2?100+0.12*x:-9999);
+  const request={start:wide.coordinate(8,32),end:wide.coordinate(56,32)};
+  const a=createTerrainRouter(wide.grid,wide.buffer,{smoothing:false}).route(request);
+  const b=createTerrainRouter(narrow.grid,narrow.buffer,{smoothing:false}).route(request);
+  assert.equal(a.status,'ok');assert.equal(b.status,'ok');
+  assert.ok(b.metrics.cost>=a.metrics.cost-0.1,'unknown flanks must not make the same sloping corridor cheaper');
+});
