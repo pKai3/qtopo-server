@@ -3,7 +3,7 @@ import { createStateSelector, selectPreview } from './preview.mjs';
 import { attachMapSearch } from './map-search.mjs';
 import { attachContourStatus, addAvailableProfiles } from './contour-status.mjs';
 import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-status.mjs';
-import { reliefTileURL, refreshReliefTiles } from './relief-refresh.mjs';
+import { reliefTileURL, refreshReliefTiles, refreshRasterTiles } from './relief-refresh.mjs';
 import { attachMapCoordinates } from './map-coordinates.mjs';
 import { updateNavigation } from './navigation.mjs';
 (async () => {
@@ -27,6 +27,7 @@ import { updateNavigation } from './navigation.mjs';
     for (const p of catalog.profiles.filter(p => !p.hidden || p === profile)) $('profile').add(new Option(p.name, p.id));
     $('profile').value = profile.id;
     let selection, currentStyle, currentBase, shownRelief, reliefChanged=false, revision = 0, stateSelector;
+    const requestedRasterTiles=new Map();
     for (const p of catalog.providers) $('provider').add(new Option(p.name, p.id));
     $('provider').value = provider.id;
     $('mode').value = params.get('mode') === 'raster' ? 'raster' : 'vector';
@@ -54,7 +55,14 @@ import { updateNavigation } from './navigation.mjs';
         // The browser's PNG preview also keeps its old pixels until replacements
         // arrive. Gaia still receives normal versioned server tile responses.
         if(selection?.mode==='raster'&&profile.relief&&url.startsWith(location.origin+'/')) {
-          const target=new URL(url);if(target.searchParams.has('relief'))target.searchParams.set('relief',reliefKey(profile,selection.provider.id));
+          const target=new URL(url);
+          if(target.searchParams.has('relief')) {
+            target.searchParams.set('relief',reliefKey(profile,selection.provider.id));
+            const match=/\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(target.pathname);
+            if(match){const [z,x,y]=match.slice(1).map(Number),key=`${z}/${x}/${y}`;
+              requestedRasterTiles.delete(key);requestedRasterTiles.set(key,{z,x,y});
+              if(requestedRasterTiles.size>512)requestedRasterTiles.delete(requestedRasterTiles.keys().next().value);}
+          }
           return {url:target.href};
         }
         return {url};
@@ -127,14 +135,17 @@ import { updateNavigation } from './navigation.mjs';
         const key = `${base}/${reliefKey(profile, selection.provider.id)}`;
         if (key === currentStyle) { syncUI(); return; }
         syncUI();
-        const dataset=profile.relief?.[selection.provider.id];
+        const dataset=selection.mode==='raster'?profile.relief:profile.relief?.[selection.provider.id];
         if(base===currentBase && profile.rasterReady && (selection.mode==='raster'||map.getSource('qtopo-relief'))) {
-          currentStyle=key;const before=shownRelief;shownRelief=dataset;reliefChanged=true;
-          if(selection.mode==='raster') {if(map.getSource('topo'))map.refreshTiles('topo');}
+          currentStyle=key;const before=shownRelief;reliefChanged=true;
+          if(selection.mode==='raster') await refreshRasterTiles({map,provider:selection.provider.id,before,after:dataset,
+            requested:[...requestedRasterTiles.values()],grid:catalog.automatic.renderGrid,isCurrent:()=>currentStyle===key});
           else await refreshReliefTiles({map,provider:selection.provider.id,before,after:dataset,isCurrent:()=>currentStyle===key});
+          if(currentStyle===key)shownRelief=dataset;
           return;
         }
         // Keep the camera and layer preferences when the selected state changes.
+        requestedRasterTiles.clear();
         map.setStyle(previewStyle(selection));
         currentStyle = key;
         currentBase=base;shownRelief=dataset;reliefChanged=false;
@@ -149,7 +160,8 @@ import { updateNavigation } from './navigation.mjs';
     map.on('moveend', () => {
       // Selective refresh only touches visible tiles. On the next pan, discard
       // stale out-of-view relief cache while keeping visible textures in place.
-      if(reliefChanged&&map.getSource('qtopo-relief')){map.refreshTiles('qtopo-relief');reliefChanged=false;}
+      const source=selection?.mode==='raster'?'topo':'qtopo-relief';
+      if(reliefChanged&&map.getSource(source)){map.refreshTiles(source);reliefChanged=false;}
       if (provider.id === 'auto' && $('mode').value === 'vector') switchStyle();
     });
     $('provider').addEventListener('change', () => {

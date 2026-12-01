@@ -31,6 +31,32 @@ async function server(t, dependencies = {}, env = {}) {
 }
 const actionHeaders = { 'Content-Type': 'application/json', 'X-QTopo-Action': 'status-page' };
 
+test('mosaic publications reuse unchanged PNGs and do not restart neighbourhood prefetch',async t=>{
+  let revision=1,localChanged=false;const jobs=[],epoch='a'.repeat(32);
+  const mosaicRelief={
+    datasets:()=>({qld:{revision:String(revision),tiles:`/relief-auto-mosaic/qld/${epoch}-${revision}/{z}/{x}/{y}.png`,minzoom:12,maxzoom:17,bounds:[138,-29.5,155,-9],attribution:'Test'}}),
+    renderKey(_provider,_snapshot,layout){return `${layout.z}/${layout.x}/${layout.y}/${localChanged&&layout.z===15&&layout.x===30258?'new':'same'}`;},
+    requestMap(){},status:()=>({enabled:true}),close(){},
+  };
+  const s=await server(t,{mosaicRelief,renderer:{stats:{},close(){},async render(job){jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);}}},
+    {NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0',PREFETCH_RADIUS:'1'});
+  const url=s.url+'/hillshade-mosaic/15/30258/19054.png';
+  assert.equal((await fetch(url)).status,200);
+  let state;
+  for(let i=0;i<200;i++){state=await(await fetch(s.url+'/readyz')).json();if(state.prefetch.completed&&!state.prefetch.queued&&!state.prefetch.active)break;await sleep(10);}
+  assert.ok(state.prefetch.completed>0);const renders=jobs.length,completed=state.prefetch.completed,first=jobs[0];
+  revision++;
+  assert.equal((await fetch(url)).status,200);await sleep(600);
+  state=await(await fetch(s.url+'/readyz')).json();
+  assert.equal(jobs.length,renders,'unrelated terrain cannot redraw the requested PNG or its neighbours');
+  assert.equal(state.prefetch.completed,completed,'publication alone cannot enqueue another prefetch burst');
+  localChanged=true;revision++;
+  assert.equal((await fetch(url)).status,200);
+  assert.equal(jobs.length,renders+1);assert.notEqual(jobs.at(-1).outPath,first.outPath);
+  assert.match(JSON.stringify(jobs.at(-1).style),new RegExp(epoch+'-3/'),'a changed footprint renders from the new immutable snapshot');
+  assert.ok(await fs.stat(first.outPath),'old cached and in-flight tiles are preserved');
+});
+
 test('finished Hillshade URLs wait before rendering, capture the new revision and leave live URLs immediate',async t=>{
   let available=false,releaseCount=0,waitCount=0,pressure,resolve;
   const gate=new Promise(r=>{resolve=r;}),jobs=[];

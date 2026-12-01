@@ -9,6 +9,7 @@ const {DatabaseSync}=require('node:sqlite');
 const {createReliefAuto,createReliefPool,eligible,blockTiles,blockFor}=require('../lib/relief-auto');
 const {loadConfig}=require('../lib/config');
 const {EMPTY}=require('../lib/relief');
+const {metatileLayout}=require('../lib/metatile');
 const tile={z:16,x:60655,y:38123};
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const snapshot=s=>s.datasets().qld.tiles.split('/')[3];
@@ -94,10 +95,36 @@ test('memory and shared cache pressure defer preparation',async t=>{
   storage.stats.pressure=false;f.memory({limitBytes:1024**3,workingBytes:1000*1024**2});
   await until(()=>s.status().phase==='waiting-memory');assert.equal(f.calls,0);
 });
-test('DEM acquisition continues during foreground rendering while shading yields',async t=>{
-  const f=await fixture(t),s=f.service;s.start(()=>true);s.request('qld',tile);
-  await until(()=>f.calls===1&&s.status().processingQueued===1&&s.status().phase==='waiting-map');
-  assert.equal(f.renders,0);s.start(()=>false);await until(()=>s.status().ready===21);
+test('one requested shading worker progresses across both sources during sustained map traffic',async t=>{
+  const pool=createReliefPool();
+  const f=await fixture(t,{}, {pool,holdRender:true}),g=await fixture(t,{reliefQldSource:'mosaic'}, {pool,holdRender:true});
+  f.service.start(()=>true);f.service.request('qld',tile);await until(()=>f.renders===1);
+  g.service.start(()=>true);g.service.request('qld',tile);
+  await until(()=>g.calls===1&&g.service.status().processingQueued===1&&g.service.status().phase==='waiting-map');
+  assert.equal(g.renders,0,'one shared processor, not one per source, during map traffic');
+  await f.finishRender();await until(()=>g.renders===1);
+  assert.equal(f.service.status().ready,21);await g.finishRender();await until(()=>g.service.status().ready===21);
+  g.service.request('qld',{...tile,x:tile.x+8});
+  const db=new DatabaseSync(path.join(g.root,'index.sqlite'));db.exec("UPDATE block_jobs SET priority=1 WHERE state='queued'");db.close();
+  await until(()=>g.calls===2&&g.service.status().phase==='waiting-map');
+  assert.equal(g.renders,1,'speculative shading still yields to map traffic');
+  g.service.start(()=>false);await until(()=>g.renders===2);
+});
+
+test('raster dependency keys change only with local content including the metatile halo and eviction',async t=>{
+  const f=await fixture(t),s=f.service;
+  const layout=metatileLayout({z:15,x:Math.floor(tile.x/2),y:Math.floor(tile.y/2)});
+  const key=()=>s.renderKey('qld',snapshot(s),layout),initialSnapshot=snapshot(s),empty=key();
+  s.start();s.request('qld',tile);await until(()=>s.status().ready===21);
+  const covered=key();assert.notEqual(covered,empty);
+  assert.equal(s.renderKey('qld',initialSnapshot,layout),empty,'in-flight old snapshots retain their old dependencies');
+  s.request('qld',{...tile,x:tile.x+64});await until(()=>s.status().ready===42);
+  assert.equal(key(),covered,'a distant publication cannot invalidate this PNG');
+  s.request('qld',{...tile,x:tile.x+1});await until(()=>s.status().ready===63&&s.status().active===0);
+  const halo=key();assert.notEqual(halo,covered,'a neighbouring block intersects the metatile buffer');
+  const db=new DatabaseSync(path.join(f.root,'index.sqlite'));
+  db.prepare('DELETE FROM tiles WHERE provider=? AND z=? AND x=? AND y=?').run('qld',tile.z,tile.x,tile.y);db.close();
+  assert.notEqual(key(),halo,'removed coverage changes dependencies even when other local revisions remain');
 });
 test('errors retry at most three times and remain transparent; empty coverage is negatively cached',async t=>{
   const f=await fixture(t,{}, {error:true}),s=f.service;s.start();

@@ -8,6 +8,26 @@ const { createProviders } = require('../lib/providers');
 const { seedStyles, getStyle, styleRevision, createStyleCache } = require('../lib/styles');
 const { getProfile, NSW_CONTOUR_SOURCE } = require('../lib/profiles');
 const { validateStyleMin, featureFilter } = require('@maplibre/maplibre-gl-style-spec');
+
+test('local terrain cache keys preserve source, manual-publication and style-edit isolation',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-local-relief-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const config=loadConfig({DATA_DIR:dir}),providers=createProviders(config);await seedStyles(config,providers);
+  const cache=createStyleCache(config),epoch='a'.repeat(32);
+  const dataset={tiles:`/relief-auto/qld/${epoch}-1/{z}/{x}/{y}.png`,minzoom:12,maxzoom:17,bounds:[138,-29.5,155,-9],attribution:'Test'};
+  const base={...getProfile('hillshade'),reliefDatasets:{qld:dataset}};
+  const first=await cache.get(providers.qld,base);
+  const prepare=patch=>cache.get(providers.qld,{...base,reliefDatasets:{qld:{...dataset,...patch}}});
+  const next=await prepare({tiles:dataset.tiles.replace('-1/','-2/')});
+  assert.equal(first.withReliefKey('same').revision,next.withReliefKey('same').revision);
+  assert.notEqual(first.withReliefKey('same').revision,next.withReliefKey('changed').revision);
+  assert.equal(first.style.sources['qtopo-relief'].tiles[0],dataset.tiles,'cache normalization cannot alter resource URLs');
+  const manual=await prepare({tiles:dataset.tiles+'?base='+'b'.repeat(64)});
+  const mosaic=await prepare({tiles:dataset.tiles.replace('/relief-auto/','/relief-auto-mosaic/')});
+  for(const variant of [manual,mosaic])assert.notEqual(variant.withReliefKey('same').revision,first.withReliefKey('same').revision);
+  const edited=await cache.get(providers.qld,{...base,token:'edit',styles:{qld:{version:8,sources:{},layers:[{id:'land',type:'background',paint:{'background-color':'#ff0000'}}]}}});
+  assert.notEqual(edited.withReliefKey('same').revision,first.withReliefKey('same').revision);
+});
+
 test('reuse prepared styles, revision raster settings, and isolate NSW zoom variants', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-styles-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

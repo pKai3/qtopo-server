@@ -37,3 +37,22 @@ test('mosaic refresh follows its own source and publication history',async()=>{
     assert.equal(url,'/api/relief/mosaic/changes/qld/m-1/m-2');return {ok:true,json:async()=>({tiles:[{z:17,x:22,y:33}]})};
   }});assert.deepEqual(calls,[['qtopo-relief',[{z:17,x:22,y:33}]]]);
 });
+
+test('PNG refresh ignores distant publications and includes metatile buffers, overzoom and both states',async()=>{
+  const {refreshRasterTiles,affectedRasterTiles}=await modulePromise,calls=[];
+  const requested=[{z:15,x:30258,y:19054},{z:15,x:30270,y:19054},{z:18,x:30258*8,y:19054*8}];
+  const local={z:17,x:30258*4,y:19054*4},distant={z:17,x:30258*4+1000,y:19054*4};
+  assert.deepEqual(affectedRasterTiles([distant],requested),[]);
+  assert.deepEqual(affectedRasterTiles([local],requested),[requested[0],requested[2]]);
+  assert.deepEqual(affectedRasterTiles([{z:17,x:30258*4-1,y:19054*4}],[requested[0]]),[requested[0]],'the buffer crosses the metatile boundary');
+  const map={getSource:()=>({}),refreshTiles:(...args)=>calls.push(args)};
+  const options={map,provider:'auto',before:{qld:before,nsw:before},after:{qld:after,nsw:after},requested};
+  await refreshRasterTiles({...options,fetchImpl:async url=>({ok:true,json:async()=>({tiles:[url.includes('/nsw/')?local:distant]})})});
+  assert.deepEqual(calls,[['topo',[requested[0],requested[2]]]]);
+  await refreshRasterTiles({...options,fetchImpl:async()=>({ok:true,json:async()=>({tiles:[distant]})})});
+  assert.equal(calls.length,1,'no tile requests when a remote area finishes');
+  await refreshRasterTiles({...options,isCurrent:()=>false,fetchImpl:async()=>({ok:true,json:async()=>({tiles:[local]})})});
+  assert.equal(calls.length,1,'late responses cannot refresh a newly selected view');
+  await refreshRasterTiles({...options,fetchImpl:async()=>{throw Error('history expired');}});
+  assert.deepEqual(calls.at(-1),['topo'],'missing history still refreshes safely');
+});

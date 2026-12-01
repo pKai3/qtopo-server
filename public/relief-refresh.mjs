@@ -8,7 +8,8 @@ export function reliefTileURL(url, datasets, origin) {
   return new URL(datasets[match[1]].tiles.replace('{z}',match[2]).replace('{x}',match[3]).replace('{y}',match[4]),origin).href;
 }
 
-export async function refreshReliefTiles({map,provider,before,after,isCurrent=()=>true,fetchImpl=fetch}) {
+async function changedTiles(provider,before,after,fetchImpl) {
+  if(before?.tiles===after?.tiles)return [];
   let tiles;
   const old=/^\/(relief-auto(?:-mosaic)?)\/[^/]+\/([^/]+)\//.exec(before?.tiles||'');
   const next=/^\/(relief-auto(?:-mosaic)?)\/[^/]+\/([^/]+)\//.exec(after?.tiles||'');
@@ -18,5 +19,32 @@ export async function refreshReliefTiles({map,provider,before,after,isCurrent=()
       if(response.ok){const data=await response.json();if(Array.isArray(data.tiles))tiles=data.tiles;}
     }catch{/* A restart or missed change history just refreshes this source. */}
   }
+  return tiles;
+}
+
+export async function refreshReliefTiles({map,provider,before,after,isCurrent=()=>true,fetchImpl=fetch}) {
+  const tiles=await changedTiles(provider,before,after,fetchImpl);
   if(isCurrent() && map.getSource('qtopo-relief') && (!tiles || tiles.length))map.refreshTiles('qtopo-relief',tiles);
+}
+
+// Match the native metatile footprint, including its render buffer. A terrain
+// change can affect a neighbouring map tile through that shared viewport.
+export function affectedRasterTiles(changes,requested,{metatileSize=2,bufferPx=64}={}) {
+  return [...requested].filter(tile=>{
+    const n=2**tile.z,side=Math.min(metatileSize,n),x=Math.floor(tile.x/side)*side,y=Math.floor(tile.y/side)*side,b=bufferPx/512;
+    return changes.some(t=>{
+      const scale=2**t.z;
+      return t.x/scale<Math.min(n,x+side+b)/n && (t.x+1)/scale>Math.max(0,x-b)/n
+        && t.y/scale<Math.min(n,y+side+b)/n && (t.y+1)/scale>Math.max(0,y-b)/n;
+    });
+  });
+}
+
+export async function refreshRasterTiles({map,provider,before={},after={},requested=[],grid,isCurrent=()=>true,fetchImpl=fetch}) {
+  const providers=provider==='auto'?['qld','nsw']:[provider];
+  const changes=await Promise.all(providers.map(id=>changedTiles(id,before[id],after[id],fetchImpl)));
+  if(!isCurrent() || !map.getSource('topo'))return;
+  if(changes.some(tiles=>!tiles)){map.refreshTiles('topo');return;}
+  const tiles=affectedRasterTiles(changes.flat(),requested,grid);
+  if(tiles.length)map.refreshTiles('topo',tiles);
 }
