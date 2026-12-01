@@ -186,6 +186,24 @@ for (const priority of [PRIORITY.REQUEST, PRIORITY.ZOOM]) test(`memory pressure 
   assert.equal(renderer.stats.concurrency, 16, 'memory admission does not rewrite the configured ceiling');
 });
 
+test('terrain reclaims an idle map worker after exit but keeps one warm and never kills active renders',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-terrain-reclaim-'));
+  const renderer=createRenderer({renderConcurrency:2,renderQueueLimit:8,rasterTTL:10000,emptyTTL:1000,renderTimeoutMs:5000},path.join(__dirname,'fixtures/render-worker.js'),undefined,{read:()=>null});
+  t.after(async()=>{renderer.close();await fs.rm(root,{recursive:true,force:true});});
+  const gate=path.join(root,'gate');
+  const jobs=[0,1].map(i=>renderer.render({outPath:path.join(root,`${i}.png`),recordPid:path.join(root,`${i}.pid`),gate}));
+  for(let i=0;i<100&&renderer.stats.active<2;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(await renderer.releaseIdleForTerrain(),false);
+  await fs.writeFile(gate,'go');await Promise.all(jobs);
+  for(let i=0;i<100&&renderer.stats.idleWorkers<2;i++)await new Promise(r=>setTimeout(r,5));
+  const pids=await Promise.all([0,1].map(async i=>Number(await fs.readFile(path.join(root,`${i}.pid`),'utf8'))));
+  assert.equal(await renderer.releaseIdleForTerrain(),true);
+  assert.equal(renderer.stats.idleWorkers,1);
+  assert.equal(pids.filter(pid=>{try{process.kill(pid,0);return true;}catch{return false;}}).length,1,'reclaim resolves only after the victim exits');
+  assert.equal(await renderer.releaseIdleForTerrain(),false,'keep one warm map');
+  await renderer.render({outPath:path.join(root,'next.png')});assert.equal(renderer.stats.spawned,2,'reuse the remaining warm worker');
+});
+
 test('concurrency eight actually starts eight separate workers simultaneously', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-parallel-test-'));
   const renderer = createRenderer({ renderConcurrency: 8, renderQueueLimit: 16, rasterTTL: 10000, emptyTTL: 1000, renderTimeoutMs: 10000 }, path.join(__dirname, 'fixtures/render-worker.js'));
