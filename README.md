@@ -25,7 +25,7 @@ The pre-NSW source is tagged `pre-nsw` in GitHub. New builds publish **latest on
 
 ## Unraid
 
-For a fresh install, use the [Unraid template](unraid/qtopo-server.xml). Save it as `/boot/config/plugins/dockerMan/templates-user/my-qtopo-server.xml`, then choose `qtopo-server` from the template menu under **Docker → Add Container**. It defaults to the approved Stable image, a 4 GiB RAM limit, eight render workers, a **20 GiB maximum cache**, and **5 GiB minimum free disk space**. The two storage settings appear in the normal settings view. Change the host port or data folder if another QTopo instance already uses them. This template is stored in this repository; it is not an automatic Community Applications listing.
+For a fresh install, use the [Unraid template](unraid/qtopo-server.xml). Save it as `/boot/config/plugins/dockerMan/templates-user/my-qtopo-server.xml`, then choose `qtopo-server` from the template menu under **Docker → Add Container**. It defaults to the approved Stable image, a 4 GiB RAM limit, eight render workers, a **10 GiB maximum cache**, and **5 GiB minimum free disk space**. The two storage settings appear in the normal settings view. Change the host port or data folder if another QTopo instance already uses them. This template is stored in this repository; it is not an automatic Community Applications listing.
 
 Keep the existing container port **8080**, host port (for example 9878), and host folder mounted at **/data**. Map delivery does not require a template change. The status page is public and read-only. Tests and cache clearing run only through the container CLI. Raw application logs remain private unless the configured networks and hostnames permit access. No second network port or extra login is required.
 
@@ -38,7 +38,7 @@ Keep the existing container port **8080**, host port (for example 9878), and hos
 | Host data path | Your existing appdata folder |
 | Optional timezone | `Australia/Brisbane` |
 | Optional ownership | `PUID=99`, `PGID=100` (Unraid nobody:users) |
-| Maximum cache size | `CACHE_MAX_GIB=20` |
+| Maximum cache size | `CACHE_MAX_GIB=10` |
 | Minimum free disk space | `CACHE_MIN_FREE_GIB=5` |
 | Prepare NSW 2 m contours at boot | `NSW_CONTOURS_ENABLED=1` |
 | Retained NSW contour packages | `NSW_CONTOURS_DIR=/data/contours/nsw` |
@@ -89,6 +89,8 @@ The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DE
 |---|---|
 | `/classic/{z}/{x}/{y}.png` | Existing colours, symbols and desktop sizing |
 | `/readable/{z}/{x}/{y}.png` | Revised colours, water masking and icon-label placement, with prepared NSW 2 m contours when available |
+| `/hillshade/{z}/{x}/{y}.png` | Readable with subtle DEM terrain shading where prepared; ordinary Readable elsewhere |
+| `/ready/hillshade/{z}/{x}/{y}.png` | Same appearance; waits for completed terrain before delivering a PNG to Gaia or another external client |
 | `/mobile/{z}/{x}/{y}.png` | Mobile sizing (formerly Mobile 3×) |
 | `/nsw-2m/{z}/{x}/{y}.png` | Readable with official NSW 2 m derived contours; available after preparation |
 
@@ -100,11 +102,255 @@ Readable and Mobile use softer land/contour colours and stronger text halos. Pow
 
 Advanced clients can request `/raster/{profile}/{provider}/{z}/{x}/{y}.png` or `/styles/{profile}/{provider}.json`. Legacy provider-specific routes follow the configured default. `/api/providers` lists profiles, aliases, retired-choice visibility and absolute tile templates; `/?profile=mobile&mode=raster` opens the Mobile preview.
 
+### Optional DEM hillshade
+
+Choose **Hillshade** in Appearance (`/?profile=hillshade`). **Copy finished
+Hillshade URL for Gaia** supplies `/ready/hillshade/{z}/{x}/{y}.png` for external
+clients. `DEFAULT_PROFILE` remains `readable`.
+Browser vectors and server PNGs use the same transparent raster overlay. It is
+placed above initial land fills and below all strokes, contours and labels;
+later water/urban fills keep their existing masking. It follows the live
+Readable base unless `/data/styles/hillshade.json` supplies an explicit editable
+base. Profile export/sync works as usual; generated relief is never saved in
+style files. Prepared NSW contours are also used when available.
+
+Shading uses **numeric raster elevations**, not the retained NSW 2 m contour
+catalogue. With `RELIEF_AUTO_ENABLED=1` (the default), browsing Hillshade queues
+missing DEM tiles in the background. Nothing is downloaded at startup. There
+are two delivery modes for the same appearance:
+
+| Mode | Automatic QLD + NSW PNG URL | Behaviour |
+| --- | --- | --- |
+| Live browser preview | `/hillshade/{z}/{x}/{y}.png` | Immediately renders available shading and the normal map elsewhere. The viewer checks for completed tiles every second and refreshes changed tiles. |
+| Finished tiles for Gaia and other clients | `/ready/hillshade/{z}/{x}/{y}.png` | Waits for terrain preparation across the requested tile before rendering its PNG. Confirmed missing coverage uses the normal map. |
+
+Both vector and raster browser previews use live delivery, preserving the camera
+and appearance. **Advanced previews → Copy live Hillshade tile URL** exposes that
+URL separately. A provider-specific finished URL is also available at
+`/ready/hillshade/{provider}/{z}/{x}/{y}.png` (`qld` or `nsw`). All URLs retain the
+z18 display limit.
+
+Finished requests share background preparation without occupying PNG render
+workers. They protect their terrain from cache eviction until delivery ends and
+capture the completed source revision before rendering. A source failure returns
+an uncached `503`; exceeding `REQUEST_TIMEOUT_SECONDS` (120 seconds by default,
+including PNG rendering) returns an uncached `504`. Both include `Retry-After: 3`.
+They never send a temporary unshaded placeholder as a successful finished tile.
+Clients and reverse proxies may impose shorter timeouts, and retry behaviour
+depends on the client; a failed offline download may need retrying. Previously
+saved Gaia tiles do not update themselves. With automatic DEM acquisition disabled,
+finished delivery uses only configured manual publications and the normal base
+outside their coverage.
+
+Automatic QLD coverage uses the configured regions in `public/regions.json`
+(including the Queensland overview extent), with numeric exports from the
+[QLD elevation time-series service](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/DEM_TimeSeries_AllUsers/ImageServer).
+Discovery selects public ground DEM surveys at 5 m or finer, preferring finer
+then newer surveys, and explicitly locks each export to its survey ID. NSW uses
+the separate [NSW 5 m elevation ImageServer](https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_5M_Elevation/ImageServer).
+Neither service guarantees usable elevation at every location. Survey masks,
+nonfinite samples and nodata remain transparent; no heights are invented.
+
+`RELIEF_QLD_SOURCE=mosaic` enables the separate experimental
+[QLD elevation mosaic](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/QldDem/ImageServer).
+It combines 0.5/1 m LiDAR where available with 30 m SRTM and coastal bathymetry.
+It does not expose contributing raster IDs; provenance records mixed resolution
+without claiming a particular survey or statewide 1 m data. This experiment uses
+`relief/automatic-mosaic`, separate from the default survey index and raw sources
+in `relief/automatic`. Switching the setting changes the snapshot identity and
+cannot reuse tiles from the other source. Run a separate preview instance to
+compare them without changing an existing browser session.
+
+Automatic preparation groups demand into **fixed geographic blocks**, rather
+than downloading each display tile separately. Nearby requests share one block
+job, including requests at different zooms. At fine scales, one QLD block covers
+a z15 tile (about 1.16 km² near latitude 28°) and supplies sixteen z17 tiles,
+four z16 tiles and their z15 parent. NSW uses a z13 block with z13–15 outputs.
+QLD requests below z15 and NSW requests below z13 use bounded display-resolution
+blocks; zooming out never starts a large native-resolution regional download.
+The map display limit remains z18.
+
+Fine-scale survey blocks retain **Float32 elevations on the published service's
+native grid**, with nearest-neighbour sampling, an explicit QLD survey ID and
+lossless TIFF compression. The original survey CRS can differ from the service
+CRS; these are numeric service exports, not a claim of unchanged original survey
+files. The Scenic Rim 1 m survey has approximately 1.14 projected-metre cells.
+Web Mercator spacing and ground resolution are recorded separately. The
+experimental QLD mosaic and coarse-scale blocks remain explicitly labelled
+display resamples; mixed resolution is never advertised as native 1 m data.
+
+Each native block is capped at eight million source samples per survey and split
+into service-grid windows no larger than 1280 × 1280, also respecting the
+publisher's export limits. A typical Scenic Rim block needs one approximately
+1091 × 1091 export. Wider/finer surveys can require several windows, within the
+same job byte budget. Validated source TIFFs, masks, grid information, survey
+metadata, checksums and publisher credits remain available in
+`relief/automatic/blocks/{provider}/{z}/{x}/{y}`. All three output zooms are derived
+locally from those files, with a halo and conservative nodata masks. Small atomic
+publications supply completed tiles while processing continues; existing in-flight snapshots stay valid.
+Already retained legacy per-tile sources and prepared tiles remain intact.
+
+Identical QLD survey requests sometimes return correct elevations and sometimes
+grids collapsed to the survey-wide minimum and maximum. A quality guard rejects
+this collapse and permits at most sixteen fresh exports within each job's byte
+and time limits. Rejected-value retries vary the request URL to bypass intermediary
+response caches; the exact request remains recorded in source provenance. Invalid responses are retained for diagnosis but never promoted
+to reusable DEMs. CRS, grid, nodata and units are validated. NSW declares metre
+heights; QLD uses an explicit metre-height source contract recorded in provenance.
+Set `RELIEF_AUTO_ENABLED=0` to use only the offline publications below.
+
+Acquisition and shading use independent pools: **16 download slots**
+(`RELIEF_DOWNLOAD_CONCURRENCY`, defaulting to `UPSTREAM_CONCURRENCY`) and
+**four processing slots** (`RELIEF_CONCURRENCY=1..4`). Acquisition includes
+numeric validation but performs no hillshade generation. Completed validated
+Float32 blocks wait on disk for a processing slot; shading never holds a download
+slot or makes upstream requests. Each acquisition process makes one service
+request at a time, so the slot count is an upper bound on simultaneous HTTP
+transfers. Both survey and mosaic modes use exactly the same scheduler.
+
+Processing prioritizes explicitly requested tiles within each block, publishing
+small completed batches before the remaining tiles and other zoom levels finish.
+The browser refreshes only the changed relief tiles using MapLibre's supported
+`refreshTiles` API, preserving the base style, labels, contours and existing
+textures while replacements load. A bounded change history falls back to
+refreshing the relief source after long absences/restarts. The next pan refreshes
+relief's off-screen cache. The PNG browser preview also retains old pixels while
+its replacement tiles arrive; this does not change Gaia's offline behaviour.
+
+`RELIEF_PREFETCH_RADIUS=1` adds the eight neighbouring geographic blocks around
+actual requests (0 disables it, 2 allows a larger ring). It never expands from
+prefetched areas. Visible demand takes priority, can promote shared prefetch work,
+and displaces queued speculative areas first. Prefetch leaves one slot in each pool
+available when multiple slots are configured. The combined queue is bounded
+at 64 blocks; demand expires after ten minutes.
+
+There is **no daily download quota**. Automatic elevations and their shaded tiles
+share the normal **10 GiB map cache** (`CACHE_MAX_GIB`) with vector, raster and
+resource tiles. Old unused terrain areas are evicted together with their index
+entries when space is needed, and can be downloaded again. Periodic expiry uses
+the vector lifetime; cleanup does not wipe all coverage every hour. Active workers
+and terrain held by finished-tile requests are protected. Cache accounting includes the physical SQLite index (freed pages
+are reused), source TIFFs, rejected responses and preparation files. Concurrent
+writes can temporarily exceed the target before the shared cleaner reclaims space,
+as with ordinary map tiles. The existing free-space floor still applies.
+
+Manual relief publications, deliberately saved routing inputs, NSW contour
+archives and user styles remain outside this disposable cache. Copy any automatic
+raw DEM needed permanently for routing to a retained dataset first. The former
+`RELIEF_DAILY_MAX_MIB` and `RELIEF_MAX_GIB` settings no longer impose independent
+terrain limits.
+
+Workers run at low CPU priority and wait for foreground PNG rendering, storage
+pressure and memory headroom. Each acquisition remains bounded at 32 MiB; each stage has a 120-second deadline
+(`RELIEF_JOB_TIMEOUT_SECONDS`) to prevent a broken export from retrying forever.
+A failed stage gets at most three attempts. Rejected values retry after 5 then 15
+seconds; network failures back off for 60 then 120 seconds. Confirmed missing
+coverage is cached for seven days. A later visit can request deferred work again.
+
+`/api/relief` and the viewer show active/queued areas, retained coverage at each
+map scale, cumulative transferred bytes, and the last block's area, size and
+duration. Timings distinguish service/transfer, local preparation, shared metadata waits,
+retry delays and worker overhead. Service time includes upstream export generation, not just network
+transfer; local preparation includes validation, disk access, resampling and
+hillshade generation. Total block time includes the processing queue; queue/startup
+overhead is reported separately. These timings exclude browser drawing. Coverage is grouped by zoom to avoid counting overlapping zoom levels
+multiple times. After fixing a persistent source error, run
+`node scripts/relief.js retry-failed [qld|nsw]` and reload the map to allow new
+demand. This command does not start a bulk download.
+
+Tiles publish atomically into a SQLite index. Each provider has its own versioned
+snapshot; publication never overwrites existing tile bytes. Eviction advances only
+the affected provider revision. Already acquired PNG buffers stay valid; a later
+request for evicted shading receives a transparent, non-immutable cache miss. Only the
+changed Hillshade provider gets a new rendered-cache identity. Unrelated style revisions and manual publications are preserved. A missing or failed optional DEM
+never produces a blank base-map PNG or an unbounded upstream retry.
+
+`RELIEF_DIR` defaults to `/data/relief`. Only its `automatic` or
+`automatic-mosaic` subtree is managed as disposable cache; manual publications
+remain retained. To prepare
+a bounded local DEM publication, supply an input JSON like this (paths relative
+to that JSON, or absolute container paths):
+
+```json
+{
+  "provider": "qld",
+  "attribution": "Publisher, survey title and applicable licence",
+  "sources": [{
+    "file": "elevation.tif",
+    "sha256": "<verified 64-character SHA-256>",
+    "verticalUnits": "metres",
+    "provenance": "metadata.json"
+  }]
+}
+```
+
+```sh
+# Run in a separate, resource-limited container from the same built image.
+# Input is read-only; retained sources, staging and publications use /data/relief.
+docker run --rm --cpus=1 --memory=768m --entrypoint python3 \
+  -v /absolute/dem-input:/input:ro -v /absolute/qtopo-data:/data \
+  qtopo:local scripts/prepare-relief.py --input /input/relief.json
+```
+
+The initial importer accepts unrotated EPSG:3857 numeric DEMs with explicitly
+verified metre elevations, a checksum and source provenance. Other CRSs must
+first be explicitly reprojected with their provenance retained. It validates
+units and nodata, preserves original DEMs and metadata, normalizes invalid
+samples, and shades globally aligned tiles with neighbour pixels. GDAL
+multidirectional hillshade uses explicit `scale=1` and
+`zFactor=1/cos(midlatitude)` to compensate Web Mercator horizontal scale. Each
+publication is limited to two degrees in each direction so that this local
+scale approximation remains reasonable. Shadow opacity is capped at 90/255;
+flat terrain and unlit coverage gaps do not acquire an opaque grey/white sheet.
+See the [GDAL hillshade documentation](https://gdal.org/en/stable/programs/gdaldem.html)
+and [MapLibre raster specification](https://maplibre.org/maplibre-style-spec/layers/#raster).
+
+Preparation is serial, runs at low CPU priority, caps GDAL cache at 64 MiB,
+and checks free space before large writes and during tiling. It defaults to
+50 million source pixels, 20,000 candidate tiles, and the configured
+`CACHE_MIN_FREE_GIB` floor (5 GiB). `--min-zoom`, `--max-zoom` (at most 18),
+`--max-pixels`, `--max-tiles`, and `--min-free-bytes` set explicit bounds. A
+pressure failure or interruption exits without automatic retries or changing
+the current map. Source data is retained for a subsequent run. Use a bounded
+regional mosaic, not a statewide job alongside foreground rendering.
+
+Each input lists **all DEMs for that provider's new publication** (up to 32).
+Later entries take precedence in overlaps; an invocation replaces the provider's
+published coverage, rather than appending to it. Adjacent exports should use the
+same aligned grid/survey. Build all desired regions together to retain them.
+The completed MBTiles and manifest are published under immutable revisions;
+only then is `qld/current.json` or `nsw/current.json` switched atomically. Earlier
+publications remain for in-flight requests and rollback. New requests refresh
+within a second, and the visible viewer checks for revisions every second.
+Only the affected Hillshade provider's style/PNG cache identity changes; existing
+base-map caches and live style files are preserved. Gaia's saved/offline tiles
+still need refreshing. To roll back, atomically replace `current.json` with an
+older `published/<revision>.json`; retain the corresponding MBTiles.
+
+No DEMs or private crops are bundled in the repository or image. Retained service
+data inherits publisher/survey terms; verify those terms before redistributing
+a dataset. The verified
+local QLD examples use Scenic Rim 2023 LGA, nominal 1 m, from the
+[QLD elevation service](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/DEM_TimeSeries_AllUsers/ImageServer).
+That service contains mixed surveys/resolutions: selecting survey 503 does not
+establish 1 m coverage elsewhere. Its retained metadata records CC BY-NC 4.0
+and potentially different individual source terms; preserve those records and
+verify publisher/survey terms before distributing new data. NSW numeric DEMs
+are separate inputs; this implementation does not fetch or claim statewide NSW
+1 m/2 m raster coverage.
+
+Validation: `npm test`; inside the image,
+`python3 test/relief-preparation.test.py` verifies synthetic nodata, seams,
+checksums, budgets and atomic replacement. For native checks in an isolated
+test container, first run `python3 test/fixtures/prepare-relief.py /data/relief`,
+start the server with `NSW_CONTOURS_ENABLED=0 PREFETCH_RADIUS=0`, then run
+`node scripts/smoke-relief.js`. Comparison images go to `/tmp/smoke/relief`.
+
 ### Retained NSW 2 m contours
 
 Startup automatically downloads and prepares the complete official NSW derived contour catalogue in the background. The current catalogue contains **343 sheets and 29.2 GB (27.2 GiB) of compressed source archives**. Allow additional space for prepared per-sheet tiles, the assembled map and temporary processing files. The normal map stays usable throughout preparation. Set `NSW_CONTOURS_ENABLED=0` to disable this feature, including its download.
 
-All source packages and prepared tiles remain under `NSW_CONTOURS_DIR`, normally `/data/contours/nsw` on the persistent data mount. This is retained map data, separate from the disposable **20 GiB cache**. It is never removed by cache expiry, the cache-clearing command or a container restart. Keep this directory outside `vector`, `raster` and `resources`; a separate disk can be mounted here if desired. The importer respects `CACHE_MIN_FREE_GIB` (5 GiB by default) on its own filesystem, reserves working space before preparing a sheet, and waits when space is insufficient. It does not delete source packages to free space.
+All source packages and prepared tiles remain under `NSW_CONTOURS_DIR`, normally `/data/contours/nsw` on the persistent data mount. This is retained map data, separate from the disposable **10 GiB cache**. It is never removed by cache expiry, the cache-clearing command or a container restart. Keep this directory outside `vector`, `raster` and `resources`; a separate disk can be mounted here if desired. The importer respects `CACHE_MIN_FREE_GIB` (5 GiB by default) on its own filesystem, reserves working space before preparing a sheet, and waits when space is insufficient. It does not delete source packages to free space.
 
 Interrupted downloads resume with checked byte ranges and pinned source versions. Complete archives receive CRC and SHA-256 checks. Each prepared sheet is saved before moving to the next; a restart reuses completed work. Preparation runs one sheet at a time with eight processing threads by default and reduced CPU priority. Temporary network failures or insufficient space retry automatically after 60 seconds. Container logs report stage changes and a `[CONTOURS]` progress line every 30 seconds while preparation is running, including downloaded GB, prepared sheets, the current sheet and time since startup. `/api/contours` and the compact line beneath **Appearance** also report public progress.
 
@@ -220,7 +466,7 @@ Additional endpoints:
 | RENDER_TIMEOUT_SECONDS | 60 | Worker deadline, maximum 300 |
 | REQUEST_TIMEOUT_SECONDS | 120 | Total tile-request deadline, including discovery, queue/memory waiting and delivery; 1–900 seconds. A timeout returns an uncached, retryable 504 if delivery has not started. |
 | UPSTREAM_TIMEOUT_SECONDS | 20 | Download deadline, maximum 120 |
-| CACHE_MAX_GIB | 20 | Maximum combined managed cache size across vector/v2, raster/v2 and resources/v2. Oldest unused files are removed when exceeded. 0 disables this limit. |
+| CACHE_MAX_GIB | 10 | Maximum combined managed cache size across vector/v2, raster/v2, resources/v2 and automatic terrain data. Oldest unused files are removed when exceeded. 0 disables this limit. |
 | CACHE_MIN_FREE_GIB | 5 | Minimum free space on each filesystem containing a managed cache. Cleanup can run even below the maximum cache size. 0 disables this limit. |
 | CACHE_CHECK_INTERVAL_SECONDS | 30 | Free-space check interval; 1–3600 seconds. Completed writes also trigger a cache-size check when needed. |
 | UPSTREAM_CONCURRENCY | 16 | Maximum concurrent upstream downloads, 1–64; prefetch may use up to half, leaving capacity for requested resources when possible |

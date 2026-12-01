@@ -44,6 +44,18 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Verify retained contour downloads and preparation without external data
         run: docker run --rm -e QTOPO_REQUIRE_ASSEMBLY_PROGRESS=1 --entrypoint python3 qtopo:test test/nsw-contours-import.test.py
+      - name: Verify DEM masks, seams and atomic publication without external data
+        run: |
+          docker run --rm --entrypoint python3 qtopo:test test/relief-preparation.test.py
+          docker run --rm --entrypoint python3 qtopo:test test/dem-arcgis.test.py
+          docker run --rm --entrypoint python3 qtopo:test test/relief-fetch.test.py
+      - name: Exercise optional hillshade and missing-relief native fallback
+        run: |
+          docker run -d --name qtopo-relief --entrypoint /bin/bash -e NSW_CONTOURS_ENABLED=0 -e RELIEF_AUTO_ENABLED=0 -e CACHE_MIN_FREE_GIB=0 -e PREFETCH_RADIUS=0 -e RENDER_CONCURRENCY=2 -e RENDER_TIMEOUT_SECONDS=90 qtopo:test -c 'python3 test/fixtures/prepare-relief.py /data/relief && exec /usr/bin/tini -g -- ./start.sh'
+          docker exec qtopo-relief node scripts/smoke-relief.js
+          mkdir -p test-results
+          docker cp qtopo-relief:/tmp/smoke/. test-results/
+          docker stop qtopo-relief
       - name: Exercise contour preparation at boot, native output and restart reuse
         run: |
           docker run -d --name qtopo-contours --entrypoint /bin/bash -e NSW_CONTOURS_ENABLED=1 -e CACHE_MIN_FREE_GIB=0 -e PREFETCH_RADIUS=0 -e RENDER_TIMEOUT_SECONDS=90 qtopo:test -c 'python3 test/fixtures/prepare-contours.py --data-dir /data/contours/nsw --catalog assets/nsw-contours-catalog.json && exec /usr/bin/tini -g -- ./start.sh'
@@ -100,6 +112,7 @@ jobs:
             docker logs qtopo-smoke-$pixels > test-results/container-$pixels.log 2>&1 || true
           done
           docker logs qtopo-prefetch > test-results/prefetch.log 2>&1 || true
+          docker logs qtopo-relief > test-results/relief.log 2>&1 || true
           docker logs qtopo-contours > test-results/contours.log 2>&1 || true
           docker cp qtopo-memory:/tmp/smoke/. test-results/ 2>/dev/null || true
           docker logs qtopo-memory > test-results/memory.log 2>&1 || true

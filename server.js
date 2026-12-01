@@ -6,7 +6,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const L = require('./lib/logger');
 const { loadConfig } = require('./lib/config');
 const { createProfileCatalog } = require('./lib/profile-files');
-const { usesNswContours } = require('./lib/profiles');
+const { usesNswContours, usesRelief } = require('./lib/profiles');
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
 const { cachedRaster, httpError } = require('./lib/utils');
@@ -30,6 +30,8 @@ const { mergeClientQueues } = require('./lib/client-queues');
 const { createRenderFlyby } = require('./lib/render-flyby');
 const { normalizeVectorValues } = require('./lib/vector-values');
 const { createNswContours } = require('./lib/nsw-contours');
+const { createRelief } = require('./lib/relief');
+const { createReliefAuto } = require('./lib/relief-auto');
 
 async function createApp(config = loadConfig(), dependencies = {}) {
   const admin = createAdminAccess(config);
@@ -41,8 +43,20 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   if (!profileCatalog.get(config.defaultProfile)) throw new Error(`Unknown DEFAULT_PROFILE: ${config.defaultProfile}`);
   const contours = dependencies.contours || createNswContours(config, L);
   await contours.refresh();
+  const relief = dependencies.relief || createRelief(config, L);
+  await relief.refresh();
+  const automaticRelief = dependencies.automaticRelief || await createReliefAuto(config, L).catch(async error => {
+    L.warn('RELIEF', `Automatic DEM index unavailable: ${error.message}; using prepared relief/base map`);
+    const fallback=await createReliefAuto({...config,reliefAutoEnabled:false},L);
+    if(config.reliefAutoEnabled)fallback.acquireMap=async()=>{throw httpError('Terrain preparation is unavailable',503);};
+    return fallback;
+  });
   function currentProfile(id) {
-    const profile = profileCatalog.get(id);
+    let profile = profileCatalog.get(id);
+    if (usesRelief(profile?.id)) {
+      const reliefDatasets = automaticRelief.datasets(relief.datasets);
+      profile = { ...profile, reliefDatasets, token: hash(`${profile.token}/${JSON.stringify(reliefDatasets)}`) };
+    }
     if (!usesNswContours(profile?.id)) return profile;
     const contourDataset = contours.dataset;
     return contourDataset ? { ...profile, contourDataset, token: hash(`${profile.token}/${contourDataset.revision}`) }
@@ -58,7 +72,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const renderer = dependencies.renderer || createRenderer(config, undefined, flyby, {}, files);
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
   const nativeZoom = dependencies.nativeZoom || createTileIndex(config, cache, files);
-  const storage = dependencies.storage || createCacheStorage(config, L, { files });
+  const storage = dependencies.storage || createCacheStorage(config, L, { files, stores: automaticRelief.cacheStore ? [automaticRelief.cacheStore] : [] });
+  automaticRelief.attachStorage?.(storage);
   files.written = size => storage.written?.(size);
   const app = express();
   const interruptedResponses = new WeakSet();
@@ -116,9 +131,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const profileTile = /^\/([a-z][a-z0-9-]*)\/(\d+)\/(\d+)\/(\d+)\.png$/;
   // Public map data can be used directly by Gaia and other browser clients.
   // Keep status/log endpoints outside this policy, and never enable credentials.
-  app.use(['/raster', '/vector', '/contours', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
+  app.use(['/raster', '/ready/hillshade', '/vector', '/contours', '/relief', '/relief-auto', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
-    res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile');
+    res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain');
     if (req.method === 'OPTIONS') {
       res.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
       res.set('Access-Control-Allow-Headers', 'Accept, Content-Type, If-None-Match, If-Modified-Since, Range');
@@ -128,7 +143,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     next();
   });
   app.use((req, res, next) => {
-    if (shortTile.test(req.path) || profileTile.test(req.path) || /^\/(raster|vector|tiles_raster|tiles_vector)\//.test(req.path)) {
+    if (shortTile.test(req.path) || profileTile.test(req.path) || /^\/(raster|ready|vector|tiles_raster|tiles_vector)\//.test(req.path)) {
       const started = Date.now();
       L.log('REQ', `${req.method} ${req.path}`);
       res.once('finish', () => L.log('RES', `${res.statusCode} ${req.path} (${Date.now() - started} ms)`));
@@ -151,7 +166,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     return p;
   }
   async function profileFor(req) {
-    await Promise.all([profileCatalog.refresh(), contours.refresh()]);
+    await Promise.all([profileCatalog.refresh(), contours.refresh(), relief.refresh()]);
     const defaultId = config.defaultProfile === 'nsw-2m' && !contours.dataset ? 'readable' : config.defaultProfile;
     const id = req.params.profile || defaultId;
     const profile = currentProfile(id);
@@ -209,6 +224,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const renderTag = priority => ['RDR', 'PREFETCH', 'PREFETCH-Z'][priority];
   async function rasterFile(p, tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
     interest?.signal?.throwIfAborted();
+    if(priority===PRIORITY.REQUEST && usesRelief(profile.id)) automaticRelief.requestMap(p.id,tile);
     const { style, revision } = await styleForRaster(p, tile, profile);
     interest?.signal?.throwIfAborted();
     const outPath = path.join(config.rasterDir, 'v2', p.id, revision, String(tile.z), String(tile.x), `${tile.y}.png`);
@@ -268,13 +284,32 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.once('finish', () => measured.finish(res.statusCode, false, res.statusCode === 304 ? 0 : res.getHeader('content-length')));
     res.once('close', () => { if (!res.writableFinished) measured.finish(res.statusCode, true); });
     const lifetime = createRequestLifetime(req, res, config.requestTimeoutMs);
+    const terrainLeases=[];
     try {
       await lifetime.wait(withFiles(async () => {
-        const profile = await profileFor(req);
+        let profile = await profileFor(req);
         lifetime.signal.throwIfAborted();
         if (actions.cacheBusy) throw httpError('Rendered tiles are being cleared; please retry shortly.', 503);
         const tile = coordinates(req, p || providers.qld);
         L.log('PROFILE', `${profile.id} ${tile.z}/${tile.x}/${tile.y}`);
+        if(req.terrainComplete) {
+          const region=p?null:coverage(tile).region;
+          const terrainProviders=p?[p]:region==='border'?[providers.qld,providers.nsw]:[providers[region]];
+          const cancel=new AbortController(),signal=AbortSignal.any([lifetime.signal,cancel.signal]);
+          const settled=await Promise.allSettled(terrainProviders.filter(p=>p?.type==='vector').map(async provider=>{
+            try {
+              const release=await automaticRelief.acquireMap(provider.id,tile,{signal});
+              if(signal.aborted){release();signal.throwIfAborted();}
+              terrainLeases.push(release);
+            }catch(error){cancel.abort(error);throw error;}
+          }));
+          const failed=settled.find(r=>r.status==='rejected');if(failed)throw failed.reason;
+          lifetime.signal.throwIfAborted();
+          // Waiting does not occupy a render slot or trigger the foreground
+          // pressure gate. Capture the completed DEM snapshot only afterward.
+          profile=await profileFor(req);
+          lifetime.signal.throwIfAborted();
+        }
         activeRasterRequests++;
         const focus = requestFocus.observe(req.ip, tile), interest = { ...focus.forTile(tile), signal: lifetime.signal };
         const finish = prefetch.begin(`${profile.id}@${profile.token}:${p?.id || 'auto'}`, tile, focus);
@@ -282,12 +317,13 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         try {
           const result = await (p ? rasterFile(p, tile, PRIORITY.REQUEST, 0, interest, profile) : automaticRasterFile(tile, PRIORITY.REQUEST, 0, interest, profile));
           lifetime.signal.throwIfAborted();
+          if(req.terrainComplete)res.set('X-QTopo-Terrain','complete');
           measured.ready(result);
           await deliverRaster(res, result, profile);
           success = true;
         } finally { activeRasterRequests--; finish(success); }
       }));
-    } finally { lifetime.close(); }
+    } finally { lifetime.close(); for(const release of terrainLeases)release(); }
   }
   async function automaticRasterFile(tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
     const area = coverage(tile);
@@ -312,7 +348,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   }
 
   app.get('/api/providers', async (req, res) => {
-    await Promise.all([profileCatalog.refresh(), contours.refresh()]);
+    await Promise.all([profileCatalog.refresh(), contours.refresh(), relief.refresh()]);
     const available = profileCatalog.list().map(p => currentProfile(p.id)).filter(Boolean);
     const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x']);
     res.set('Cache-Control', 'no-cache').json({
@@ -321,7 +357,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         const id = p.id === 'mobile-3x' ? 'mobile' : p.id;
         return { id, name: id === 'mobile' ? 'Mobile' : p.name, aliases: p.id === 'mobile-3x' ? ['mobile-3x'] : [],
           hidden: hidden.has(id), factor: p.factor, refined: p.refined, raster: `${origin(req)}/${id}/{z}/{x}/{y}.png`,
-          ...(p.contourDataset ? { contourRevision: p.contourDataset.revision } : {}) };
+          ...(p.contourDataset ? { contourRevision: p.contourDataset.revision } : {}),
+          ...(p.reliefDatasets ? { relief: p.reliefDatasets } : {}),
+          ...(usesRelief(p.id)?{rasterReady:`${origin(req)}/ready/hillshade/{z}/{x}/{y}.png`}:{}) };
       }),
       automatic: { raster: `${origin(req)}/raster/{z}/{x}/{y}.png`, tileSize: config.tilePx, maxzoom: Math.min(MAX_MAP_ZOOM, providers.qld.maxzoom), bounds: [137.8, -37.6, 162.7, -9], attribution: `${providers.qld.attribution}; ${providers.nsw.attribution}` },
       providers: Object.values(providers).map(p => ({
@@ -368,9 +406,37 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if (data[0] === 0x1f && data[1] === 0x8b) res.set('Content-Encoding', 'gzip');
     res.send(data);
   });
+  app.get('/api/relief', (_req,res) => res.set('Cache-Control','no-store').json(automaticRelief.status()));
+  app.get('/api/relief/changes/:provider/:from/:to', (req,res) => res.set('Cache-Control','no-store')
+    .json(automaticRelief.changes?.(req.params.provider,req.params.from,req.params.to)||{tiles:null}));
+  app.get('/relief-auto/:provider/:snapshot/:z/:x/:y.png', async (req,res) => {
+    const tile = parseTile(req.params, MAX_MAP_ZOOM);
+    if (!tile) throw httpError('Invalid relief tile coordinates',400);
+    const result = await automaticRelief.readTile(req.params.provider,req.params.snapshot,tile,
+      // Native metatile buffers are speculative. rasterFile already queues
+      // the requested map footprint; browser source requests queue themselves.
+      {base:req.query.base,priority:resourcePriority(req),enqueue:req.get('X-QTopo-Priority')==null,manual:relief});
+    res.set('Cache-Control',result.immutable?'public, max-age=31536000, immutable':'no-store');
+    res.type('image/png').send(result.data);
+  });
+  app.get('/relief/:provider/:revision/:z/:x/:y.png', async (req, res) => {
+    const tile = parseTile(req.params, MAX_MAP_ZOOM);
+    if (!tile) throw httpError('Invalid relief tile coordinates', 400);
+    const result = await relief.readTile(req.params.provider, req.params.revision, tile);
+    // Even absent/corrupt relief is a valid transparent raster, never a native
+    // renderer error or a sparse-source ancestor retry. Faults are not immutable.
+    res.set('Cache-Control', result.immutable ? 'public, max-age=31536000, immutable' : 'no-store');
+    res.type('image/png').send(result.data);
+  });
   app.get('/vector/:provider/:z/:x/:y.pbf', vector);
   app.get('/vector/:z/:x/:y.pbf', vector);
   app.get('/raster/:profile/:provider/:z/:x/:y.png', raster);
+  app.get('/ready/hillshade/:provider/:z/:x/:y.png', (req,res)=>{
+    req.params.profile='hillshade';req.terrainComplete=true;return raster(req,res);
+  });
+  app.get('/ready/hillshade/:z/:x/:y.png', (req,res)=>{
+    req.params.profile='hillshade';req.terrainComplete=true;return automaticRaster(req,res);
+  });
   app.get('/raster/:provider/:z/:x/:y.png', raster);
   app.get('/raster/:z/:x/:y.png', automaticRaster);
   app.get(shortTile, (req, res) => {
@@ -434,7 +500,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         requestTimeoutSeconds: config.requestTimeoutMs / 1000, cacheMaxBytes: config.cacheMaxBytes, cacheMinFreeBytes: config.cacheMinFreeBytes,
         upstreamConcurrency: config.upstreamConcurrency, prefetchConcurrency: config.prefetchConcurrency, prefetchQueueLimit: config.prefetchQueueLimit, prefetchRadius: config.prefetchRadius, prefetchZoom: config.prefetchZoom },
       providers: Object.keys(providers), renderer: renderStats, cache: cacheStats, prefetch: prefetch.stats,
-      requests: requests.stats, styles: styles.stats, contours: contours.status(),
+      requests: requests.stats, styles: styles.stats, contours: contours.status(), relief: automaticRelief.status(),
     };
   }
   app.use(['/status', '/status.html', '/status.js', '/status.css', '/readyz'], (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
@@ -478,9 +544,13 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.status(status).json({ error: status === 400 || status === 404 ? err.message : 'Map service temporarily unavailable; please retry.' });
   });
   const healthTimer = setInterval(status, 5000); healthTimer.unref();
-  return { app, providers, actions, storage, start: () => contours.start(), close() {
+  return { app, providers, actions, storage, start: () => {
+    automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queued > 0 || renderer.stats?.active > 0);
+    return contours.start();
+  }, async close() {
     stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); cache.close?.();
-    return Promise.all([storage.close(), contours.close()]);
+    await storage.close(); // Finish structured-cache eviction before closing its index.
+    return Promise.all([contours.close(), relief.close(), automaticRelief.close()]);
   } };
 }
 async function main() {

@@ -30,9 +30,12 @@
         <label for="mode">Map view</label>
         <select id="mode"><option value="vector">Vector · interactive map</option><option value="raster">Raster · GPS preview</option></select>
         <label for="profile">Appearance</label><select id="profile" aria-label="Map appearance"></select>
+        <p id="relief-status" class="hint" hidden>Terrain shading where available; the usual map elsewhere.</p>
         <p id="contour-status" class="contour-status" role="status" aria-live="polite" hidden></p>
         <button id="copy-url" type="button">Copy QLD + NSW tile URL</button>
+        <p id="hillshade-delivery" class="hint" hidden>The browser updates as terrain arrives. The Gaia link waits for finished shading; areas without elevation use the normal map.</p>
         <details><summary>Advanced previews</summary>
+        <button id="copy-live-url" type="button" hidden>Copy live Hillshade tile URL</button>
         <label for="provider">Map</label><select id="provider" aria-label="Map provider"></select>
         <fieldset id="layers"><legend>Show on map</legend></fieldset>
         </details>

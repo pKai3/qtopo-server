@@ -32,6 +32,14 @@ test('maximum cache size evicts oldest files down to a recovery margin', async t
   assert.equal(status.cacheBytes, 60); assert.equal(status.removed, 1); assert.equal(status.blocked, false);
 });
 
+test('bounded terrain admission can reclaim headroom before its download starts', async t => {
+  const s=await setup(t);
+  const old=await s.put('old.pbf',40,30000,s.config.vectorDir),fresh=await s.put('fresh.png',40,1000);
+  const state=await s.storage.check({headroomBytes:30});
+  assert.equal(await exists(old),false);assert.equal(await exists(fresh),true);
+  assert.equal(state.cacheBytes,40);assert.equal(state.blocked,false);
+});
+
 test('minimum free space triggers cleanup independently of the cache-size limit', async t => {
   let s, initial = 0;
   s = await setup(t, { cacheMaxBytes: 0, cacheMinFreeBytes: 80 }, { statfs: async () => {
