@@ -31,6 +31,74 @@ async function server(t, dependencies = {}, env = {}) {
 }
 const actionHeaders = { 'Content-Type': 'application/json', 'X-QTopo-Action': 'status-page' };
 
+test('finished Hillshade URLs wait before rendering, capture the new revision and leave live URLs immediate',async t=>{
+  let available=false,releaseCount=0,waitCount=0,pressure,resolve;
+  const gate=new Promise(r=>{resolve=r;}),jobs=[];
+  const automaticRelief={
+    datasets:()=>({qld:{revision:available?'ready':'pending',tiles:`/relief-auto/qld/${available?'ready':'pending'}/{z}/{x}/{y}.png`,minzoom:12,maxzoom:17,bounds:[138,-29.5,155,-9],attribution:'Test'}}),
+    requestMap(){},status:()=>({enabled:true}),start(check){pressure=check;},close(){},
+    async acquireMap(provider,_tile,{signal}){waitCount++;assert.equal(provider,'qld');await gate;signal.throwIfAborted();return ()=>{releaseCount++;};},
+  };
+  const s=await server(t,{automaticRelief,renderer:{stats:{},close(){},async render(job){jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);}}},{NSW_CONTOURS_ENABLED:'0'});
+  await s.start();
+  const live=await fetch(s.url+'/hillshade/15/30258/19054.png');assert.equal(live.status,200);assert.equal(waitCount,0);
+  const count=jobs.length;let delivered=false;
+  const pending=fetch(s.url+'/ready/hillshade/15/30258/19054.png').then(r=>{delivered=true;return r;});
+  for(let i=0;i<100&&!waitCount;i++)await sleep(5);
+  assert.equal(waitCount,1);assert.equal(delivered,false);assert.equal(jobs.length,count);
+  assert.equal(pressure(),false,'waiting clients cannot pause the DEM scheduler');
+  available=true;resolve();const ready=await pending;await ready.arrayBuffer();
+  assert.equal(ready.status,200);assert.equal(ready.headers.get('x-qtopo-terrain'),'complete');
+  assert.match(JSON.stringify(jobs.at(-1).style),/relief-auto\/qld\/ready/);
+  for(let i=0;i<100&&!releaseCount;i++)await sleep(5);assert.equal(releaseCount,1);
+  const catalog=await (await fetch(s.url+'/api/providers')).json();
+  assert.equal(catalog.profiles.find(p=>p.id==='hillshade').rasterReady,s.url+'/ready/hillshade/{z}/{x}/{y}.png');
+  const cors=await fetch(s.url+'/ready/hillshade/15/30258/19054.png',{method:'OPTIONS'});
+  assert.equal(cors.status,204);assert.equal(cors.headers.get('access-control-allow-origin'),'*');
+});
+
+test('finished Hillshade deadlines and failures return retryable errors without rendering a placeholder',async t=>{
+  let fail=false,aborted=0,renders=0;
+  const automaticRelief={datasets:()=>({}),requestMap(){},status:()=>({enabled:true}),close(){},
+    async acquireMap(_provider,_tile,{signal}){
+      if(fail)throw Object.assign(new Error('Source unavailable'),{status:503});
+      await new Promise((resolve,reject)=>signal.addEventListener('abort',()=>{aborted++;reject(signal.reason);},{once:true}));
+    }};
+  const s=await server(t,{automaticRelief,renderer:{stats:{},close(){},render(){renders++;}}},{REQUEST_TIMEOUT_SECONDS:'1',NSW_CONTOURS_ENABLED:'0'});
+  let r=await fetch(s.url+'/ready/hillshade/qld/15/30258/19054.png');
+  assert.equal(r.status,504);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal(r.headers.get('retry-after'),'3');
+  for(let i=0;i<100&&!aborted;i++)await sleep(5);assert.equal(aborted,1);assert.equal(renders,0);
+  fail=true;r=await fetch(s.url+'/ready/hillshade/qld/15/30258/19054.png');
+  assert.equal(r.status,503);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal(renders,0);
+});
+
+test('finished border requests release acquired terrain if the other state fails',async t=>{
+  const acquired=[];let releases=0,renders=0;
+  const automaticRelief={datasets:()=>({}),requestMap(){},status:()=>({enabled:true}),close(){},
+    async acquireMap(provider){
+      acquired.push(provider);
+      if(provider==='nsw'){await sleep(10);throw Object.assign(new Error('NSW unavailable'),{status:503});}
+      return ()=>{releases++;};
+    }};
+  const s=await server(t,{automaticRelief,renderer:{stats:{},close(){},render(){renders++;}}},{NSW_CONTOURS_ENABLED:'0'});
+  const r=await fetch(s.url+'/ready/hillshade/14/15179/9528.png');
+  assert.equal(r.status,503);assert.deepEqual(acquired.sort(),['nsw','qld']);
+  assert.equal(releases,1);assert.equal(renders,0);
+});
+
+test('disconnecting a finished HTTP request aborts its terrain wait before rendering',async t=>{
+  let waiting=false,aborted=false,renders=0;
+  const automaticRelief={datasets:()=>({}),requestMap(){},status:()=>({enabled:true}),close(){},
+    async acquireMap(_provider,_tile,{signal}){
+      waiting=true;
+      await new Promise((resolve,reject)=>signal.addEventListener('abort',()=>{aborted=true;reject(signal.reason);},{once:true}));
+    }};
+  const s=await server(t,{automaticRelief,renderer:{stats:{},close(){},render(){renders++;}}},{NSW_CONTOURS_ENABLED:'0'});
+  const request=http.get(s.url+'/ready/hillshade/15/30258/19054.png');request.on('error',()=>{});
+  for(let i=0;i<100&&!waiting;i++)await sleep(5);assert.equal(waiting,true);request.destroy();
+  for(let i=0;i<100&&!aborted;i++)await sleep(5);assert.equal(aborted,true);assert.equal(renders,0);
+});
+
 test('readiness reports rendering and disk faults while liveness stays available', async t => {
   const renderStats = { consecutiveFailures: 3 }, diskStats = { pressure: false, readFailed: false };
   const s = await server(t, { renderer: { stats: renderStats, close() {} }, storage: { stats: diskStats, close() {} } });

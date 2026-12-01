@@ -219,3 +219,39 @@ test('visible tiles publish while remaining block processing is still running',a
   assert.equal(s.status().lastBlock.tiles,21);assert.equal(s.status().transferredBytes,128);
   assert.equal(s.changes('qld',old,snapshot(s)).tiles.length,21);
 });
+
+test('finished-map acquisition waits for its whole footprint and protects it through delivery',async t=>{
+  const f=await fixture(t,{}, {hold:true,holdRender:true}),s=f.service;s.start();
+  const map={z:15,x:Math.floor(tile.x/2),y:Math.floor(tile.y/2)};
+  let finished=false;
+  const pending=s.acquireMap('qld',map).then(release=>{finished=true;return release;});
+  await until(()=>f.calls===1);await f.finish();await until(()=>f.renders===1);
+  await f.progress();await until(()=>s.status().ready===1);
+  assert.equal(finished,false,'one early tile cannot satisfy a four-tile footprint');
+  await f.finishRender();const release=await pending;
+  await until(()=>s.status().active===0);
+  const pinned=[];await s.cacheStore.scan(item=>pinned.push(item),{now:Date.now(),expiry:false});assert.equal(pinned.length,0);
+  release();release();
+  const free=[];await s.cacheStore.scan(item=>free.push(item),{now:Date.now(),expiry:false});assert.equal(free.length,1);
+});
+
+test('disconnecting one finished-tile waiter leaves shared preparation and other clients intact',async t=>{
+  const f=await fixture(t,{}, {hold:true}),s=f.service;s.start();
+  const map={z:15,x:Math.floor(tile.x/2),y:Math.floor(tile.y/2)},abort=new AbortController();
+  const first=s.acquireMap('qld',map,{signal:abort.signal}),second=s.acquireMap('qld',map);
+  const rejected=assert.rejects(first,/client left/);
+  await until(()=>f.calls===1);abort.abort(new Error('client left'));await rejected;
+  await f.finish();const release=await second;release();
+  assert.equal(f.calls,1);await until(()=>s.status().active===0);
+  const free=[];await s.cacheStore.scan(item=>free.push(item),{now:Date.now(),expiry:false});assert.equal(free.length,1);
+});
+
+test('confirmed empty and unconfigured coverage complete, but failed preparation never masquerades as complete',async t=>{
+  const f=await fixture(t,{}, {empty:true}),s=f.service;s.start();
+  const map={z:15,x:Math.floor(tile.x/2),y:Math.floor(tile.y/2)};
+  (await s.acquireMap('qld',map))();assert.equal(s.status().empty,21);
+  (await s.acquireMap('qld',{z:2,x:0,y:0}))();assert.equal(f.calls,1);
+  const g=await fixture(t);g.service.request('qld',tile);
+  const db=new DatabaseSync(path.join(g.root,'index.sqlite'));db.exec("UPDATE block_jobs SET state='exhausted'");db.close();
+  await assert.rejects(g.service.acquireMap('qld',map),error=>error.status===503);
+});

@@ -82,6 +82,9 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
       $('mode').disabled = provider.type === 'raster';
       $('profile').disabled = provider.type === 'raster';
       $('relief-status').hidden = profile.id !== 'hillshade' || provider.type === 'raster';
+      $('copy-url').textContent=profile.rasterReady?'Copy finished Hillshade URL for Gaia':'Copy QLD + NSW tile URL';
+      $('hillshade-delivery').hidden=!profile.rasterReady;
+      $('copy-live-url').hidden=!profile.rasterReady;
       $('layers').disabled = raster;
       $('layers').style.opacity = raster ? '0.45' : '1';
       $('tile-size').textContent = raster ? `${selected.tileSize} × ${selected.tileSize} raster tiles · ${selected.attribution}`
@@ -151,8 +154,13 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
     $('profile').addEventListener('change', () => { profile = catalog.profiles.find(p => p.id === $('profile').value); switchStyle(); });
     $('regions').addEventListener('change', showRegions);
     $('copy-url').addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(profile.raster); $('status').textContent = `${profile.name} QLD + NSW tile URL copied.`; }
-      catch { window.prompt('Copy this QLD + NSW URL into Gaia or your GPS app:', profile.raster); }
+      const url=profile.rasterReady||profile.raster;
+      try { await navigator.clipboard.writeText(url); $('status').textContent = profile.rasterReady?'Finished Hillshade URL copied. Tiles wait for terrain preparation.':`${profile.name} QLD + NSW tile URL copied.`; }
+      catch { window.prompt('Copy this QLD + NSW URL into Gaia or your GPS app:', url); }
+    });
+    $('copy-live-url').addEventListener('click',async()=>{
+      try{await navigator.clipboard.writeText(profile.raster);$('status').textContent='Live Hillshade URL copied. Early tiles may contain the base map while terrain prepares.';}
+      catch{window.prompt('Copy this live preview URL:',profile.raster);}
     });
     await switchStyle();
     if (innerWidth < 600) $('map-controls').open = false;

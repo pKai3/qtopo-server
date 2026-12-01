@@ -86,6 +86,7 @@ The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DE
 | `/classic/{z}/{x}/{y}.png` | Existing colours, symbols and desktop sizing |
 | `/readable/{z}/{x}/{y}.png` | Revised colours, water masking and icon-label placement, with prepared NSW 2 m contours when available |
 | `/hillshade/{z}/{x}/{y}.png` | Readable with subtle DEM terrain shading where prepared; ordinary Readable elsewhere |
+| `/ready/hillshade/{z}/{x}/{y}.png` | Same appearance; waits for completed terrain before delivering a PNG to Gaia or another external client |
 | `/mobile/{z}/{x}/{y}.png` | Mobile sizing (formerly Mobile 3×) |
 | `/nsw-2m/{z}/{x}/{y}.png` | Readable with official NSW 2 m derived contours; available after preparation |
 
@@ -99,8 +100,9 @@ Advanced clients can request `/raster/{profile}/{provider}/{z}/{x}/{y}.png` or `
 
 ### Optional DEM hillshade
 
-Choose **Hillshade** in Appearance (`/?profile=hillshade`), or use
-`/hillshade/{z}/{x}/{y}.png` in Gaia. `DEFAULT_PROFILE` remains `readable`.
+Choose **Hillshade** in Appearance (`/?profile=hillshade`). **Copy finished
+Hillshade URL for Gaia** supplies `/ready/hillshade/{z}/{x}/{y}.png` for external
+clients. `DEFAULT_PROFILE` remains `readable`.
 Browser vectors and server PNGs use the same transparent raster overlay. It is
 placed above initial land fills and below all strokes, contours and labels;
 later water/urban fills keep their existing masking. It follows the live
@@ -110,12 +112,31 @@ style files. Prepared NSW contours are also used when available.
 
 Shading uses **numeric raster elevations**, not the retained NSW 2 m contour
 catalogue. With `RELIEF_AUTO_ENABLED=1` (the default), browsing Hillshade queues
-missing DEM tiles in the background. It works in both vector and PNG/Gaia modes,
-including cached PNG requests. Nothing is downloaded at startup. A map request
-never waits for an elevation download or GDAL; it immediately uses existing
-prepared relief or a transparent tile and the usual map. The visible viewer
-adopts completed tiles every second while keeping its camera and appearance.
-Gaia must request/refresh its PNGs again; saved offline tiles cannot update themselves.
+missing DEM tiles in the background. Nothing is downloaded at startup. There
+are two delivery modes for the same appearance:
+
+| Mode | Automatic QLD + NSW PNG URL | Behaviour |
+| --- | --- | --- |
+| Live browser preview | `/hillshade/{z}/{x}/{y}.png` | Immediately renders available shading and the normal map elsewhere. The viewer checks for completed tiles every second and refreshes changed tiles. |
+| Finished tiles for Gaia and other clients | `/ready/hillshade/{z}/{x}/{y}.png` | Waits for terrain preparation across the requested tile before rendering its PNG. Confirmed missing coverage uses the normal map. |
+
+Both vector and raster browser previews use live delivery, preserving the camera
+and appearance. **Advanced previews → Copy live Hillshade tile URL** exposes that
+URL separately. A provider-specific finished URL is also available at
+`/ready/hillshade/{provider}/{z}/{x}/{y}.png` (`qld` or `nsw`). All URLs retain the
+z18 display limit.
+
+Finished requests share background preparation without occupying PNG render
+workers. They protect their terrain from cache eviction until delivery ends and
+capture the completed source revision before rendering. A source failure returns
+an uncached `503`; exceeding `REQUEST_TIMEOUT_SECONDS` (120 seconds by default,
+including PNG rendering) returns an uncached `504`. Both include `Retry-After: 3`.
+They never send a temporary unshaded placeholder as a successful finished tile.
+Clients and reverse proxies may impose shorter timeouts, and retry behaviour
+depends on the client; a failed offline download may need retrying. Previously
+saved Gaia tiles do not update themselves. With automatic DEM acquisition disabled,
+finished delivery uses only configured manual publications and the normal base
+outside their coverage.
 
 Automatic QLD coverage uses the configured regions in `public/regions.json`
 (including the Queensland overview extent), with numeric exports from the
@@ -204,7 +225,7 @@ share the normal **10 GiB map cache** (`CACHE_MAX_GIB`) with vector, raster and
 resource tiles. Old unused terrain areas are evicted together with their index
 entries when space is needed, and can be downloaded again. Periodic expiry uses
 the vector lifetime; cleanup does not wipe all coverage every hour. Active workers
-are protected. Cache accounting includes the physical SQLite index (freed pages
+and terrain held by finished-tile requests are protected. Cache accounting includes the physical SQLite index (freed pages
 are reused), source TIFFs, rejected responses and preparation files. Concurrent
 writes can temporarily exceed the target before the shared cleaner reclaims space,
 as with ordinary map tiles. The existing free-space floor still applies.

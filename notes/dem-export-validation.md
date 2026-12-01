@@ -169,3 +169,28 @@ after the live publication test. A covered survey-area native Hillshade PNG and
 its Readable counterpart both returned valid 1024-by-1024 PNGs (HTTP 200).
 Visual inspection confirmed contours, elevation labels, waterways and relief;
 neither local container reported an OOM or failed health check.
+
+### Finished PNG delivery for external clients
+
+The live viewer keeps its immediate map and one-second incremental refresh.
+The separate `/ready/hillshade/{z}/{x}/{y}.png` endpoint waits for every eligible
+DEM tile in the requested footprint, then captures that completed revision and
+renders. Confirmed empty coverage remains transparent. Errors/deadlines return
+uncached 503/504 responses with Retry-After, never successful temporary base-only
+tiles. Waiters occupy no PNG worker slots and hold cache leases through delivery.
+One disconnected waiter does not cancel shared preparation for another client.
+
+258 JS tests and 37 Python/GDAL checks passed. Added cases cover incomplete
+footprints, cache leases, shared waiters, missing coverage, exhausted jobs,
+HTTP deadlines/disconnects, border failure cleanup and revision capture after
+waiting. Native smoke checks cover both QLD and NSW, confirming finished URLs
+reuse prepared PNGs and uncovered areas retain their usual map.
+
+A real first request with no prepared DEM at z15/30265/19035 returned a finished
+1024-pixel PNG in 8.33 s (survey) and 5.87 s (mosaic). Both returned HTTP 200 and
+X-QTopo-Terrain: complete. Neighbouring prefetch also ran, acquiring 23.30 MiB and
+19.76 MiB respectively during the probes. Existing surrounding coverage differed,
+so this is a delivery-path check, not a controlled source-speed benchmark.
+Browser inspection confirmed the new finished-link button, separate live link,
+unchanged camera, preserved map detail and no console errors. An actual Gaia
+offline download has not been tested; client/proxy timeouts and retries can vary.

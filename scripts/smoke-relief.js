@@ -46,6 +46,9 @@ async function main() {
   if (profile.relief.nsw) samples.push(['covered', 'nsw', '15/30065/19647'], ['uncovered', 'nsw', xyz(150.5, -33.8, 15)]);
   for (const [name, provider, tile] of samples) {
     const base = await get(`/raster/readable/${provider}/${tile}.png`), shaded = await get(`/raster/hillshade/${provider}/${tile}.png`);
+    const finished=await fetch(`${origin}/ready/hillshade/${provider}/${tile}.png`);
+    assert.equal(finished.status,200);assert.equal(finished.headers.get('x-qtopo-terrain'),'complete');
+    assert.deepEqual(Buffer.from(await finished.arrayBuffer()),shaded,'finished delivery reuses the prepared PNG');
     const a=await pixels(base), b=await pixels(shaded);
     assert.equal(b.image.width,size); assert.equal(b.image.height,size);
     let changed=0, coloured=0;
