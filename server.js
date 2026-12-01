@@ -367,7 +367,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const available = profileCatalog.list().map(p => currentProfile(p.id)).filter(Boolean);
     const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x']);
     res.set('Cache-Control', 'no-cache').json({
-      routing: routeReview&&admin.canReadLogs(req)?{href:'/routing/'}:null,
+      routing: routeReview?{href:'/routing/',accessible:admin.canReadLogs(req)}:null,
       defaultProvider: config.defaultProvider, defaultProfile: config.defaultProfile === 'nsw-2m' && !contours.dataset ? 'readable' : config.defaultProfile,
       profiles: available.filter(p => p.id !== 'mobile-3x' || !available.some(other => other.id === 'mobile')).map(p => {
         const id = p.id === 'mobile-3x' ? 'mobile' : p.id;
@@ -549,6 +549,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.set('Cache-Control', 'no-store').json(flyby.read(Number(after), session));
   });
   if(routeReview) {
+    app.get(/^\/routing\/?$/, (req,res,next) => {
+      if(!admin.canReadLogs(req) && req.get('accept')?.includes('text/html')) {
+        return res.status(403).set('Cache-Control','no-store').sendFile(path.join(config.root,'public/routing-access.html'),{cacheControl:false});
+      }
+      next();
+    });
     app.get(/^\/routing$/,admin.authorize,(_req,res)=>res.redirect(302,'/routing/'));
     app.use('/routing',admin.authorize,routeReview.handle);
   }

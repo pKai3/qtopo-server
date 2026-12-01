@@ -870,7 +870,7 @@ function checkStudyEndpoint(s,boundary,point) {
 async function start() {
   const response=await fetch(reviewPath('/data/manifest.json'));if(!response.ok)throw new Error('Could not load terrain manifest');
   state.manifest=await response.json();
-  $('qtopo-map-link').hidden=!state.manifest.application?.qtopo;
+  $('qtopo-navigation').hidden=!state.manifest.application?.qtopo;
   try{const saved=JSON.parse(localStorage.getItem('qtopo-review-context'));for(const [key,id] of [['water','show-water'],['vegetation','show-vegetation']])if(typeof saved?.[key]==='boolean')$(id).checked=saved[key];}catch{}
   $('vegetation-key-items').replaceChildren(...VEGETATION_CATEGORIES.map(({name,color})=>{
     const label=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=color;label.append(swatch,name);return label;

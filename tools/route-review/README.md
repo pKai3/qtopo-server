@@ -59,7 +59,7 @@ With Docker running, from a routing checkout containing the currently published 
 bash scripts/run-route-review.sh /absolute/path/to/qld-review-v2
 ```
 
-Open **http://127.0.0.1:8789/routing/**, or use **Bushbash routing →** on the main map at **http://127.0.0.1:8789/**. Keeping the existing host and port preserves browser reviews when moving from the standalone root page. The **`qtopo-route-review`** container binds only to loopback, mounts the pack read-only and restarts with Docker. Re-running the script replaces only this labelled container. Stop with `docker stop qtopo-route-review`.
+Open **http://127.0.0.1:8789/routing/**, or use **Routing** above the main map controls at **http://127.0.0.1:8789/**. **Map / Routing / Status** navigation stays available when the map controls are collapsed. Keeping the existing host and port preserves browser reviews when moving from the standalone root page. The **`qtopo-route-review`** container binds only to loopback, mounts the pack read-only and restarts with Docker. Re-running the script replaces only this labelled container. Stop with `docker stop qtopo-route-review`.
 
 The runner pulls `:latest`, pins its digest and checks that its source revision has been merged into this checkout before overlaying integration files. It never copies or mounts another checkout's in-progress DEM fetchers: `dem_arcgis.py`, `fetch-relief.py` and the relief handlers come from the released base image. Set `REVIEW_BASE_IMAGE` to a specific released digest for a repeatable build. `REVIEW_BUILD_ONLY=1` leaves the running viewer alone. The local image keeps QTopo's standard entrypoint and DEM handlers; it disables the bulk NSW contour importer for this local test instance.
 

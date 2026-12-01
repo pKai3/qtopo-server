@@ -77,7 +77,7 @@ test('routing lives inside QTopo with private APIs and a single normalized tile 
   const s=await app(t);
   const get=p=>fetch(s.url+p);
   assert.match(await (await get('/')).text(),/routing-link/);
-  assert.deepEqual((await (await get('/api/providers')).json()).routing,{href:'/routing/'});
+  assert.deepEqual((await (await get('/api/providers')).json()).routing,{href:'/routing/',accessible:true});
   const redirect=await fetch(s.url+'/routing',{redirect:'manual'});assert.equal(redirect.status,302);assert.equal(redirect.headers.get('location'),'/routing/');
   const page=await get('/routing/');assert.equal(page.status,200);assert.match(await page.text(),/src="\.\/review.mjs"/);
   assert.equal(page.headers.get('access-control-allow-origin'),null);
@@ -114,14 +114,22 @@ test('routing can be disabled and its entire mount is restricted to management c
   assert.equal((await (await fetch(disabled.url+'/api/providers')).json()).routing,null);
   const restricted=await app(t,{networks:'192.0.2.0/24'});
   for(const p of ['/routing','/routing/','/routing/data/manifest.json','/routing/api/studies','/routing/review.mjs'])assert.equal((await fetch(restricted.url+p,{redirect:'manual'})).status,403,p);
-  assert.equal((await (await fetch(restricted.url+'/api/providers')).json()).routing,null);
+  assert.deepEqual((await (await fetch(restricted.url+'/api/providers')).json()).routing,{href:'/routing/',accessible:false});
+  for(const p of ['/routing','/routing/']) {
+    const page=await fetch(restricted.url+p,{headers:{Accept:'text/html'},redirect:'manual'});
+    assert.equal(page.status,403);assert.match(page.headers.get('content-type'),/text\/html/);
+    assert.equal(page.headers.get('cache-control'),'no-store');
+    assert.match(await page.text(),/Routing access needs setup/);
+  }
+  const api=await fetch(restricted.url+'/routing/data/manifest.json',{headers:{Accept:'text/html'}});
+  assert.equal(api.status,403);assert.match(api.headers.get('content-type'),/application\/json/);
 });
 
 test('a fresh install starts with an empty private library whose identity survives restarts',async t=>{
   const s=await app(t,{empty:true});
   const manifest=await(await fetch(s.url+'/routing/data/manifest.json')).json();
   assert.equal(manifest.version,2);assert.deepEqual(manifest.cases,[]);assert.match(manifest.datasetId,/^[a-f0-9]{64}$/);
-  assert.deepEqual((await(await fetch(s.url+'/api/providers')).json()).routing,{href:'/routing/'});
+  assert.deepEqual((await(await fetch(s.url+'/api/providers')).json()).routing,{href:'/routing/',accessible:true});
   const jobs=await(await fetch(s.url+'/routing/api/studies')).json();
   assert.equal(jobs.enabled,true);assert.equal(jobs.fetchingConfigured,true);assert.deepEqual(jobs.jobs,[]);
   const {createReviewHandler}=require('../scripts/route-review-server');
