@@ -1,0 +1,575 @@
+import * as maplibregl from '/vendor/maplibre-gl.mjs';
+import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes } from './core.mjs';
+import { createAttemptQueue } from './attempts.mjs';
+
+const $ = id => document.getElementById(id);
+const empty = () => ({ type: 'FeatureCollection', features: [] });
+const feature = (geometry, properties = {}) => ({ type: 'Feature', geometry, properties });
+const line = (coordinates, properties) => feature({ type: 'LineString', coordinates }, properties);
+const font = ['Open Sans Regular,Arial Unicode MS Regular'];
+const state = { manifest: null, review: null, c: null, data: null, selected: 'recorded', drawing: false, picking: null, interval: 5, generation: 0, ready: false, histories: new Map() };
+const cache = new Map();
+let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false;
+const attemptStats = new WeakMap();
+const attempts = createAttemptQueue({
+  makeWorker: () => new Worker(new URL('./routing-worker.mjs', import.meta.url), {type:'module'}),
+  onUpdate: () => { if(state.ready) { renderAttemptGeometry(); renderAttempts(); } },
+});
+
+function updateAttempts(retry = false) {
+  if (!state.ready) return;
+  attempts.update({caseId:state.c.id,grid:state.c.grid,buffer:state.data.buffer,sections:currentEntry().segments.map(s=>({
+    id:s.id,start:state.data.recording.points[s.start].slice(0,2),end:state.data.recording.points[s.end].slice(0,2),waypoints:s.waypoints.map(w=>w.point),
+  }))}, retry);
+}
+
+function notice(message, error = false, temporary = false) {
+  clearTimeout(noticeTimer);
+  $('notice').textContent = message;
+  $('notice').classList.toggle('error', error);
+  $('notice').hidden = !message;
+  if (temporary) noticeTimer = setTimeout(() => notice(''), 4500);
+}
+function save() {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(state.review));
+    $('save-state').textContent = 'Saved in this browser';
+    $('save-state').classList.remove('error');
+  } catch {
+    $('save-state').textContent = 'Save failed — export a backup';
+    $('save-state').classList.add('error');
+  }
+}
+function currentEntry() { return state.review.cases[state.c.id]; }
+function alternative() { return currentEntry().routes.find(r => r.id === state.selected); }
+function section() { return currentEntry().segments.find(s => `section:${s.id}` === state.selected); }
+function selectedRange() { const s=section();return s?[s.start,s.end]:[0,state.data.recording.points.length-1]; }
+function selectedPoints() { const r=alternative();if(r)return r.points;const [a,b]=selectedRange();return state.data.recording.points.slice(a,b+1); }
+function checkpoint() {
+  const history = state.histories.get(state.c.id) || [];
+  history.push({ entry: structuredClone(currentEntry()), selected: state.selected });
+  if (history.length > 30) history.shift();
+  state.histories.set(state.c.id, history);
+}
+function changed() { save(); updateAttempts(); renderRoutes(); }
+function selectRoute(id) {
+  state.selected = id;
+  state.drawing = alternative()?.draft ?? false;
+  state.picking = null;
+  renderRoutes();
+}
+function showExport(name, content, type) {
+  if (exportUrl) URL.revokeObjectURL(exportUrl);
+  exportUrl = URL.createObjectURL(new Blob([content], { type }));
+  $('download-file').href = exportUrl; $('download-file').download = name;
+  $('export-title').textContent = name;
+  $('export-content').value = content; $('export-status').textContent = '';
+  $('export-dialog').showModal();
+}
+
+async function fetchAsset(c, name, signal) {
+  const response = await fetch(`/data/${c.id}/${name}`, { signal });
+  if (!response.ok) throw new Error(`Could not load ${name}`);
+  const buffer = await response.arrayBuffer();
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map(b => b.toString(16).padStart(2, '0')).join('');
+  if (buffer.byteLength !== c.files[name].bytes || digest !== c.files[name].sha256) throw new Error(`Terrain pack checksum mismatch: ${name}`);
+  return buffer;
+}
+async function loadData(c, signal) {
+  if (cache.has(c.id)) return cache.get(c.id);
+  const [grid, full, shade] = await Promise.all(['elevation.f32', 'full-route.json', 'hillshade.png'].map(name => fetchAsset(c, name, signal)));
+  const recording=JSON.parse(new TextDecoder().decode(full));
+  if(recording.points.length!==c.fullPointCount)throw new Error('Full recording does not match its manifest');
+  const data = { buffer:grid, sample: elevationSampler(c.grid, grid), recording, distances:recordingDistances(recording.points),
+    shade: URL.createObjectURL(new Blob([shade], { type: 'image/png' })) };
+  cache.set(c.id, data);
+  return data;
+}
+
+function caseStyle(c, data) {
+  const [w, s, e, n] = c.bounds;
+  return {
+    version: 8, glyphs: `${location.origin}/fonts/{fontstack}/{range}.pbf`,
+    sources: {
+      relief: { type: 'image', url: data.shade, coordinates: [[w,n],[e,n],[e,s],[w,s]] },
+      contours: { type: 'vector', tiles:[`${location.origin}/data/${c.id}/contours/{z}/{x}/{y}.pbf`], minzoom:12, maxzoom:18, bounds:c.bounds },
+      boundary: { type: 'geojson', data: line([[w,s],[e,s],[e,n],[w,n],[w,s]]) },
+      recorded: { type: 'geojson', data: feature({type:'MultiLineString',coordinates:recordingParts(data.recording.points,data.recording.gaps)}) },
+      gaps: {type:'geojson',data:{type:'FeatureCollection',features:data.recording.gaps.map(g=>line([data.recording.points[g.afterIndex].slice(0,2),data.recording.points[g.afterIndex+1].slice(0,2)]))}},
+      sections: {type:'geojson',data:empty()},
+      attempts: {type:'geojson',data:empty()},
+      waypoints: {type:'geojson',data:empty()},
+      alternatives: { type: 'geojson', data: empty() },
+      vertices: { type: 'geojson', data: empty() },
+      ends: { type: 'geojson', data: empty() },
+    },
+    layers: [
+      { id: 'background', type: 'background', paint: { 'background-color': '#e5e9dc' } },
+      { id: 'relief', type: 'raster', source: 'relief', paint: { 'raster-opacity': 0.82, 'raster-fade-duration': 0 } },
+      { id: 'contours', type: 'line', source: 'contours', 'source-layer':'contours', filter: ['==', ['%', ['get','elevation'], state.interval], 0],
+        paint: { 'line-color': '#827953', 'line-width': ['case', ['==',['%',['get','elevation'],50],0],1.1,0.55], 'line-opacity': 0.68 } },
+      { id: 'contour-labels', type: 'symbol', source: 'contours', 'source-layer':'contours', filter: ['==',['%',['get','elevation'],50],0],
+        layout: { 'symbol-placement':'line', 'symbol-spacing':160, 'text-field':['to-string',['get','elevation']], 'text-font':font, 'text-size':10 },
+        paint: { 'text-color':'#6b6647', 'text-halo-color':'#f7f7ee', 'text-halo-width':1.3 } },
+      { id:'boundary', type:'line', source:'boundary', paint:{'line-color':'#70815c','line-width':1.2,'line-dasharray':[4,3]} },
+      { id:'recorded-halo', type:'line', source:'recorded', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'white','line-width':4,'line-opacity':0.8} },
+      { id:'recorded', type:'line', source:'recorded', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'#77857d','line-width':2} },
+      { id:'gaps',type:'line',source:'gaps',paint:{'line-color':'#9a668d','line-width':2,'line-dasharray':[2,3]}},
+      { id:'sections-halo',type:'line',source:'sections',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff9e9','line-width':6,'line-opacity':0.9}},
+      { id:'sections',type:'line',source:'sections',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#c36728','line-width':['case',['get','selected'],3.5,2.5]}},
+      { id:'attempts-halo',type:'line',source:'attempts',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff','line-width':5,'line-opacity':0.8}},
+      { id:'attempts',type:'line',source:'attempts',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#7550b3','line-width':['case',['get','selected'],3,2],'line-opacity':['case',['get','selected'],1,0.7]}},
+      { id:'alternatives-halo', type:'line', source:'alternatives', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'white','line-width':['case',['get','selected'],6,4],'line-opacity':0.8} },
+      { id:'alternatives', type:'line', source:'alternatives', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'#007f84','line-width':['case',['get','selected'],3.3,2],'line-opacity':['case',['get','selected'],1,0.45]} },
+      { id:'vertices', type:'circle', source:'vertices', paint:{'circle-radius':5,'circle-color':'white','circle-stroke-color':'#007f84','circle-stroke-width':2} },
+      { id:'ends', type:'circle', source:'ends', paint:{'circle-radius':10,'circle-color':['get','color'],'circle-stroke-color':'white','circle-stroke-width':2} },
+      { id:'end-labels', type:'symbol', source:'ends', layout:{'text-field':['get','label'],'text-font':font,'text-size':11,'text-allow-overlap':true}, paint:{'text-color':'white'} },
+      { id:'waypoints',type:'circle',source:'waypoints',paint:{'circle-radius':11,'circle-color':'#7550b3','circle-stroke-color':'white','circle-stroke-width':2}},
+      { id:'waypoint-labels',type:'symbol',source:'waypoints',layout:{'text-field':['get','label'],'text-font':font,'text-size':11,'text-allow-overlap':true},paint:{'text-color':'white'}},
+    ],
+  };
+}
+function applyLayers() {
+  if (!state.ready) return;
+  for (const [control, layers] of [['show-shade',['relief']], ['show-contours',['contours','contour-labels']], ['show-recorded',['recorded','recorded-halo','gaps']], ['show-attempts',['attempts','attempts-halo']]]) {
+    for (const layer of layers) map.setLayoutProperty(layer, 'visibility', $(control).checked ? 'visible' : 'none');
+  }
+  map.setFilter('contours', ['==', ['%', ['get','elevation'], state.interval], 0]);
+  map.setFilter('contour-labels', ['==', ['%', ['get','elevation'], state.interval === 1 ? 10 : 50], 0]);
+  renderGeometry();
+  contourDetail();
+}
+function fitBounds(bounds) {
+  const [w,s,e,n] = bounds;
+  map.fitBounds([[w,s],[e,n]], { padding: { top:80,bottom:70,left:35,right:55 }, duration:0, maxZoom:18 });
+}
+function fit() { fitBounds(state.c.bounds); }
+function fitSection() {
+  const s=section(),attempt=s&&attempts.result(s.id);
+  const points=[...selectedPoints(),...(s?.waypoints.map(w=>w.point)||[]),...(attempt?.status==='ok'?attempt.points:[])];
+  if(!points.length)return;
+  fitBounds(points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]));
+}
+function contourDetail() {
+  if(!state.ready)return;
+  const zoom=map.getZoom(),native=zoom>=17?1:zoom>=15?5:zoom>=14?10:50;
+  $('contour-detail').textContent=zoom<12?'Zoom in for contours.':`Showing ${Math.max(native,state.interval)} m lines at this zoom${native>state.interval?' · zoom in for finer contours':''}.`;
+}
+
+let abort;
+async function selectCase(id) {
+  const generation = ++state.generation;
+  attempts.reset();
+  abort?.abort(); abort = new AbortController();
+  state.ready = false; state.drawing = false; state.picking=null; state.selected = 'recorded';
+  for (const control of ['new-route','fit','fit-recording','add-section','route-notes','export-gpx','export-sections','retry-attempts','export-attempt']) $(control).disabled = true;
+  $('attempt-summary').textContent='Loading terrain…';$('attempt-comparison').hidden=true;
+  $('route-list').replaceChildren(); $('edit-controls').hidden = true;
+  $('section-list').replaceChildren();$('section-controls').hidden=true;
+  notice('Loading local terrain…');
+  const c = state.manifest.cases.find(item => item.id === id);
+  try {
+    const data = await loadData(c, abort.signal);
+    if (generation !== state.generation) return;
+    state.c = c; state.data = data;
+    map.setStyle(caseStyle(c, data), { diff: false });
+    await new Promise(resolve => map.once('style.load', resolve));
+    if (generation !== state.generation) return;
+    state.ready = true;
+    $('case-detail').textContent = `${(data.distances.at(-1)/1000).toFixed(2)} km full recording · ${c.fullPointCount.toLocaleString()} points`;
+    $('source-title').textContent = c.source.title;
+    $('source-processing').textContent = c.source.processing;
+    $('source-licence').textContent = `${c.source.copyright}. ${c.source.licence}.`;
+    $('source-link').href = c.source.metadataUrl;
+    $('selection-note').textContent = 'Suggested sections are editable. The full recording stays available, including approaches and creek travel. Dashed lines mark gaps between recorded points; they are not known paths. Terrain is only available inside the shaded boundary.';
+    for (const control of ['new-route','fit','fit-recording','add-section','route-notes']) $(control).disabled = false;
+    applyLayers(); updateAttempts(); renderRoutes(); fitBounds(c.fullBounds); notice('');
+    try { localStorage.setItem('qtopo-review-last-case', c.id); } catch { /* Optional preference. */ }
+  } catch (error) {
+    if (error.name !== 'AbortError' && generation === state.generation) notice(error.message, true);
+  }
+}
+
+function renderGeometry() {
+  if (!state.ready) return;
+  map.getSource('alternatives').setData({ type:'FeatureCollection', features:currentEntry().routes.filter(r => r.points.length >= 2).map(r => line(r.points, { id:r.id, selected:r.id === state.selected })) });
+  map.getSource('sections').setData({type:'FeatureCollection',features:currentEntry().segments.map(s=>feature({type:'MultiLineString',coordinates:recordingParts(state.data.recording.points,state.data.recording.gaps,s.start,s.end)},{id:s.id,selected:`section:${s.id}`===state.selected}))});
+  const route = alternative();
+  map.getSource('vertices').setData({ type:'FeatureCollection', features:route ? route.points.map((p,i) => feature({ type:'Point', coordinates:p }, { index:i })) : [] });
+  const points = selectedPoints();
+  const showEnds = route || section() || $('show-recorded').checked;
+  map.getSource('ends').setData({ type:'FeatureCollection', features:showEnds && points.length ? [feature({ type:'Point', coordinates:points[0].slice(0,2) }, { label:'A',boundary:'start',color:route?'#007f84':section()?'#c36728':'#77857d' }), ...(points.length > 1 ? [feature({type:'Point',coordinates:points.at(-1).slice(0,2)},{label:'B',boundary:'end',color:route?'#007f84':section()?'#c36728':'#77857d'})] : [])] : [] });
+  map.getSource('waypoints').setData({type:'FeatureCollection',features:(section()?.waypoints||[]).map((w,i)=>feature({type:'Point',coordinates:w.point},{id:w.id,label:String(i+1)}))});
+  renderAttemptGeometry();
+  map.getCanvas().style.cursor = state.drawing || state.picking ? 'crosshair' : '';
+}
+function renderAttemptGeometry() {
+  if (!state.ready) return;
+  map.getSource('attempts').setData({type:'FeatureCollection',features:currentEntry().segments.flatMap(s=>{
+    if(attemptBeingEdited(s.id))return [];
+    const result=attempts.result(s.id);
+    return result?.status==='ok' ? [line(result.points,{id:s.id,selected:`section:${s.id}`===state.selected})] : [];
+  })});
+}
+function attemptBeingEdited(id) { return drag&&(drag.boundary||drag.waypointId)&&section()?.id===id; }
+function renderAttempts() {
+  if (!state.ready) return;
+  const s=section(),result=s&&attempts.result(s.id);
+  const labels={ok:'Ready',queued:'Queued',running:'Calculating…','outside-coverage':'Needs terrain','no-route':'No route','budget-exceeded':'Search limit',error:'Failed'};
+  for (const tag of document.querySelectorAll('.attempt-status')) tag.textContent=attemptBeingEdited(tag.dataset.section)?'Editing…':labels[attempts.result(tag.dataset.section)?.status]||'Queued';
+  if(s&&attemptBeingEdited(s.id)) {
+    $('export-attempt').disabled=true;$('attempt-comparison').hidden=true;
+    $('attempt-summary').textContent='Release the marker to recalculate this section.';
+    $('attempt-summary').classList.remove('error');return;
+  }
+  $('retry-attempts').disabled=!currentEntry().segments.length;
+  $('export-attempt').disabled=result?.status!=='ok';
+  $('attempt-comparison').hidden=result?.status!=='ok';
+  $('attempt-summary').classList.toggle('error',!!result&&!['ok','queued','running'].includes(result.status));
+  if (!s) {
+    const entries=currentEntry().segments.map(s=>attempts.result(s.id));
+    const done=entries.filter(r=>r?.status==='ok').length;
+    $('attempt-summary').textContent=entries.length?`${done}/${entries.length} attempts ready. Each selected section is routed separately. Select a section to compare or add required waypoints.`:'Add a section of the full recording to calculate an attempt.';
+  } else if (result?.status==='ok') {
+    if(!attemptStats.has(result)) attemptStats.set(result,routeStats(result.points,state.data.sample));
+    const calculated=attemptStats.get(result),recorded=routeStats(state.data.recording.points.slice(s.start,s.end+1),state.data.sample);
+    const gap=state.data.recording.gaps.some(g=>g.afterIndex>=s.start&&g.afterIndex<s.end);
+    if(gap){recorded.ascent=null;recorded.descent=null;}
+    $('attempt-comparison').querySelector('tbody').replaceChildren(...[['Recorded',recorded],['Terrain attempt',calculated]].map(([label,stats])=>{
+      const row=document.createElement('tr');
+      for(const text of [label,(stats.length/1000).toFixed(2),stats.ascent===null?'—':Math.round(stats.ascent),stats.descent===null?'—':Math.round(stats.descent)]) {const cell=document.createElement('td');cell.textContent=text;row.append(cell);}
+      return row;
+    }));
+    $('attempt-summary').textContent=`A → ${s.waypoints.length?s.waypoints.map((_,i)=>i+1).join(' → ')+' → ':''}B · ${s.waypoints.length} required stop${s.waypoints.length===1?'':'s'}. Comparison samples both routes every 5 m.${gap?' Recorded gain/loss omitted because the GPX has a gap.':''}`;
+  } else {
+    const progress=result?.progress;
+    const count=progress?.expandedNodes??progress?.expanded;
+    $('attempt-summary').textContent=result?.message || (result?.status==='running'?`Calculating “${s.name}”…${Number.isFinite(count)?` ${count.toLocaleString()} cells searched.`:''}`:'Queued for terrain routing…');
+  }
+  $('attempt-weights').textContent='Current cost: distance + 14 × ascent + 3 × descent, with additional steep-grade, cross-slope and gully penalties. Up to 400,000 search expansions. These fixed starting weights are for comparison and have not been fitted to your hikes.';
+}
+function renderWaypoints() {
+  const s=section();
+  $('waypoint-list').replaceChildren();
+  if(!s)return;
+  $('add-waypoint').disabled=s.waypoints.length>=20;
+  s.waypoints.forEach((w,i)=>{
+    const row=document.createElement('li'),number=document.createElement('span'),input=document.createElement('input');
+    number.className='waypoint-number';number.textContent=i+1;input.value=w.name;input.maxLength=160;input.setAttribute('aria-label',`Waypoint ${i+1} name`);
+    input.oninput=()=>{w.name=input.value;save();};
+    row.append(number,input);
+    for(const [label,text,delta] of [['Move up','↑',-1],['Move down','↓',1],['Remove','×',0]]) {
+      const button=document.createElement('button');button.textContent=text;button.setAttribute('aria-label',`${label} waypoint ${i+1}`);
+      button.disabled=delta!==0&&(i+delta<0||i+delta>=s.waypoints.length);
+      button.onclick=()=>{checkpoint();if(delta)[s.waypoints[i],s.waypoints[i+delta]]=[s.waypoints[i+delta],s.waypoints[i]];else s.waypoints.splice(i,1);changed();};
+      row.append(button);
+    }
+    $('waypoint-list').append(row);
+  });
+}
+function renderStats() {
+  const stats = routeStats(selectedPoints(), state.data.sample);
+  const route=alternative(),[start,end]=selectedRange();
+  const gaps=route?[]:state.data.recording.gaps.filter(g=>g.afterIndex>=start&&g.afterIndex<end);
+  const covered=stats.profile.length?stats.profile.filter(p=>p.elevation!==null).length/stats.profile.length:1;
+  const useRecorded=!route&&(!stats.complete||gaps.length>0);
+  if(useRecorded) {
+    stats.ascent=null;stats.descent=null;
+    const breakIndices=new Set(gaps.map(g=>g.afterIndex));
+    stats.profile=[];let last=-Infinity;
+    for(let i=start;i<=end;i++) {
+      const distance=state.data.distances[i]-state.data.distances[start],p=state.data.recording.points[i];
+      if(distance-last>=5||i===end||breakIndices.has(i)||breakIndices.has(i-1)) {
+        stats.profile.push({distance,elevation:Number.isFinite(p[2])?p[2]:null});last=distance;
+      }
+      if(breakIndices.has(i))stats.profile.push({distance,elevation:null});
+    }
+  }
+  $('stats-note').textContent=useRecorded ? `Profile uses recorded GPX heights. The 1 m DEM covers ${Math.round(covered*100)}% of this range.${gaps.length?` ${gaps.length} recording gap(s); distance includes straight gaps.`:''} DEM ascent/descent is unavailable for this range.` : 'Profile and ascent/descent use 1 m LiDAR elevations sampled every 5 m along the route. Gain and loss are estimates.';
+  $('stat-length').textContent = stats.length >= 1000 ? `${(stats.length/1000).toFixed(2)} km` : `${Math.round(stats.length)} m`;
+  $('stat-up').textContent = stats.ascent === null ? '—' : `${Math.round(stats.ascent)} m`;
+  $('stat-down').textContent = stats.descent === null ? '—' : `${Math.round(stats.descent)} m`;
+  const values = stats.profile.filter(p => p.elevation !== null);
+  const svg = $('profile'); svg.replaceChildren();
+  if (values.length >= 2 && stats.length > 0) {
+    const min = Math.floor(Math.min(...values.map(p=>p.elevation))/10)*10;
+    const max = Math.max(min+10,Math.ceil(Math.max(...values.map(p=>p.elevation))/10)*10);
+    const xy = p => `${(p.distance/stats.length*300).toFixed(2)},${(83-(p.elevation-min)/(max-min)*73).toFixed(2)}`;
+    const segments = []; let points = [];
+    for (const p of stats.profile) { if (p.elevation === null) { if(points.length) segments.push(points); points=[]; } else points.push(p); }
+    if (points.length) segments.push(points);
+    for (const segment of segments) {
+      const polyline = document.createElementNS('http://www.w3.org/2000/svg','polyline');
+      polyline.setAttribute('points', segment.map(xy).join(' ')); polyline.setAttribute('fill','none'); polyline.setAttribute('stroke',alternative()?'#007f84':'#c36728'); polyline.setAttribute('stroke-width','1.7'); svg.append(polyline);
+    }
+    $('profile-labels').replaceChildren(...[`${min}–${max} m elevation`, `A → B · ${Math.round(stats.length)} m`].map(text => {const span=document.createElement('span');span.textContent=text;return span;}));
+    svg.setAttribute('aria-label', `Elevation profile, ${min} to ${max} metres${stats.complete?'':', incomplete data'}`);
+  } else $('profile-labels').textContent = 'Add points to see the elevation profile';
+}
+function renderRoutes() {
+  if (!state.ready) return;
+  const route = alternative(), selectedSection=section();
+  const buttonFor = (id,label,tagText,kind,onClick) => {
+    const button=document.createElement('button');button.className='route-row';button.setAttribute('aria-pressed',String(id===state.selected));
+    const swatch=document.createElement('i');swatch.className=`swatch ${kind}`;
+    const name=document.createElement('span');name.className='route-label';name.textContent=label;
+    const tag=document.createElement('span');tag.className='route-tag';tag.textContent=tagText;
+    if(id.startsWith('section:')){const status=document.createElement('span');status.className='attempt-status';status.dataset.section=id.slice(8);tag.append(status);}
+    button.append(swatch,name,tag);button.onclick=onClick;return button;
+  };
+  $('section-list').replaceChildren(
+    buttonFor('recorded','Full recording',`${(state.data.distances.at(-1)/1000).toFixed(1)} km`,'context',()=>{selectRoute('recorded');fitBounds(state.c.fullBounds);}),
+    ...currentEntry().segments.map(s=>buttonFor(`section:${s.id}`,s.name||'Untitled section',`${(state.data.distances[s.start]/1000).toFixed(2)}–${(state.data.distances[s.end]/1000).toFixed(2)}`,'recorded',()=>{selectRoute(`section:${s.id}`);fitSection();}))
+  );
+  $('section-controls').hidden=!selectedSection;
+  if(selectedSection){
+    $('section-name').value=selectedSection.name;
+    $('section-start').value=(state.data.distances[selectedSection.start]/1000).toFixed(3);
+    $('section-end').value=(state.data.distances[selectedSection.end]/1000).toFixed(3);
+    for(const id of ['section-start','section-end'])$(id).max=(state.data.distances.at(-1)/1000).toFixed(3);
+  }
+  $('undo-all').disabled=!(state.histories.get(state.c.id)?.length);
+  $('export-sections').disabled=!currentEntry().segments.length;
+  $('route-list').replaceChildren(...currentEntry().routes.map(r => {
+    const button = document.createElement('button'); button.className='route-row'; button.setAttribute('aria-pressed', String(r.id===state.selected));
+    const swatch = document.createElement('i'); swatch.className=`swatch ${r.id==='recorded'?'recorded':'alternative'}`;
+    const name = document.createElement('span'); name.className='route-label'; name.textContent=r.name || 'Untitled alternative';
+    const tag = document.createElement('span'); tag.className='route-tag'; tag.textContent=r.id==='recorded'?'GPX':r.draft?'DRAWING':'DRAWN';
+    button.append(swatch,name,tag); button.onclick=()=>selectRoute(r.id); return button;
+  }));
+  $('edit-controls').hidden = !route;
+  $('route-name').value = route?.name || '';
+  $('route-notes').value = route?.notes ?? selectedSection?.notes ?? currentEntry().recordedNotes;
+  $('finish').textContent = state.drawing ? 'Finish drawing' : 'Add more points';
+  $('finish').disabled = state.drawing && (route?.points.length ?? 0) < 2;
+  $('undo').disabled = !(state.histories.get(state.c.id)?.length);
+  $('reverse').disabled = !route || route.points.length < 2;
+  $('export-gpx').disabled = !route || route.points.length < 2;
+  $('draw-help').textContent = route ? (state.drawing ? 'Click to add points inside the terrain boundary. Drag points to adjust. Finish when ready.' : 'Drag a point to adjust the route. Add more points to extend it; reverse to compare the other direction.') : selectedSection ? `Reviewing “${selectedSection.name}”. Notes below belong to this section.` : 'The whole recording is visible. Select a section above to review it, or add a new section.';
+  renderWaypoints(); renderGeometry(); renderStats(); renderAttempts();
+}
+
+$('case-select').onchange = e => selectCase(e.target.value);
+$('fit').onclick = fit;
+$('fit-recording').onclick=()=>{selectRoute('recorded');fitBounds(state.c.fullBounds);};
+$('fit-section').onclick=fitSection;
+$('add-section').onclick=()=>{
+  if(!state.ready)return;
+  if(currentEntry().segments.length>=50)return notice('Up to 50 sections can be selected.',true,true);
+  state.drawing=false;state.picking={type:'new',start:null};
+  $('show-recorded').checked=true;applyLayers();
+  notice('Click the START of a new section on the full recording. Escape cancels.');
+};
+for(const boundary of ['start','end']) {
+  $(`pick-${boundary}`).onclick=()=>{
+    if(!section())return;
+    state.drawing=false;state.picking={type:boundary};$('show-recorded').checked=true;applyLayers();
+    notice(`Click the new ${boundary.toUpperCase()} on the full recording. Escape cancels.`);
+  };
+  $(`section-${boundary}`).onchange=e=>{
+    const s=section(),value=Number(e.target.value);if(!s)return;
+    if(!Number.isFinite(value)||value<0||value*1000>state.data.distances.at(-1)+1){renderRoutes();return notice('Use a distance within the full recording.',true,true);}
+    const index=indexAtDistance(state.data.distances,value*1000);
+    if((boundary==='start'&&index>=s.end)||(boundary==='end'&&index<=s.start)){renderRoutes();return notice('Start must come before end along the recording.',true,true);}
+    checkpoint();s[boundary]=index;changed();
+  };
+}
+$('section-name').oninput=e=>{const s=section();if(!s)return;s.name=e.target.value;save();const row=$('section-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=s.name||'Untitled section';};
+$('add-waypoint').onclick=()=>{
+  if(!section()||section().waypoints.length>=20)return;
+  state.drawing=false;state.picking={type:'waypoint'};renderGeometry();
+  notice('Click the required stop on the map. It can be off the recorded line. Escape cancels.');
+};
+$('retry-attempts').onclick=()=>updateAttempts(true);
+$('export-attempt').onclick=()=>{
+  const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return;
+  try {
+    const route={name:`${s.name} — terrain attempt`,notes:[s.notes,`Required stops: ${s.waypoints.map(w=>w.name).join(' → ')||'none'}. Provisional DEM-only routing; no vegetation or passability validation.`].filter(Boolean).join('\n'),points:result.points};
+    showExport(`${state.c.id}-terrain-attempt.gpx`,routeGpx(route,state.data.sample,'Provisional automated terrain attempt from Queensland 1 m LiDAR, constrained to the prepared crop. Not a surveyed walking track.'),'application/gpx+xml');
+  } catch(error){notice(error.message,true,true);}
+};
+$('remove-section').onclick=()=>{const s=section();if(!s)return;checkpoint();currentEntry().segments=currentEntry().segments.filter(item=>item.id!==s.id);state.selected='recorded';state.picking=null;changed();};
+$('export-sections').onclick=()=>{try{showExport(`${state.c.id}-selected-sections.gpx`,selectedGpx(currentEntry(),state.data.recording),'application/gpx+xml');}catch(error){notice(error.message,true,true);}};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.picking){state.picking=null;notice('');renderGeometry();}});
+for (const id of ['show-shade','show-contours','show-recorded','show-attempts']) $(id).onchange = applyLayers;
+for (const button of document.querySelectorAll('[data-interval]')) button.onclick = () => {
+  state.interval = Number(button.dataset.interval);
+  for (const item of document.querySelectorAll('[data-interval]')) item.setAttribute('aria-pressed',String(item===button));
+  applyLayers();
+};
+$('new-route').onclick = () => {
+  if (!state.ready) return;
+  if (currentEntry().routes.length >= 50) return notice('This case already has 50 alternatives. Export a backup before removing any.',true,true);
+  checkpoint();
+  const route = { id:crypto.randomUUID(),name:`Alternative ${currentEntry().routes.length+1}`,notes:'',draft:true,points:[] };
+  currentEntry().routes.push(route); state.selected=route.id; state.drawing=true; state.picking=null;changed();
+};
+$('finish').onclick = () => { const route=alternative(); if(!route)return; checkpoint(); route.draft=!route.draft; state.drawing=route.draft; changed(); };
+$('undo').onclick = $('undo-all').onclick = () => {
+  const previous=state.histories.get(state.c.id)?.pop(); if(!previous)return;
+  // Geometry undo should not discard names or explanations written since that edit.
+  state.review.cases[state.c.id]=restoreGeometryKeepingNotes(previous.entry,currentEntry()); state.selected=previous.selected; state.drawing=alternative()?.draft??false;state.picking=null;changed();
+};
+$('reverse').onclick = () => { const route=alternative(); if(!route)return;checkpoint();route.points.reverse();changed(); };
+$('delete').onclick = () => { const route=alternative();if(!route)return;checkpoint();currentEntry().routes=currentEntry().routes.filter(r=>r.id!==route.id);state.selected='recorded';state.drawing=false;changed(); };
+$('route-name').oninput = e => { const route=alternative();if(!route)return;route.name=e.target.value;save();const row=$('route-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=route.name||'Untitled alternative'; };
+$('route-notes').oninput = e => { if(!state.ready)return;const route=alternative()||section();if(route)route.notes=e.target.value;else currentEntry().recordedNotes=e.target.value;save(); };
+$('export-review').onclick = () => showExport('qld-bushbash-review.json',JSON.stringify(state.review,null,2),'application/json');
+$('export-gpx').onclick = () => { try { showExport(`${state.c.id}-alternative.gpx`,routeGpx(alternative(),state.data.sample),'application/gpx+xml'); } catch(error){notice(error.message,true,true);} };
+$('close-export').onclick = () => $('export-dialog').close();
+$('copy-export').onclick = async () => {
+  try { await navigator.clipboard.writeText($('export-content').value); $('export-status').textContent='Copied. Paste into a file or share it for review.'; }
+  catch { $('export-content').focus(); $('export-content').select(); $('export-status').textContent='Text selected. Use your browser’s Copy command.'; }
+};
+$('open-import').onclick = () => { $('import-content').value='';$('import-status').textContent='';$('import-dialog').showModal(); };
+$('close-import').onclick = () => $('import-dialog').close();
+$('import-review').onchange = async e => {
+  const file=e.target.files[0];e.target.value='';if(!file||!state.review)return;
+  try {
+    if(file.size>5*1024*1024)throw new Error('Review files must be smaller than 5 MiB');
+    $('import-content').value=await file.text();$('import-status').textContent=`Loaded ${file.name}`;
+  } catch(error){$('import-status').textContent=error.message;}
+};
+$('merge-import').onclick = () => {
+  try {
+    const text=$('import-content').value;
+    if(new Blob([text]).size>5*1024*1024)throw new Error('Review files must be smaller than 5 MiB');
+    state.review=mergeReviews(state.review,JSON.parse(text),state.manifest,()=>crypto.randomUUID());
+    state.histories.clear();changed();notice('Review imported. Existing notes and alternatives have been kept.',false,true);
+    $('import-dialog').close();
+  } catch(error){$('import-status').textContent=`Import failed: ${error.message}`;}
+};
+
+function readout(coordinate) {
+  if(!state.ready)return;
+  const z=state.data.sample([coordinate.lng,coordinate.lat]);
+  $('readout').textContent=`${coordinate.lat.toFixed(5)}, ${coordinate.lng.toFixed(5)} · ${z===null?'outside terrain':`${z.toFixed(1)} m`} · z${map.getZoom().toFixed(1)}`;
+}
+
+function nearestRecordingIndex(coordinate, pixel) {
+  const scale=Math.cos(coordinate.lat*Math.PI/180);let best=-1,error=Infinity;
+  state.data.recording.points.forEach((p,i)=>{
+    const d=((p[0]-coordinate.lng)*scale)**2+(p[1]-coordinate.lat)**2;
+    if(d<error){error=d;best=i;}
+  });
+  if(best<0)return null;
+  const projected=map.project(state.data.recording.points[best].slice(0,2));
+  return Math.hypot(projected.x-pixel.x,projected.y-pixel.y)<=20?best:null;
+}
+
+function pickSectionPoint(event) {
+  if(state.picking.type==='waypoint') {
+    const s=section();if(!s)return;
+    checkpoint();s.waypoints.push({id:crypto.randomUUID(),name:`Stop ${s.waypoints.length+1}`,point:[event.lngLat.lng,event.lngLat.lat]});
+    state.picking=null;notice('');changed();return;
+  }
+  const index=nearestRecordingIndex(event.lngLat,event.point);
+  if(index===null)return notice('Click directly on the full recorded line. Escape cancels.',false);
+  if(state.picking.type==='new') {
+    if(state.picking.start===null){state.picking.start=index;return notice(`Start: ${(state.data.distances[index]/1000).toFixed(2)} km. Now click the END of this section.`);}
+    if(index===state.picking.start)return notice('Choose a different point for the end.');
+    checkpoint();
+    const s={id:crypto.randomUUID(),name:`Section ${currentEntry().segments.length+1}`,notes:'',waypoints:[],start:Math.min(index,state.picking.start),end:Math.max(index,state.picking.start)};
+    currentEntry().segments.push(s);state.selected=`section:${s.id}`;
+  } else {
+    const s=section(),boundary=state.picking.type;
+    if(!s)return;
+    if((boundary==='start'&&index>=s.end)||(boundary==='end'&&index<=s.start))return notice('Start must come before end along the recording. Use the distance fields for overlapping out-and-back lines.');
+    checkpoint();s[boundary]=index;
+  }
+  state.picking=null;notice('');changed();
+}
+
+async function start() {
+  const response=await fetch('/data/manifest.json');if(!response.ok)throw new Error('Could not load terrain manifest');
+  state.manifest=await response.json();
+  if(state.manifest.version!==2)throw new Error('Prepare a version 2 terrain pack with the preserved full GPXs.');
+  storageKey=`qtopo-route-review-v1:${state.manifest.datasetId}`;
+  let saved;
+  try {
+    saved=localStorage.getItem(storageKey);
+    if(!saved)for(const previous of state.manifest.compatibleDatasetIds||[]) {
+      saved=localStorage.getItem(`qtopo-route-review-v1:${previous}`);if(saved)break;
+    }
+  } catch { /* Storage error is shown by save(). */ }
+  try {state.review=saved?validateReview(JSON.parse(saved),state.manifest):emptyReview(state.manifest);}
+  catch(error) {
+    $('export-review').disabled=false;
+    $('export-review').onclick=()=>showExport('qld-review-unreadable-backup.json',saved,'application/json');
+    throw new Error('Saved review could not be read. Export a backup before clearing this site’s browser storage. Nothing has been overwritten.');
+  }
+  $('export-review').disabled=false;
+  $('open-import').disabled=false;
+  $('case-select').replaceChildren(...state.manifest.cases.map(c=>{const o=document.createElement('option');o.value=c.id;o.textContent=c.title;return o;}));
+  $('case-select').disabled=false;
+  map=new maplibregl.Map({container:'map',style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center:[152.48,-28.21],zoom:15,maxZoom:18,minZoom:8,attributionControl:false,renderWorldCopies:false,pitchWithRotate:false,dragRotate:false});
+  map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
+  map.addControl(new maplibregl.ScaleControl({maxWidth:110,unit:'metric'}),'bottom-right');
+  map.addControl(new maplibregl.AttributionControl({compact:true,customAttribution:'Terrain © State of Queensland · Scenic Rim 2023'}),'bottom-right');
+  map.doubleClickZoom.disable();map.touchZoomRotate.disableRotation();
+  map.on('error',e=>notice(`Map error: ${e.error?.message||'Could not render terrain'}`,true));
+  map.on('click',e=>{
+    if(!state.ready||drag)return;
+    if(suppressClick){suppressClick=false;return;}
+    if(state.picking)return pickSectionPoint(e);
+    if(!state.drawing) {
+      const hits=map.queryRenderedFeatures(e.point,{layers:['alternatives','sections','attempts']});
+      if(hits[0])selectRoute(hits[0].layer.id==='alternatives'?hits[0].properties.id:`section:${hits[0].properties.id}`);
+      return;
+    }
+    const route=alternative(),point=[e.lngLat.lng,e.lngLat.lat];if(!route)return;
+    if(state.data.sample(point)===null)return notice('Draw inside the prepared terrain boundary.',false,true);
+    if(route.points.length>=MAX_POINTS)return notice(`An alternative can have up to ${MAX_POINTS} points.`,true,true);
+    let proposed;
+    try { proposed=routeStats([...route.points,point],state.data.sample); }
+    catch(error){return notice(error.message,true,true);}
+    if(!proposed.complete)return notice('This segment crosses missing elevation data.',true,true);
+    checkpoint();route.points.push(point);changed();
+  });
+  map.on('mousedown','vertices',e=>{
+    if(!state.ready||state.picking||!alternative()||e.originalEvent.button!==0)return;
+    e.preventDefault();checkpoint();drag={index:Number(e.features[0].properties.index),original:[...alternative().points[Number(e.features[0].properties.index)]]};
+    map.dragPan.disable();map.getCanvas().style.cursor='grabbing';suppressClick=true;
+    const move=ev=>{
+      if(!drag)return;
+      const point=[ev.lngLat.lng,ev.lngLat.lat];if(state.data.sample(point)===null)return;
+      const points=alternative().points.map((p,i)=>i===drag.index?point:p);
+      try {if(!routeStats(points,state.data.sample).complete)return;}catch{return;}
+      alternative().points=points;renderGeometry();renderStats();
+    };
+    const stop=()=>{if(!drag)return;drag=null;map.off('mousemove',move);map.off('mouseup',stop);window.removeEventListener('mouseup',stop);map.dragPan.enable();changed();setTimeout(()=>{suppressClick=false;},0);};
+    map.on('mousemove',move);map.once('mouseup',stop);window.addEventListener('mouseup',stop,{once:true});
+  });
+  map.on('mousedown','ends',e=>{
+    if(!state.ready||state.picking||drag||!section()||e.originalEvent.button!==0)return;
+    e.preventDefault();checkpoint();drag={boundary:e.features[0].properties.boundary};
+    map.dragPan.disable();suppressClick=true;
+    const move=ev=>{
+      if(!drag)return;const index=nearestRecordingIndex(ev.lngLat,ev.point),s=section();
+      if(index===null||!s||(drag.boundary==='start'&&index>=s.end)||(drag.boundary==='end'&&index<=s.start))return;
+      s[drag.boundary]=index;renderGeometry();renderStats();renderAttempts();
+      $(`section-${drag.boundary}`).value=(state.data.distances[index]/1000).toFixed(3);
+    };
+    const stop=()=>{if(!drag)return;drag=null;map.off('mousemove',move);map.off('mouseup',stop);window.removeEventListener('mouseup',stop);map.dragPan.enable();changed();setTimeout(()=>{suppressClick=false;},0);};
+    map.on('mousemove',move);map.once('mouseup',stop);window.addEventListener('mouseup',stop,{once:true});
+  });
+  map.on('mousedown','waypoints',e=>{
+    if(!state.ready||state.picking||drag||!section()||e.originalEvent.button!==0)return;
+    e.preventDefault();checkpoint();drag={waypointId:e.features[0].properties.id};
+    map.dragPan.disable();suppressClick=true;
+    const move=ev=>{
+      if(!drag)return;const waypoint=section()?.waypoints.find(w=>w.id===drag.waypointId);if(!waypoint)return;
+      waypoint.point=[ev.lngLat.lng,ev.lngLat.lat];renderGeometry();renderAttempts();
+    };
+    const stop=()=>{if(!drag)return;drag=null;map.off('mousemove',move);map.off('mouseup',stop);window.removeEventListener('mouseup',stop);map.dragPan.enable();changed();setTimeout(()=>{suppressClick=false;},0);};
+    map.on('mousemove',move);map.once('mouseup',stop);window.addEventListener('mouseup',stop,{once:true});
+  });
+  map.on('mousemove',e=>readout(e.lngLat));
+  map.on('zoom',()=>{readout(map.getCenter());contourDetail();});
+  map.on('moveend',()=>readout(map.getCenter()));
+  await new Promise(resolve=>map.once('load',resolve));
+  let preferred;try{preferred=localStorage.getItem('qtopo-review-last-case');}catch{}
+  const first=state.manifest.cases.find(c=>c.id===preferred)||state.manifest.cases[0];
+  $('case-select').value=first.id;save();await selectCase(first.id);
+}
+start().catch(error=>notice(error.message,true));

@@ -1,0 +1,351 @@
+import { distance, elevationSampler } from './core.mjs';
+
+const MERCATOR = 6378137;
+const EARTH = 6371008.8;
+const MAX_EXPANDED = 400000;
+const EPSILON = 1e-7;
+const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+const WEIGHTS = Object.freeze({ distance: 1, ascent: 14, descent: 3, steepGrade: 16, crossSlope: 8, gully: 8 });
+const GENTLE_GRADE = 0.35;
+const GULLY_RADIUS = 8;
+const radians = degrees => degrees * Math.PI / 180;
+const longitude = x => x / MERCATOR * 180 / Math.PI;
+const latitude = y => Math.atan(Math.sinh(y / MERCATOR)) * 180 / Math.PI;
+const validCoordinate = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)
+  && Math.abs(p[0]) <= 180 && Math.abs(p[1]) < 85.051129;
+
+class MinHeap {
+  items = [];
+  push(value) {
+    let i = this.items.length;
+    this.items.push(value);
+    while (i > 0) {
+      const parent = (i - 1) >>> 1;
+      if (this.items[parent].f <= value.f) break;
+      this.items[i] = this.items[parent];
+      i = parent;
+    }
+    this.items[i] = value;
+  }
+  pop() {
+    const first = this.items[0], last = this.items.pop();
+    if (this.items.length) {
+      let i = 0;
+      while (i * 2 + 1 < this.items.length) {
+        let child = i * 2 + 1;
+        if (child + 1 < this.items.length && this.items[child + 1].f < this.items[child].f) child++;
+        if (this.items[child].f >= last.f) break;
+        this.items[i] = this.items[child];
+        i = child;
+      }
+      this.items[i] = last;
+    }
+    return first;
+  }
+}
+
+function latticeAxis(size, step) {
+  const result = [];
+  for (let i = 0; i < size; i += step) result.push(i);
+  if (result.at(-1) !== size - 1) result.push(size - 1);
+  return result;
+}
+
+function lowerCell(values, value) {
+  let lo = 0, hi = values.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (values[mid] <= value) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * A provisional terrain-only baseline. The graph uses a coarse lattice, but
+ * every traversed edge and exact-anchor connector is checked at native scale.
+ * No recorded GPX geometry is read, and failure never produces a straight line.
+ *
+ * Options: latticeSpacingMetres (default 4), maxExpandedNodes (default/cap 400k).
+ * route() is synchronous; use routing-worker.mjs to keep the UI responsive.
+ */
+export function createTerrainRouter(grid, buffer, options = {}) {
+  elevationSampler(grid, buffer); // Keep the numeric-grid contract identical to the review app.
+  const { width, height, nodata, transform: [x0, dx, , y0, , dy] } = grid;
+  const spacing = options.latticeSpacingMetres ?? 4;
+  const maxExpanded = options.maxExpandedNodes ?? MAX_EXPANDED;
+  if (!Number.isFinite(spacing) || spacing < 1 || spacing > 20
+      || !Number.isInteger(maxExpanded) || maxExpanded < 1 || maxExpanded > MAX_EXPANDED) {
+    throw new Error('Invalid router spacing or expansion budget');
+  }
+  const view = new DataView(buffer);
+  const validElevation = z => Number.isFinite(z) && z !== nodata;
+  const read = (x, y) => view.getFloat32((y * width + x) * 4, true);
+  let missingCells = 0;
+  for (let i = 0; i < width * height; i++) if (!validElevation(view.getFloat32(i * 4, true))) missingCells++;
+  const centreScale = EARTH / MERCATOR / Math.cosh((y0 + height * dy / 2) / MERCATOR);
+  const strideX = Math.max(1, Math.round(spacing / (dx * centreScale)));
+  const strideY = Math.max(1, Math.round(spacing / (-dy * centreScale)));
+  const columns = latticeAxis(width, strideX), rows = latticeAxis(height, strideY);
+  const nx = columns.length, ny = rows.length, count = nx * ny;
+  if (count > 2000000) throw new Error('Elevation crop is too large for this bounded local router');
+  const lons = columns.map(x => longitude(x0 + (x + 0.5) * dx));
+  const lats = rows.map(y => latitude(y0 + (y + 0.5) * dy));
+  // Eight directed costs share each native evaluation with its reverse edge.
+  const edgeCosts = new Float64Array(count * 8).fill(NaN);
+  const gullies = new Float64Array(count).fill(NaN);
+  const scores = new Float64Array(count);
+  const parents = new Int32Array(count);
+  const seen = new Uint32Array(count), closed = new Uint32Array(count);
+  let generation = 0;
+
+  const assumptions = Object.freeze({
+    version: 1,
+    kind: 'provisional-terrain-only-baseline',
+    algorithm: 'A* on an 8-neighbour lattice; admissible spherical ground-distance plus unavoidable net elevation-cost lower bound; independent ordered waypoint legs',
+    source: 'Native Float32 LE DEM in EPSG:3857; no recorded-line attraction or learned weights',
+    lattice: Object.freeze({ requestedGroundMetres: spacing, strideCells: [strideX, strideY],
+      approximateGroundMetres: [strideX * dx * centreScale, strideY * -dy * centreScale], nodes: count }),
+    maxExpandedNodes: maxExpanded,
+    budget: 'Shared node-expansion cap across all legs of one request; no partial route on exhaustion',
+    weights: WEIGHTS,
+    costFormula: 'ground metres + 14*ascent + 3*descent + 16*integral(max(0,abs(along-grade)-0.35)^2 ds) + 8*integral(abs(cross-slope grade) ds) + 8*distance*mean local gully strength',
+    grade: 'Rise/run in ground metres, not degrees; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade; no hard slope/passability threshold',
+    crossSlope: 'Gradient perpendicular to travel from native neighbouring cells; centred differences where available, otherwise one-sided differences within coverage',
+    gully: 'Maximum positive min(opposing bank elevations)-centre elevation, divided by an 8 m radius, over four axes; only valid opposing samples count; a local concavity proxy, not mapped hydrology',
+    gullyRadiusMetres: GULLY_RADIUS,
+    validation: 'Every lattice edge and exact-anchor connector samples at at most half the smaller native pixel spacing; every crossed interpolation cell is checked when nodata exists, including diagonal corner supports',
+    anchors: 'Exact start, end and required waypoints in supplied order; native-verified connectors to nearby lattice nodes; no straight-line fallback',
+    nativeMissingCells: missingCells,
+    approximation: 'Coarse lattice can miss narrow passages or better routes; no smoothing; native DEM noise can inflate climb cost; incomplete gully stencils omit unavailable bank pairs',
+    limitations: 'No vegetation, mapped tracks, cliffs/passability, water flow, land access or safety model; not a safe-route or continuous-terrain optimality claim',
+  });
+
+  function sample(x, y) {
+    if (x < -0.5 - EPSILON || x > width - 0.5 + EPSILON || y < -0.5 - EPSILON || y > height - 0.5 + EPSILON) return null;
+    x = Math.max(0, Math.min(width - 1, x));
+    y = Math.max(0, Math.min(height - 1, y));
+    // Avoid projection round-off changing the support at an exact cell centre.
+    if (Math.abs(x - Math.round(x)) < 1e-8) x = Math.round(x);
+    if (Math.abs(y - Math.round(y)) < 1e-8) y = Math.round(y);
+    const left = Math.floor(x), top = Math.floor(y);
+    const right = Math.min(width - 1, left + 1), bottom = Math.min(height - 1, top + 1);
+    const fx = x - left, fy = y - top;
+    const zs = [read(left, top), read(right, top), read(left, bottom), read(right, bottom)];
+    const ws = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
+    let z = 0;
+    for (let i = 0; i < 4; i++) {
+      if (ws[i] <= 1e-12) continue;
+      if (!validElevation(zs[i])) return null;
+      z += zs[i] * ws[i];
+    }
+    return z;
+  }
+
+  function vertex(id) {
+    const ix = id % nx, iy = Math.floor(id / nx);
+    return { x: columns[ix], y: rows[iy], coordinate: [lons[ix], lats[iy]], id };
+  }
+
+  function anchor(coordinate) {
+    return { x: (MERCATOR * radians(coordinate[0]) - x0) / dx - 0.5,
+      y: (MERCATOR * Math.asinh(Math.tan(radians(coordinate[1]))) - y0) / dy - 0.5,
+      coordinate: [...coordinate], id: -1 };
+  }
+
+  function gully(v) {
+    if (v.id >= 0 && !Number.isNaN(gullies[v.id])) return gullies[v.id];
+    const z = sample(v.x, v.y);
+    if (z === null) return 0;
+    const scale = EARTH / MERCATOR / Math.cosh((y0 + (v.y + 0.5) * dy) / MERCATOR);
+    const rx = GULLY_RADIUS / (dx * scale), ry = GULLY_RADIUS / (-dy * scale);
+    let strength = 0;
+    for (const [ux, uy] of [[1, 0], [0, 1], [Math.SQRT1_2, Math.SQRT1_2], [Math.SQRT1_2, -Math.SQRT1_2]]) {
+      const a = sample(v.x + ux * rx, v.y + uy * ry), b = sample(v.x - ux * rx, v.y - uy * ry);
+      if (a !== null && b !== null) strength = Math.max(strength, (Math.min(a, b) - z) / GULLY_RADIUS);
+    }
+    if (v.id >= 0) gullies[v.id] = strength;
+    return strength;
+  }
+
+  function crossSlope(x, y, east, north, scale) {
+    const col = Math.max(0, Math.min(width - 1, Math.round(x)));
+    const row = Math.max(0, Math.min(height - 1, Math.round(y)));
+    const z = read(col, row);
+    const west = col > 0 ? read(col - 1, row) : NaN;
+    const eastZ = col + 1 < width ? read(col + 1, row) : NaN;
+    const northZ = row > 0 ? read(col, row - 1) : NaN;
+    const south = row + 1 < height ? read(col, row + 1) : NaN;
+    const gradient = (negative, positive, step) => validElevation(negative) && validElevation(positive)
+      ? (positive - negative) / (2 * step)
+      : validElevation(positive) ? (positive - z) / step
+        : validElevation(negative) ? (z - negative) / step : 0;
+    const gx = gradient(west, eastZ, dx * scale);
+    const gy = gradient(south, northZ, -dy * scale);
+    return Math.abs(gx * north - gy * east);
+  }
+
+  // Native samples alone can miss a tiny nodata intersection near a corner.
+  // Within an interpolation cell the contributing pixels do not change; an
+  // interior point of every crossed cell therefore verifies the entire support.
+  function supportsCovered(a, b) {
+    if (!missingCells) return true;
+    const breaks = [0, 1];
+    for (const axis of ['x', 'y']) {
+      const delta = b[axis] - a[axis];
+      if (Math.abs(delta) < 1e-12) continue;
+      const low = Math.min(a[axis], b[axis]), high = Math.max(a[axis], b[axis]);
+      for (let cell = Math.floor(low) + 1; cell < high; cell++) breaks.push((cell - a[axis]) / delta);
+    }
+    breaks.sort((a, b) => a - b);
+    for (let i = 1; i < breaks.length; i++) {
+      if (breaks[i] - breaks[i - 1] <= 1e-12) continue;
+      const t = (breaks[i] + breaks[i - 1]) / 2;
+      if (sample(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) === null) return false;
+    }
+    return true;
+  }
+
+  function evaluateEdge(a, b) {
+    let previousZ = sample(a.x, a.y);
+    if (previousZ === null || sample(b.x, b.y) === null || !supportsCovered(a, b)) return null;
+    const length = distance(a.coordinate, b.coordinate);
+    if (length < 1e-9) return { forward: 0, reverse: 0, length: 0, ascent: 0, descent: 0 };
+    const px = (b.x - a.x) * dx, py = (b.y - a.y) * dy;
+    const projected = Math.hypot(px, py), scale = length / projected;
+    const east = px / projected, north = py / projected;
+    const steps = Math.max(1, Math.ceil(projected / (0.5 * Math.min(dx, -dy))));
+    const ds = length / steps;
+    let ascent = 0, descent = 0, steep = 0, cross = 0;
+    let previousCross = crossSlope(a.x, a.y, east, north, scale);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+      const z = sample(x, y);
+      if (z === null) return null;
+      const change = z - previousZ, grade = Math.abs(change) / ds;
+      ascent += Math.max(0, change);
+      descent += Math.max(0, -change);
+      steep += ds * Math.max(0, grade - GENTLE_GRADE) ** 2;
+      const currentCross = crossSlope(x, y, east, north, scale);
+      cross += ds * (previousCross + currentCross) / 2;
+      previousCross = currentCross;
+      previousZ = z;
+    }
+    const base = length + WEIGHTS.steepGrade * steep + WEIGHTS.crossSlope * cross
+      + WEIGHTS.gully * length * (gully(a) + gully(b)) / 2;
+    return { forward: base + WEIGHTS.ascent * ascent + WEIGHTS.descent * descent,
+      reverse: base + WEIGHTS.ascent * descent + WEIGHTS.descent * ascent, length, ascent, descent };
+  }
+
+  function neighbourCost(id, next, direction) {
+    const key = id * 8 + direction;
+    if (Number.isNaN(edgeCosts[key])) {
+      const edge = evaluateEdge(vertex(id), vertex(next));
+      edgeCosts[key] = edge ? edge.forward : Infinity;
+      edgeCosts[next * 8 + (direction + 4) % 8] = edge ? edge.reverse : Infinity;
+    }
+    return edgeCosts[key];
+  }
+
+  function connections(v, outgoing) {
+    const ix = lowerCell(columns, v.x), iy = lowerCell(rows, v.y);
+    const result = new Map();
+    for (let y = Math.max(0, iy - 1); y <= Math.min(ny - 1, iy + 2); y++) {
+      for (let x = Math.max(0, ix - 1); x <= Math.min(nx - 1, ix + 2); x++) {
+        const id = y * nx + x, edge = evaluateEdge(v, vertex(id));
+        if (edge) result.set(id, outgoing ? edge.forward : edge.reverse);
+      }
+    }
+    return result;
+  }
+
+  function legRoute(start, end, state, progress) {
+    if (start.coordinate.every((v, i) => v === end.coordinate[i])) return { status: 'ok', vertices: [start, end] };
+    const starts = connections(start, true), ends = connections(end, false);
+    if (!starts.size || !ends.size) return { status: 'no-route', message: 'An anchor has no native-verified connection to the search lattice. A data gap or a passage narrower than the lattice may prevent routing.' };
+    generation = (generation + 1) >>> 0;
+    if (!generation) { seen.fill(0); closed.fill(0); generation = 1; }
+    const heap = new MinHeap();
+    const endElevation = sample(end.x, end.y);
+    // Any route must cover the ground displacement and its net elevation
+    // change. Their costs are separate nonnegative terms in every graph edge,
+    // so their sum remains an admissible, consistent lower bound.
+    const heuristic = id => {
+      const v = vertex(id), delta = endElevation - read(v.x, v.y);
+      return distance(v.coordinate, end.coordinate)
+        + WEIGHTS.ascent * Math.max(0, delta) + WEIGHTS.descent * Math.max(0, -delta);
+    };
+    for (const [id, g] of starts) {
+      seen[id] = generation;
+      scores[id] = g;
+      parents[id] = -1;
+      heap.push({ id, g, f: g + heuristic(id) });
+    }
+    let best = Infinity, bestNode = -1;
+    while (heap.items.length) {
+      const current = heap.pop(), { id, g } = current;
+      if (g !== scores[id] || closed[id] === generation) continue;
+      if (current.f >= best) break;
+      if (state.expanded >= maxExpanded) return { status: 'budget-exceeded', message: `The shared ${maxExpanded.toLocaleString('en-US')}-node search budget was reached before all required legs were solved. No partial route is returned.` };
+      closed[id] = generation;
+      state.expanded++;
+      if (ends.has(id) && g + ends.get(id) < best) { best = g + ends.get(id); bestNode = id; }
+      const ix = id % nx, iy = Math.floor(id / nx);
+      for (let direction = 0; direction < 8; direction++) {
+        const [vx, vy] = DIRECTIONS[direction], x = ix + vx, y = iy + vy;
+        if (x < 0 || x >= nx || y < 0 || y >= ny) continue;
+        const next = y * nx + x;
+        if (closed[next] === generation) continue;
+        const cost = neighbourCost(id, next, direction), score = g + cost;
+        if (!Number.isFinite(cost) || score >= best || (seen[next] === generation && score >= scores[next])) continue;
+        seen[next] = generation;
+        scores[next] = score;
+        parents[next] = id;
+        heap.push({ id: next, g: score, f: score + heuristic(next) });
+      }
+      if (state.expanded % 4096 === 0) progress?.({ expandedNodes: state.expanded, frontierNodes: heap.items.length });
+    }
+    if (bestNode < 0) return { status: 'no-route', message: 'No route was found within the available DEM and coarse search lattice. Data gaps or narrow passages may disconnect the graph; this does not prove the terrain is impassable.' };
+    const vertices = [];
+    for (let id = bestNode; id >= 0; id = parents[id]) vertices.push(vertex(id));
+    vertices.reverse();
+    return { status: 'ok', vertices: [start, ...vertices, end] };
+  }
+
+  function route(request, onProgress) {
+    const state = { expanded: 0 };
+    const result = (status, extra = {}) => ({ status, ...extra, assumptions, expandedNodes: state.expanded });
+    try {
+      const { start, end, waypoints = [] } = request ?? {};
+      if (!validCoordinate(start) || !validCoordinate(end) || !Array.isArray(waypoints)
+          || waypoints.length > 100 || !waypoints.every(validCoordinate)) return result('error', { message: 'Provide valid start/end coordinates and at most 100 ordered waypoints.' });
+      const anchors = [start, ...waypoints, end].map(anchor);
+      for (let i = 0; i < anchors.length; i++) if (sample(anchors[i].x, anchors[i].y) === null) {
+        return result('outside-coverage', { message: `Required anchor ${i + 1} is outside the DEM or needs missing elevation cells.`, anchorIndex: i });
+      }
+      const vertices = [], waypointIndices = [0];
+      for (let i = 1; i < anchors.length; i++) {
+        const progress = value => onProgress?.({ leg: i, legs: anchors.length - 1, maxExpandedNodes: maxExpanded, ...value });
+        progress({ expandedNodes: state.expanded, frontierNodes: 0 });
+        const leg = legRoute(anchors[i - 1], anchors[i], state, progress);
+        if (leg.status !== 'ok') return result(leg.status, { message: leg.message, leg: i });
+        vertices.push(...(vertices.length ? leg.vertices.slice(1) : leg.vertices));
+        waypointIndices.push(vertices.length - 1);
+      }
+      const metrics = { length: 0, ascent: 0, descent: 0, cost: 0 };
+      // Recheck the returned polyline, not merely its selected graph nodes.
+      for (let i = 1; i < vertices.length; i++) {
+        const edge = evaluateEdge(vertices[i - 1], vertices[i]);
+        if (!edge) return result('error', { message: 'Final native DEM verification failed; no route is returned.' });
+        metrics.length += edge.length;
+        metrics.ascent += edge.ascent;
+        metrics.descent += edge.descent;
+        metrics.cost += edge.forward;
+      }
+      return result('ok', { points: vertices.map(v => [...v.coordinate]), waypointIndices, metrics });
+    } catch (error) {
+      return result('error', { message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { route, assumptions };
+}

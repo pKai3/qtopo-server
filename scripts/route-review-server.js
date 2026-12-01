@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pipeline } = require('node:stream');
+const { createHash } = require('node:crypto');
+
+const ROOT = path.resolve(__dirname, '..');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.json': 'application/json', '.geojson': 'application/geo+json', '.png': 'image/png', '.pbf': 'application/x-protobuf', '.f32': 'application/octet-stream' };
+
+function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts') }) {
+  const dataRoot = fs.realpathSync(dataDir);
+  const manifest = JSON.parse(fs.readFileSync(path.join(dataRoot, 'manifest.json'), 'utf8'));
+  if (![1,2].includes(manifest.version) || !/^[a-f0-9]{64}$/.test(manifest.datasetId) || !Array.isArray(manifest.cases) || manifest.cases.length !== 3) throw new Error('Invalid QLD review pack');
+  const files = new Map();
+  const tileDatabases = new Map();
+  function add(url, root, name) {
+    const base = fs.realpathSync(root), file = fs.realpathSync(path.join(base, name));
+    if (!file.startsWith(base + path.sep) || !fs.statSync(file).isFile()) throw new Error('Review assets must remain within their directory');
+    files.set(url, file);
+  }
+  for (const name of ['index.html', 'review.css', 'review.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
+  for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
+  add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
+  add('/data/manifest.json', dataRoot, 'manifest.json');
+  const ids = new Set();
+  for (const c of manifest.cases) {
+    if (!/^[a-z0-9-]+$/.test(c.id) || ids.has(c.id) || c.source?.nativeSpacingMetres !== 1) throw new Error('Invalid review case');
+    ids.add(c.id);
+    for (const name of ['elevation.f32', 'hillshade.png', 'recorded.geojson']) add(`/data/${c.id}/${name}`, dataRoot, `${c.id}/${name}`);
+    if (manifest.version >= 2) {
+      add(`/data/${c.id}/full-route.json`, dataRoot, `${c.id}/full-route.json`);
+      add(`/data/${c.id}/contours.mbtiles`, dataRoot, `${c.id}/contours.mbtiles`);
+      const dbFile = files.get(`/data/${c.id}/contours.mbtiles`);
+      files.delete(`/data/${c.id}/contours.mbtiles`);
+      if (createHash('sha256').update(fs.readFileSync(dbFile)).digest('hex') !== c.files['contours.mbtiles'].sha256) throw new Error('Contour tiles checksum mismatch');
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(dbFile, { readOnly: true });
+      tileDatabases.set(c.id, { db, query: db.prepare('SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?') });
+    } else add(`/data/${c.id}/contours.geojson`, dataRoot, `${c.id}/contours.geojson`);
+  }
+  const server = http.createServer((req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    const fail = (code, message) => { res.writeHead(code, { 'Content-Type': 'text/plain' }); res.end(message); };
+    try {
+      const origin = new URL(`http://${req.headers.host}`);
+      if (!['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname) || req.headers['sec-fetch-site'] === 'cross-site'
+          || (req.headers.origin && req.headers.origin !== origin.origin)) return fail(403, 'Local review only');
+      if (!['GET', 'HEAD'].includes(req.method)) return fail(405, 'Read-only server');
+      const url = new URL(req.url, origin);
+      const tile = /^\/data\/([a-z0-9-]+)\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
+      if (tile) {
+        const db = tileDatabases.get(tile[1]), z=Number(tile[2]), x=Number(tile[3]), y=Number(tile[4]);
+        if (!db || z<12 || z>18 || x>=2**z || y>=2**z) return fail(404, 'Not found');
+        const row=db.query.get(z,x,2**z-1-y);
+        if (!row) { res.writeHead(204); return res.end(); }
+        const data=Buffer.from(row.tile_data);
+        res.setHeader('Content-Type','application/x-protobuf');
+        if(data[0]===0x1f && data[1]===0x8b)res.setHeader('Content-Encoding','gzip');
+        res.setHeader('Content-Length',data.length);
+        return res.end(req.method==='HEAD'?undefined:data);
+      }
+      if (url.pathname === '/healthz') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ ready: true, cases: manifest.cases.length }));
+      }
+      const file = files.get(decodeURIComponent(url.pathname));
+      if (!file) return fail(404, 'Not found');
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Content-Length': fs.statSync(file).size });
+      if (req.method === 'HEAD') return res.end();
+      pipeline(fs.createReadStream(file), res, () => {});
+    } catch {
+      if (!res.headersSent) fail(400, 'Invalid request');
+      else res.destroy();
+    }
+  });
+  server.on('close', () => { for(const {db} of tileDatabases.values())db.close(); });
+  return server;
+}
+
+if (require.main === module) {
+  if (!process.env.REVIEW_DATA_DIR) throw new Error('Set REVIEW_DATA_DIR to a prepared private QLD review pack');
+  const port = Number(process.env.PORT || 8789);
+  const server = createReviewServer({ dataDir: process.env.REVIEW_DATA_DIR, vendorDir: process.env.REVIEW_VENDOR_DIR });
+  server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`QLD terrain review listening on port ${port}; private data: ${process.env.REVIEW_DATA_DIR}`));
+  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.close(() => process.exit(0)));
+}
+module.exports = { createReviewServer };

@@ -1,0 +1,208 @@
+const EARTH = 6371008.8;
+const MERCATOR = 6378137;
+const radians = value => value * Math.PI / 180;
+export const MAX_POINTS = 2000;
+
+export function distance(a, b) {
+  const dlat = radians(b[1] - a[1]), dlon = radians(b[0] - a[0]);
+  const h = Math.sin(dlat / 2) ** 2 + Math.cos(radians(a[1])) * Math.cos(radians(b[1])) * Math.sin(dlon / 2) ** 2;
+  return 2 * EARTH * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+export function elevationSampler(grid, buffer) {
+  const { width, height, transform: [x0, dx, rx, y0, ry, dy], nodata } = grid;
+  if (grid.crs !== 'EPSG:3857' || grid.encoding !== 'float32-le' || rx !== 0 || ry !== 0 || dx <= 0 || dy >= 0
+      || !grid.transform.every(Number.isFinite) || !Number.isFinite(nodata)
+      || !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1
+      || buffer.byteLength !== width * height * 4) throw new Error('Invalid elevation grid');
+  const view = new DataView(buffer);
+  return ([lng, lat]) => {
+    if (!Number.isFinite(lng) || Math.abs(lng) > 180 || !Number.isFinite(lat) || Math.abs(lat) >= 85.051129) return null;
+    let col = (MERCATOR * radians(lng) - x0) / dx;
+    let row = (MERCATOR * Math.asinh(Math.tan(radians(lat))) - y0) / dy;
+    if (col < -1e-7 || row < -1e-7 || col > width + 1e-7 || row > height + 1e-7) return null;
+    col = Math.max(0, Math.min(width - 1, col - 0.5));
+    row = Math.max(0, Math.min(height - 1, row - 0.5));
+    const left = Math.floor(col), top = Math.floor(row), right = Math.min(width - 1, left + 1), bottom = Math.min(height - 1, top + 1);
+    const fx = col - left, fy = row - top;
+    let value = 0;
+    for (const [x, y, weight] of [[left, top, (1-fx)*(1-fy)], [right, top, fx*(1-fy)], [left, bottom, (1-fx)*fy], [right, bottom, fx*fy]]) {
+      if (weight <= 1e-12) continue;
+      const z = view.getFloat32((y * width + x) * 4, true);
+      if (!Number.isFinite(z) || z === nodata) return null;
+      value += z * weight;
+    }
+    return value;
+  };
+}
+
+// Fixed distance spacing avoids accumulating ascent at the GPX's recording rate.
+// These are DEM estimates, not corrected walking effort or route recommendations.
+export function routeStats(points, sample, spacing = 5) {
+  if (!Number.isFinite(spacing) || spacing < 1) throw new Error('Invalid profile spacing');
+  if (!points.length) return { length: 0, ascent: 0, descent: 0, complete: true, profile: [] };
+  let length = 0, next = spacing;
+  const profile = [{ distance: 0, elevation: sample(points[0]), coordinate: points[0] }];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i-1], b = points[i], segment = distance(a, b);
+    if (length + segment > 100000) throw new Error('Review routes are limited to 100 km');
+    while (segment > 0 && next < length + segment) {
+      const fraction = (next - length) / segment;
+      const coordinate = [a[0] + fraction*(b[0]-a[0]), a[1] + fraction*(b[1]-a[1])];
+      profile.push({ distance: next, elevation: sample(coordinate), coordinate });
+      next += spacing;
+    }
+    length += segment;
+  }
+  if (length > 0) profile.push({ distance: length, elevation: sample(points.at(-1)), coordinate: points.at(-1) });
+  let ascent = 0, descent = 0;
+  const complete = profile.every(p => p.elevation !== null);
+  for (let i = 1; i < profile.length; i++) {
+    if (profile[i].elevation === null || profile[i-1].elevation === null) continue;
+    const delta = profile[i].elevation - profile[i-1].elevation;
+    ascent += Math.max(0, delta); descent += Math.max(0, -delta);
+  }
+  return { length, ascent: complete ? ascent : null, descent: complete ? descent : null, complete, profile };
+}
+
+export function emptyReview(manifest) {
+  return { version: 2, datasetId: manifest.datasetId, cases: Object.fromEntries(manifest.cases.map(c => [c.id, {
+    recordedNotes: '', routes: [], segments: (c.suggestedSegments || []).map(s => ({...s, notes: '', waypoints: []})),
+  }])) };
+}
+
+export function validateReview(value, manifest) {
+  if (!value || ![1,2].includes(value.version) || (value.datasetId !== manifest.datasetId && !manifest.compatibleDatasetIds?.includes(value.datasetId)) || !value.cases || typeof value.cases !== 'object') {
+    throw new Error('This review belongs to a different terrain pack or uses an unsupported format');
+  }
+  const output = emptyReview(manifest);
+  const text = (s, max) => typeof s === 'string' && s.length <= max;
+  if (Object.keys(value.cases).some(id => !manifest.cases.some(c => c.id === id))) throw new Error('Unknown case in review');
+  for (const c of manifest.cases) {
+    const entry = value.cases[c.id];
+    if (!entry || !text(entry.recordedNotes, 10000) || !Array.isArray(entry.routes) || entry.routes.length > 50) throw new Error('Invalid case notes or route count');
+    const ids = new Set();
+    const segments = value.version === 1 ? output.cases[c.id].segments : entry.segments;
+    if (!Array.isArray(segments) || segments.length > 50) throw new Error('Invalid selected sections');
+    const segmentIds = new Set();
+    output.cases[c.id] = { recordedNotes: entry.recordedNotes, segments: segments.map(s => {
+      if (!s || !text(s.id,100) || !s.id || segmentIds.has(s.id) || !text(s.name,160) || !text(s.notes,10000)
+        || !Number.isInteger(s.start) || !Number.isInteger(s.end) || s.start < 0 || s.start >= s.end || s.end >= c.fullPointCount) throw new Error('Invalid selected section range');
+      segmentIds.add(s.id);
+      const waypointIds = new Set(), waypoints = s.waypoints ?? [];
+      if (!Array.isArray(waypoints) || waypoints.length > 20) throw new Error('A section can have up to 20 required waypoints');
+      return {id:s.id,name:s.name,notes:s.notes,start:s.start,end:s.end,waypoints:waypoints.map(w => {
+        if (!w || !text(w.id,100) || !w.id || waypointIds.has(w.id) || !text(w.name,160)
+          || !Array.isArray(w.point) || w.point.length !== 2 || !w.point.every(Number.isFinite)
+          || Math.abs(w.point[0]) > 180 || Math.abs(w.point[1]) >= 85.051129) throw new Error('Invalid required waypoint');
+        waypointIds.add(w.id);
+        return {id:w.id,name:w.name,point:[...w.point]};
+      })};
+    }), routes: entry.routes.map(r => {
+      if (!r || !text(r.id, 100) || !r.id || ids.has(r.id) || !text(r.name, 160) || !text(r.notes, 10000)
+        || typeof r.draft !== 'boolean' || !Array.isArray(r.points) || r.points.length > MAX_POINTS || (!r.draft && r.points.length < 2)) throw new Error('Invalid alternative route');
+      ids.add(r.id);
+      const [west, south, east, north] = c.bounds;
+      const points = r.points.map(p => {
+        if (!Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite) || p[0] < west || p[0] > east || p[1] < south || p[1] > north) throw new Error('Route point is outside the available terrain');
+        return [...p];
+      });
+      let length = 0;
+      for (let i = 1; i < points.length; i++) length += distance(points[i-1], points[i]);
+      if (length > 100000) throw new Error('Review routes are limited to 100 km');
+      return { id: r.id, name: r.name, notes: r.notes, draft: r.draft, points };
+    }) };
+  }
+  return output;
+}
+
+export function mergeReviews(current, imported, manifest, newId) {
+  const merged = validateReview(current, manifest);
+  const incoming = validateReview(imported, manifest);
+  for (const c of manifest.cases) {
+    const a = merged.cases[c.id], b = incoming.cases[c.id];
+    const separator = '\n\n— Imported notes —\n\n';
+    if (b.recordedNotes && !a.recordedNotes.split(separator).includes(b.recordedNotes)) a.recordedNotes = [a.recordedNotes, b.recordedNotes].filter(Boolean).join(separator);
+    for (const route of b.routes) {
+      const importedName = `${route.name.slice(0, 149)} (imported)`;
+      if (a.routes.some(r => r.notes === route.notes && r.draft === route.draft && (r.name === route.name || r.name === importedName)
+          && JSON.stringify(r.points) === JSON.stringify(route.points))) continue;
+      const existing = a.routes.find(r => r.id === route.id);
+      a.routes.push(existing ? { ...route, id: newId(), name: importedName } : route);
+    }
+    for (const section of b.segments) {
+      if (a.segments.some(s => s.start===section.start && s.end===section.end && s.notes===section.notes && JSON.stringify(s.waypoints)===JSON.stringify(section.waypoints) && (s.name===section.name || s.name===`${section.name.slice(0,149)} (imported)`))) continue;
+      a.segments.push(a.segments.some(s=>s.id===section.id) ? {...section,id:newId(),name:`${section.name.slice(0,149)} (imported)`} : section);
+    }
+  }
+  return validateReview(merged, manifest);
+}
+
+export function recordingDistances(points) {
+  const result=[0];
+  for(let i=1;i<points.length;i++) result.push(result[i-1]+distance(points[i-1],points[i]));
+  return result;
+}
+
+export function restoreGeometryKeepingNotes(previous, current) {
+  const restored=structuredClone(previous);
+  restored.recordedNotes=current.recordedNotes;
+  for(const route of restored.routes) {
+    const now=current.routes.find(r=>r.id===route.id);
+    if(now){route.notes=now.notes;route.name=now.name;}
+  }
+  for(const section of restored.segments) {
+    const now=current.segments.find(s=>s.id===section.id);
+    if(!now)continue;
+    section.notes=now.notes;section.name=now.name;
+    for(const waypoint of section.waypoints) {
+      const named=now.waypoints.find(w=>w.id===waypoint.id);
+      if(named)waypoint.name=named.name;
+    }
+  }
+  return restored;
+}
+
+export function indexAtDistance(distances, metres) {
+  let lo=0,hi=distances.length-1;
+  while(lo<hi){const mid=Math.floor((lo+hi)/2);if(distances[mid]<metres)lo=mid+1;else hi=mid;}
+  return lo>0 && Math.abs(distances[lo-1]-metres)<Math.abs(distances[lo]-metres)?lo-1:lo;
+}
+
+export function recordingParts(points, gaps, start=0, end=points.length-1) {
+  const breaks=new Set(gaps.map(g=>g.afterIndex));
+  const parts=[];let part=[];
+  for(let i=start;i<=end;i++) {
+    part.push(points[i].slice(0,2));
+    if(breaks.has(i)&&i<end){if(part.length>=2)parts.push(part);part=[];}
+  }
+  if(part.length>=2)parts.push(part);
+  return parts;
+}
+
+export function selectedGpx(entry, recording) {
+  if (!entry.segments.length) throw new Error('Select at least one section');
+  const waypoints=entry.segments.flatMap(s=>(s.waypoints||[]).map((w,i)=>`<wpt lat="${w.point[1]}" lon="${w.point[0]}"><name>${escapeXml(w.name)}</name><desc>${escapeXml(`${s.name}: required stop ${i+1}`)}</desc></wpt>`));
+  const tracks = entry.segments.map(section => {
+    const breaks = new Set(recording.gaps.map(g=>g.afterIndex));
+    const parts = []; let part=[];
+    for(let i=section.start;i<=section.end;i++) {
+      const p=recording.points[i];
+      part.push(`<trkpt lat="${p[1]}" lon="${p[0]}">${Number.isFinite(p[2])?`<ele>${p[2]}</ele>`:''}</trkpt>`);
+      if(breaks.has(i)&&i<section.end){parts.push(part);part=[];}
+    }
+    if(part.length)parts.push(part);
+    return `<trk><name>${escapeXml(section.name)}</name><desc>${escapeXml(section.notes)}</desc>${parts.map(p=>`<trkseg>\n${p.join('\n')}\n</trkseg>`).join('')}</trk>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>Selected sections of the original GPX; original coordinates and recorded elevations. Recording gaps split track segments. Required stops are separate waypoints.</desc></metadata>${waypoints.join('\n')}${tracks.join('\n')}</gpx>\n`;
+}
+
+const escapeXml = text => String(text).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from Queensland 1 m LiDAR. Not a surveyed walking track.') {
+  if (route.points.length < 2) throw new Error('Add at least two points before exporting');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description)}</desc></metadata><trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map(p => {
+    const z = sample(p);
+    if (z === null) throw new Error('Route leaves the available elevation data');
+    return `<trkpt lat="${p[1].toFixed(7)}" lon="${p[0].toFixed(7)}"><ele>${z.toFixed(2)}</ele></trkpt>`;
+  }).join('\n')}\n</trkseg></trk></gpx>\n`;
+}

@@ -6,6 +6,10 @@ One XYZ tile source for Gaia GPS and other mapping apps, covering Queensland and
 
 The reusable [benchmark toolkit](scripts/benchmark/README.md) includes sequential server comparisons, saved pan patterns, live tile-request visualization, box plots and offline replay. It captures and restores the selected container’s current settings. See the guide for the read-only preflight and one-command remote launcher.
 
+## Terrain route review
+
+The optional [Queensland terrain review tool](tools/route-review/README.md) runs separately on your own computer. It uses retained 1 m LiDAR crops and private full GPXs, with editable sections, required waypoints, drawn alternatives and a provisional terrain routing comparison. It requires a local research data pack and is separate from the public map.
+
 ## Release channels
 
 - `docker.io/pkai3/qtopo-server:latest` — tested QLD + NSW release.
