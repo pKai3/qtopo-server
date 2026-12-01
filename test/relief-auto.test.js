@@ -18,10 +18,18 @@ async function fixture(t,changes={},behavior={}){
   const config={...loadConfig({DATA_DIR:dir,CACHE_MIN_FREE_GIB:'0',NSW_CONTOURS_ENABLED:'0',RELIEF_PREFETCH_RADIUS:'0',RELIEF_DOWNLOAD_CONCURRENCY:'4'}),...changes};
   let clock=Date.now(),calls=0,renders=0,finishes=[],renderFinishes=[],progresses=[],memory=null;
   const launch=(_cmd,args)=>{
-    const child=new EventEmitter();child.stderr=new EventEmitter();child.kill=()=>{child.emit('exit',-1);};
+    const child=new EventEmitter();child.stderr=new EventEmitter();
+    let scheduled,writing,killed=false;
+    child.kill=()=>{
+      killed=true;clearTimeout(scheduled);
+      // Model real process exit: no pending writes may outlive the exit event.
+      // Otherwise teardown can remove the directory under this fake worker.
+      if(writing)writing.then(()=>child.emit('exit',-1),error=>child.emit('error',error));
+      else child.emit('exit',-1);
+    };
     const option=name=>args[args.indexOf('--'+name)+1];
     const stage=option('stage');if(stage==='render')renders++;else calls++;
-    const finish=async()=>{
+    const writeOutput=async()=>{
       const coords=['z','x','y'].map(key=>Number(option(key))),provider=option('provider');
       const tiles=[];
       for(const t of blockTiles({provider,z:coords[0],x:coords[1],y:coords[2]})){
@@ -33,16 +41,17 @@ async function fixture(t,changes={},behavior={}){
       const result=behavior.error?{state:'error',message:behavior.errorMessage||'Survey unavailable',downloadedBytes:128}:
         stage==='download'?{format:2,state:'downloaded',provider,block:coords,downloadedBytes:128}:
         {format:2,state:behavior.empty?'empty':'ready',provider,block:coords,tiles,downloadedBytes:128,transferredBytes:0,retainedBytes:4096,nativeGrid:true};
-      await fs.writeFile(option('result'),JSON.stringify(result));child.emit('exit',behavior.error?1:0);
+      await fs.writeFile(option('result'),JSON.stringify(result));if(!killed)child.emit('exit',behavior.error?1:0);
     };
+    const finish=()=>killed?Promise.resolve():(writing ||= writeOutput());
     if(stage==='render')progresses.push(async()=>{
       const [z,x,y]=['z','x','y'].map(k=>Number(option(k))),provider=option('provider');
       const t=JSON.parse(option('focus')||'[]')[0]||[z,x,y],relative=`blocks/${provider}/${z}/${x}/${y}/${t.join('-')}.png`;
       await fs.mkdir(path.dirname(path.join(option('root'),relative)),{recursive:true});await fs.writeFile(path.join(option('root'),relative),EMPTY);
       await fs.writeFile(option('progress'),JSON.stringify({tiles:[{tile:t,state:'ready',validPixels:65536,png:relative,sha256:hash(EMPTY)}]}));
     });
-    if(stage==='render'){renderFinishes.push(finish);if(!behavior.holdRender)setTimeout(()=>finish(),5);}
-    else {finishes.push(finish);if(!behavior.hold)setTimeout(()=>finish(),5);}
+    if(stage==='render'){renderFinishes.push(finish);if(!behavior.holdRender)scheduled=setTimeout(finish,5);}
+    else {finishes.push(finish);if(!behavior.hold)scheduled=setTimeout(finish,5);}
     return child;
   };
   const deps={spawn:launch,now:()=>clock,memory:()=>memory};
