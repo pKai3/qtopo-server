@@ -357,13 +357,18 @@ def contour_feature(feature):
 
 def mbtiles_info(path):
     try:
-        with sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True) as connection:
+        with contextlib.closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as connection:
             if connection.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                 raise ImportFailure('MBTiles failed SQLite integrity checking.')
             metadata = dict(connection.execute('SELECT name,value FROM metadata'))
             count, maximum = connection.execute('SELECT count(*),max(length(tile_data)) FROM tiles').fetchone()
             layers = json.loads(metadata.get('json', '{}')).get('vector_layers', [])
-            if (not count or metadata.get('format') != 'pbf' or metadata.get('minzoom') != '10' or metadata.get('maxzoom') != '16'
+            # A sheet without a coarse-interval contour legitimately has no tiles
+            # at the recipe's first zoom. Tippecanoe records its actual first zoom.
+            minimum_zoom = int(metadata.get('minzoom', -1))
+            if (not count or metadata.get('format') != 'pbf'
+                    or not RECIPE['minzoom'] <= minimum_zoom <= RECIPE['maxzoom']
+                    or metadata.get('maxzoom') != str(RECIPE['maxzoom'])
                     or len(layers) != 1 or layers[0].get('id') != 'contours' or 'elevation' not in layers[0].get('fields', {})):
                 raise ImportFailure('MBTiles has an unexpected layer, zoom range or missing elevation data.')
             return {'tiles': count, 'maxTileBytes': maximum, 'fileBytes': Path(path).stat().st_size}

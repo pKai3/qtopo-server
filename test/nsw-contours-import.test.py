@@ -76,6 +76,30 @@ def fixture_zip(extra=None, compression=zipfile.ZIP_STORED, *, stem=STEM, prefix
 
 
 class ValidationTests(unittest.TestCase):
+    def test_sparse_mbtiles_accepts_later_start_zoom_but_rejects_invalid_ranges(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'sparse.mbtiles'
+            with contextlib.closing(sqlite3.connect(path)) as database, database:
+                database.execute('CREATE TABLE metadata (name TEXT, value TEXT)')
+                database.execute('CREATE TABLE tiles (tile_data BLOB)')
+                database.execute('INSERT INTO tiles VALUES (?)', (b'fixture',))
+                database.executemany('INSERT INTO metadata VALUES (?, ?)', {
+                    'format': 'pbf', 'minzoom': '12', 'maxzoom': '16',
+                    'json': json.dumps({'vector_layers': [{'id': 'contours', 'fields': {'elevation': 'Number'}}]})
+                }.items())
+            for minimum in (10, 12, 15, 16, 9, 17, 'invalid'):
+                with self.subTest(minimum=minimum):
+                    with contextlib.closing(sqlite3.connect(path)) as database, database:
+                        database.execute("UPDATE metadata SET value = ? WHERE name = 'minzoom'", (str(minimum),))
+                    if minimum in (10, 12, 15, 16):
+                        self.assertEqual(mod.mbtiles_info(path)['tiles'], 1)
+                    else:
+                        with self.assertRaises(mod.ImportFailure): mod.mbtiles_info(path)
+            with contextlib.closing(sqlite3.connect(path)) as database, database:
+                database.execute("UPDATE metadata SET value = '12' WHERE name = 'minzoom'")
+                database.execute("UPDATE metadata SET value = '15' WHERE name = 'maxzoom'")
+            with self.assertRaises(mod.ImportFailure): mod.mbtiles_info(path)
+
     def test_catalog_rejects_paths_duplicate_ids_unpinned_or_foreign_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'catalog.json'
@@ -345,17 +369,21 @@ class AssemblyProgressTests(unittest.TestCase):
 class PipelineTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(); self.addCleanup(self.temporary.cleanup)
-        self.folder = Path(self.temporary.name); source = self.folder / 'source.geojson'
+        self.folder = Path(self.temporary.name)
+        self.payload = self.make_archive((80, 120, 100, 110, 112))
+        self.catalog = self.folder / 'catalog.json'; self.store = self.folder / 'store'
+    def make_archive(self, heights):
+        source = self.folder / 'source.geojson'
         source.write_text(json.dumps({'type': 'FeatureCollection', 'features': [
             {'type': 'Feature', 'properties': {'Elevation': height}, 'geometry': {'type': 'LineString', 'coordinates':
              [[150.313, -33.677 + index * .0003], [150.315, -33.677 + index * .0003]]}}
-            for index, height in enumerate((80, 120, 100, 110, 112))]}))
-        subprocess.run([shutil.which('ogr2ogr'), '-f', 'ESRI Shapefile', '-t_srs', 'EPSG:28356',
+            for index, height in enumerate(heights)]}))
+        subprocess.run([shutil.which('ogr2ogr'), '-overwrite', '-f', 'ESRI Shapefile', '-t_srs', 'EPSG:28356',
                         str(self.folder / (STEM + '.shp')), str(source)], check=True, capture_output=True)
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as archive:
             for path in self.folder.glob(STEM + '.*'): archive.write(path, path.name)
-        self.payload = stream.getvalue(); self.catalog = self.folder / 'catalog.json'; self.store = self.folder / 'store'
+        return stream.getvalue()
     def write_catalog(self, sheets):
         self.catalog.write_text(json.dumps({'format': 1, 'sourceUrl': 'offline fixture', 'checkedAt': '2026-11-27', 'sheets': sheets}))
     def assert_native_progress(self, result):
@@ -401,6 +429,26 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(server.ranges, requests, 'retained sources must not be downloaded again')
             self.assertTrue((self.store / old['file']).is_file())
             self.assertEqual(mod.read_json(self.store / 'current.json'), current)
+
+    def test_sparse_sheet_publishes_and_restarts_without_coarse_contours(self):
+        # The boot smoke fixture has this same range: no 80 m or 40 m contours.
+        for heights, first_zoom in (((100, 110, 112), 12), ((112,), 15)):
+            with self.subTest(heights=heights), ArchiveServer(self.make_archive(heights)) as server:
+                self.write_catalog([server.sheet()])
+                self.store = self.folder / f'sparse-{first_zoom}'
+                result = mod.Importer(self.store, self.catalog, 0, threads=1).run()
+                self.assertEqual(mod.read_json(self.store / 'status.json')['phase'], 'ready')
+                self.assertEqual(result['minzoom'], 10, 'the public source retains the recipe zoom range')
+                self.assert_native_progress(result)
+                with contextlib.closing(sqlite3.connect(self.store / result['file'])) as database:
+                    self.assertEqual(database.execute('SELECT min(zoom_level), max(zoom_level) FROM tiles').fetchone(), (first_zoom, 16))
+                    actual = set()
+                    for tile, in database.execute('SELECT tile_data FROM tiles WHERE zoom_level = 16'):
+                        actual.update(tile_elevations(tile))
+                    self.assertEqual(actual, set(heights))
+                requests = list(server.ranges)
+                self.assertEqual(mod.Importer(self.store, self.catalog, 0, threads=1).run(), result)
+                self.assertEqual(server.ranges, requests)
 
     def test_nested_archive_builds_native_tiles_and_retains_original_member_paths(self):
         prefix = (STEM + '/') * 2
