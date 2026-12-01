@@ -545,7 +545,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   });
   const healthTimer = setInterval(status, 5000); healthTimer.unref();
   return { app, providers, actions, storage, start: () => {
-    automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queued > 0 || renderer.stats?.active > 0);
+    automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queuedByPriority?.requested > 0 || renderer.stats?.activeByPriority?.requested > 0);
     return contours.start();
   }, async close() {
     stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); cache.close?.();

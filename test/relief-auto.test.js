@@ -87,14 +87,17 @@ test('disabled, invalid, stale and prefetch requests cannot start downloads; dem
   const disabled=await createReliefAuto({...f.config,reliefAutoEnabled:false});
   assert.deepEqual(disabled.datasets({qld:{existing:true}}),{qld:{existing:true}});await disabled.close();
 });
-test('foreground pressure, memory and shared cache pressure defer preparation',async t=>{
+test('memory and shared cache pressure defer preparation',async t=>{
   const f=await fixture(t),s=f.service;let checks=0;
   const storage={stats:{pressure:true},check(){checks++;}};s.attachStorage(storage);s.request('qld',tile);s.start();
   await until(()=>s.status().phase==='waiting-space');assert.equal(f.calls,0);assert.ok(checks);
   storage.stats.pressure=false;f.memory({limitBytes:1024**3,workingBytes:1000*1024**2});
   await until(()=>s.status().phase==='waiting-memory');assert.equal(f.calls,0);
-  s.start(()=>true);
-  await until(()=>s.status().phase==='waiting-map');assert.equal(f.calls,0);
+});
+test('DEM acquisition continues during foreground rendering while shading yields',async t=>{
+  const f=await fixture(t),s=f.service;s.start(()=>true);s.request('qld',tile);
+  await until(()=>f.calls===1&&s.status().processingQueued===1&&s.status().phase==='waiting-map');
+  assert.equal(f.renders,0);s.start(()=>false);await until(()=>s.status().ready===21);
 });
 test('errors retry at most three times and remain transparent; empty coverage is negatively cached',async t=>{
   const f=await fixture(t,{}, {error:true}),s=f.service;s.start();
@@ -263,4 +266,29 @@ test('confirmed empty and unconfigured coverage complete, but failed preparation
   const g=await fixture(t);g.service.request('qld',tile);
   const db=new DatabaseSync(path.join(g.root,'index.sqlite'));db.exec("UPDATE block_jobs SET state='exhausted'");db.close();
   await assert.rejects(g.service.acquireMap('qld',map),error=>error.status===503);
+});
+
+test('waiting and repeated map requests do not continuously rewrite the DEM demand index',async t=>{
+  const f=await fixture(t,{reliefPrefetchRadius:1},{hold:true}),s=f.service;
+  const map={z:15,x:Math.floor(tile.x/2),y:Math.floor(tile.y/2)},abort=new AbortController();
+  const pending=s.acquireMap('qld',map,{signal:abort.signal});
+  const rejected=assert.rejects(pending,/client left/);
+  const db=new DatabaseSync(path.join(f.root,'index.sqlite'));
+  const version=()=>db.prepare('PRAGMA data_version').get().data_version,before=version();
+  for(let i=0;i<10;i++)s.requestMap('qld',map);
+  await new Promise(r=>setTimeout(r,350));
+  assert.equal(version(),before,'polling only reads; unchanged focus/neighbour demand has no durable writes');
+  assert.equal(s.status().queued,9);abort.abort(new Error('client left'));await rejected;db.close();
+});
+
+test('waiting external clients keep their queued DEM block and start ahead of newer live demand',async t=>{
+  const f=await fixture(t,{reliefQueueLimit:2,reliefDownloadConcurrency:1},{hold:true}),s=f.service;
+  const map={z:15,x:Math.floor(tile.x/2),y:Math.floor(tile.y/2)},abort=new AbortController();
+  const pending=s.acquireMap('qld',map,{signal:abort.signal}),rejected=assert.rejects(pending,/client left/);
+  f.advance(100);s.request('qld',{...tile,x:tile.x+4});
+  f.advance(100);s.request('qld',{...tile,x:tile.x+8});
+  const db=new DatabaseSync(path.join(f.root,'index.sqlite')),b=blockFor('qld',tile);
+  const state=()=>db.prepare('SELECT state FROM block_jobs WHERE provider=? AND z=? AND x=? AND y=?').get('qld',b.z,b.x,b.y).state;
+  assert.equal(state(),'queued');s.start();await until(()=>f.calls===1);assert.equal(state(),'running');
+  abort.abort(new Error('client left'));await rejected;db.close();
 });
