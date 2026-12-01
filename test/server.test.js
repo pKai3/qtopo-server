@@ -39,14 +39,16 @@ test('finished Hillshade URLs wait before rendering, capture the new revision an
     requestMap(){},status:()=>({enabled:true}),start(check){pressure=check;},close(){},
     async acquireMap(provider,_tile,{signal}){waitCount++;assert.equal(provider,'qld');await gate;signal.throwIfAborted();return ()=>{releaseCount++;};},
   };
-  const s=await server(t,{automaticRelief,renderer:{stats:{},close(){},async render(job){jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);}}},{NSW_CONTOURS_ENABLED:'0'});
+  const stats={active:4,queued:8,activeByPriority:{requested:0,neighbours:4},queuedByPriority:{requested:0,neighbours:8}};
+  const s=await server(t,{automaticRelief,renderer:{stats,close(){},async render(job){jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);}}},{NSW_CONTOURS_ENABLED:'0'});
   await s.start();
   const live=await fetch(s.url+'/hillshade/15/30258/19054.png');assert.equal(live.status,200);assert.equal(waitCount,0);
   const count=jobs.length;let delivered=false;
   const pending=fetch(s.url+'/ready/hillshade/15/30258/19054.png').then(r=>{delivered=true;return r;});
   for(let i=0;i<100&&!waitCount;i++)await sleep(5);
   assert.equal(waitCount,1);assert.equal(delivered,false);assert.equal(jobs.length,count);
-  assert.equal(pressure(),false,'waiting clients cannot pause the DEM scheduler');
+  assert.equal(pressure(),false,'waiting clients and speculative PNG renders cannot pause the DEM scheduler');
+  stats.activeByPriority.requested=1;assert.equal(pressure(),true);stats.activeByPriority.requested=0;
   available=true;resolve();const ready=await pending;await ready.arrayBuffer();
   assert.equal(ready.status,200);assert.equal(ready.headers.get('x-qtopo-terrain'),'complete');
   assert.match(JSON.stringify(jobs.at(-1).style),/relief-auto\/qld\/ready/);

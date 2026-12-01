@@ -194,3 +194,22 @@ so this is a delivery-path check, not a controlled source-speed benchmark.
 Browser inspection confirmed the new finished-link button, separate live link,
 unchanged camera, preserved map detail and no console errors. An actual Gaia
 offline download has not been tested; client/proxy timeouts and retries can vary.
+
+### Finished-delivery queue contention on the deployed server
+
+The first deployed request reproduced an OpenResty 504 after 90.79 seconds,
+before QTopo's 120-second deadline. The DEM queue was full and all 16 acquisition
+and four processing slots were observed active. Completed blocks also showed
+substantial queue/worker overhead. This exposed a costly waiting path: every
+100 ms, every waiting HTTP request resubmitted its footprint and surrounding
+prefetch ring through individually committed SQLite updates.
+
+A controlled local two-second probe with 16 waiting requests counted 11,120
+redundant block-queue updates before the fix and zero afterward. Maximum 25 ms
+timer delay was 92 ms before and 4 ms afterward on the same two-CPU configuration.
+This isolates queue overhead; it does not predict remote source latency or server
+disk performance. Demand mutations are now batched in one durable transaction,
+unchanged demand/focus is coalesced, and waiting polls only read unless work needs
+requeuing. Active external waiters are protected from queue displacement and
+take precedence in both pools. Downloads no longer wait on PNG rendering;
+shading yields to actual foreground PNG work, not speculative prefetch.

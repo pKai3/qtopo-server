@@ -128,7 +128,9 @@ z18 display limit.
 
 Finished requests share background preparation without occupying PNG render
 workers. They protect their terrain from cache eviction until delivery ends and
-capture the completed source revision before rendering. A source failure returns
+take priority over live-view preparation and speculative areas in both DEM pools.
+Each footprint is queued in one transaction; waiting polls do not keep rewriting
+the queue or its neighbours. They capture the completed source revision before rendering. A source failure returns
 an uncached `503`; exceeding `REQUEST_TIMEOUT_SECONDS` (120 seconds by default,
 including PNG rendering) returns an uncached `504`. Both include `Retry-After: 3`.
 They never send a temporary unshaded placeholder as a successful finished tile.
@@ -236,8 +238,10 @@ raw DEM needed permanently for routing to a retained dataset first. The former
 `RELIEF_DAILY_MAX_MIB` and `RELIEF_MAX_GIB` settings no longer impose independent
 terrain limits.
 
-Workers run at low CPU priority and wait for foreground PNG rendering, storage
-pressure and memory headroom. Each acquisition remains bounded at 32 MiB; each stage has a 120-second deadline
+Workers run at low CPU priority and respect storage pressure and memory headroom.
+DEM downloads can continue alongside PNG rendering. Shading yields to actual
+foreground PNG work; speculative PNG prefetch does not pause the terrain pools.
+Each acquisition remains bounded at 32 MiB; each stage has a 120-second deadline
 (`RELIEF_JOB_TIMEOUT_SECONDS`) to prevent a broken export from retrying forever.
 A failed stage gets at most three attempts. Rejected values retry after 5 then 15
 seconds; network failures back off for 60 then 120 seconds. Confirmed missing
