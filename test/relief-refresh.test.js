@@ -28,3 +28,12 @@ test('missing history refreshes only relief; an empty change set does no work',a
   await refreshReliefTiles({map,provider:'qld',before,after,fetchImpl:async()=>({ok:true,json:async()=>({tiles:[]})})});
   assert.equal(calls.length,1);
 });
+
+test('mosaic refresh follows its own source and publication history',async()=>{
+  const {reliefTileURL,refreshReliefTiles}=await modulePromise,calls=[];
+  const before={tiles:'/relief-auto-mosaic/qld/m-1/{z}/{x}/{y}.png'},after={tiles:'/relief-auto-mosaic/qld/m-2/{z}/{x}/{y}.png'};
+  assert.equal(reliefTileURL('http://localhost/relief-auto-mosaic/qld/m-1/17/22/33.png',{qld:after},'http://localhost'),'http://localhost/relief-auto-mosaic/qld/m-2/17/22/33.png');
+  await refreshReliefTiles({map:{getSource:()=>({}),refreshTiles:(...args)=>calls.push(args)},provider:'qld',before,after,fetchImpl:async url=>{
+    assert.equal(url,'/api/relief/mosaic/changes/qld/m-1/m-2');return {ok:true,json:async()=>({tiles:[{z:17,x:22,y:33}]})};
+  }});assert.deepEqual(calls,[['qtopo-relief',[{z:17,x:22,y:33}]]]);
+});

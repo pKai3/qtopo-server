@@ -81,10 +81,11 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
       $('mode-label').textContent = raster ? 'Raster' : 'Vector';
       $('mode').disabled = provider.type === 'raster';
       $('profile').disabled = provider.type === 'raster';
-      $('relief-status').hidden = profile.id !== 'hillshade' || provider.type === 'raster';
-      $('copy-url').textContent=profile.rasterReady?'Copy finished Hillshade URL for Gaia':'Copy QLD + NSW tile URL';
+      $('relief-status').hidden = !profile.rasterReady || provider.type === 'raster';
+      $('copy-url').textContent=profile.rasterReady?`Copy finished ${profile.name} URL for Gaia`:'Copy QLD + NSW tile URL';
       $('hillshade-delivery').hidden=!profile.rasterReady;
       $('copy-live-url').hidden=!profile.rasterReady;
+      $('copy-live-url').textContent=`Copy live ${profile.name} tile URL`;
       $('layers').disabled = raster;
       $('layers').style.opacity = raster ? '0.45' : '1';
       $('tile-size').textContent = raster ? `${selected.tileSize} × ${selected.tileSize} raster tiles · ${selected.attribution}`
@@ -121,7 +122,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
         if (key === currentStyle) { syncUI(); return; }
         syncUI();
         const dataset=profile.relief?.[selection.provider.id];
-        if(base===currentBase && profile.id==='hillshade' && (selection.mode==='raster'||map.getSource('qtopo-relief'))) {
+        if(base===currentBase && profile.rasterReady && (selection.mode==='raster'||map.getSource('qtopo-relief'))) {
           currentStyle=key;const before=shownRelief;shownRelief=dataset;reliefChanged=true;
           if(selection.mode==='raster') {if(map.getSource('topo'))map.refreshTiles('topo');}
           else await refreshReliefTiles({map,provider:selection.provider.id,before,after:dataset,isCurrent:()=>currentStyle===key});
@@ -169,7 +170,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
       profile = catalog.profiles.find(p => p.id === profile.id);
       switchStyle();
     };
-    attachReliefUpdates({ onProfiles: updateProfiles, element: $('relief-status'), getView: () => ({provider:selection?.provider.id,zoom:map.getZoom()}) });
+    attachReliefUpdates({ onProfiles: updateProfiles, element: $('relief-status'), getView: () => ({provider:selection?.provider.id,zoom:map.getZoom(),profile:profile.id}) });
     attachContourStatus({ element: $('contour-status'), panel: $('map-controls'),
       available: catalog.profiles.some(p => p.id === 'nsw-2m'),
       revision: catalog.profiles.find(p => p.id === 'nsw-2m')?.contourRevision,

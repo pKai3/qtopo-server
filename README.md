@@ -87,6 +87,8 @@ The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DE
 | `/readable/{z}/{x}/{y}.png` | Revised colours, water masking and icon-label placement, with prepared NSW 2 m contours when available |
 | `/hillshade/{z}/{x}/{y}.png` | Readable with subtle DEM terrain shading where prepared; ordinary Readable elsewhere |
 | `/ready/hillshade/{z}/{x}/{y}.png` | Same appearance; waits for completed terrain before delivering a PNG to Gaia or another external client |
+| `/hillshade-mosaic/{z}/{x}/{y}.png` | Mosaic Hillshade live preview, using the QLD elevation mosaic |
+| `/ready/hillshade-mosaic/{z}/{x}/{y}.png` | Mosaic Hillshade; waits for completed terrain before delivering the PNG |
 | `/mobile/{z}/{x}/{y}.png` | Mobile sizing (formerly Mobile 3×) |
 | `/nsw-2m/{z}/{x}/{y}.png` | Readable with official NSW 2 m derived contours; available after preparation |
 
@@ -149,15 +151,27 @@ the separate [NSW 5 m elevation ImageServer](https://maps.six.nsw.gov.au/arcgis/
 Neither service guarantees usable elevation at every location. Survey masks,
 nonfinite samples and nodata remain transparent; no heights are invented.
 
-`RELIEF_QLD_SOURCE=mosaic` enables the separate experimental
+Choose **Mosaic Hillshade** (`/?profile=hillshade-mosaic`) to use the experimental
 [QLD elevation mosaic](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/QldDem/ImageServer).
+Its live PNG link is `/hillshade-mosaic/{z}/{x}/{y}.png`; the finished Gaia link is
+`/ready/hillshade-mosaic/{z}/{x}/{y}.png`. Both also support the provider-specific
+URL forms above. The viewer's copy buttons follow the selected appearance.
 It combines 0.5/1 m LiDAR where available with 30 m SRTM and coastal bathymetry.
 It does not expose contributing raster IDs; provenance records mixed resolution
-without claiming a particular survey or statewide 1 m data. This experiment uses
+without claiming a particular survey or statewide 1 m data. Mosaic preparation uses
 `relief/automatic-mosaic`, separate from the default survey index and raw sources
-in `relief/automatic`. Switching the setting changes the snapshot identity and
-cannot reuse tiles from the other source. Run a separate preview instance to
-compare them without changing an existing browser session.
+in `relief/automatic`. Both appearances coexist in one server. They share the
+same total 16-download/four-processing pool, memory admission and map-cache
+budget; enabling both does not double those limits. NSW uses the same 5 m source
+and preparation for both appearances. Source revisions, QLD shading and rendered
+PNG caches remain isolated. The legacy `RELIEF_QLD_SOURCE=mosaic` setting still
+makes the original Hillshade link use mosaic data too; no duplicate worker/index
+is opened in that configuration. The default remains `survey`.
+
+`/api/relief?profile=hillshade-mosaic` reports mosaic preparation. The status
+response includes `sharedPool` counts across appearances; `/readyz` also includes
+`reliefMosaic`. To reset failed mosaic areas, prefix the retry command with
+`RELIEF_QLD_SOURCE=mosaic`.
 
 Automatic preparation groups demand into **fixed geographic blocks**, rather
 than downloading each display tile separately. Nearby requests share one block

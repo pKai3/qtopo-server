@@ -6,7 +6,7 @@ const os=require('node:os');
 const {EventEmitter}=require('node:events');
 const {createHash}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
-const {createReliefAuto,eligible,blockTiles,blockFor}=require('../lib/relief-auto');
+const {createReliefAuto,createReliefPool,eligible,blockTiles,blockFor}=require('../lib/relief-auto');
 const {loadConfig}=require('../lib/config');
 const {EMPTY}=require('../lib/relief');
 const tile={z:16,x:60655,y:38123};
@@ -54,10 +54,10 @@ async function fixture(t,changes={},behavior={}){
     else {finishes.push(finish);if(!behavior.hold)scheduled=setTimeout(finish,5);}
     return child;
   };
-  const deps={spawn:launch,now:()=>clock,memory:()=>memory};
+  const deps={spawn:launch,now:()=>clock,memory:()=>memory,pool:behavior.pool};
   const service=await createReliefAuto(config,{},deps);
   t.after(async()=>{await service.close();await fs.rm(dir,{recursive:true,force:true});});
-  return {service,config,deps,root:path.join(config.reliefDir,'automatic'),get calls(){return calls;},get renders(){return renders;},finishRender:(i=renderFinishes.length-1)=>renderFinishes[i](),progress:(i=progresses.length-1)=>progresses[i](),finish:(i=finishes.length-1)=>finishes[i](),memory:value=>{memory=value;},advance:n=>{clock+=n;}};
+  return {service,config,deps,root:path.join(config.reliefDir,config.reliefQldSource==='mosaic'?'automatic-mosaic':'automatic'),get calls(){return calls;},get renders(){return renders;},finishRender:(i=renderFinishes.length-1)=>renderFinishes[i](),progress:(i=progresses.length-1)=>progresses[i](),finish:(i=finishes.length-1)=>finishes[i](),memory:value=>{memory=value;},advance:n=>{clock+=n;}};
 }
 test('automatic relief returns immediately, publishes provider snapshots atomically and preserves old fallback',async t=>{
   const f=await fixture(t,{}, {hold:true}),s=f.service,old=snapshot(s),nsw=s.datasets().nsw;
@@ -291,4 +291,32 @@ test('waiting external clients keep their queued DEM block and start ahead of ne
   const state=()=>db.prepare('SELECT state FROM block_jobs WHERE provider=? AND z=? AND x=? AND y=?').get('qld',b.z,b.x,b.y).state;
   assert.equal(state(),'queued');s.start();await until(()=>f.calls===1);assert.equal(state(),'running');
   abort.abort(new Error('client left'));await rejected;db.close();
+});
+
+test('survey and mosaic share acquisition and processing caps without sharing source snapshots',async t=>{
+  const pool=createReliefPool(),settings={reliefDownloadConcurrency:2,reliefConcurrency:1},behavior={pool,hold:true,holdRender:true};
+  const a=await fixture(t,settings,behavior),b=await fixture(t,{...settings,reliefQldSource:'mosaic',reliefUrlPrefix:'/relief-auto-mosaic'},behavior);
+  assert.notEqual(snapshot(a.service),snapshot(b.service));assert.match(b.service.datasets().qld.tiles,/^\/relief-auto-mosaic\//);
+  for(const f of [a,b]){f.service.request('qld',tile);f.service.request('qld',{...tile,x:tile.x+4});f.service.start();}
+  await until(()=>a.calls+b.calls===2);assert.equal(pool.active.size,2);
+  const first=a.calls?a:b;await first.finish(0);
+  await until(()=>a.renders+b.renders===1&&a.calls+b.calls===3);
+  assert.equal([...pool.active].filter(r=>r.job.stage==='download').length,2);
+  assert.equal([...pool.active].filter(r=>r.job.stage==='render').length,1);
+  const other=first.calls>1?first:(first===a?b:a);await other.finish(other===first?1:0);
+  await until(()=>a.calls+b.calls===4);
+  assert.equal(a.renders+b.renders,1,'another source cannot bypass the shared CPU cap');
+  await first.finishRender(0);await until(()=>a.renders+b.renders===2);
+  assert.ok(a.service.status().ready+b.service.status().ready>=21);
+  await a.service.close();assert.equal(pool.active.size,b.service.status().active);
+});
+
+test('an external mosaic waiter takes priority over survey speculation in the shared pool',async t=>{
+  const pool=createReliefPool(),settings={reliefDownloadConcurrency:1,reliefConcurrency:1},behavior={pool,hold:true};
+  const a=await fixture(t,settings,behavior),b=await fixture(t,{...settings,reliefQldSource:'mosaic'},behavior),abort=new AbortController();
+  a.service.request('qld',tile);
+  const pending=b.service.acquireMap('qld',{z:15,x:Math.floor(tile.x/2),y:Math.floor(tile.y/2)},{signal:abort.signal});
+  const rejected=assert.rejects(pending,/client left/);
+  a.service.start();b.service.start();await until(()=>b.calls===1);assert.equal(a.calls,0);
+  abort.abort(new Error('client left'));await rejected;await b.service.close();await until(()=>a.calls===1);
 });

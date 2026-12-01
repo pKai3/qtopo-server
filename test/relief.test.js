@@ -147,6 +147,8 @@ test('Hillshade inherits live Readable edits, exports only its base and respects
   const base = { format: 1, id: 'readable', name: 'My Readable', styles: { qld: require('../styles/style.json'), nsw: require('../styles/nsw.style.json') } };
   await syncProfile(s.config, base); await catalog.refresh(true);
   const profile = catalog.get('hillshade'); assert.deepEqual(profile.styles, base.styles);
+  const mosaic=catalog.get('hillshade-mosaic');assert.deepEqual(mosaic.styles,base.styles);
+  assert.equal((await profileCLI(['export','hillshade-mosaic','-'],s.config)).styles.qld.sources[SOURCE],undefined);
   const exported = await profileCLI(['export', 'hillshade', '-'], s.config);
   assert.equal(exported.id, 'hillshade'); assert.equal(exported.styles.qld.sources[SOURCE], undefined);
   await syncProfile(s.config, { ...exported, name: 'My relief' });
@@ -154,6 +156,7 @@ test('Hillshade inherits live Readable edits, exports only its base and respects
   const token = catalog.get('hillshade').token;
   await syncProfile(s.config, { ...base, name: 'New base' }); await catalog.refresh(true);
   assert.equal(catalog.get('hillshade').token, token);
+  assert.notEqual(catalog.get('hillshade-mosaic').token,mosaic.token,'mosaic independently follows the edited Readable base');
   const malicious = structuredClone(base); malicious.styles.qld.layers.push({ id: SOURCE, type: 'background' });
   assert.throws(() => validateProfile(malicious), /reserved/);
   assert.throws(() => loadConfig({ RELIEF_DIR: '/data/raster/relief' }), /separate/);

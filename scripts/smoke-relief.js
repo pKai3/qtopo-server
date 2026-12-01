@@ -50,6 +50,10 @@ async function main() {
     assert.equal(finished.status,200);assert.equal(finished.headers.get('x-qtopo-terrain'),'complete');
     assert.deepEqual(Buffer.from(await finished.arrayBuffer()),shaded,'finished delivery reuses the prepared PNG');
     const a=await pixels(base), b=await pixels(shaded);
+    if(process.env.RELIEF_AUTO_ENABLED==='0') {
+      const mosaic=await get(`/ready/hillshade-mosaic/${provider}/${tile}.png`);
+      unchanged(b.data,(await pixels(mosaic)).data,'both appearances use the configured manual relief when acquisition is disabled');
+    }
     assert.equal(b.image.width,size); assert.equal(b.image.height,size);
     let changed=0, coloured=0;
     for (let i=0;i<a.data.length;i+=4) {

@@ -213,3 +213,20 @@ unchanged demand/focus is coalesced, and waiting polls only read unless work nee
 requeuing. Active external waiters are protected from queue displacement and
 take precedence in both pools. Downloads no longer wait on PNG rendering;
 shading yields to actual foreground PNG work, not speculative prefetch.
+
+### Survey and mosaic appearances in one server
+
+`hillshade-mosaic` now provides its own live and finished PNG URLs alongside
+`hillshade`. It uses the QLD mosaic index and source URL namespace; NSW uses the
+existing shared preparation. The two QLD sources retain separate snapshots and
+cache identities, but share one acquisition/processing admission pool and cache
+budget. External waiters take priority across both sources. The existing source
+environment setting remains compatible without opening the mosaic index twice.
+
+265 JavaScript tests passed, covering source selection, NSW reuse, shared pool
+limits, priority across sources, cache identity isolation and selective browser
+refresh. Native smoke checks passed for both appearances in covered and uncovered
+QLD/NSW areas. A first finished mosaic request on the combined local server
+returned a 1024-pixel PNG in 7.91 s with X-QTopo-Terrain: complete. Browser
+inspection confirmed the Mosaic Hillshade selector, its finished-link button,
+automatic publication updates, preserved contours/labels and no console errors.
