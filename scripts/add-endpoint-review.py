@@ -34,11 +34,25 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False) + '\n')
 
 
-def validate_case(value):
+def validate_terrain_case(value):
     if not isinstance(value, dict) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', value.get('id', '')):
         raise ValueError('Use a simple case id')
     if not isinstance(value.get('title'), str) or not 1 <= len(value['title']) <= 160:
         raise ValueError('Case title is required')
+    bounds = value.get('bounds')
+    if not isinstance(bounds, list) or len(bounds) != 4 or any(type(v) not in (int, float) or not math.isfinite(v) for v in bounds):
+        raise ValueError('Explicit geographic planning bounds are required')
+    w, s, e, n = bounds
+    if not -180 <= w < e <= 180 or not -85.051129 < s < n < 85.051129:
+        raise ValueError('Invalid planning bounds')
+    interval = value.get('contourIntervalMetres', 10)
+    if type(interval) not in (int, float) or not math.isfinite(interval) or not 1 <= interval <= 100:
+        raise ValueError('Invalid contour interval')
+    return value
+
+
+def validate_case(value):
+    validate_terrain_case(value)
     for key in ('start', 'end'):
         p = value.get('endpoints', {}).get(key)
         if (not isinstance(p, list) or len(p) != 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in p)
@@ -46,17 +60,9 @@ def validate_case(value):
             raise ValueError('Endpoints must be [longitude, latitude]')
     if value['endpoints']['start'] == value['endpoints']['end']:
         raise ValueError('Endpoints must be different')
-    bounds = value.get('bounds')
-    if not isinstance(bounds, list) or len(bounds) != 4 or any(type(v) not in (int, float) or not math.isfinite(v) for v in bounds):
-        raise ValueError('Explicit geographic planning bounds are required')
-    w, s, e, n = bounds
-    if not -180 <= w < e <= 180 or not -85.051129 < s < n < 85.051129:
-        raise ValueError('Invalid planning bounds')
+    w, s, e, n = value['bounds']
     if any(not (w < p[0] < e and s < p[1] < n) for p in value['endpoints'].values()):
         raise ValueError('Both endpoints need terrain margin inside the planning bounds')
-    interval = value.get('contourIntervalMetres', 10)
-    if type(interval) not in (int, float) or not math.isfinite(interval) or not 1 <= interval <= 100:
-        raise ValueError('Invalid contour interval')
     return value
 
 
@@ -80,7 +86,7 @@ def migration_history(previous, earlier=()):
     return ids, case_ids, suggestions
 
 
-def prepare_endpoint(spec, terrain, destination):
+def prepare_terrain(spec, terrain, destination, required_points):
     meta = json.loads((terrain / 'metadata.json').read_text())
     tif = terrain / 'elevation.tif'
     if sha(tif) != meta['crop']['sha256']:
@@ -134,8 +140,8 @@ def prepare_endpoint(spec, terrain, destination):
         valid = [v for v in values if v != -9999]
         if not valid:
             raise ValueError('No usable terrain in the requested area')
-        for name, p in spec['endpoints'].items():
-            x, y = mercator(*p)
+        for name, p in required_points:
+            x, y = mercator(*p[:2])
             col, row = (x-gt[0])/gt[1]-.5, (y-gt[3])/gt[5]-.5
             left, top = math.floor(col), math.floor(row)
             if not (0 <= left < width-1 and 0 <= top < height-1) or any(values[r*width+c] == -9999 for r in [top,top+1] for c in [left,left+1]):
@@ -165,7 +171,7 @@ def prepare_endpoint(spec, terrain, destination):
     east, north = inverse(gt[0] + gt[1] * width, gt[3])
     files = {name: {'bytes': (case_dir / name).stat().st_size, 'sha256': sha(case_dir / name)}
              for name in ['elevation.f32', 'hillshade.png', 'contours.mbtiles']}
-    return {'id': spec['id'], 'title': spec['title'], 'kind': 'endpoints', 'endpoints': spec['endpoints'],
+    return {'id': spec['id'], 'title': spec['title'],
             'bounds': [west, south, east, north], 'contourIntervalMetres': interval, 'contourMinZoom': 10, 'contourMaxZoom': 16,
             'contourLevels': [{'minZoom': 10, 'intervalMetres': interval * 5}, {'minZoom': 12, 'intervalMetres': interval}],
             'grid': {'width': width, 'height': height, 'transform': gt, 'crs': 'EPSG:3857', 'nodata': -9999, 'encoding': 'float32-le'},
@@ -174,6 +180,39 @@ def prepare_endpoint(spec, terrain, destination):
                        'metadataUrl': source['official_metadata_url'], 'copyright': source['attribution'], 'licence': source['licence'],
                        'demSha256': meta['crop']['sha256'], 'resolutionNote': source.get('resolution_note', ''),
                        'processing': f'Original {spacing:g} m source crop retained separately. Bilinear reprojection to EPSG:3857 at approximately {spacing:g} ground metres per cell; no added terrain detail. Missing cells remain nodata. ' + source.get('coverage_note', '')}}
+
+
+def prepare_endpoint(spec, terrain, destination):
+    return {**prepare_terrain(spec, terrain, destination, spec['endpoints'].items()),
+            'kind': 'endpoints', 'endpoints': spec['endpoints']}
+
+
+def append_case(previous_pack, compatible_packs, output, case_id, prepare):
+    previous = json.loads((previous_pack / 'manifest.json').read_text())
+    earlier = [json.loads((path / 'manifest.json').read_text()) for path in compatible_packs]
+    compatible, case_ids, suggestions = migration_history(previous, earlier)
+    if previous.get('version') != 2 or any(c['id'] == case_id for c in previous['cases']):
+        raise ValueError('Use a version 2 pack and a new case id')
+    if output.exists():
+        raise ValueError('Output already exists; existing packs are never overwritten')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.terrain-review-', dir=output.parent) as tmp:
+        staging = Path(tmp) / 'pack'
+        staging.mkdir()
+        for case in previous['cases']:
+            if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', case['id']):
+                raise ValueError('Invalid prior case id')
+            source = previous_pack / case['id']
+            for name, proof in case['files'].items():
+                if Path(name).name != name or (source / name).stat().st_size != proof['bytes'] or sha(source / name) != proof['sha256']:
+                    raise ValueError('Prior pack checksum mismatch')
+            shutil.copytree(source, staging / case['id'])
+        cases = [*previous['cases'], prepare(staging)]
+        fingerprint = hashlib.sha256(json.dumps({'version': 2, 'cases': cases}, sort_keys=True).encode()).hexdigest()
+        write_json(staging / 'manifest.json', {'version': 2, 'datasetId': fingerprint, 'cases': cases,
+                   'compatibleDatasetIds': compatible, 'previousCaseIds': case_ids, 'previousSuggestions': suggestions})
+        staging.rename(output)
+    print(f'Ready: {output}', flush=True)
 
 
 def main():
@@ -185,31 +224,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='New output pack directory')
     args = parser.parse_args()
     spec = validate_case(json.loads(args.case_file.read_text()))
-    previous = json.loads((args.previous_pack / 'manifest.json').read_text())
-    earlier = [json.loads((path / 'manifest.json').read_text()) for path in args.compatible_pack]
-    compatible, case_ids, suggestions = migration_history(previous, earlier)
-    if previous.get('version') != 2 or any(c['id'] == spec['id'] for c in previous['cases']):
-        parser.error('Use a version 2 pack and a new case id')
-    if args.output.exists():
-        parser.error('Output already exists; existing packs are never overwritten')
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.endpoint-review-', dir=args.output.parent) as tmp:
-        staging = Path(tmp) / 'pack'
-        staging.mkdir()
-        for case in previous['cases']:
-            if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', case['id']):
-                raise ValueError('Invalid prior case id')
-            source = args.previous_pack / case['id']
-            for name, proof in case['files'].items():
-                if Path(name).name != name or (source / name).stat().st_size != proof['bytes'] or sha(source / name) != proof['sha256']:
-                    raise ValueError('Prior pack checksum mismatch')
-            shutil.copytree(source, staging / case['id'])
-        cases = [*previous['cases'], prepare_endpoint(spec, args.terrain, staging)]
-        fingerprint = hashlib.sha256(json.dumps({'version': 2, 'cases': cases}, sort_keys=True).encode()).hexdigest()
-        write_json(staging / 'manifest.json', {'version': 2, 'datasetId': fingerprint, 'cases': cases,
-                   'compatibleDatasetIds': compatible, 'previousCaseIds': case_ids, 'previousSuggestions': suggestions})
-        staging.rename(args.output)
-    print(f'Ready: {args.output}', flush=True)
+    append_case(args.previous_pack, args.compatible_pack, args.output, spec['id'],
+                lambda destination: prepare_endpoint(spec, args.terrain, destination))
 
 
 if __name__ == '__main__':

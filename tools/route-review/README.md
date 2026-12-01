@@ -32,6 +32,23 @@ The initial `endpoint-route` section keeps the supplied anchors exact and allows
 
 Compatible packs declare `previousCaseIds`, mapping each prior dataset ID to its complete case-ID list. A missing case is initialized only when that list proves it was newly added; missing old case data remains an error. Importing an old review does not add blank defaults to a new case already being edited. Existing saved reviews remain unchanged.
 
+## Add another recorded hike
+
+`scripts/add-recording-review.py` appends a full original GPX with an explicitly sourced DEM. It shares the endpoint builder's terrain preparation and pack migration, so recordings can use a different source resolution without changing the Queensland cases.
+
+```sh
+python3 scripts/add-recording-review.py \
+  --previous-pack /absolute/path/to/existing-pack \
+  --terrain /absolute/path/to/native-terrain \
+  --gpx /absolute/path/to/original.gpx \
+  --case /absolute/path/to/case.json \
+  --output /absolute/path/to/new-pack
+```
+
+The private case JSON declares `id`, `title`, geographic `bounds`, original GPX `sourceSha256`, `contourIntervalMetres` and `suggestedSegments` (`id`, `name`, inclusive `start`/`end` point indices). Bounds and valid DEM interpolation support must cover every recorded point. All original points, direction, heights and segment/distance gaps are retained; timestamps and local paths are excluded from served assets. Split loops into useful comparison sections rather than asking the router to join the nearly coincident start and finish. Every suggested section remains editable in the viewer. Terrain source metadata and the full original are retained separately from the served pack.
+
+The Garibaldi study uses the complete recording, nine editable climb/descent comparisons and a 30 m MRDEM crop covering the loop with margin. It uses 10 m contours, not 1 m LiDAR. Its vegetation observations remain contextual evidence; the routing model does not infer vegetation from the DEM or use vegetation costs. Some attempts cross the lake because the model has no water exclusion yet; this case exposes that limitation.
+
 ## Run locally
 
 With Docker running and the project's pinned MapLibre dependency installed:
@@ -86,7 +103,7 @@ Browser edits are not written to the server or automatically sent to an agent. S
 
 ```sh
 node --test test/route-review.test.js test/route-endpoints.test.js test/terrain-routing.test.js test/route-smoothing.test.js test/route-summits.test.js
-python3 -m unittest discover -s test -p test_prepare_qld_review.py
+python3 -m unittest discover -s test -p 'test_*review.py'
 ```
 
 Tests cover terrain registration/nodata, ground distance and profile sampling, original sections/gaps, review migration and merging, ordered waypoint persistence, exports, worker cancellation/cache behaviour, routing constraints and the server asset boundary. Private crops are verified during preparation and loading; real case routing and browser interactions are also checked during development.
