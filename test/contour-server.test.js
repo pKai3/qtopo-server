@@ -20,7 +20,7 @@ const SOURCE = 'nsw-2m-contours';
 async function publish(root, digit = 'a') {
   const revision = digit.repeat(64);
   const manifest = { format: 1, revision, file: `published/${revision}.mbtiles`, bounds: [150, -34, 151, -33],
-    minzoom: 10, maxzoom: 16, sheets: 1, sourceBytes: 1234, attribution: 'NSW Spatial Services, CC BY 3.0 AU' };
+    minzoom: 10, maxzoom: 16, sheets: 1, sourceBytes: 1234, attribution: 'NSW Spatial Services, CC BY 3.0 AU', recipe: { version: 2 } };
   await fs.mkdir(path.join(root, 'published'), { recursive: true });
   const db = new DatabaseSync(path.join(root, manifest.file));
   try {
@@ -202,6 +202,8 @@ test('maintained Mobile and Light styles adopt new contour revisions, including 
     assert.equal(catalog.profiles.find(profile => profile.id === id).contourRevision, 'a'.repeat(64));
     const nswStyle = await style(id, 'nsw');
     assert.equal(nswStyle.sources[SOURCE].maxzoom, 16);
+    assert.equal(nswStyle.layers.find(layer => layer.id === SOURCE + '-80m').minzoom, 10);
+    assert.equal(nswStyle.layers.find(layer => layer.id === SOURCE + '-10m').minzoom, 13);
     assert.deepEqual(nswStyle.layers.filter(layer => layer.source !== SOURCE),
       before.get(id).style.layers.filter(layer => !['Contours', 'Contours/label'].includes(layer['source-layer'])));
     const label = nswStyle.layers.find(layer => layer.id === SOURCE + '-10m-label');

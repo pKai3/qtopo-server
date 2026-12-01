@@ -29,8 +29,9 @@ MIB = 1024 * 1024
 CHUNK = 8 * MIB
 MAX_EXPANDED_BYTES = 32 * 1024 ** 3
 MAX_FEATURE_BYTES = 128 * MIB
-RECIPE = {'version': 1, 'layer': 'contours', 'minzoom': 10, 'maxzoom': 16,
-          'intervalZooms': [[50, 10], [10, 12], [2, 15]], 'detail': 12}
+# QLD's small-scale tiles halve the contour interval at each zoom from 10 to 13.
+RECIPE = {'version': 2, 'layer': 'contours', 'minzoom': 10, 'maxzoom': 16,
+          'intervalZooms': [[80, 10], [40, 11], [20, 12], [10, 13], [2, 15]], 'detail': 12}
 ATTRIBUTION = '© State of New South Wales (Spatial Services). CC BY 3.0 AU.'
 
 
@@ -349,7 +350,7 @@ def contour_feature(feature):
         raise ImportFailure('Contour elevation is not on the expected 2 metre interval.')
     elevation = int(round(elevation))
     feature['properties'] = {'elevation': elevation}
-    feature['tippecanoe'] = {'minzoom': 10 if elevation % 50 == 0 else 12 if elevation % 10 == 0 else 15}
+    feature['tippecanoe'] = {'minzoom': next(zoom for interval, zoom in RECIPE['intervalZooms'] if elevation % interval == 0)}
     feature.pop('id', None)
     return feature
 

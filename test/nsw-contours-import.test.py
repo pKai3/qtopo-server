@@ -91,7 +91,8 @@ class ValidationTests(unittest.TestCase):
 
     def test_zoom_rules_require_numeric_even_heights(self):
         geometry = {'type': 'LineString', 'coordinates': [[150, -33], [150.1, -33.1]]}
-        for height, zoom in ((0, 10), (100, 10), (110, 12), (112, 15), (-2, 15)):
+        for height, zoom in ((0, 10), (80, 10), (400, 10), (120, 11), (200, 11),
+                             (100, 12), (50, 13), (110, 13), (112, 15), (-80, 10), (-2, 15)):
             result = mod.contour_feature({'type': 'Feature', 'properties': {'Elevation': height, 'discard': 'unused'}, 'geometry': geometry})
             self.assertEqual(result['properties'], {'elevation': height})
             self.assertEqual(result['tippecanoe'], {'minzoom': zoom})
@@ -348,7 +349,7 @@ class PipelineTests(unittest.TestCase):
         source.write_text(json.dumps({'type': 'FeatureCollection', 'features': [
             {'type': 'Feature', 'properties': {'Elevation': height}, 'geometry': {'type': 'LineString', 'coordinates':
              [[150.313, -33.677 + index * .0003], [150.315, -33.677 + index * .0003]]}}
-            for index, height in enumerate((100, 110, 112))]}))
+            for index, height in enumerate((80, 120, 100, 110, 112))]}))
         subprocess.run([shutil.which('ogr2ogr'), '-f', 'ESRI Shapefile', '-t_srs', 'EPSG:28356',
                         str(self.folder / (STEM + '.shp')), str(source)], check=True, capture_output=True)
         stream = io.BytesIO()
@@ -378,13 +379,28 @@ class PipelineTests(unittest.TestCase):
             with sqlite3.connect(self.store / result['file']) as database:
                 for zoom, tile in database.execute('SELECT zoom_level,tile_data FROM tiles'):
                     by_zoom.setdefault(zoom, set()).update(tile_elevations(tile))
-            for zoom, expected in ((10, {100}), (12, {100, 110}), (15, {100, 110, 112}), (16, {100, 110, 112})):
+            for zoom, expected in ((10, {80}), (11, {80, 120}), (12, {80, 120, 100}),
+                                   (13, {80, 120, 100, 110}), (14, {80, 120, 100, 110}),
+                                   (15, {80, 120, 100, 110, 112}), (16, {80, 120, 100, 110, 112})):
                 self.assertEqual(by_zoom[zoom], expected)
             requests = list(server.ranges)
             self.assertEqual(mod.Importer(self.store, self.catalog, 0, threads=1).run(), result)
             self.assertEqual(server.ranges, requests)
             self.assertTrue(first.archive_path(server.sheet()).is_file())
             self.assertEqual(list((self.store / 'work').iterdir()), [])
+
+    def test_new_intervals_rebuild_from_retained_archives_and_preserve_old_publication(self):
+        with ArchiveServer(self.payload) as server:
+            self.write_catalog([server.sheet()])
+            with mock.patch.dict(mod.RECIPE, version=1, intervalZooms=[[50, 10], [10, 12], [2, 15]]):
+                old = mod.Importer(self.store, self.catalog, 0, threads=1).run()
+            requests = list(server.ranges)
+            current = mod.Importer(self.store, self.catalog, 0, threads=1).run()
+            self.assertNotEqual(current['revision'], old['revision'])
+            self.assertEqual(current['recipe']['version'], 2)
+            self.assertEqual(server.ranges, requests, 'retained sources must not be downloaded again')
+            self.assertTrue((self.store / old['file']).is_file())
+            self.assertEqual(mod.read_json(self.store / 'current.json'), current)
 
     def test_nested_archive_builds_native_tiles_and_retains_original_member_paths(self):
         prefix = (STEM + '/') * 2
@@ -402,7 +418,7 @@ class PipelineTests(unittest.TestCase):
                 heights = set()
                 for tile, in database.execute('SELECT tile_data FROM tiles WHERE zoom_level = 16'):
                     heights.update(tile_elevations(tile))
-            self.assertEqual(heights, {100, 110, 112})
+            self.assertEqual(heights, {80, 120, 100, 110, 112})
             retained = mod.read_json(importer.archive_path(server.sheet()).with_suffix('.json'))
             self.assertEqual(len(retained['members']), 6)
             self.assertTrue(all(entry['name'].startswith(prefix) for entry in retained['members']))

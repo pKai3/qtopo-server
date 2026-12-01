@@ -84,6 +84,41 @@ test('2 m style replaces both legacy contour layers at their drawing positions a
   for (const invalid of [undefined, null, '100', 111]) assert.deepEqual(drawn(invalid), [], 'only numeric 2 m contour elevations are drawn');
 });
 
+test('prepared NSW contours follow QLD intervals across zoom boundaries without duplicate lines or orphan labels', async t => {
+  const { providers, cache, profile } = await contourSetup(t);
+  for (const id of ['readable', 'mobile-2x', 'mobile-3x', 'readable-light', 'mobile-light', 'nsw-2m']) {
+    const current = { ...(getProfile(id) ?? profile), id, contourDataset: { ...profile.contourDataset, recipeVersion: 2 } };
+    const { style } = await cache.get(providers.nsw, current);
+    assert.deepEqual(validateStyleMin(style), [], id);
+    const contours = style.layers.filter(layer => layer.source === NSW_CONTOUR_SOURCE).map((layer, i) => ({
+      ...layer, matches: featureFilter(layer.filter, `layers[${i}].filter`).filter,
+    }));
+    for (const [zoom, interval] of [[9.99, null], [10, 80], [10.99, 80], [11, 40], [11.99, 40],
+      [12, 20], [12.99, 20], [13, 10], [14.99, 10], [15, 2], [16, 2], [18, 2]]) {
+      for (const elevation of [...Array.from({ length: 481 }, (_, i) => i * 2 - 160), undefined, null, '80', 81]) {
+        const layers = contours.filter(layer => zoom >= layer.minzoom && zoom < (layer.maxzoom ?? 24)
+          && layer.matches({ zoom }, { type: 2, properties: { elevation } }));
+        const visible = interval !== null && typeof elevation === 'number' && elevation % interval === 0;
+        const description = `${id} z${zoom} elevation ${elevation}`;
+        assert.equal(layers.filter(layer => layer.type === 'line').length, visible ? 1 : 0, description);
+        const label = visible && elevation % Math.max(interval, 10) === 0;
+        assert.equal(layers.filter(layer => layer.type === 'symbol').length, label ? 1 : 0, description);
+      }
+    }
+  }
+});
+
+test('old contour publications keep their display until the QLD interval recipe is available', async t => {
+  const { providers, cache, profile } = await contourSetup(t);
+  const old = await cache.get(providers.nsw, profile);
+  const current = await cache.get(providers.nsw, { ...profile, contourDataset: { ...profile.contourDataset, recipeVersion: 2 } });
+  assert.notEqual(current.revision, old.revision);
+  assert.equal(old.style.layers.find(layer => layer.id === `${NSW_CONTOUR_SOURCE}-50m`).minzoom, 10);
+  assert.equal(current.style.layers.find(layer => layer.id === `${NSW_CONTOUR_SOURCE}-50m`).minzoom, 13);
+  assert.equal(current.style.layers.find(layer => layer.id === `${NSW_CONTOUR_SOURCE}-80m`).minzoom, 10);
+  assert.equal((await cache.get(providers.nsw, profile)).revision, old.revision);
+});
+
 test('independent contours retain full detail and labels when the NSW basemap is sparse or absent', async t => {
   const { providers, cache, profile } = await contourSetup(t);
   const prepared = await cache.get(providers.nsw, profile), contourLayers = prepared.style.layers.filter(layer => layer.source === NSW_CONTOUR_SOURCE);
