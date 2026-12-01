@@ -63,6 +63,17 @@ class RecordingPreparation(unittest.TestCase):
         for name, proof in case['files'].items():
             self.assertEqual(proof['sha256'], recording.terrain_review.sha(self.root / 'loop' / name))
 
+    def test_explicit_partial_terrain_keeps_full_route_but_requires_every_selected_point(self):
+        case={**self.case,'terrainScope':'selected-sections','bounds':[12.30005,45.20005,12.4,45.3],
+              'suggestedSegments':[{'id':'s','name':'Off-track','start':1,'end':2}]}
+        recording.validate_recording_case(case,self.full)
+        self.assertEqual([i for i,_ in recording.required_recording_points(case,self.full)],[1,2])
+        self.assertEqual(recording.recording_metadata(case,self.full)['fullPointCount'],4)
+        with self.assertRaisesRegex(ValueError,'Planning bounds'):
+            recording.validate_recording_case({**case,'suggestedSegments':self.case['suggestedSegments']},self.full)
+        with self.assertRaisesRegex(ValueError,'scope'):
+            recording.validate_recording_case({**case,'terrainScope':'assume-dry'},self.full)
+
     def test_failed_append_keeps_prior_pack_and_reviews_compatible(self):
         old = self.root / 'old'
         old.mkdir()

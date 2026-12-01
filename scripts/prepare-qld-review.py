@@ -118,8 +118,8 @@ def prepare_case(root, originals, dest, case_id, title, suggestions):
     check_source(meta, info, tif)
     crop, source = meta["crop"], meta["source"]
     width, height = crop["size"]
-    if width * height > 10_000_000:
-        raise ValueError("Review crops are limited to 10 million cells")
+    if width * height > 50_000_000:
+        raise ValueError("Review crops are limited to 50 million cells")
     bounds = crop["bounds_epsg4326"]
     # Derive the displayed extent from the actual affine, not a requested bbox.
     x, dx, _, y, _, dy = info["geoTransform"]

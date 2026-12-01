@@ -29,16 +29,16 @@ test('GPX gaps never become chart or hover connections',async()=>{
   const {recordedProfile,profileSegments,profileAt}=await profile;
   const recording={points:[point(0,100),point(10,110),point(1000,200),point(1010,210)],gaps:[{afterIndex:1}]};
   const stats=recordedProfile(recording,()=>500);
-  assert.equal(stats.source,'gpx');assert.equal(stats.ascent,null);assert.equal(stats.gaps,1);
-  assert.deepEqual(profileSegments(stats.profile).map(p=>p.map(v=>v.elevation)),[[100,110],[200,210]]);
+  assert.equal(stats.source,'dem');assert.equal(stats.ascent,null);assert.equal(stats.gaps,1);
+  assert.equal(profileSegments(stats.profile).length,2);assert.ok(profileSegments(stats.profile).flat().every(p=>p.elevation===500));
   assert.equal(profileAt(stats.profile,500),null);
-  assert.equal(profileAt(stats.profile,0).elevation,100);
+  assert.equal(profileAt(stats.profile,0).elevation,500);
 });
 
-test('missing DEM falls back to identified recorded heights without connecting missing GPX heights',async()=>{
+test('missing DEM remains blank even when the GPX supplies sensor heights',async()=>{
   const {recordedProfile,profileSegments,profileAt}=await profile;
   const recording={points:[point(0,100),point(10,null),point(20,120)],gaps:[]};
   const stats=recordedProfile(recording,()=>null);
-  assert.equal(stats.source,'gpx');assert.equal(stats.coverage,0);assert.equal(stats.descent,null);
-  assert.equal(profileSegments(stats.profile).length,2);assert.equal(profileAt(stats.profile,10),null);
+  assert.equal(stats.source,'dem');assert.equal(stats.coverage,0);assert.equal(stats.descent,null);
+  assert.equal(profileSegments(stats.profile).length,0);assert.equal(profileAt(stats.profile,10),null);
 });

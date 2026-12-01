@@ -4,6 +4,7 @@ import { createAttemptQueue } from './attempts.mjs';
 import { WEIGHT_FIELDS, routingSettings } from './routing-config.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, createElevationChart } from './profile.mjs';
+import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
 
 const $ = id => document.getElementById(id);
 const empty = () => ({ type: 'FeatureCollection', features: [] });
@@ -236,7 +237,7 @@ async function selectCase(id) {
     $('source-licence').textContent = [c.source.copyright,c.source.licence,c.routeEvidence?.copyright||c.sectionEvidence?.copyright].filter(Boolean).join('. ');
     $('source-link').href = c.source.metadataUrl;
     $('water-toggle').hidden=!c.water;
-    $('water-detail').textContent=c.water?'Mapped water is excluded even when hidden, except on explicit straight-line overrides.':'Water exclusion unavailable: this case has no water polygons.';
+    $('water-detail').textContent=c.water?(c.water.featureCount?'Mapped water is excluded even when hidden, except on explicit straight-line overrides.':'No water areas are mapped in this crop; unmapped water remains unknown.'):'Water exclusion unavailable: this case has no water polygons.';
     $('water-source').textContent=c.water?`${c.water.title}. ${c.water.licence}. Mapped polygons are excluded; unmapped water and changing shorelines remain unknown. Crossings require an explicit straight-line override.`:'';
     $('water-source-link').hidden=!c.water;
     if(c.water)$('water-source-link').href=c.water.metadataUrl;
@@ -331,7 +332,7 @@ function renderAttempts() {
     $('attempt-summary').textContent=missing||result?.message || (result?.status==='running'?`Calculating “${s.name}”…${Number.isFinite(count)?` ${count.toLocaleString()} cells searched.`:''}`:'Queued for terrain routing…');
   }
   const w=state.review.routing.weights;
-  $('attempt-weights').textContent=`Current cost starts with ${w.distance} × distance + ${w.ascent} × ascent + ${w.descent} × descent. Additional weights: sidehilling ${w.crossSlope}, spur preference ${w.spur}, gullies ${w.gully}, steep grades ${w.steepGrade}. Spur shape looks 12, 32 and 64 m to each side of a point. ${state.review.routing.smoothing?'Smoothing moves points at most 2 m, while preserving required stops.':'Smoothing is off.'} Up to 400,000 search expansions. These starting weights have not been fitted to your hikes.`;
+  $('attempt-weights').textContent=`Current cost starts with ${w.distance} × distance + ${w.ascent} × ascent + ${w.descent} × descent. Additional weights: sidehilling ${w.crossSlope}, spur preference ${w.spur}, gullies ${w.gully}, steep grades ${w.steepGrade}. Spur shape looks 12, 32 and 64 m to each side of a point. ${state.review.routing.smoothing?'Smoothing moves points at most 2 m, while preserving required stops.':'Smoothing is off.'} Search allows 400,000 expansions per terrain-routed leg, capped at 2 million per section. These starting weights have not been fitted to your hikes.`;
 }
 function renderWeightControls() {
   $('weight-controls').replaceChildren(...WEIGHT_FIELDS.map(field=>{
@@ -405,38 +406,50 @@ function renderStats() {
   if(hidden)return;
   const route=alternative(),[start,end]=selectedRange();
   const stats=route?routeStats(route.points,state.data.sample):recordingStats(start,end);
-  $('stats-note').textContent=stats.source==='gpx' ? `Profile uses recorded GPX heights. The ${sourceResolution(state.c)} covers ${Math.round(stats.coverage*100)}% of this range.${stats.gaps?` ${stats.gaps} recording gap(s); distance includes straight gaps.`:''} DEM ascent/descent is unavailable for this range.` : `Profile and ascent/descent use the ${sourceResolution(state.c)} sampled every 5 m along the route. Gain and loss are estimates; closer sampling does not add terrain detail.`;
+  $('stats-note').textContent=`Heights use the ${sourceResolution(state.c)} sampled every 5 m. ${stats.gaps?`${stats.gaps} recording gap(s) stay blank; distance includes straight gaps. `:''}${stats.coverage<1?`DEM coverage: ${Math.round(stats.coverage*100)}%; missing terrain stays blank. `:''}${!stats.complete?'Ascent/descent is unavailable for this range.':'Gain and loss are estimates.'}`;
   $('stat-length').textContent = stats.length >= 1000 ? `${(stats.length/1000).toFixed(2)} km` : `${Math.round(stats.length)} m`;
   $('stat-up').textContent = stats.ascent === null ? '—' : `${Math.round(stats.ascent)} m`;
   $('stat-down').textContent = stats.descent === null ? '—' : `${Math.round(stats.descent)} m`;
 }
 function renderProfile() {
   if(!state.ready)return;
-  const series=[],guides=[],s=section(),route=alternative();
-  let note='Distance from A along each path; heights use the same DEM.';
+  const series=[],s=section(),route=alternative();
+  let guides=[],axis={},note=`Heights use the ${sourceResolution(state.c)}. Missing terrain and GPX gaps stay blank.`;
+  $('profile-align-control').hidden=!s||!state.data.recording||!!route;
   if(route) {
     series.push({id:'drawn',label:'Drawn route',color:'#007f84',stats:routeStats(route.points,state.data.sample)});
-    note=`Drawn route · ${sourceResolution(state.c)} heights. Missing terrain leaves breaks.`;
   } else {
+    let recorded=null;
     if(state.data.recording) {
-      const [start,end]=selectedRange(),stats=recordingStats(start,end);
-      series.push({id:'gpx',label:s?'GPX section':'Full GPX',color:'#c36728',stats});
-      if(stats.source==='gpx')note=`GPX uses recorded heights because DEM coverage is incomplete or the recording has gaps. Gaps stay broken; distance includes straight gaps. Calculated route uses DEM heights.`;
+      const [start,end]=selectedRange();recorded=recordingStats(start,end);
     }
-    if(s) {
-      const result=attempts.result(s.id);
-      if(!attemptBeingEdited(s.id)&&result?.status==='ok') {
-        series.push({id:'attempt',label:'Calculated route',color:'#7550b3',stats:calculatedStats(result)});
+    const result=s&&!attemptBeingEdited(s.id)&&attempts.result(s.id);
+    if(result?.status==='ok') {
+      let calculated=calculatedStats(result);
+      if(recorded) {
+        const comparison=alignProfiles({recorded,calculated,recording:state.data.recording,section:s,result,sample:state.data.sample,distances:state.data.distances});
+        if($('align-profile').checked&&comparison.aligned) {
+          recorded=comparison.recorded;calculated=comparison.calculated;guides=comparison.guides;
+          axis={aligned:true,anchors:comparison.anchors};
+          note='Both paths use the same DEM. The horizontal axis aligns shared waypoints; hover for each path’s actual distance. Gaps stay blank.';
+        } else {recorded=comparison.rawRecorded;calculated=comparison.rawCalculated;guides=comparison.rawGuides;note+=' Horizontal distance is measured separately along each path.';}
+        if(comparison.unmatchedNumbers.length)note+=` Stops ${comparison.unmatchedNumbers.join(', ')} are not on the original GPX.`;
+      } else {
         const distances=recordingDistances(result.points);
-        guides.push(...s.waypoints.map((w,i)=>({number:i+1,name:w.name,distance:distances[result.waypointIndices[i+1]]})));
-        if(guides.length)note+=' Numbered guides mark waypoints along the calculated route.';
-        if(result.overrides?.length)note+=' Includes your straight-line overrides; elevations there are DEM samples only.';
+        guides=s.waypoints.map((w,i)=>({number:i+1,name:w.name,distance:distances[result.waypointIndices[i+1]]}));
+        calculated=profileWithAnchors(calculated,s.waypoints.map((w,i)=>({distance:guides[i].distance,coordinate:w.point,elevation:state.data.sample(w.point)})));
       }
-      else note+=` ${attemptBeingEdited(s.id)?'Release the marker to recalculate.':result?.status==='queued'||result?.status==='running'?'Calculating route…':'No calculated route available.'}`;
-    } else if(!route)note+=' Select a section to compare with its calculated route.';
+      if(recorded)series.push({id:'gpx',label:'GPX section',color:'#c36728',stats:recorded});
+      series.push({id:'attempt',label:'Calculated route',color:'#7550b3',stats:calculated});
+      if(result.overrides?.length)note+=' Includes your straight-line overrides.';
+    } else {
+      if(recorded)series.push({id:'gpx',label:s?'GPX section':'Full GPX',color:'#c36728',stats:recorded});
+      note+=s?` ${attemptBeingEdited(s.id)?'Release the marker to recalculate.':result?.status==='queued'||result?.status==='running'?'Calculating route…':'No calculated route available.'}`:' Select a section to compare with its calculated route.';
+    }
   }
-  elevationChart.update(series,note,guides);
+  elevationChart.update(series,note,guides,axis);
 }
+$('align-profile').onchange=renderProfile;
 
 function renderRoutes() {
   if (!state.ready) return;

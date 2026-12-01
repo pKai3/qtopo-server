@@ -30,8 +30,18 @@ def validate_recording_case(spec, full):
     if 'endpoints' in spec:
         raise ValueError('Recording anchors come from original point indices')
     w, s, e, n = spec['bounds']
-    if any(not (w < p[0] < e and s < p[1] < n) for p in full['points']):
-        raise ValueError('Planning bounds must contain the full recording with terrain margin')
+    if spec.get('terrainScope','full-recording') not in ('full-recording','selected-sections'):
+        raise ValueError('Unknown terrain coverage scope')
+    peaks=spec.get('mappedPeaks',[])
+    if not isinstance(peaks,list) or len(peaks)>2000:
+        raise ValueError('Too many mapped summit candidates')
+    for peak in peaks:
+        if (not isinstance(peak,dict) or not isinstance(peak.get('name'),str) or not 1<=len(peak['name'])<=140
+                or not isinstance(peak.get('sourceUrl'),str) or not peak['sourceUrl'].startswith('https://')
+                or not isinstance(peak.get('point'),list) or len(peak['point'])!=2
+                or any(type(v)not in (int,float) or not math.isfinite(v) for v in peak['point'])
+                or abs(peak['point'][0])>180 or abs(peak['point'][1])>=85.051129):
+            raise ValueError('Mapped summits require a name, coordinates and source URL')
     selections = spec.get('suggestedSegments')
     if not isinstance(selections, list) or not 1 <= len(selections) <= 50:
         raise ValueError('Provide 1–50 suggested sections; they remain editable in the viewer')
@@ -44,7 +54,16 @@ def validate_recording_case(spec, full):
                 or not 0 <= section['start'] < section['end'] < len(full['points'])):
             raise ValueError('Invalid suggested section; use inclusive original GPX point indices')
         ids.add(section['id'])
+    if any(not (w < p[0] < e and s < p[1] < n) for _,p in required_recording_points(spec,full)):
+        raise ValueError('Planning bounds must contain the full recording or all explicitly selected sections with terrain margin')
     return spec
+
+
+def required_recording_points(spec, full):
+    if spec.get('terrainScope')!='selected-sections':
+        return enumerate(full['points'])
+    indices=sorted({i for s in spec['suggestedSegments'] for i in range(s['start'],s['end']+1)})
+    return ((i,full['points'][i]) for i in indices)
 
 
 def recording_metadata(spec, full):
@@ -54,6 +73,8 @@ def recording_metadata(spec, full):
         h = math.sin(math.radians(b[1] - a[1]) / 2) ** 2 + math.cos(math.radians(a[1])) * math.cos(math.radians(b[1])) * math.sin(math.radians(b[0] - a[0]) / 2) ** 2
         distance += 2 * 6371008.8 * math.asin(min(1, math.sqrt(h)))
     return {'kind': 'recording', 'fullPointCount': len(points), 'suggestedSegments': spec['suggestedSegments'],
+            'terrainScope':spec.get('terrainScope','full-recording'),
+            **({'mappedPeaks':spec['mappedPeaks'],'routeEvidence':spec.get('routeEvidence',{})} if spec.get('mappedPeaks') else {}),
             'fullBounds': [min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points)],
             'recorded': {'sourceSha256': spec['sourceSha256'], 'startIndex': 0, 'endIndex': len(points) - 1,
                          'originalDistanceMetres': [0, distance], 'pointCount': len(points),
@@ -61,7 +82,7 @@ def recording_metadata(spec, full):
 
 
 def prepare_recording(spec, terrain, destination, full):
-    case = terrain_review.prepare_terrain(spec, terrain, destination, enumerate(full['points']))
+    case = terrain_review.prepare_terrain(spec, terrain, destination, required_recording_points(spec,full))
     directory = destination / spec['id']
     terrain_review.write_json(directory / 'full-route.json', full)
     parts, start = [], 0

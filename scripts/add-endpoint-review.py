@@ -34,6 +34,63 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False) + '\n')
 
 
+def validate_dem_texture(values, width, height, nodata=-9999, source_statistics=None):
+    """Reject repeated extreme-value placeholders before expensive contouring.
+
+    Some image services return valid Float32 TIFFs containing a two-colour
+    checkerboard scaled to the survey statistics. Sampling is bounded to 81
+    windows of at most 64 by 64 values; this is a guard, not complete DEM QA.
+    A flat, continuous slope, single cliff, or nodata boundary is not a repeat.
+    """
+    if len(values) != width * height or width < 1 or height < 1:
+        raise ValueError('Invalid numeric grid dimensions')
+    known = (isinstance(source_statistics, (list, tuple)) and len(source_statistics) >= 2
+             and all(isinstance(v, (int, float)) and math.isfinite(v) for v in source_statistics[:2])
+             and source_statistics[1] > source_statistics[0])
+    side_x, side_y = min(width, 256), min(height, 256)
+    starts = lambda length, side: sorted({round((length-side)*i/8) for i in range(9)})
+    for top in starts(height, side_y):
+        for left in starts(width, side_x):
+            xs = range(left, left+side_x, max(1, math.ceil(side_x/64)))
+            ys = range(top, top+side_y, max(1, math.ceil(side_y/64)))
+            rows = [[values[y*width+x] for x in xs] for y in ys]
+            valid = [v for row in rows for v in row if math.isfinite(v) and v != nodata]
+            if len(valid) < 64:
+                continue
+            low, high = source_statistics[:2] if known else (min(valid), max(valid))
+            span = high-low
+            if span < (1 if known else 100):
+                continue
+            tolerance = max(1e-4, span*1e-6)
+            classify = lambda v: (-2 if not math.isfinite(v) or v == nodata else
+                                  0 if abs(v-low) <= tolerance else 1 if abs(v-high) <= tolerance else -1)
+            labels = [[classify(v) for v in row] for row in rows]
+            lows = sum(row.count(0) for row in labels)
+            highs = sum(row.count(1) for row in labels)
+            if min(lows, highs) < len(valid)*.2 or lows+highs < len(valid)*.75:
+                continue
+            repeated, eligible = 0, 0
+            for line in [*labels, *zip(*labels)]:
+                # Intermediate interpolation values can lie between plateaus,
+                # but nodata must break a run rather than join separate areas.
+                runs, longest, last = 0, 0, None
+                for v in line:
+                    if v == -2:
+                        runs, last = 0, None
+                        continue
+                    if v < 0:
+                        continue
+                    if last is not None and v != last:
+                        runs += 1
+                        longest = max(longest, runs)
+                    last = v
+                eligible += 1
+                repeated += longest >= 2
+            if repeated >= max(4, eligible*.2):
+                raise ValueError(f'Suspicious DEM checkerboard: repeated alternating elevation extremes '
+                                 f'near pixel ({left}, {top}). Reject or re-export the source; do not contour this grid.')
+
+
 def validate_terrain_case(value):
     if not isinstance(value, dict) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', value.get('id', '')):
         raise ValueError('Use a simple case id')
@@ -112,11 +169,14 @@ def prepare_terrain(spec, terrain, destination, required_points):
     x1, y1 = mercator(w, s)
     x2, y2 = mercator(e, n)
     estimated = (math.ceil((x2 - x1) / projected_spacing) + 2) * (math.ceil((y2 - y1) / projected_spacing) + 2)
-    if estimated > 10_000_000:
-        raise ValueError('Planning bounds exceed the 10 million review-cell limit; use a smaller area')
+    if estimated > 50_000_000:
+        raise ValueError('Planning bounds exceed the 50 million review-cell limit; use a smaller area')
     case_dir = destination / spec['id']
     case_dir.mkdir()
     interval = spec.get('contourIntervalMetres', 10)
+    levels = ([{'minZoom':12,'intervalMetres':50},{'minZoom':14,'intervalMetres':10},{'minZoom':15,'intervalMetres':interval}]
+              if interval <= 2 else [{'minZoom':10,'intervalMetres':interval*5},{'minZoom':12,'intervalMetres':interval}])
+    minzoom,maxzoom=levels[0]['minZoom'],18 if interval<=2 else 16
     with tempfile.TemporaryDirectory(prefix='endpoint-terrain-') as tmp:
         tmp = Path(tmp)
         warped = tmp / 'terrain.tif'
@@ -135,31 +195,42 @@ def prepare_terrain(spec, terrain, destination, required_points):
         values = array.array('f', raw.read_bytes())
         if (sys.byteorder == 'little') != (int(header['byte order']) == 0):
             values.byteswap()
-        if len(values) != width * height or len(values) > 10_000_000 or any(not math.isfinite(v) for v in values):
+        if len(values) != width * height or len(values) > 50_000_000 or any(not math.isfinite(v) for v in values):
             raise ValueError('Invalid numeric review grid')
-        valid = [v for v in values if v != -9999]
-        if not valid:
+        valid_count=0
+        elevation_range=[math.inf,-math.inf]
+        for value in values:
+            if value==-9999:continue
+            valid_count+=1
+            if value<elevation_range[0]:elevation_range[0]=value
+            if value>elevation_range[1]:elevation_range[1]=value
+        if not valid_count:
             raise ValueError('No usable terrain in the requested area')
+        statistics = source.get('service_raster_info', {}).get('statistics') or []
+        validate_dem_texture(values, width, height, -9999, statistics[0] if statistics else None)
         for name, p in required_points:
             x, y = mercator(*p[:2])
             col, row = (x-gt[0])/gt[1]-.5, (y-gt[3])/gt[5]-.5
             left, top = math.floor(col), math.floor(row)
             if not (0 <= left < width-1 and 0 <= top < height-1) or any(values[r*width+c] == -9999 for r in [top,top+1] for c in [left,left+1]):
                 raise ValueError(f'{name} does not have valid DEM interpolation support')
-        elevation_range = [min(valid), max(valid)]
         if sys.byteorder != 'little':
             values.byteswap()
         (case_dir / 'elevation.f32').write_bytes(values.tobytes())
         print(f"{spec['title']}: {width} × {height} review cells, {spacing:g} m source; preparing {interval:g} m contours…", flush=True)
         run('gdal_contour', '-q', '-i', interval, '-a', 'elevation', warped, tmp / 'contours.gpkg')
-        run('ogr2ogr', '-f', 'GeoJSON', '-t_srs', 'EPSG:4326', '-lco', 'COORDINATE_PRECISION=7', tmp / 'contours.geojson', tmp / 'contours.gpkg')
-        with (tmp / 'contours.ndjson').open('w') as stream:
-            for contour in json.loads((tmp / 'contours.geojson').read_text())['features']:
+        run('ogr2ogr', '-f', 'GeoJSONSeq', '-t_srs', 'EPSG:4326', '-lco', 'RS=NO', '-lco', 'COORDINATE_PRECISION=7', tmp / 'contours.geojsonl', tmp / 'contours.gpkg')
+        count=0
+        with (tmp / 'contours.ndjson').open('w') as stream, (tmp / 'contours.geojsonl').open() as contours:
+            for line in contours:
+                contour=json.loads(line)
                 elevation = contour['properties']['elevation']
                 contour['properties'] = {'elevation': elevation}
-                contour['tippecanoe'] = {'minzoom': 10 if elevation % (interval * 5) == 0 else 12}
+                contour['tippecanoe'] = {'minzoom': next(level['minZoom'] for level in levels if elevation % level['intervalMetres'] == 0)}
                 stream.write(json.dumps(contour, separators=(',', ':')) + '\n')
-        subprocess.run(['tippecanoe', '-q', '-o', str(case_dir / 'contours.mbtiles'), '-l', 'contours', '-Z', '10', '-z', '16',
+                count+=1
+        print(f"{spec['title']}: tiling {count:,} contour lines with 8 workers (z{minzoom}–{maxzoom})…",flush=True)
+        subprocess.run(['tippecanoe', '-q', '-o', str(case_dir / 'contours.mbtiles'), '-l', 'contours', '-Z', str(minzoom), '-z', str(maxzoom),
                         '--no-feature-limit', '--no-tile-size-limit', '--simplify-only-low-zooms', str(tmp / 'contours.ndjson')],
                        env=dict(os.environ, TIPPECANOE_MAX_THREADS='8'), check=True, capture_output=True)
         run('gdaldem', 'hillshade', warped, tmp / 'shade.tif', '-q', '-compute_edges', '-multidirectional', '-s', '1', '-z', scale)
@@ -172,10 +243,10 @@ def prepare_terrain(spec, terrain, destination, required_points):
     files = {name: {'bytes': (case_dir / name).stat().st_size, 'sha256': sha(case_dir / name)}
              for name in ['elevation.f32', 'hillshade.png', 'contours.mbtiles']}
     return {'id': spec['id'], 'title': spec['title'],
-            'bounds': [west, south, east, north], 'contourIntervalMetres': interval, 'contourMinZoom': 10, 'contourMaxZoom': 16,
-            'contourLevels': [{'minZoom': 10, 'intervalMetres': interval * 5}, {'minZoom': 12, 'intervalMetres': interval}],
+            'bounds': [west, south, east, north], 'contourIntervalMetres': interval, 'contourMinZoom': minzoom, 'contourMaxZoom': maxzoom,
+            'contourLevels': levels,
             'grid': {'width': width, 'height': height, 'transform': gt, 'crs': 'EPSG:3857', 'nodata': -9999, 'encoding': 'float32-le'},
-            'elevationRange': elevation_range, 'validFraction': len(valid) / (width * height), 'files': files,
+            'elevationRange': elevation_range, 'validFraction': valid_count / (width * height), 'files': files,
             'source': {'title': source['description'], 'nativeSpacingMetres': spacing, 'url': source['url'],
                        'metadataUrl': source['official_metadata_url'], 'copyright': source['attribution'], 'licence': source['licence'],
                        'demSha256': meta['crop']['sha256'], 'resolutionNote': source.get('resolution_note', ''),

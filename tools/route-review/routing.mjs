@@ -5,7 +5,8 @@ import { createWaterBarrier } from './water.mjs';
 
 const MERCATOR = 6378137;
 const EARTH = 6371008.8;
-const MAX_EXPANDED = 400000;
+const MAX_EXPANDED = 2000000;
+const EXPANDED_PER_LEG = 400000;
 const EPSILON = 1e-7;
 const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 const GENTLE_GRADE = 0.35;
@@ -69,20 +70,21 @@ function lowerCell(values, value) {
  * every traversed edge and exact-anchor connector is checked at native scale.
  * No recorded GPX geometry is read, and failure never produces a straight line.
  *
- * Options: latticeSpacingMetres (default 4), maxExpandedNodes (default/cap 400k).
+ * Options: latticeSpacingMetres (default 4), maxExpandedNodes (explicit shared
+ * cap up to 2M; otherwise 400k per terrain-routed leg, capped at 2M per request).
  * route() is synchronous; use routing-worker.mjs to keep the UI responsive.
  */
 export function createTerrainRouter(grid, buffer, options = {}) {
   elevationSampler(grid, buffer); // Keep the numeric-grid contract identical to the review app.
   const { width, height, nodata, transform: [x0, dx, , y0, , dy] } = grid;
   const spacing = options.latticeSpacingMetres ?? 4;
-  const maxExpanded = options.maxExpandedNodes ?? MAX_EXPANDED;
+  const configuredMaxExpanded = options.maxExpandedNodes;
   const maxLatticeNodes=options.maxLatticeNodes??2000000;
   const settings=routingSettings({weights:{...DEFAULT_WEIGHTS,...options.weights},smoothing:options.smoothing??true});
   const weights=Object.freeze(settings.weights);
   const water=options.water===undefined?null:createWaterBarrier(options.water);
   if (!Number.isFinite(spacing) || spacing < 1 || spacing > 20
-      || !Number.isInteger(maxExpanded) || maxExpanded < 1 || maxExpanded > MAX_EXPANDED
+      || (configuredMaxExpanded!==undefined&&(!Number.isInteger(configuredMaxExpanded)||configuredMaxExpanded<1||configuredMaxExpanded>MAX_EXPANDED))
       || !Number.isInteger(maxLatticeNodes)||maxLatticeNodes<16||maxLatticeNodes>2000000) {
     throw new Error('Invalid router spacing or expansion budget');
   }
@@ -121,8 +123,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     lattice: Object.freeze({ requestedGroundMetres: spacing, strideCells: [strideX, strideY],
       approximateGroundMetres: [strideX * dx * centreScale, strideY * -dy * centreScale], nodes: count,
       adjustedForSize:strideX!==initialStride[0]||strideY!==initialStride[1],maxNodes:maxLatticeNodes }),
-    maxExpandedNodes: maxExpanded,
-    budget: 'Shared node-expansion cap across all legs of one request; no partial route on exhaustion',
+    maxExpandedNodes: configuredMaxExpanded??MAX_EXPANDED,
+    budget: configuredMaxExpanded===undefined?'Shared request cap: 400,000 node expansions per terrain-routed leg, up to 2,000,000 total; straight overrides do not add search budget; no partial route on exhaustion':'Explicit shared node-expansion cap across all legs of one request; no partial route on exhaustion',
     weights,
     costFormula: 'distance*ground metres + ascent*cumulative rise + descent*cumulative fall + steepGrade*integral(max(0,abs(along-grade)-0.35)^2 ds) + crossSlope*integral(abs(cross-slope grade) ds) + gully*integral(local gully strength ds) + spur*integral(flank penalty ds)',
     grade: 'Rise/run in ground metres, not degrees; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade; no hard slope/passability threshold',
@@ -352,7 +354,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       const current = heap.pop(), { id, g } = current;
       if (g !== scores[id] || closed[id] === generation) continue;
       if (current.f >= best) break;
-      if (state.expanded >= maxExpanded) return { status: 'budget-exceeded', message: `The shared ${maxExpanded.toLocaleString('en-US')}-node search budget was reached before all required legs were solved. No partial route is returned.` };
+      if (state.expanded >= state.maxExpanded) return { status: 'budget-exceeded', message: `The shared ${state.maxExpanded.toLocaleString('en-US')}-node search budget was reached before all required legs were solved. No partial route is returned.` };
       closed[id] = generation;
       state.expanded++;
       if (ends.has(id) && g + ends.get(id) < best) { best = g + ends.get(id); bestNode = id; }
@@ -379,7 +381,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   }
 
   function route(request, onProgress) {
-    const state = { expanded: 0 };
+    const state = { expanded: 0, maxExpanded:configuredMaxExpanded??EXPANDED_PER_LEG };
     let requestAssumptions=assumptions;
     const result = (status, extra = {}) => ({ status, ...extra, assumptions:requestAssumptions, expandedNodes: state.expanded });
     try {
@@ -389,7 +391,9 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       const straightLegs=request.straightLegs===undefined?Array(waypoints.length+1).fill(false):request.straightLegs;
       if(!Array.isArray(straightLegs)||straightLegs.length!==waypoints.length+1||!Array.from(straightLegs).every(v=>typeof v==='boolean'))return result('error',{message:'Provide one explicit true/false straight-line choice for every ordered leg.'});
       const overriddenLegs=straightLegs.flatMap((enabled,index)=>enabled?[index]:[]);
-      if(overriddenLegs.length)requestAssumptions={...assumptions,straightOverrides:{...assumptions.straightOverrides,legIndices:overriddenLegs}};
+      state.maxExpanded=configuredMaxExpanded??Math.min(MAX_EXPANDED,EXPANDED_PER_LEG*(straightLegs.length-overriddenLegs.length));
+      requestAssumptions={...assumptions,maxExpandedNodes:state.maxExpanded,
+        ...(overriddenLegs.length?{straightOverrides:{...assumptions.straightOverrides,legIndices:overriddenLegs}}:{})};
       const anchors = [start, ...waypoints, end].map(anchor);
       // A wet/missing-data anchor may be used only when every adjacent leg is
       // explicitly overridden. It can never become a connector for A* search.
@@ -402,7 +406,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       }
       const vertices = [], waypointIndices = [0],overrides=[];
       for (let i = 1; i < anchors.length; i++) {
-        const progress = value => onProgress?.({ leg: i, legs: anchors.length - 1, maxExpandedNodes: maxExpanded, ...value });
+        const progress = value => onProgress?.({ leg: i, legs: anchors.length - 1, maxExpandedNodes: state.maxExpanded, ...value });
         progress({ expandedNodes: state.expanded, frontierNodes: 0 });
         const straight=straightLegs[i-1];
         const leg = straight?{status:'ok',vertices:[anchors[i-1],anchors[i]]}:legRoute(anchors[i - 1], anchors[i], state, progress);

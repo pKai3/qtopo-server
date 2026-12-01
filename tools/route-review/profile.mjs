@@ -1,24 +1,19 @@
 import { recordingDistances, routeStats } from './core.mjs';
 
-// A recording gap must remain a gap in the chart. Where the prepared DEM does
-// not cover the whole range, use the original GPX heights and identify them.
+// Sample both compared geometries from the same DEM. Explicit recording gaps
+// and missing cells stay blank; recorded sensor heights never replace the DEM.
 export function recordedProfile(recording, sample, start=0, end=recording.points.length-1, distances=recordingDistances(recording.points)) {
-  const stats=routeStats(recording.points.slice(start,end+1),sample);
-  const breaks=new Set(recording.gaps.filter(g=>g.afterIndex>=start&&g.afterIndex<end).map(g=>g.afterIndex));
-  const coverage=stats.profile.length?stats.profile.filter(p=>Number.isFinite(p.elevation)).length/stats.profile.length:0;
-  const source=stats.complete&&!breaks.size?'dem':'gpx';
-  if(source==='gpx') {
-    stats.ascent=null;stats.descent=null;stats.complete=false;stats.profile=[];
-    let last=-Infinity;
-    for(let i=start;i<=end;i++) {
-      const distance=distances[i]-distances[start],point=recording.points[i];
-      if(distance-last>=5||i===end||breaks.has(i)||breaks.has(i-1)) {
-        stats.profile.push({distance,elevation:Number.isFinite(point[2])?point[2]:null,coordinate:point.slice(0,2)});last=distance;
-      }
-      if(breaks.has(i))stats.profile.push({distance,elevation:null});
-    }
+  const breaks=recording.gaps.filter(g=>g.afterIndex>=start&&g.afterIndex<end).map(g=>g.afterIndex);
+  const profile=[];let first=start,ascent=0,descent=0,supported=0,total=0;
+  for(const last of [...breaks,end]) {
+    const part=routeStats(recording.points.slice(first,last+1),sample),offset=distances[first]-distances[start];
+    for(const p of part.profile){profile.push({...p,distance:offset+p.distance});total++;if(Number.isFinite(p.elevation))supported++;}
+    ascent+=part.ascent??0;descent+=part.descent??0;
+    if(last!==end)profile.push({distance:distances[last]-distances[start],elevation:null,gap:true});
+    first=last+1;
   }
-  return {...stats,source,coverage,gaps:breaks.size};
+  const coverage=total?supported/total:0,complete=coverage===1&&!breaks.length;
+  return {length:distances[end]-distances[start],profile,ascent:complete?ascent:null,descent:complete?descent:null,complete,source:'dem',coverage,gaps:breaks.length};
 }
 
 export function profileSegments(profile) {
@@ -38,11 +33,11 @@ export function profileAt(profile, distance) {
   let lo=0,hi=profile.length-1;
   while(lo<hi){const mid=(lo+hi)>>1;if(profile[mid].distance<distance)lo=mid+1;else hi=mid;}
   const b=profile[lo];
-  if(b.distance===distance)return Number.isFinite(b.elevation)?b:null;
+  if(b.distance===distance){for(let i=lo;i<profile.length&&profile[i].distance===distance;i++)if(Number.isFinite(profile[i].elevation))return profile[i];return null;}
   const a=profile[lo-1];
   if(!a||!Number.isFinite(a.elevation)||!Number.isFinite(b.elevation))return null;
   const t=(distance-a.distance)/(b.distance-a.distance);
-  return {distance,elevation:a.elevation+t*(b.elevation-a.elevation),coordinate:a.coordinate&&b.coordinate?a.coordinate.map((v,i)=>v+t*(b.coordinate[i]-v)):null};
+  return {distance,elevation:a.elevation+t*(b.elevation-a.elevation),travelDistance:(a.travelDistance??a.distance)+t*((b.travelDistance??b.distance)-(a.travelDistance??a.distance)),coordinate:a.coordinate&&b.coordinate?a.coordinate.map((v,i)=>v+t*(b.coordinate[i]-v)):null};
 }
 
 export function profileBounds(series) {
@@ -61,7 +56,7 @@ export function profileBounds(series) {
 
 export function createElevationChart({svg,legend,note,readout,onHover}) {
   const ns='http://www.w3.org/2000/svg';
-  let series=[],guides=[],bounds=null,cursor=null,width=640;
+  let series=[],guides=[],axis={},bounds=null,cursor=null,width=640;
   const top=43,bottom=145,left=48,right=18,height=173;
   const el=(tag,attrs,text)=>{const n=document.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))n.setAttribute(k,v);if(text!==undefined)n.textContent=text;return n;};
   const x=d=>left+d/bounds.length*(width-left-right),y=z=>bottom-(z-bounds.min)/(bounds.max-bounds.min)*(bottom-top);
@@ -74,7 +69,7 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
     const located=series.map(s=>({...s,point:profileAt(s.stats.profile,distance)}));
     for(const s of located)if(s.point)group.append(el('circle',{cx:x(distance),cy:y(s.point.elevation),r:3.5,fill:s.color,stroke:'white','stroke-width':1.5}));
     svg.append(group);
-    readout.textContent=`${(distance/1000).toFixed(2)} km · ${located.map(s=>`${s.label}: ${s.point?Math.round(s.point.elevation)+' m':'—'}`).join(' · ')}`;
+    readout.textContent=(axis.aligned?'':`${(distance/1000).toFixed(2)} km · `)+located.map(s=>`${s.label}: ${s.point?Math.round(s.point.elevation)+' m'+(axis.aligned?` · ${((s.point.travelDistance??s.point.distance)/1000).toFixed(2)} km`:''):'—'}`).join(' / ');
     onHover(located.filter(s=>s.point?.coordinate));
   }
   function draw() {
@@ -87,9 +82,10 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
       svg.append(el('line',{x1:left,x2:width-right,y1:y(z),y2:y(z),stroke:'#e0e5da'}),el('text',{x:left-7,y:y(z)+3,'text-anchor':'end',class:'profile-axis'},Math.round(z)));
     }
     svg.append(el('text',{x:2,y:12,class:'profile-axis'},'m'));
-    for(let i=0;i<=4;i++) {
-      const d=bounds.length*i/4;
-      svg.append(el('text',{x:x(d),y:height-8,'text-anchor':i===0?'start':i===4?'end':'middle',class:'profile-axis'},`${(d/1000).toFixed(1)}${i===4?' km':''}`));
+    const ticks=axis.aligned?axis.anchors.map(a=>({distance:a.position,label:a.label})):Array.from({length:5},(_,i)=>({distance:bounds.length*i/4,label:`${(bounds.length*i/4000).toFixed(1)}${i===4?' km':''}`}));
+    for(let i=0;i<ticks.length;i++) {
+      const tick=ticks[i];
+      svg.append(el('text',{x:x(tick.distance),y:height-8,'text-anchor':i===0?'start':i===ticks.length-1?'end':'middle',class:'profile-axis'},tick.label));
     }
     for(const s of series)for(const part of profileSegments(s.stats.profile)) {
       const path=el('polyline',{points:part.map(p=>`${x(p.distance).toFixed(2)},${y(p.elevation).toFixed(2)}`).join(' '),fill:'none',stroke:s.color,'stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round','data-profile':s.id});
@@ -102,13 +98,13 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
       const row=x(guide.distance)-lastLabel[0]>=21?0:1,cy=10+row*18;
       lastLabel[row]=x(guide.distance);
       const group=el('g',{'data-waypoint':guide.number});
-      group.append(el('title',{},`${guide.number} · ${guide.name} · ${(guide.distance/1000).toFixed(2)} km along calculated route`),
+      group.append(el('title',{},`${guide.number} · ${guide.name} · ${((guide.travelDistance??guide.distance)/1000).toFixed(2)} km along calculated route${guide.shared===false?' · not a shared GPX point':''}`),
         el('line',{x1:x(guide.distance),x2:x(guide.distance),y1:cy+10,y2:bottom,stroke:'#7550b3','stroke-opacity':0.55,'stroke-dasharray':'4 4'}),
-        el('circle',{cx:x(guide.distance),cy,r:8,fill:'#7550b3'}),
-        el('text',{x:x(guide.distance),y:cy+3.5,'text-anchor':'middle',fill:'white','font-size':10},guide.number));
+        el('circle',{cx:x(guide.distance),cy,r:8,fill:guide.shared===false?'#fcfdf8':'#7550b3',stroke:'#7550b3','stroke-width':1.5}),
+        el('text',{x:x(guide.distance),y:cy+3.5,'text-anchor':'middle',fill:guide.shared===false?'#7550b3':'white','font-size':10},guide.number));
       svg.append(group);
     }
-    svg.setAttribute('aria-label',`${series.map(s=>`${s.label}, ${(s.stats.length/1000).toFixed(2)} kilometres`).join('; ')}. Elevation ${Math.round(bounds.min)} to ${Math.round(bounds.max)} metres. Use left and right arrows to inspect.`);
+    svg.setAttribute('aria-label',`${series.map(s=>`${s.label}, ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} kilometres`).join('; ')}. ${axis.aligned?'Aligned at shared waypoints. ':''}Elevation ${Math.round(bounds.min)} to ${Math.round(bounds.max)} metres. Use left and right arrows to inspect.`);
     hover(cursor===null?null:Math.min(cursor,bounds.length));
   }
   svg.addEventListener('pointermove',event=>{if(bounds){const rect=svg.getBoundingClientRect();hover(Math.max(0,Math.min(bounds.length,((event.clientX-rect.left)*width/rect.width-left)/(width-left-right)*bounds.length)));}});
@@ -121,10 +117,10 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
     hover(Math.max(0,Math.min(bounds.length,d)));
   });
   new ResizeObserver(draw).observe(svg.parentElement);
-  return {update(next,message,nextGuides=[]) {
-    if(series.length===next.length&&series.every((s,i)=>s.stats===next[i].stats&&s.label===next[i].label)&&note.textContent===message&&JSON.stringify(guides)===JSON.stringify(nextGuides))return;
-    series=next;guides=nextGuides;cursor=null;note.textContent=message;
-    legend.replaceChildren(...series.map(s=>{const label=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=s.color;swatch.className='swatch';label.append(swatch,`${s.label} · ${(s.stats.length/1000).toFixed(2)} km`);return label;}));
+  return {update(next,message,nextGuides=[],nextAxis={}) {
+    if(series.length===next.length&&series.every((s,i)=>s.stats===next[i].stats&&s.label===next[i].label)&&note.textContent===message&&JSON.stringify(guides)===JSON.stringify(nextGuides)&&JSON.stringify(axis)===JSON.stringify(nextAxis))return;
+    series=next;guides=nextGuides;axis=nextAxis;cursor=null;note.textContent=message;
+    legend.replaceChildren(...series.map(s=>{const label=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=s.color;swatch.className='swatch';label.append(swatch,`${s.label} · ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} km`);return label;}));
     draw();
   }};
 }
