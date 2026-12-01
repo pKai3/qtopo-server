@@ -102,14 +102,18 @@ class InputTests(TemporaryTest):
         with self.assertRaisesRegex(ValueError,'50 million'):
             study.chunk_jobs([*study.geographic([0,0]),*study.geographic([7100,7100])],[0,1,0,7100,0,-1])
 
-    def test_edge_chunks_overlap_instead_of_rejecting_a_46km2_region(self):
+    def test_edge_chunks_extend_without_overlap_and_crop_a_46km2_region(self):
         bounds=[*study.geographic([0,0]),*study.geographic([6800,6800])]
         jobs=study.chunk_jobs(bounds,[0,1,0,6800,0,-1])
         records=[]
         for index,bbox in jobs:
             x,y=study.mercator(bbox[:2]); right,top=study.mercator(bbox[2:])
             records.append((index,{'crop':{'size':[512,512],'geotransform':[round(x),1,0,round(top),0,-1]}},None))
-        w,h,_,_=study.joined_grid(records)
+        self.assertEqual(len(records),14*14)
+        origins=[r[1]["crop"]["geotransform"] for r in records]
+        self.assertEqual(len({(g[0],g[3]) for g in origins}),196)
+        self.assertTrue(all(g[0]%512==0 and (6800-g[3])%512==0 for g in origins))
+        w,h,_,_=study.joined_grid(records,bounds)
         self.assertEqual((w,h),(6800,6800))
         self.assertLess(w*h,study.MAX_CELLS)
 
@@ -479,6 +483,15 @@ class NumericTests(TemporaryTest):
         self.assertEqual(values.count(-9999),32)
         with self.assertRaisesRegex(ValueError,'No usable elevation'):
             study.mosaic_chunks([],self.root,bounds)
+
+    def test_full_edge_chunks_are_cropped_without_resampling(self):
+        a=self.record(0,[1,2,3,4,5,6],[3,2],[0,1,0,2,0,-1])
+        b=self.record(1,[7,8,9,10,11,12],[3,2],[3,1,0,2,0,-1])
+        bounds=[*study.geographic([1,0]),*study.geographic([5,2])]
+        crop=study.mosaic_chunks([a,b],self.root,bounds)
+        values,info=study.read_numeric_raster(self.root/'elevation.tif',crop)
+        self.assertEqual(info['size'],[4,2])
+        self.assertEqual(list(values),[2,3,7,8,5,6,10,11])
 
     def test_real_checkerboard_and_wrong_source_resume_are_rejected(self):
         bbox = [152,-28,152.01,-27.99]

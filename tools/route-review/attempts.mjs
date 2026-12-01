@@ -40,7 +40,7 @@ export function createAttemptQueue({ makeWorker, onUpdate, delay = 300 }) {
       };
       worker.onerror = event => { if (generation === epoch) fail(event.message || 'Terrain routing worker failed'); };
       const buffer = plan.buffer.slice(0);
-      worker.postMessage({type:'init',grid:plan.grid,buffer,settings:plan.settings,water:plan.water}, [buffer]);
+      worker.postMessage({type:'init',grid:plan.grid,buffer,settings:plan.settings,water:plan.water,trails:plan.trails,heatmap:plan.heatmap}, [buffer]);
     } catch (error) { fail(error.message); }
   }
   return {

@@ -30,10 +30,11 @@ const { mergeClientQueues } = require('./lib/client-queues');
 const { createRenderFlyby } = require('./lib/render-flyby');
 const { normalizeVectorValues } = require('./lib/vector-values');
 const { createNswContours } = require('./lib/nsw-contours');
-const { createRelief } = require('./lib/relief');
+const { createRelief,EMPTY:EMPTY_RASTER } = require('./lib/relief');
 const { createReliefAuto, createReliefPool } = require('./lib/relief-auto');
 
 async function createApp(config = loadConfig(), dependencies = {}) {
+  const {isHeatmapActivity,isHeatmapColor}=await import('./public/heatmap-options.mjs');
   const admin = createAdminAccess(config);
   process.umask(0o002);
   const providers = dependencies.providers || createProviders(config);
@@ -146,7 +147,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const profileTile = /^\/([a-z][a-z0-9-]*)\/(\d+)\/(\d+)\/(\d+)\.png$/;
   // Public map data can be used directly by Gaia and other browser clients.
   // Keep status/log endpoints outside this policy, and never enable credentials.
-  app.use(['/raster', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/relief-auto-mosaic', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
+  app.use(['/overlays', '/raster', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/relief-auto-mosaic', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain');
     if (req.method === 'OPTIONS') {
@@ -203,6 +204,11 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       reject(err);
     }));
   }
+  async function vectorTile(p,{z,x,y},priority=PRIORITY.REQUEST) {
+    const file=path.join(config.vectorDir,'v2',p.id,p.cacheId,String(z),String(x),`${y}.pbf`);
+    await holdFile(file);
+    return cache.get({file,provider:p.id,url:tileURL(p,z,x,y),ttl:config.vectorTTL,logTag:'PBF',priority});
+  }
   const vector = fileRequest(async (req, res, signal) => {
     const p = providerFor(req, 'vector');
     const { z, x, y } = coordinates(req, p);
@@ -217,11 +223,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         return res.status(availableZoom === null ? 204 : 404).end();
       }
     }
-    const file = path.join(config.vectorDir, 'v2', p.id, p.cacheId, String(z), String(x), `${y}.pbf`);
-    await holdFile(file);
-    const result = await cache.get({ file, provider: p.id,
-      url: tileURL(p, z, x, y), ttl: config.vectorTTL, logTag: 'PBF', priority: resourcePriority(req),
-    });
+    const result = await vectorTile(p,{z,x,y},resourcePriority(req));
     signal.throwIfAborted();
     headers(res, result.empty ? Math.floor(config.emptyTTL / 1000) : 3600);
     if (result.empty) return res.status(204).end();
@@ -446,6 +448,32 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.set('Cache-Control', result.immutable ? 'public, max-age=31536000, immutable' : 'no-store');
     res.type('image/png').send(result.data);
   });
+  const stravaTile=fileRequest(async(req,res,signal)=>{
+    const tile=parseTile(req.params,15);if(!tile)throw httpError('Invalid heatmap tile',400);
+    const {activity='all',color='bluered'}=req.params;
+    if(!isHeatmapActivity(activity)||!isHeatmapColor(color))throw httpError('Unknown Strava activity or colour',400);
+    const template=`https://strava.csinger.com/${activity}/${color}/{z}/{x}/{y}.png`;
+    const file=path.join(config.resourceDir,'v2','strava',hash(template),String(tile.z),String(tile.x),`${tile.y}.png`);
+    await holdFile(file);
+    const result=await cache.get({file,provider:'strava',url:tileURL({upstream:template},tile.z,tile.x,tile.y),ttl:604800000,kind:'image',logTag:'HEAT',priority:PRIORITY.REQUEST});
+    signal.throwIfAborted();headers(res,result.empty?Math.floor(config.emptyTTL/1000):604800);
+    if(result.empty)return res.set('X-QTopo-Empty','1').type('image/png').send(EMPTY_RASTER);
+    await sendFile(res,result.path,'image/png');
+  });
+  app.get('/overlays/strava/:activity/:color/:z/:x/:y.png',stravaTile);
+  app.get('/overlays/strava/:z/:x/:y.png',stravaTile);
+  if(routeReview)app.get('/api/routing/trails/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
+    const p=providerFor(req,'vector');let tile=coordinates(req,p);
+    if(tile.z!==16)throw httpError('Routing trails use zoom 16',400);
+    if(p.tileMap) {
+      const z=await nativeZoom(p,tile);signal.throwIfAborted();
+      if(z===null)return res.json({type:'FeatureCollection',features:[]});
+      if(z<tile.z)tile={z,x:Math.floor(tile.x/2**(tile.z-z)),y:Math.floor(tile.y/2**(tile.z-z))};
+    }
+    const result=await vectorTile(p,tile);signal.throwIfAborted();
+    const data=result.empty?{type:'FeatureCollection',features:[]}:await require('./lib/routing-trails').decodeTrails(await fs.readFile(result.path),p.id,tile);
+    signal.throwIfAborted();headers(res,result.empty?Math.floor(config.emptyTTL/1000):3600);res.json(data);
+  }));
   app.get('/vector/:provider/:z/:x/:y.pbf', vector);
   app.get('/vector/:z/:x/:y.pbf', vector);
   app.get('/raster/:profile/:provider/:z/:x/:y.png', raster);

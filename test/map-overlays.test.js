@@ -1,0 +1,45 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {validateStyleMin}=require('@maplibre/maplibre-gl-style-spec');
+function fakeMap(){
+  const style={version:8,sources:{},layers:[{id:'labels',type:'symbol',source:'base'}]},added=[];
+  return {style,added,getStyle:()=>style,getLayer:id=>style.layers.find(l=>l.id===id),getSource:id=>style.sources[id],
+    addSource(id,s){style.sources[id]=structuredClone(s);added.push(id);},removeSource(id){delete style.sources[id];},
+    addLayer(l,before){const i=style.layers.findIndex(l=>l.id===before);if(i<0)style.layers.push(l);else style.layers.splice(i,0,l);},
+    removeLayer(id){style.layers=style.layers.filter(l=>l.id!==id);},setPaintProperty(id,k,v){this.getLayer(id).paint[k]=v;}};
+}
+test('normal basemaps create no hillshade sources; explicit overlays have independent opacity and clean removal',async()=>{
+  const {createMapOverlays,isBasemap}=await import('../public/map-overlays.mjs');
+  const map=fakeMap(),controller=createMapOverlays(map),profiles=[{id:'readable'},{id:'hillshade-overlay',relief:{qld:{tiles:'/relief/{z}/{x}/{y}.png',minzoom:10,maxzoom:17,revision:'1'}}}];
+  assert.equal(isBasemap(profiles[0]),true);assert.equal(isBasemap(profiles[1]),false);
+  await controller.update({profiles,provider:'qld'});assert.deepEqual(map.added,[]);
+  await controller.update({hillshade:'compute',hillshadeOpacity:.25,heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'purple',heatmapOpacity:.8});
+  assert.equal(map.getLayer('qtopo-relief').paint['raster-opacity'],.25);
+  assert.equal(map.getLayer('strava-heatmap').paint['raster-opacity'],.8);
+  assert.match(map.getSource('strava-heatmap').tiles[0],/sport_Hike\/purple/);
+  assert.ok(map.style.layers.indexOf(map.getLayer('qtopo-relief'))<map.style.layers.indexOf(map.getLayer('labels')));
+  const count=map.added.length;await controller.update({heatmapOpacity:.3,hillshadeOpacity:.9});assert.equal(map.added.length,count,'opacity changes do not rebuild or redownload sources');
+  await controller.update({heatmapColor:'orange'});assert.match(map.getSource('strava-heatmap').tiles[0],/orange/);
+  await controller.update({hillshade:'off',heatmap:false});assert.equal(map.getSource('qtopo-relief'),undefined);assert.equal(map.getSource('strava-heatmap'),undefined);
+  await controller.update({hillshade:'light'});assert.ok(map.getSource('world-hillshade'));assert.equal(map.getSource('qtopo-relief'),undefined,'ready-made tiles do not use automatic DEM preparation');
+  const light=map.getSource('world-hillshade');assert.equal(light.maxzoom,13);assert.match(light.tiles[0],/World_Hillshade\/MapServer\/tile\/\{z\}\/\{y\}\/\{x\}/);
+  await controller.update({hillshade:'off'});assert.equal(map.getSource('world-hillshade'),undefined);
+});
+test('all documented activity and colour options have safe distinct URLs and persist in shared map links',async()=>{
+  const {HEATMAP_ACTIVITIES,HEATMAP_COLORS,heatmapURL,overlaySettings,overlaysToParams,overlaysFromParams}=await import('../public/heatmap-options.mjs');
+  assert.equal(HEATMAP_COLORS.length,6);assert.equal(HEATMAP_ACTIVITIES.length,47);
+  const urls=new Set();for(const a of HEATMAP_ACTIVITIES)for(const c of HEATMAP_COLORS)urls.add(heatmapURL(a.id,c.id));
+  assert.equal(urls.size,47*6);assert.throws(()=>heatmapURL('../evil','blue'));assert.throws(()=>heatmapURL('run','../evil'));
+  const value=overlaySettings({hillshade:'light',hillshadeOpacity:.23,heatmap:true,heatmapOpacity:.42,heatmapColor:'hot',heatmapActivity:'sport_Hike'});
+  const params=new URLSearchParams('profile=readable');overlaysToParams(params,value);assert.deepEqual(overlaysFromParams(params),value);assert.equal(params.get('profile'),'readable');
+  const bad=overlaySettings({hillshade:'unknown',heatmapOpacity:Infinity,hillshadeOpacity:-2,heatmapActivity:'../x'});assert.equal(bad.hillshade,'off');assert.equal(bad.hillshadeOpacity,0);assert.equal(bad.heatmapActivity,'all');
+});
+test('full basemap trails and labels survive prepared and draft styles above terrain overlays',async()=>{
+  const {composeReviewStyle,composeDraftStyle}=await import('../tools/route-review/study-map.mjs');
+  const empty={type:'FeatureCollection',features:[]},base={version:8,sources:{map:{type:'geojson',data:empty}},layers:[{id:'land',type:'fill',source:'map'},{id:'trail',type:'line',source:'map'},{id:'place',type:'symbol',source:'map'}]};
+  const review={version:8,sources:{relief:{type:'raster',tiles:['http://localhost/shade/{z}/{x}/{y}.png']},route:{type:'geojson',data:empty}},layers:[{id:'relief',type:'raster',source:'relief'},{id:'route',type:'line',source:'route'}]};
+  const composed=composeReviewStyle(base,review);assert.deepEqual(validateStyleMin(composed),[]);
+  assert.ok(composed.layers.findIndex(l=>l.id==='relief')<composed.layers.findIndex(l=>l.id==='study-base-trail'));
+  assert.ok(composed.layers.findIndex(l=>l.id==='route')>composed.layers.findIndex(l=>l.id==='study-base-place'));
+  const draft=composeDraftStyle(null,composed);assert.ok(draft.sources['study-base-map']);assert.equal(draft.sources.route,undefined);assert.ok(draft.sources['study-draft']);
+});

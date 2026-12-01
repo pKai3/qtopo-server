@@ -1,0 +1,21 @@
+.map-overlay-controls {display:grid;gap:8px;font-size:12px;margin:12px 0;min-width:0}
+.map-overlay-controls .overlay-heading {display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;margin:0}
+.map-overlay-controls .overlay-heading:not(:first-child) {margin-top:8px}
+.overlay-segments {display:flex;border:1px solid #cbd7cc;border-radius:7px;overflow:hidden;background:#f0f4ed;min-width:0}
+.overlay-segments button {flex:1;min-width:0;width:auto;margin:0;border:0;border-radius:0;padding:8px 5px;color:#425d4c;background:transparent;font:inherit;font-size:11px;line-height:1.3;cursor:pointer;box-shadow:none}
+.overlay-segments button+button {border-left:1px solid #d8e0d4}
+.overlay-segments button:hover {background:#e2ebdc}
+.overlay-segments button[aria-pressed=true] {background:#285b45;color:white;font-weight:650}
+.overlay-segments button:focus-visible {outline:2px solid #46765a;outline-offset:-3px}
+.overlay-opacity {display:flex!important;align-items:center;gap:8px;margin:0!important;font-size:11px!important;font-weight:400!important;color:#637563;min-width:0}
+.overlay-opacity>span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.overlay-opacity input[type=range] {min-width:0;flex:1;width:100%;padding:0;margin:0;accent-color:#285b45}
+.overlay-opacity output {width:4ch;flex:none;text-align:right;font-variant-numeric:tabular-nums}
+.heatmap-options {display:grid;gap:7px;min-width:0}.heatmap-options select {font-size:12px;padding:7px;min-width:0}
+.overlay-subtitle {font-size:10px;color:#6c7e6c;margin-top:3px}
+.palette-options {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.palette-options button {display:flex;align-items:center;justify-content:center;gap:5px;padding:7px 3px}
+.palette-options button:nth-child(3n+1) {border-left:0}.palette-options button:nth-child(n+4) {border-top:1px solid #d8e0d4}
+.palette-swatch {width:15px;height:9px;border:1px solid #ffffff88;border-radius:3px;flex:none}
+.map-overlay-controls [hidden],.overlay-opacity[hidden] {display:none!important}
+.local-opacity {width:100%;flex-basis:100%}.local-opacity input {max-width:none}

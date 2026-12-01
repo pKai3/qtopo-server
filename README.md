@@ -126,9 +126,25 @@ provider-specific variants, such as
 show shading alone and update as tiles arrive. They do not request vector tiles,
 glyphs, sprites or the NSW vector coverage index.
 
-Choose **Hillshade** in Appearance (`/?profile=hillshade`). **Copy finished
-Hillshade URL for Gaia** supplies `/ready/hillshade/{z}/{x}/{y}.png` for external
-clients. `DEFAULT_PROFILE` remains `readable`.
+The web viewer separates **Basemap** from independent overlays. Hillshade is
+**Off** by default, with **Light / Compute / Mosaic** segmented choices and an
+opacity slider. Ordinary Readable/Mobile viewing does not request hillshade.
+Compute uses `/?profile=readable&hillshade=compute`; external clients can still
+use `/ready/hillshade/{z}/{x}/{y}.png`. `DEFAULT_PROFILE` remains `readable`.
+
+**Light** uses Esri's [World Hillshade](https://services.arcgisonline.com/arcgis/rest/services/Elevation/World_Hillshade/MapServer)
+as ready-made browser tiles, without downloading DEMs or preparing shading.
+It uses globally available zoom 13 tiles and enlarges them at closer zooms.
+Source attribution is retained; these tiles are not stored as offline DEM data.
+
+**Strava heatmap** has a separate toggle, opacity, activity filter and colour
+palette. All 47 activity/group choices and six palettes from the
+[heatmap guide](https://tjasz.github.io/heatmap/) are available. Tiles use the
+fixed `strava.csinger.com` upstream through QTopo's normal resource cache,
+with independent cache keys per activity and colour; zoom 15 tiles enlarge at
+closer zooms. Empty tiles stay transparent. Main-map URLs retain overlay
+settings. These display controls do not change routing weights or routing's
+separate activity selection.
 Browser vectors and server PNGs use the same transparent raster overlay. It is
 placed above initial land fills and below all strokes, contours and labels;
 later water/urban fills keep their existing masking. It follows the live
@@ -175,7 +191,7 @@ the separate [NSW 5 m elevation ImageServer](https://maps.six.nsw.gov.au/arcgis/
 Neither service guarantees usable elevation at every location. Survey masks,
 nonfinite samples and nodata remain transparent; no heights are invented.
 
-Choose **Mosaic Hillshade** (`/?profile=hillshade-mosaic`) to use the experimental
+Choose **Mosaic** under Hillshade (`/?profile=readable&hillshade=mosaic`) to use the experimental
 [QLD elevation mosaic](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/QldDem/ImageServer).
 Its live PNG link is `/hillshade-mosaic/{z}/{x}/{y}.png`; the finished Gaia link is
 `/ready/hillshade-mosaic/{z}/{x}/{y}.png`. Both also support the provider-specific
@@ -583,8 +599,9 @@ repeating the same failed catalogue query. Water layers download in parallel
 (up to five). Progress percentages count checked terrain chunks or water layers;
 transferred bytes and active requests update while responses arrive. Contour and
 geometry processing are separate stages, not part of the download percentage.
-The 50-million-cell limit counts the assembled grid; full edge requests overlap
-instead of padding the region beyond its requested extent.
+The 50-million-cell limit counts the assembled grid. Full edge requests extend
+beyond the requested bounds without overlapping neighbouring chunks; assembly
+crops the extra cells back to the requested native lattice extent.
 Survey selection considers route anchors before optional margin coverage.
 Missing margin cells remain explicit nodata; every endpoint and required waypoint
 must have valid elevation support before the study is published. Invalid upstream
