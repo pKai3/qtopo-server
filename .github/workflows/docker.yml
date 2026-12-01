@@ -49,6 +49,8 @@ jobs:
           docker run --rm --entrypoint python3 qtopo:test test/relief-preparation.test.py
           docker run --rm --entrypoint python3 qtopo:test test/dem-arcgis.test.py
           docker run --rm --entrypoint python3 qtopo:test test/relief-fetch.test.py
+      - name: Verify route preparation, GPX preservation and mapped water without external data
+        run: docker run --rm --entrypoint python3 qtopo:test -m unittest discover -s test -p 'test_*.py'
       - name: Exercise optional hillshade and missing-relief native fallback
         run: |
           docker run -d --name qtopo-relief --entrypoint /bin/bash -e NSW_CONTOURS_ENABLED=0 -e RELIEF_AUTO_ENABLED=0 -e CACHE_MIN_FREE_GIB=0 -e PREFETCH_RADIUS=0 -e RENDER_CONCURRENCY=2 -e RENDER_TIMEOUT_SECONDS=90 qtopo:test -c 'python3 test/fixtures/prepare-relief.py /data/relief && exec /usr/bin/tini -g -- ./start.sh'

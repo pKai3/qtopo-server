@@ -86,8 +86,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   for(const service of reliefServices)service.attachStorage?.(storage);
   files.written = size => storage.written?.(size);
   const app = express();
-  const routeReview=config.routeReviewDataDir?require('./scripts/route-review-server').createReviewHandler({
-    dataDir:config.routeReviewDataDir,studiesDir:config.routeStudiesDir,fetcherDir:config.routeFetcherDir,
+  const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
+    dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,
+    studiesDir:config.routeStudiesDir,fetcherDir:config.routeFetcherDir,
     maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,
   }):null;
   const interruptedResponses = new WeakSet();

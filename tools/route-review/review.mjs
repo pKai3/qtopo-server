@@ -894,9 +894,8 @@ async function start() {
   $('open-import').disabled=false;
   renderWeightControls();
   renderCaseOptions();
-  $('case-select').disabled=false;
-  const [west,south,east,north]=state.manifest.cases[0].bounds;
-  map=new maplibregl.Map({container:'map',style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center:[(west+east)/2,(south+north)/2],zoom:15,maxZoom:18,minZoom:8,attributionControl:false,renderWorldCopies:false,pitchWithRotate:false,dragRotate:false});
+  const [west,south,east,north]=state.manifest.cases[0]?.bounds||[152.8,-27.6,153.2,-27.2];
+  map=new maplibregl.Map({container:'map',style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center:[(west+east)/2,(south+north)/2],zoom:state.manifest.cases.length?15:10,maxZoom:18,minZoom:8,attributionControl:false,renderWorldCopies:false,pitchWithRotate:false,dragRotate:false});
   new ResizeObserver(()=>map.resize()).observe($('map'));
   map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
   map.addControl(new maplibregl.ScaleControl({maxWidth:110,unit:'metric'}),'bottom-right');
@@ -987,6 +986,7 @@ async function start() {
   let preferred;try{preferred=localStorage.getItem('qtopo-review-last-case');}catch{}
   const cases=visibleCases(),first=cases.find(c=>c.id===preferred)||cases[0];
   save();if(first){$('case-select').value=first.id;await selectCase(first.id);}else showEmptyStudy();
-  studyEditor.start();
+  await studyEditor.start();
+  if(!state.manifest.cases.length)await studyEditor.open();
 }
 start().catch(error=>notice(error.message,true));

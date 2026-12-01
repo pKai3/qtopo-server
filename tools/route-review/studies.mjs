@@ -129,12 +129,13 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     clearTimeout(timer);timer=setTimeout(refresh,0);
     return result;
   }
-  $('new-study').onclick=async()=>{
-    if(active)return;
+  async function open() {
+    if(active||!enabled)return;
     active=true;points=[];history=[];pickIndex=null;setError('');$('study-form').reset();
     panel.hidden=false;$('new-study').disabled=true;
     try{await onDraftStart();renderDraft();$('study-title').focus();}catch(e){setError(e.message);}
-  };
+  }
+  $('new-study').onclick=open;
   $('close-study').onclick=()=>close();
   $('study-kind').onchange=()=>{pickIndex=null;renderDraft();};
   $('study-gpx').onchange=()=>{const file=$('study-gpx').files[0];if(file&&!$('study-title').value)$('study-title').value=file.name.replace(/\.gpx$/i,'').replaceAll('_',' ');};
@@ -161,7 +162,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       await close();$('study-jobs').open=true;await refresh();
     }catch(error){setError(error.message);}finally{busy=false;renderDraft();}
   };
-  return {start:refresh,get active(){return active;},pick,move:(index,point)=>edit({type:'move',index,point}),close,
+  return {start:refresh,open,get active(){return active;},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,
     prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }

@@ -3,7 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pipeline } = require('node:stream');
-const { createHash } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const {createStudyJobs,readStudyBody} = require('./route-study-jobs');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -11,10 +11,20 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 
   '.json': 'application/json', '.geojson': 'application/geo+json', '.png': 'image/png', '.pbf': 'application/x-protobuf', '.f32': 'application/octet-stream' };
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false }) {
+  studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false }) {
+  if(initializeEmpty) {
+    fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
+    const target=path.join(dataDir,'manifest.json');
+    if(!fs.existsSync(target)) {
+      const datasetId=randomBytes(32).toString('hex'),temporary=path.join(dataDir,`.manifest-${datasetId}.tmp`);
+      fs.writeFileSync(temporary,JSON.stringify({version:2,datasetId,cases:[]}),{flag:'wx',mode:0o600});
+      try{fs.linkSync(temporary,target);}catch(error){if(error.code!=='EEXIST')throw error;}
+      finally{fs.unlinkSync(temporary);}
+    }
+  }
   const dataRoot = fs.realpathSync(dataDir);
   const manifest = JSON.parse(fs.readFileSync(path.join(dataRoot, 'manifest.json'), 'utf8'));
-  if (![1,2].includes(manifest.version) || !/^[a-f0-9]{64}$/.test(manifest.datasetId) || !Array.isArray(manifest.cases) || !manifest.cases.length || manifest.cases.length > 50) throw new Error('Invalid terrain review pack');
+  if (![1,2].includes(manifest.version) || !/^[a-f0-9]{64}$/.test(manifest.datasetId) || !Array.isArray(manifest.cases) || manifest.cases.length > 50) throw new Error('Invalid terrain review pack');
   const files = new Map();
   const tileDatabases = new Map();
   const caseDirectories = new Map();

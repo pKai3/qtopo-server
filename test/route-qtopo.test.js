@@ -58,19 +58,19 @@ test('private asset paths work at the QTopo mount and standalone development roo
   }
 });
 
-async function app(t,{enabled=true,networks='127.0.0.1/32'}={}){
+async function app(t,{enabled=true,empty=false,networks='127.0.0.1/32'}={}){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-routing-app-')),pack=path.join(dir,'pack');
   await fs.mkdir(path.join(pack,'one'),{recursive:true});
   for(const f of ['elevation.f32','hillshade.png','recorded.geojson','contours.geojson'])await fs.writeFile(path.join(pack,'one',f),'fixture');
   await fs.writeFile(path.join(pack,'manifest.json'),JSON.stringify({version:1,datasetId:'a'.repeat(64),cases:[{id:'one',source:{nativeSpacingMetres:1},files:{}}]}));
   let fetches=0;
   const cache=createCache({fetchImpl:async()=>{fetches++;return new Response(Buffer.from([0x1a,0x00]),{headers:{'Content-Type':'application/x-protobuf'}});}});
-  const config=loadConfig({DATA_DIR:path.join(dir,'data'),PORT:'0',CLEANUP_INTERVAL_MINUTES:'0',CACHE_MAX_GIB:'0',CACHE_MIN_FREE_GIB:'0',PREFETCH_RADIUS:'0',NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0',ADMIN_ALLOWED_NETWORKS:networks,...(enabled?{REVIEW_DATA_DIR:pack}:{} )});
+  const config=loadConfig({DATA_DIR:path.join(dir,'data'),PORT:'0',CLEANUP_INTERVAL_MINUTES:'0',CACHE_MAX_GIB:'0',CACHE_MIN_FREE_GIB:'0',PREFETCH_RADIUS:'0',NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0',ADMIN_ALLOWED_NETWORKS:networks,REVIEW_ENABLED:enabled?'1':'0',...(enabled&&!empty?{REVIEW_DATA_DIR:pack}:{} )});
   const instance=await createApp(config,{cache,renderer:{stats:{},close(){}}});
   const listener=await new Promise(resolve=>{const s=instance.app.listen(0,'127.0.0.1',()=>resolve(s));});
   const url=`http://127.0.0.1:${listener.address().port}`;instance.app.locals.internalOrigin=url;
   t.after(async()=>{instance.close();listener.closeAllConnections();await new Promise(r=>listener.close(r));await fs.rm(dir,{recursive:true,force:true});});
-  return {url,fetches:()=>fetches};
+  return {url,config,fetches:()=>fetches};
 }
 
 test('routing lives inside QTopo with private APIs and a single normalized tile cache',async t=>{
@@ -108,11 +108,26 @@ test('routing lives inside QTopo with private APIs and a single normalized tile 
   assert.deepEqual(validateStyleMin({version:8,glyphs:s.url+'/routing/fonts/{fontstack}/{range}.pbf',sources:{'qld-context':c.source},layers:c.layers}),[]);
 });
 
-test('routing is opt-in and its entire mount is restricted to management clients',async t=>{
+test('routing can be disabled and its entire mount is restricted to management clients',async t=>{
   const disabled=await app(t,{enabled:false});
   assert.equal((await fetch(disabled.url+'/routing/')).status,404);
   assert.equal((await (await fetch(disabled.url+'/api/providers')).json()).routing,null);
   const restricted=await app(t,{networks:'192.0.2.0/24'});
   for(const p of ['/routing','/routing/','/routing/data/manifest.json','/routing/api/studies','/routing/review.mjs'])assert.equal((await fetch(restricted.url+p,{redirect:'manual'})).status,403,p);
   assert.equal((await (await fetch(restricted.url+'/api/providers')).json()).routing,null);
+});
+
+test('a fresh install starts with an empty private library whose identity survives restarts',async t=>{
+  const s=await app(t,{empty:true});
+  const manifest=await(await fetch(s.url+'/routing/data/manifest.json')).json();
+  assert.equal(manifest.version,2);assert.deepEqual(manifest.cases,[]);assert.match(manifest.datasetId,/^[a-f0-9]{64}$/);
+  assert.deepEqual((await(await fetch(s.url+'/api/providers')).json()).routing,{href:'/routing/'});
+  const jobs=await(await fetch(s.url+'/routing/api/studies')).json();
+  assert.equal(jobs.enabled,true);assert.equal(jobs.fetchingConfigured,true);assert.deepEqual(jobs.jobs,[]);
+  const {createReviewHandler}=require('../scripts/route-review-server');
+  const dataDir=path.join(s.config.dataDir,'routing/base');
+  const next=createReviewHandler({dataDir,initializeEmpty:true});next.close();
+  assert.equal(JSON.parse(await fs.readFile(path.join(dataDir,'manifest.json'))).datasetId,manifest.datasetId);
+  assert.deepEqual((await fs.readdir(dataDir)).sort(),['manifest.json'],'initialization leaves no partial files');
+  assert.throws(()=>createReviewHandler({dataDir:path.join(s.config.dataDir,'missing-explicit-pack')}),/ENOENT/,'explicit missing packs are not replaced');
 });

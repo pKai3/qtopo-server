@@ -8,7 +8,7 @@ The reusable [benchmark toolkit](scripts/benchmark/README.md) includes sequentia
 
 ## Terrain route review
 
-The optional [Queensland terrain review tool](tools/route-review/README.md) runs separately on your own computer. It uses retained 1 m LiDAR crops and private full GPXs, with editable sections, required waypoints, drawn alternatives and a provisional terrain routing comparison. It requires a local research data pack and is separate from the public map.
+The [bushbash routing viewer](tools/route-review/README.md) runs inside QTopo at `/routing/` for configured management clients. Create studies by clicking the map, searching for places/coordinates or importing a GPX. It fetches supported terrain and mapped water, with editable sections, required waypoints, elevation profiles and provisional terrain routing. Personal recordings and studies stay in persistent storage outside the image.
 
 ## Release channels
 
@@ -59,8 +59,8 @@ Open `/status` on the normal server URL for public, read-only activity charts. `
 
 Raw logs contain requested tile locations and remain restricted. The log panel is shown only to allowed clients:
 
-- `ADMIN_ALLOWED_NETWORKS`: verified client addresses/CIDRs for private log access; empty disables web log access.
-- `ADMIN_ALLOWED_HOSTS`: exact names/IPs used for private logs, without schemes or ports.
+- `ADMIN_ALLOWED_NETWORKS`: verified client addresses/CIDRs for routing and private logs; empty disables both for web clients.
+- `ADMIN_ALLOWED_HOSTS`: exact names/IPs used for routing and private logs, without schemes or ports.
 - `TRUSTED_PROXIES`: only the proxy's actual source address as seen by QTopo. This also allows correctly forwarded HTTPS URLs. Never trust an entire Docker/LAN network as a proxy.
 
 A public DNS name still uses its public route when ZeroTier is enabled. That affects private logs; status, tile previews and map tiles are public. Read full container logs from Unraid or `docker logs` when needed. Forwarded private addresses from untrusted peers cannot enable log access.
@@ -469,8 +469,13 @@ Additional endpoints:
 | Variable | Default | Meaning |
 |---|---|---|
 | PORT | 8080 | HTTP port |
-| ADMIN_ALLOWED_NETWORKS | empty (web logs disabled) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; use only your verified LAN/ZeroTier networks |
-| ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private log access, without schemes or ports; also prevents DNS rebinding |
+| ADMIN_ALLOWED_NETWORKS | empty (routing and web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to use routing and read raw logs; use only your verified LAN/ZeroTier networks |
+| ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for routing and private logs, without schemes or ports; also prevents DNS rebinding |
+| REVIEW_ENABLED | 1 | Enable the private routing viewer; 0 disables its mount and navigation link |
+| REVIEW_DATA_DIR | empty | Optional existing private terrain pack; otherwise initialize an empty library in `/data/routing/base` |
+| REVIEW_STUDIES_DIR | /data/routing/studies | Retained private GPXs, prepared terrain, mapped water, job progress and deletion index |
+| REVIEW_STUDIES_MAX_BYTES | 21474836480 | Stop new preparation at 20 GiB retained routing data; does not delete originals |
+| REVIEW_STUDIES_MIN_FREE_BYTES | 5368709120 | Keep 5 GiB free when preparing studies |
 | TRUSTED_PROXIES | empty (none trusted) | Exact reverse-proxy IPs/CIDRs allowed to supply client addresses and HTTPS forwarding headers; never use the whole Docker or LAN subnet |
 | DATA_DIR | /data | Data root |
 | VECTOR_DIR / RASTER_DIR / STYLE_DIR | Under DATA_DIR | Optional directory overrides |
@@ -566,7 +571,7 @@ The viewer serves its JavaScript locally. Map data and uncached NSW glyphs/sprit
 
 ## Development and verification
 
-The optional [bushbash routing viewer](tools/route-review/README.md) runs within QTopo at `/routing/` when `REVIEW_DATA_DIR` points to a private prepared terrain pack. It uses the main map's cached Queensland water and vegetation tiles and the bundled DEM acquisition module. The route-review runner extends the published `:latest` image and keeps private studies outside the image. Routing pages and assets require the configured management networks and hostnames; the main map shows its routing link only to those clients.
+The [bushbash routing viewer](tools/route-review/README.md) runs within QTopo at `/routing/`, using the main map's cached Queensland water/vegetation tiles, place search and bundled DEM acquisition module. A fresh install starts with an empty library; `REVIEW_DATA_DIR` can instead point to an existing private prepared pack. QLD 1 m and NSW 5 m terrain acquisition is connected; existing BC terrain packs can be reused. All routing pages and assets require `ADMIN_ALLOWED_NETWORKS` and `ADMIN_ALLOWED_HOSTS`, and the main map shows **Bushbash routing →** only to allowed clients. Set `REVIEW_ENABLED=0` to disable it. Browser review exports remain the backup for edits; original GPXs and prepared studies persist under `REVIEW_STUDIES_DIR` and are never bundled into the image.
 
 This work is based on published Stable revision `30852c21d80c8327fde06db851f5bfd1b7668112`, retaining its separate prefetch scheduler. The unified requested/prefetch queue experiment at `5c91fc4` was unsuccessful for the intended speed improvement and is preserved on branch `codex/archive-unsuccessful-unified-queue` and annotated tag `unsuccessful-unified-queue-2026-11-25`. The historical Git branch named `stable` is older than the published Stable image. The benchmark toolkit is retained for optional manual tests; `npm run test:benchmark` is not part of the normal application or image-release tests.
 
