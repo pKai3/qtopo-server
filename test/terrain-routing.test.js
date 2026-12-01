@@ -232,3 +232,79 @@ test('missing terrain around a narrow corridor does not create a free flat-groun
   assert.equal(a.status,'ok');assert.equal(b.status,'ok');
   assert.ok(b.metrics.cost>=a.metrics.cost-0.1,'unknown flanks must not make the same sloping corridor cheaper');
 });
+
+test('a one-cell cliff cannot hide between coarse route nodes or in equal-height endpoints',async()=>{
+  const {createTerrainRouter}=await routerModule;
+  const s=scene(41,33,x=>x===19?103:100);
+  const request={start:s.coordinate(8,16),end:s.coordinate(32,16)};
+  for(const smoothing of [false,true]) {
+    for(const latticeSpacingMetres of [4,20]) {
+      const result=createTerrainRouter(s.grid,s.buffer,{smoothing,latticeSpacingMetres}).route(request);
+      assert.equal(result.status,'no-route');assert.equal(result.points,undefined);
+      assert.match(result.message,/45° ground-slope limit/);
+    }
+  }
+  const relaxed=createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees:80}).route(request);
+  assert.equal(relaxed.status,'ok');assert.equal(relaxed.assumptions.maxSlopeDegrees,80);
+  const reversed=createTerrainRouter(s.grid,s.buffer).route({start:request.end,end:request.start});
+  assert.equal(reversed.status,'no-route','descending cannot bypass the same cliff limit');
+});
+
+test('the hard limit measures full ground slope even when travel is level or diagonal',async()=>{
+  const {createTerrainRouter}=await routerModule;
+  const s=scene(41,41,(_,y)=>100+y*1.2);
+  const request={start:s.coordinate(8,20),end:s.coordinate(32,20)};
+  const blocked=createTerrainRouter(s.grid,s.buffer).route(request);
+  assert.equal(blocked.status,'blocked-slope');assert.equal(blocked.anchorIndex,0);
+  assert.equal(blocked.points,undefined);assert.equal(blocked.expandedNodes,0);
+  const allowed=createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees:55}).route(request);
+  assert.equal(allowed.status,'ok');assert.ok(allowed.metrics.ascent<1e-5);
+  const diagonal=scene(41,41,(x,y)=>100+0.8*x+0.8*y);
+  const across={start:diagonal.coordinate(8,32),end:diagonal.coordinate(32,8)};
+  assert.equal(createTerrainRouter(diagonal.grid,diagonal.buffer).route(across).status,'blocked-slope',
+    'two individually sub-limit gradients combine into an over-limit hillside');
+  assert.equal(createTerrainRouter(diagonal.grid,diagonal.buffer,{maxSlopeDegrees:50}).route(across).status,'ok');
+});
+
+test('routes detour around a finite cliff and smoothing never cuts back through it',async()=>{
+  const {createTerrainRouter}=await routerModule;
+  const {createWaterBarrier}=await import('../tools/route-review/water.mjs');
+  const s=scene(65,65,(x,y)=>x>=30&&x<=32&&y>=12&&y<=52?104:100);
+  // The elevated obstacle and the one-native-cell interpolation fringe around
+  // it form a closed rectangle, independent of the router's slope checker.
+  const ring=[[29,11],[33,11],[33,53],[29,53],[29,11]].map(p=>s.coordinate(...p));
+  const barrier=createWaterBarrier({type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[ring]}}]});
+  const request={start:s.coordinate(8,32),end:s.coordinate(56,32)};
+  const weights={distance:1,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0};
+  for(const smoothing of [false,true]) {
+    const result=createTerrainRouter(s.grid,s.buffer,{weights,smoothing}).route(request);
+    assert.equal(result.status,'ok');assert.ok(result.metrics.length>60);
+    for(let i=1;i<result.points.length;i++)assert.equal(barrier.segmentBlocked(result.points[i-1],result.points[i]),false,
+      'every returned edge must stay outside the cliff, even with every optional terrain penalty zero');
+  }
+});
+
+test('over-limit exact waypoints fail unless all their adjacent legs are explicit overrides',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(41,33,x=>x===19?103:100);
+  const router=createTerrainRouter(s.grid,s.buffer);
+  const request={start:s.coordinate(8,16),end:s.coordinate(32,16),waypoints:[s.coordinate(18.5,16)]};
+  for(const straightLegs of [[false,false],[true,false],[false,true]]) {
+    const result=router.route({...request,straightLegs});
+    assert.equal(result.status,'blocked-slope');assert.equal(result.anchorIndex,1);assert.equal(result.points,undefined);
+  }
+  const explicit=router.route({...request,straightLegs:[true,true]});
+  assert.equal(explicit.status,'ok');assert.deepEqual(explicit.points,[request.start,...request.waypoints,request.end]);
+  assert.equal(explicit.expandedNodes,0);assert.equal(explicit.metrics.cost,null);
+  const crossing={...request,waypoints:[s.coordinate(16,16),s.coordinate(22,16)],straightLegs:[false,true,false]};
+  const partial=router.route(crossing);
+  assert.equal(partial.status,'ok');assert.equal(partial.overrides.length,1);
+  assert.equal(router.route(request).status,'blocked-slope','override cannot alter cached normal edges');
+  assert.equal(router.route({start:request.waypoints[0],end:request.waypoints[0]}).status,'blocked-slope',
+    'coincident anchors must not bypass the hard limit');
+});
+
+test('slope limit validation does not accept missing numeric meaning or a disabled cutoff',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(9,9);
+  for(const maxSlopeDegrees of [0,90,-1,NaN,Infinity,null,'45'])
+    assert.throws(()=>createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees}),/Maximum ground slope/);
+});

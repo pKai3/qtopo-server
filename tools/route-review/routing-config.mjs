@@ -8,8 +8,9 @@ export const WEIGHT_FIELDS = Object.freeze([
   {key:'steepGrade',label:'Steep grades',min:0,max:50,step:1,value:16,help:'Extra penalty beyond 35% uphill or downhill grade.'},
 ]);
 export const DEFAULT_WEIGHTS = Object.freeze(Object.fromEntries(WEIGHT_FIELDS.map(f=>[f.key,f.value])));
+export const SLOPE_LIMIT = Object.freeze({min:1,max:89,step:1,value:45});
 export function routingSettings(value) {
-  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true};
+  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,maxSlopeDegrees:SLOPE_LIMIT.value};
   if(!value||typeof value!=='object'||Array.isArray(value)||!value.weights||typeof value.weights!=='object'
     ||Array.isArray(value.weights)||typeof value.smoothing!=='boolean')throw new Error('Invalid routing settings');
   if(Object.keys(value.weights).some(k=>!WEIGHT_FIELDS.some(f=>f.key===k)))throw new Error('Unknown routing weight');
@@ -19,5 +20,10 @@ export function routingSettings(value) {
     if(!Number.isFinite(n)||n<field.min||n>field.max)throw new Error(`${field.label} weight must be between ${field.min} and ${field.max}`);
     weights[field.key]=n;
   }
-  return {weights,smoothing:value.smoothing};
+  // Reviews saved before the hard limit was introduced keep their weights,
+  // and acquire the same enabled limit as a new review.
+  const maxSlopeDegrees=value.maxSlopeDegrees===undefined?SLOPE_LIMIT.value:value.maxSlopeDegrees;
+  if(!Number.isFinite(maxSlopeDegrees)||maxSlopeDegrees<SLOPE_LIMIT.min||maxSlopeDegrees>SLOPE_LIMIT.max)
+    throw new Error(`Maximum ground slope must be between ${SLOPE_LIMIT.min}° and ${SLOPE_LIMIT.max}°`);
+  return {weights,smoothing:value.smoothing,maxSlopeDegrees};
 }

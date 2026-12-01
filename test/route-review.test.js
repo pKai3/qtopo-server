@@ -211,24 +211,32 @@ test('geometry undo keeps subsequent waypoint names and explanations without mut
 
 test('routing settings are validated, migrated and retained in review exports and imports',async()=>{
   const {emptyReview,validateReview,mergeReviews}=await core;
-  const review=emptyReview(manifest);review.routing.weights.spur=18;review.routing.smoothing=false;
+  const review=emptyReview(manifest);review.routing.weights.spur=18;review.routing.smoothing=false;review.routing.maxSlopeDegrees=38;
   assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest),review);
   const older=structuredClone(review);delete older.routing;
   assert.equal(validateReview(older,manifest).routing.smoothing,true);
-  const imported=emptyReview(manifest);imported.routing.weights.ascent=24;
+  assert.equal(validateReview(older,manifest).routing.maxSlopeDegrees,45);
+  const oldSettings=structuredClone(review);delete oldSettings.routing.maxSlopeDegrees;
+  const migrated=validateReview(oldSettings,manifest);
+  assert.equal(migrated.routing.maxSlopeDegrees,45);assert.equal(migrated.routing.weights.spur,18);
+  const imported=emptyReview(manifest);imported.routing.weights.ascent=24;imported.routing.maxSlopeDegrees=40;
   assert.equal(mergeReviews(review,imported,manifest,()=>assert.fail()).routing.weights.ascent,24);
+  assert.equal(mergeReviews(review,imported,manifest,()=>assert.fail()).routing.maxSlopeDegrees,40);
+  assert.equal(mergeReviews(review,older,manifest,()=>assert.fail()).routing.maxSlopeDegrees,38);
   assert.equal(mergeReviews(review,older,manifest,()=>assert.fail()).routing.weights.spur,18,'legacy imports do not reset current preferences');
   const invalid=structuredClone(review);invalid.routing.weights.distance=0;
   assert.throws(()=>validateReview(invalid,manifest),/Distance weight/);
   invalid.routing.weights.distance=1;invalid.routing.weights.spur=Infinity;
   assert.throws(()=>validateReview(invalid,manifest),/Spur preference/);
+  invalid.routing.weights.spur=8;invalid.routing.maxSlopeDegrees=90;
+  assert.throws(()=>validateReview(invalid,manifest),/Maximum ground slope/);
 });
 
 test('routing settings participate in worker initialization and cached-result identity',async t=>{
   const {createAttemptQueue}=await import('../tools/route-review/attempts.mjs');const workers=[];
   const queue=createAttemptQueue({delay:0,onUpdate(){},makeWorker(){const w={messages:[],postMessage(m){this.messages.push(m);},terminate(){}};workers.push(w);return w;}});t.after(()=>queue.reset());
   const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
-  const plan={caseId:'case',grid,buffer:buffer([1]),settings:{weights:{spur:8},smoothing:true},sections:[{id:'s',start:[152,-28],end:[152.1,-28],waypoints:[]}]};
+  const plan={caseId:'case',grid,buffer:buffer([1]),settings:{weights:{spur:8},smoothing:true,maxSlopeDegrees:45},sections:[{id:'s',start:[152,-28],end:[152.1,-28],waypoints:[]}]};
   queue.update(plan);await tick();workers[0].onmessage({data:{type:'ready'}});
   const old=workers[0].messages[1];assert.deepEqual(workers[0].messages[0].settings,plan.settings);
   const changed={...plan,settings:{weights:{spur:18},smoothing:false}};queue.update(changed);await tick();
@@ -236,6 +244,15 @@ test('routing settings participate in worker initialization and cached-result id
   assert.equal(queue.result('s').status,'queued');
   assert.deepEqual(workers[1].messages[0].settings,changed.settings);
   workers[1].onmessage({data:{type:'ready'}});const now=workers[1].messages[1];assert.notEqual(now.requestId,old.requestId);
+  workers[1].onmessage({data:{type:'result',requestId:now.requestId,status:'ok',points:[now.start,now.end]}});
+  const limited={...changed,settings:{...changed.settings,maxSlopeDegrees:35}};
+  queue.update(limited);await tick();
+  assert.equal(queue.result('s').status,'queued','a tighter limit cannot reuse the old successful route');
+  assert.deepEqual(workers[2].messages[0].settings,limited.settings);
+  workers[2].onmessage({data:{type:'ready'}});const latest=workers[2].messages[1];
+  assert.notEqual(latest.requestId,now.requestId);
+  workers[1].onmessage({data:{type:'result',requestId:now.requestId,status:'ok',points:[now.start,now.end]}});
+  assert.equal(queue.result('s').status,'running','late old-slope results remain obsolete');
 });
 
 test('routing queue surfaces worker failure on every pending section',async t=>{

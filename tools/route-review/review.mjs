@@ -1,7 +1,7 @@
 import * as maplibregl from '/vendor/maplibre-gl.mjs';
 import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg } from './core.mjs';
 import { createAttemptQueue } from './attempts.mjs';
-import { WEIGHT_FIELDS, routingSettings } from './routing-config.mjs';
+import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings } from './routing-config.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, createElevationChart } from './profile.mjs';
 import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
@@ -379,8 +379,8 @@ function renderAttempts() {
   const s=section(),result=s&&attempts.result(s.id),preparing=preparationStatus();
   const lattice=result?.assumptions?.lattice?.approximateGroundMetres;
   const spacing=lattice?.length===2?`The search grid is approximately ${lattice.map(n=>n.toFixed(1)).join(' × ')} m on the ground.`:'The search grid is no finer than the supplied elevation pixels.';
-  $('attempt-terrain-assumptions').textContent=`Uses the ${sourceResolution(state.c)}. ${spacing} Terrain-routed edges are checked against the supplied elevation grid. ${state.c.water?'Mapped water is a hard barrier, including smoothing and waypoint connections.':'No water polygons are available for this case.'} Explicit straight-line overrides bypass these checks only between the selected stops. Interpolating or sampling more closely does not add finer terrain detail.`;
-  const labels={ok:'Ready',queued:'Queued',running:'Calculating…','outside-coverage':'Needs terrain','blocked-water':'Anchor in water','no-route':'No route','budget-exceeded':'Search limit',error:'Failed'};
+  $('attempt-terrain-assumptions').textContent=`Uses the ${sourceResolution(state.c)}. ${spacing} Maximum ground slope is ${state.review.routing.maxSlopeDegrees}°. Every touched native DEM cell is checked, including waypoint connections and smoothing. ${state.c.water?'Mapped water is a hard barrier.':'No water polygons are available for this case.'} Explicit straight-line overrides bypass these checks only between the selected stops. Interpolating or sampling more closely does not add finer terrain detail.`;
+  const labels={ok:'Ready',queued:'Queued',running:'Calculating…','outside-coverage':'Needs terrain','blocked-water':'Anchor in water','blocked-slope':'Anchor too steep','no-route':'No route','budget-exceeded':'Search limit',error:'Failed'};
   for (const tag of document.querySelectorAll('.attempt-status')) tag.textContent=attemptBeingEdited(tag.dataset.section)?'Editing…':preparing?(preparing.state==='error'?'Preparation failed':'Preparing terrain…'):labels[attempts.result(tag.dataset.section)?.status]||'Queued';
   if(s&&attemptBeingEdited(s.id)) {
     $('export-attempt').disabled=true;$('attempt-comparison').hidden=true;
@@ -421,13 +421,27 @@ function renderAttempts() {
     const count=progress?.expandedNodes??progress?.expanded;
     const anchorName=result&&Number.isInteger(result.anchorIndex)?(result.anchorIndex===0?'Start A':result.anchorIndex===s.waypoints.length+1?'End B':`Waypoint ${result.anchorIndex} (${s.waypoints[result.anchorIndex-1]?.name||'unnamed'})`):null;
     const missing=result?.status==='outside-coverage'&&anchorName?`${anchorName} is outside the prepared ${sourceResolution(state.c)} or needs missing cells.`
-      :result?.status==='blocked-water'&&anchorName?`${anchorName} is in mapped water or on its shoreline. Move it onto land; it has not been snapped automatically.`:null;
+      :result?.status==='blocked-water'&&anchorName?`${anchorName} is in mapped water or on its shoreline. Move it onto land; it has not been snapped automatically.`
+      :result?.status==='blocked-slope'&&anchorName?`${anchorName} touches ground above the ${result.maxSlopeDegrees}° slope limit. Move it or change the limit; it has not been snapped automatically.`:null;
     $('attempt-summary').textContent=missing||result?.message || (result?.status==='running'?`Calculating “${s.name}”…${Number.isFinite(count)?` ${count.toLocaleString()} cells searched.`:''}`:'Queued for terrain routing…');
   }
   const w=state.review.routing.weights;
   $('attempt-weights').textContent=`Current cost starts with ${w.distance} × distance + ${w.ascent} × ascent + ${w.descent} × descent. Additional weights: sidehilling ${w.crossSlope}, spur preference ${w.spur}, gullies ${w.gully}, steep grades ${w.steepGrade}. Spur shape looks 12, 32 and 64 m to each side of a point. ${state.review.routing.smoothing?'Smoothing moves points at most 2 m, while preserving required stops.':'Smoothing is off.'} Search allows 500,000 expansions per terrain-routed leg, capped at 2 million per section. These starting weights have not been fitted to your hikes.`;
 }
 function renderWeightControls() {
+  const limit=$('max-slope'),limitSlider=$('max-slope-slider');
+  for(const input of [limit,limitSlider]) {
+    input.min=SLOPE_LIMIT.min;input.max=SLOPE_LIMIT.max;input.step=SLOPE_LIMIT.step;
+    input.value=state.review.routing.maxSlopeDegrees;
+  }
+  const applyLimit=input=>{
+    try {
+      const value=input.value===''?NaN:Number(input.value);
+      state.review.routing=routingSettings({...state.review.routing,maxSlopeDegrees:value});
+      limit.value=value;limitSlider.value=value;limit.setCustomValidity('');save();updateAttempts();renderAttempts();
+    }catch(error){limit.setCustomValidity(error.message);notice(error.message,true,true);}
+  };
+  limit.onchange=()=>applyLimit(limit);limitSlider.oninput=()=>applyLimit(limitSlider);
   $('weight-controls').replaceChildren(...WEIGHT_FIELDS.map(field=>{
     const row=document.createElement('div');row.className='weight-row';
     const label=document.createElement('label'),number=document.createElement('input'),slider=document.createElement('input'),help=document.createElement('span');

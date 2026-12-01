@@ -80,8 +80,9 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const spacing = options.latticeSpacingMetres ?? 4;
   const configuredMaxExpanded = options.maxExpandedNodes;
   const maxLatticeNodes=options.maxLatticeNodes??2000000;
-  const settings=routingSettings({weights:{...DEFAULT_WEIGHTS,...options.weights},smoothing:options.smoothing??true});
+  const settings=routingSettings({weights:{...DEFAULT_WEIGHTS,...options.weights},smoothing:options.smoothing??true,maxSlopeDegrees:options.maxSlopeDegrees});
   const weights=Object.freeze(settings.weights);
+  const maxGroundGrade=Math.tan(radians(settings.maxSlopeDegrees));
   const water=options.water===undefined?null:createWaterBarrier(options.water);
   if (!Number.isFinite(spacing) || spacing < 1 || spacing > 20
       || (configuredMaxExpanded!==undefined&&(!Number.isInteger(configuredMaxExpanded)||configuredMaxExpanded<1||configuredMaxExpanded>MAX_EXPANDED))
@@ -110,13 +111,16 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const edgeCosts = new Float64Array(count * 8).fill(NaN);
   const gullies = new Float64Array(count).fill(NaN);
   const spurCosts = new Float64Array(count).fill(NaN);
+  // One byte per native interpolation cell; shared by search, connectors and
+  // smoothing. Zero means unchecked, 1 allowed, 2 too steep, 3 missing data.
+  const slopeCells = new Uint8Array(width * height);
   const scores = new Float64Array(count);
   const parents = new Int32Array(count);
   const seen = new Uint32Array(count), closed = new Uint32Array(count);
   let generation = 0;
 
   const assumptions = Object.freeze({
-    version: 4,
+    version: 5,
     kind: 'provisional-terrain-only-baseline',
     algorithm: 'A* on an 8-neighbour lattice; admissible spherical ground-distance plus unavoidable net elevation-cost lower bound; independent ordered waypoint legs',
     source: 'Float32 LE review DEM in EPSG:3857; original resolution and processing are recorded in case metadata; no recorded-line attraction or learned weights',
@@ -127,14 +131,16 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     budget: configuredMaxExpanded===undefined?'Shared request cap: 500,000 node expansions per terrain-routed leg, up to 2,000,000 total; straight overrides do not add search budget; no partial route on exhaustion':'Explicit shared node-expansion cap across all legs of one request; no partial route on exhaustion',
     weights,
     costFormula: 'distance*ground metres + ascent*cumulative rise + descent*cumulative fall + steepGrade*integral(max(0,abs(along-grade)-0.35)^2 ds) + crossSlope*integral(abs(cross-slope grade) ds) + gully*integral(local gully strength ds) + spur*integral(flank penalty ds)',
-    grade: 'Rise/run in ground metres, not degrees; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade; no hard slope/passability threshold',
+    grade: 'Rise/run in ground metres; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade',
+    maxSlopeDegrees: settings.maxSlopeDegrees,
+    slopeLimit: 'Hard maximum ground slope in degrees, independent of travel direction. Every touched native bilinear interpolation cell must have its maximum gradient at or below the limit. Cell-corner maxima and conservative ground scale prevent narrow cliffs or diagonal travel being averaged away. Applies to anchors, connectors, search and smoothing; only explicit straight-line overrides bypass it.',
     crossSlope: 'Gradient perpendicular to travel from native neighbouring cells; centred differences where available, otherwise one-sided differences within coverage',
     gully: 'Maximum positive min(opposing bank elevations)-centre elevation, divided by an 8 m radius, over four axes; only valid opposing samples count; a local concavity proxy, not mapped hydrology',
     gullyRadiusMetres: GULLY_RADIUS,
     spur: 'Flank penalty min(1,slope/0.15)/(1+crestStrength/0.08); crestStrength is the largest positive min(centre-left,centre-right)/radius perpendicular to the 8 m terrain gradient, at radii 12,32,64 m. Unknown gradient uses an undiscounted penalty of1, not a flat-ground assumption. This is a local crest proxy, not a mapped ridge network or recorded-GPX attraction.',
     spurRadiiMetres:SPUR_RADII,
     smoothing:settings.smoothing?'Two bounded local averaging passes, at most 2 ground m displacement; exact anchors retained; every moved edge rechecked for coverage, terrain cost, grade and gully strength.':'Disabled; raw lattice route.',
-    validation: 'Every lattice edge and exact-anchor connector samples at at most half the smaller native pixel spacing; every crossed interpolation cell is checked when nodata exists, including diagonal corner supports',
+    validation: 'Every lattice edge and exact-anchor connector samples at at most half the smaller native pixel spacing; every touched native interpolation cell is checked for the hard ground-slope limit and complete elevation support, including diagonal corners',
     anchors: 'Exact start, end and required waypoints in supplied order; native-verified connectors to nearby lattice nodes; no straight-line fallback. Explicit user-selected straight legs bypass search and checks only between their two anchors.',
     nativeMissingCells: missingCells,
     water: water?`Mapped water is a hard vector barrier (${water.polygonCount} polygon parts). Shoreline intersections, anchors, lattice edges and smoothed edges are rejected; island holes remain land. No automatic bridge or ford exceptions. Explicit straight-line overrides bypass the barrier only on the chosen legs.`:'Water polygons were not supplied for this case; no water exclusion is available.',
@@ -240,11 +246,43 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     return Math.abs(gx * north - gy * east);
   }
 
-  // Native samples alone can miss a tiny nodata intersection near a corner.
-  // Within an interpolation cell the contributing pixels do not change; an
-  // interior point of every crossed cell therefore verifies the entire support.
-  function supportsCovered(a, b) {
-    if (!missingCells) return true;
+  function slopeCell(col, row) {
+    const key=row*width+col;
+    if(slopeCells[key])return slopeCells[key];
+    const right=Math.min(width-1,col+1),bottom=Math.min(height-1,row+1);
+    const z00=read(col,row),z10=read(right,row),z01=read(col,bottom),z11=read(right,bottom);
+    if(![z00,z10,z01,z11].every(validElevation))return slopeCells[key]=3;
+    // A bilinear surface's two gradient components are linear in y and x.
+    // Their squared magnitude is convex, so its maximum over the whole cell
+    // occurs at a corner. Use the smallest ground metres/pixel in that cell.
+    const farthestY=Math.max(Math.abs(y0+(row+0.5)*dy),Math.abs(y0+(bottom+0.5)*dy));
+    const scale=EARTH/MERCATOR/Math.cosh(farthestY/MERCATOR);
+    const gx=Math.max(Math.abs(z10-z00),Math.abs(z11-z01))/(dx*scale);
+    const gy=Math.max(Math.abs(z01-z00),Math.abs(z11-z10))/(-dy*scale);
+    return slopeCells[key]=Math.hypot(gx,gy)>maxGroundGrade*(1+1e-10)?2:1;
+  }
+
+  function slopeAt(x,y) {
+    // Clamp only the half-pixel outer fringe already accepted by sample().
+    x=Math.max(0,Math.min(width-1,x));y=Math.max(0,Math.min(height-1,y));
+    if(Math.abs(x-Math.round(x))<1e-8)x=Math.round(x);
+    if(Math.abs(y-Math.round(y))<1e-8)y=Math.round(y);
+    const right=Math.min(Math.max(0,width-2),Math.floor(x));
+    const bottom=Math.min(Math.max(0,height-2),Math.floor(y));
+    const left=x===Math.floor(x)?Math.max(0,x-1):right;
+    const top=y===Math.floor(y)?Math.max(0,y-1):bottom;
+    let state=1;
+    // Travel on a cell boundary must satisfy both sides, not exploit rounding
+    // to skim a steep face or a tiny corner of it.
+    for(let row=top;row<=bottom;row++)for(let col=left;col<=right;col++) {
+      const value=slopeCell(col,row);
+      if(value===2)return 2;
+      if(value===3)state=3;
+    }
+    return state;
+  }
+
+  function supportsPassable(a, b) {
     const breaks = [0, 1];
     for (const axis of ['x', 'y']) {
       const delta = b[axis] - a[axis];
@@ -253,10 +291,11 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       for (let cell = Math.floor(low) + 1; cell < high; cell++) breaks.push((cell - a[axis]) / delta);
     }
     breaks.sort((a, b) => a - b);
+    for(const t of breaks)if(slopeAt(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)!==1)return false;
     for (let i = 1; i < breaks.length; i++) {
       if (breaks[i] - breaks[i - 1] <= 1e-12) continue;
       const t = (breaks[i] + breaks[i - 1]) / 2;
-      if (sample(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) === null) return false;
+      if (slopeAt(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)!==1) return false;
     }
     return true;
   }
@@ -264,7 +303,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   function evaluateEdge(a, b) {
     if(water?.segmentBlocked(a.coordinate,b.coordinate))return null;
     let previousZ = sample(a.x, a.y);
-    if (previousZ === null || sample(b.x, b.y) === null || !supportsCovered(a, b)) return null;
+    if (previousZ === null || sample(b.x, b.y) === null || !supportsPassable(a, b)) return null;
     const length = distance(a.coordinate, b.coordinate);
     if (length < 1e-9) return { forward: 0, reverse: 0, length: 0, ascent: 0, descent: 0, maxGrade:0,maxGully:0 };
     const px = (b.x - a.x) * dx, py = (b.y - a.y) * dy;
@@ -330,7 +369,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   function legRoute(start, end, state, progress) {
     if (start.coordinate.every((v, i) => v === end.coordinate[i])) return { status: 'ok', vertices: [start, end] };
     const starts = connections(start, true), ends = connections(end, false);
-    if (!starts.size || !ends.size) return { status: 'no-route', message: 'An anchor has no verified connection to the search lattice. Mapped water, a data gap or a passage narrower than the lattice may prevent routing.' };
+    if (!starts.size || !ends.size) return { status: 'no-route', message: `An anchor has no verified connection to the search lattice under the ${settings.maxSlopeDegrees}° ground-slope limit. Mapped water, a data gap or a passage narrower than the lattice may also prevent routing.` };
     generation = (generation + 1) >>> 0;
     if (!generation) { seen.fill(0); closed.fill(0); generation = 1; }
     const heap = new MinHeap();
@@ -373,7 +412,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       }
       if (state.expanded % 4096 === 0) progress?.({ expandedNodes: state.expanded, frontierNodes: heap.items.length });
     }
-    if (bestNode < 0) return { status: 'no-route', message: 'No route was found within the available DEM and coarse search lattice. Data gaps, mapped water or narrow passages may disconnect the graph; this does not prove the terrain is impassable.' };
+    if (bestNode < 0) return { status: 'no-route', message: `No route was found within the available DEM and coarse search lattice under the ${settings.maxSlopeDegrees}° ground-slope limit. Data gaps, mapped water or narrow passages may also disconnect the graph; this does not prove the terrain is impassable.` };
     const vertices = [];
     for (let id = bestNode; id >= 0; id = parents[id]) vertices.push(vertex(id));
     vertices.reverse();
@@ -404,6 +443,9 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       for(let i=0;i<anchors.length;i++)if(!uncheckedAnchor(i)&&water?.pointBlocked(anchors[i].coordinate)) {
         return result('blocked-water',{message:`Required anchor ${i+1} is in mapped water or on its shoreline. Move the anchor onto land; it has not been snapped automatically.`,anchorIndex:i});
       }
+      for(let i=0;i<anchors.length;i++)if(!uncheckedAnchor(i)&&slopeAt(anchors[i].x,anchors[i].y)===2) {
+        return result('blocked-slope',{message:`Required anchor ${i+1} touches ground above the ${settings.maxSlopeDegrees}° slope limit. Move the anchor or change the limit; it has not been snapped automatically.`,anchorIndex:i,maxSlopeDegrees:settings.maxSlopeDegrees});
+      }
       const vertices = [], waypointIndices = [0],overrides=[];
       for (let i = 1; i < anchors.length; i++) {
         const progress = value => onProgress?.({ leg: i, legs: anchors.length - 1, maxExpandedNodes: state.maxExpanded, ...value });
@@ -424,7 +466,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       for (let i = 1; i < vertices.length; i++) {
         if(directEdges.has(i)){directLength+=distance(vertices[i-1].coordinate,vertices[i].coordinate);continue;}
         const edge = evaluateEdge(vertices[i - 1], vertices[i]);
-        if (!edge) return result('error', { message: 'Final DEM or water-barrier verification failed; no route is returned.' });
+        if (!edge) return result('error', { message: 'Final DEM, ground-slope or water-barrier verification failed; no route is returned.' });
         metrics.length += edge.length;
         metrics.ascent += edge.ascent;
         metrics.descent += edge.descent;
