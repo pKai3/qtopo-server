@@ -280,12 +280,20 @@ remain visible while further work waits.
 
 Processing prioritizes explicitly requested tiles within each block, publishing
 small completed batches before the remaining tiles and other zoom levels finish.
+During foreground PNG rendering, one requested terrain processor can continue
+across the shared survey/mosaic pool. Additional processing and speculative
+terrain wait for map traffic to settle; memory admission still applies.
 The browser refreshes only the changed relief tiles using MapLibre's supported
 `refreshTiles` API, preserving the base style, labels, contours and existing
 textures while replacements load. A bounded change history falls back to
 refreshing the relief source after long absences/restarts. The next pan refreshes
-relief's off-screen cache. The PNG browser preview also retains old pixels while
-its replacement tiles arrive; this does not change Gaia's offline behaviour.
+relief's off-screen cache. The PNG browser preview refreshes only requested map
+tiles whose render footprint intersects changed terrain, including metatile
+buffers and overzoom. It retains old pixels while replacements arrive.
+Server PNG cache keys depend on local terrain content; distant publications keep
+cached maps and neighbourhood prefetch history. Style edits, local coverage
+changes and manual DEM replacements still select fresh derived tiles without
+deleting earlier snapshots. This does not change Gaia's offline behaviour.
 
 `RELIEF_PREFETCH_RADIUS=1` adds the eight neighbouring geographic blocks around
 actual requests (0 disables it, 2 allows a larger ring). It never expands from
@@ -311,8 +319,8 @@ raw DEM needed permanently for routing to a retained dataset first. The former
 terrain limits.
 
 Workers run at low CPU priority and respect storage pressure and memory headroom.
-DEM downloads can continue alongside PNG rendering. Shading yields to actual
-foreground PNG work; speculative PNG prefetch does not pause the terrain pools.
+DEM downloads can continue alongside PNG rendering. Foreground PNG work limits
+shading to one requested processor; speculative PNG prefetch does not pause the terrain pools.
 Each acquisition remains bounded at 32 MiB; each stage has a 120-second deadline
 (`RELIEF_JOB_TIMEOUT_SECONDS`) to prevent a broken export from retrying forever.
 A failed stage gets at most three attempts. Rejected values retry after 5 then 15
@@ -334,7 +342,7 @@ Tiles publish atomically into a SQLite index. Each provider has its own versione
 snapshot; publication never overwrites existing tile bytes. Eviction advances only
 the affected provider revision. Already acquired PNG buffers stay valid; a later
 request for evicted shading receives a transparent, non-immutable cache miss. Only the
-changed Hillshade provider gets a new rendered-cache identity. Unrelated style revisions and manual publications are preserved. A missing or failed optional DEM
+affected Hillshade render footprints get new cache identities. Unrelated style revisions and manual publications are preserved. A missing or failed optional DEM
 never produces a blank base-map PNG or an unbounded upstream retry.
 
 `RELIEF_DIR` defaults to `/data/relief`. Only its `automatic` or

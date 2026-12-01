@@ -8,6 +8,23 @@ function fakeMap(){
     addLayer(l,before){const i=style.layers.findIndex(l=>l.id===before);if(i<0)style.layers.push(l);else style.layers.splice(i,0,l);},
     removeLayer(id){style.layers=style.layers.filter(l=>l.id!==id);},setPaintProperty(id,k,v){this.getLayer(id).paint[k]=v;}};
 }
+test('overlapping overlay publications keep unapplied changes and clear only relief cache after panning',async t=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const map=fakeMap(),calls=[],pending=[],controller=createMapOverlays(map),oldFetch=globalThis.fetch;
+  map.refreshTiles=(...args)=>calls.push(args);
+  globalThis.fetch=url=>new Promise(resolve=>pending.push({url,resolve}));t.after(()=>{globalThis.fetch=oldFetch;});
+  const profiles=n=>[{id:'hillshade-mosaic-overlay',relief:{qld:{revision:String(n),tiles:`/relief-auto-mosaic/qld/abc-${n}/{z}/{x}/{y}.png`,minzoom:12,maxzoom:17}}}];
+  await controller.update({profiles:profiles(1),hillshade:'mosaic',provider:'qld'});
+  const a=controller.update({profiles:profiles(2)}),b=controller.update({profiles:profiles(3)});
+  assert.match(pending[0].url,/abc-1\/abc-2$/);assert.match(pending[1].url,/abc-1\/abc-3$/);
+  const tiles=[{z:16,x:60512,y:38112},{z:16,x:60513,y:38112}];
+  pending[0].resolve({ok:true,json:async()=>({tiles:tiles.slice(0,1)})});await a;
+  assert.equal(calls.length,0,'superseded response cannot apply a partial change range');
+  pending[1].resolve({ok:true,json:async()=>({tiles})});await b;
+  assert.deepEqual(calls,[['qtopo-relief',tiles]]);assert.deepEqual(map.added,['qtopo-relief']);
+  controller.moved();assert.deepEqual(calls.at(-1),['qtopo-relief']);
+  controller.moved();assert.equal(calls.length,2,'a pan without further publications does no extra work');
+});
 test('normal basemaps create no hillshade sources; explicit overlays have independent opacity and clean removal',async()=>{
   const {createMapOverlays,isBasemap}=await import('../public/map-overlays.mjs');
   const map=fakeMap(),controller=createMapOverlays(map),profiles=[{id:'readable'},{id:'hillshade-overlay',relief:{qld:{tiles:'/relief/{z}/{x}/{y}.png',minzoom:10,maxzoom:17,revision:'1'}}}];

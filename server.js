@@ -66,11 +66,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         const qld=mosaicRelief.datasets(relief.datasets).qld;
         if(qld)reliefDatasets.qld=qld;else delete reliefDatasets.qld;
       }
-      profile = { ...profile, reliefDatasets, token: hash(`${profile.token}/${JSON.stringify(reliefDatasets)}`) };
+      profile = { ...profile, reliefDatasets, prefetchToken:profile.token, token: hash(`${profile.token}/${JSON.stringify(reliefDatasets)}`) };
     }
     if (!usesNswContours(profile?.id)) return profile;
     const contourDataset = contours.dataset;
-    return contourDataset ? { ...profile, contourDataset, token: hash(`${profile.token}/${contourDataset.revision}`) }
+    return contourDataset ? { ...profile, contourDataset, token: hash(`${profile.token}/${contourDataset.revision}`),
+      ...(profile.prefetchToken?{prefetchToken:hash(`${profile.prefetchToken}/${contourDataset.revision}`)}:{}) }
       : profile.id === 'nsw-2m' ? undefined : profile;
   }
   const styles = createStyleCache(config), requests = createRequestMetrics();
@@ -129,7 +130,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       const [key, id] = source.split(':');
       const [profileId, token] = key.split('@');
       const profile = currentProfile(profileId);
-      if (!profile || profile.token !== token) return; // Superseded speculative work.
+      if (!profile || (profile.prefetchToken||profile.token) !== token) return; // Superseded style edits.
       await withFiles(async () => {
         const result = await (id === 'auto' ? automaticRasterFile(tile, priority, rank, interest, profile) : rasterFile(providers[id], tile, priority, rank, interest, profile));
         requests.prefetched(result);
@@ -236,7 +237,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   });
   async function styleForRaster(p, tile, profile) {
     const prepared = await styles.get(p, profile);
-    return p.tileMap && !isReliefOverlay(profile.id) ? prepared.atZoom(await nativeZoom(p, tile)) : prepared;
+    const variant=p.tileMap && !isReliefOverlay(profile.id) ? prepared.atZoom(await nativeZoom(p, tile)) : prepared;
+    if(variant.reliefSnapshot) {
+      const key=terrainFor(profile.id,p.id).renderKey?.(p.id,variant.reliefSnapshot,metatileLayout(tile,config));
+      if(key)return variant.withReliefKey(key);
+    }
+    return variant;
   }
   const renderTag = priority => ['RDR', 'PREFETCH', 'PREFETCH-Z'][priority];
   async function rasterFile(p, tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
@@ -329,7 +335,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         }
         activeRasterRequests++;
         const focus = requestFocus.observe(req.ip, tile), interest = { ...focus.forTile(tile), signal: lifetime.signal };
-        const finish = prefetch.begin(`${profile.id}@${profile.token}:${p?.id || 'auto'}`, tile, focus);
+        const finish = prefetch.begin(`${profile.id}@${profile.prefetchToken||profile.token}:${p?.id || 'auto'}`, tile, focus);
         let success = false;
         try {
           const result = await (p ? rasterFile(p, tile, PRIORITY.REQUEST, 0, interest, profile) : automaticRasterFile(tile, PRIORITY.REQUEST, 0, interest, profile));
@@ -379,7 +385,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
           ...(p.reliefDatasets ? { relief: p.reliefDatasets } : {}),
           ...(usesRelief(p.id)?{rasterReady:`${origin(req)}/ready/${id}/{z}/{x}/{y}.png`,overlay:isReliefOverlay(p.id),reliefSource:usesMosaicRelief(p.id)?'mosaic':'survey'}:{}) };
       }),
-      automatic: { raster: `${origin(req)}/raster/{z}/{x}/{y}.png`, tileSize: config.tilePx, maxzoom: Math.min(MAX_MAP_ZOOM, providers.qld.maxzoom), bounds: [137.8, -37.6, 162.7, -9], attribution: `${providers.qld.attribution}; ${providers.nsw.attribution}` },
+      automatic: { raster: `${origin(req)}/raster/{z}/{x}/{y}.png`, tileSize: config.tilePx, maxzoom: Math.min(MAX_MAP_ZOOM, providers.qld.maxzoom), bounds: [137.8, -37.6, 162.7, -9], attribution: `${providers.qld.attribution}; ${providers.nsw.attribution}`,
+        renderGrid:{metatileSize:config.metatileSize,bufferPx:config.renderBufferPx} },
       providers: Object.values(providers).map(p => ({
         id: p.id, name: p.name, type: p.type, bounds: p.bounds, center: p.center, zoom: p.zoom,
         minzoom: p.minzoom, maxzoom: Math.min(MAX_MAP_ZOOM, p.maxzoom), tileSize: p.type === 'raster' ? 256 : config.tilePx,
