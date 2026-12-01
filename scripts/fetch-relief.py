@@ -154,11 +154,17 @@ def fetch_locked(args, http=None):
     target.mkdir(parents=True, exist_ok=True)
     def numeric_export(name, survey, export_plan, native=False):
         raster_id = survey['raster_id']
+        # NSW's advertised 5 m Web Mercator grid is not the original DEM grid.
+        # Nearest-neighbour export introduces repeated rows/columns during the
+        # service's reprojection, which hillshade exposes as a rectangular grid.
+        nearest = native and args.provider == 'qld'
+        sampling = ('aligned-native-service-grid' if nearest else
+                    'aligned-service-grid-bilinear' if native else 'display-resample')
         record_file = target / (name+'.json')
         params = {'f':'image', 'bbox':','.join(map(str,export_plan['bounds'])), 'bboxSR':3857, 'imageSR':3857,
                   'size':','.join(map(str,export_plan['size'])), 'adjustAspectRatio':'false',
                   'format':'tiff', 'compression':'LZ77', 'pixelType':'F32', 'noData':-9999,
-                  'interpolation':'RSP_NearestNeighbor' if native else 'RSP_BilinearInterpolation',
+                  'interpolation':'RSP_NearestNeighbor' if nearest else 'RSP_BilinearInterpolation',
                   'renderingRule':json.dumps({'rasterFunction':'None'})}
         if raster_id is not None: params['mosaicRule'] = json.dumps({'mosaicMethod':'esriMosaicLockRaster','lockRasterIds':[raster_id]})
         saved = json.loads(record_file.read_text()) if record_file.exists() else None
@@ -199,9 +205,11 @@ def fetch_locked(args, http=None):
                      'verticalUnits':'metres',
                      'verticalUnitsEvidence':'service heightModelInfo.heightUnit' if unit else 'Configured QLD ground elevation metre-height contract (service omits heightModelInfo)',
                      'exportSpacingProjectedMetres':export_plan['spacing'],
-                     'sampling':'aligned-native-service-grid' if native else 'display-resample',
+                     'sampling':sampling,
                      'validation':'rejected-collapsed-extrema' if collapsed else 'numeric-grid-and-values-checked',
-                     'processing':'Nearest-neighbour numeric export on the survey service native grid; original survey CRS may differ; nodata remains masked.' if native else 'Bilinear numeric service export at display resolution, not native survey pixels; nodata remains masked.'}
+                     'processing':('Nearest-neighbour numeric export on the survey service native grid; original survey CRS may differ; nodata remains masked.' if nearest else
+                                   'Bilinear numeric export on the published NSW 5 projected-metre service grid, not original native survey pixels; nodata remains masked.' if native else
+                                   'Bilinear numeric service export at display resolution, not native survey pixels; nodata remains masked.')}
             # Preserve rejected source bytes for diagnosis, but only promote a
             # validated export to the reusable pointer. Attempts and transferred
             # bytes remain bounded by both this loop and the worker job budget.
@@ -276,13 +284,14 @@ def warp_grid(data,plan,mask=False):
 
 
 def prepare_block(args,root,target,plan,surveys,service,mosaic,metadata,numeric_export,http,timings,began):
-    native=(args.provider=='qld' and not mosaic and args.z==15) or (args.provider=='nsw' and args.z==13)
+    native=args.provider=='qld' and not mosaic and args.z==15
+    service_grid=native or (args.provider=='nsw' and args.z==13)
     display={'bounds':plan['bounds'],'size':[n*4 for n in plan['size']], 'spacing':[v/4 for v in plan['spacing']]}
     datasets=[];source_records=[];keep=[];covered=np.zeros(tuple(reversed(display['size'])),dtype=bool)
     for survey in surveys:
         name='qld-ground-mosaic' if mosaic else str(survey['raster_id']) if args.provider=='qld' else 'nsw-5m'
         export_plan=display
-        if native:
+        if service_grid:
             info=metadata('qld-survey-'+name,arc.QLD_URL+'/'+name+'/info',{}) if args.provider=='qld' else service
             # Plan a bounded local mosaic, then split against the actual service
             # dimensions. Never silently lower the source sample resolution.
@@ -290,7 +299,8 @@ def prepare_block(args,root,target,plan,surveys,service,mosaic,metadata,numeric_
                                       {**service,'maxImageWidth':8192,'maxImageHeight':8192},8*1024**2)
         pieces=[];masks=[]
         for i,piece_plan in enumerate(split_plan(export_plan,service)):
-            data,saved=numeric_export(name+('-native-' if native else '-display-')+str(i),survey,piece_plan,native)
+            suffix='-native-' if native else '-service-' if service_grid else '-display-'
+            data,saved=numeric_export(name+suffix+str(i),survey,piece_plan,service_grid)
             values,valid,collapsed=read_values(data)
             mask=gdal.GetDriverByName('MEM').Create('',data.RasterXSize,data.RasterYSize,1,gdal.GDT_Byte)
             mask.SetProjection(data.GetProjection());mask.SetGeoTransform(data.GetGeoTransform())

@@ -121,6 +121,34 @@ test('published data survives restart and shutdown terminates active work withou
   const db=new DatabaseSync(path.join(g.root,'index.sqlite'));assert.equal(db.prepare('SELECT count(*) AS n FROM tiles').get().n,0);db.close();
 });
 
+test('NSW sampling upgrade regenerates on demand without reusing old shading or changing QLD snapshots',async t=>{
+  const f=await fixture(t),s=f.service,nsw={z:15,x:30274,y:19071};
+  s.start();s.request('qld',tile);s.request('nsw',nsw);
+  await until(()=>s.status().ready===42&&s.status().active===0);
+  const prior=s.datasets(),oldSnapshot=prior.nsw.tiles.split('/')[3];await s.close();
+  const raw=path.join(f.root,'blocks/nsw/13/7568/4767/original.tif');await fs.writeFile(raw,'preserve source');
+  const db=new DatabaseSync(path.join(f.root,'index.sqlite')),old=Buffer.from('old grid shading');
+  db.prepare("UPDATE tiles SET png=?,sha256=? WHERE provider='nsw'").run(old,hash(old));
+  db.exec("DELETE FROM metadata WHERE key IN ('nsw-sampling-recipe','nsw-first-revision'); UPDATE block_jobs SET state='queued',stage='render' WHERE provider='nsw'");
+  db.close();
+  const updated=await createReliefAuto(f.config,{},f.deps);t.after(()=>updated.close());
+  assert.deepEqual(updated.datasets().qld,prior.qld);
+  const fresh=updated.datasets().nsw.tiles.split('/')[3];assert.notEqual(fresh,oldSnapshot);
+  assert.deepEqual((await updated.readTile('nsw',oldSnapshot,nsw,{enqueue:false})).data,old,'old snapshots remain immutable');
+  assert.deepEqual((await updated.readTile('nsw',fresh,nsw,{enqueue:false})).data,EMPTY,'new snapshots cannot fall back to old grid artefacts');
+  assert.equal(updated.status().ready,21);assert.equal(updated.status().queued,0,'boot must not redownload old views');
+  assert.equal(await fs.readFile(raw,'utf8'),'preserve source');
+  const check=new DatabaseSync(path.join(f.root,'index.sqlite'));
+  assert.equal(check.prepare("SELECT stage FROM block_jobs WHERE provider='nsw'").get().stage,'download','old render work must reacquire corrected elevations');check.close();
+  const before=f.calls;updated.start();
+  const release=await updated.acquireMap('nsw',nsw);release();
+  assert.equal(f.calls,before+1,'finished delivery waits for a new download');
+  assert.deepEqual(updated.datasets().qld,prior.qld);
+  const regenerated=updated.datasets();await updated.close();
+  const reopened=await createReliefAuto(f.config,{},f.deps);t.after(()=>reopened.close());
+  assert.deepEqual(reopened.datasets(),regenerated,'migration runs only once');
+});
+
 test('experimental mosaic uses separate retained state and cannot reuse survey snapshots',async t=>{
   const f=await fixture(t),survey=f.service;
   const mosaic=await createReliefAuto({...f.config,reliefQldSource:'mosaic'},{},f.deps);

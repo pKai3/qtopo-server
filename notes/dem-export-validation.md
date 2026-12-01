@@ -230,3 +230,35 @@ QLD/NSW areas. A first finished mosaic request on the combined local server
 returned a 1024-pixel PNG in 7.91 s with X-QTopo-Terrain: complete. Browser
 inspection confirmed the Mosaic Hillshade selector, its finished-link button,
 automatic publication updates, preserved contours/labels and no console errors.
+
+### NSW hillshade grid artefacts
+
+At 152.6086, -28.2957, the isolated deployed NSW relief tiles showed a fine
+rectangular lattice. Shading the downloaded 995 × 995 Float32 DEM directly
+reproduced it before QTopo's local warping or tile boundaries. An otherwise
+identical lossless export with `RSP_BilinearInterpolation` removed the lattice.
+Adjacent identical elevation samples fell from 11.90% horizontally / 12.35%
+vertically with nearest-neighbour export to 0.00134% / 0.00238% with bilinear.
+The comparison used the same bounds, 5 projected-metre grid and shading settings.
+
+NSW's published Web Mercator grid must not be treated as unchanged original
+survey pixels. NSW detail exports now use bilinear interpolation on that same
+aligned service grid and explicitly record their resampling in provenance.
+QLD survey sampling and retained routing inputs are unchanged. See the publisher's
+[export interpolation parameter](https://developers.arcgis.com/rest/services-reference/enterprise/export-image/).
+
+The one-time NSW recipe migration changes its published revision, defers old
+work for reacquisition on demand, and excludes the old shading from new snapshots.
+Old immutable snapshots and source files remain available until normal cache
+eviction. QLD revisions and ordinary map caches remain unchanged. A synthetic
+reprojected sloping-plane regression reproduces the lattice with nearest sampling
+and checks uniform corrected shading, masked nodata, provenance and source reuse.
+Migration tests cover old snapshots, fresh fallback, finished delivery and restart
+reuse. All 266 JavaScript tests and 17 acquisition/GDAL tests passed locally.
+Both local previews use the correction. Browser vector and native raster views
+at the reported location showed continuous relief without the lattice or console
+errors. The completed 1024-pixel PNG returned HTTP 200 in 0.61 s. Its successful
+DEM attempt spent 21.87 s in export and 0.59 s in local preparation. An earlier
+45-second upstream read timeout plus the bounded retry delay pushed the first
+finished request past its 120-second deadline; the fix removes the grid, but does
+not claim to solve source latency or external-client timeout behaviour.

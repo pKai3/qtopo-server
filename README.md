@@ -182,7 +182,7 @@ QLD requests below z15 and NSW requests below z13 use bounded display-resolution
 blocks; zooming out never starts a large native-resolution regional download.
 The map display limit remains z18.
 
-Fine-scale survey blocks retain **Float32 elevations on the published service's
+Fine-scale QLD survey blocks retain **Float32 elevations on the published service's
 native grid**, with nearest-neighbour sampling, an explicit QLD survey ID and
 lossless TIFF compression. The original survey CRS can differ from the service
 CRS; these are numeric service exports, not a claim of unchanged original survey
@@ -190,6 +190,15 @@ files. The Scenic Rim 1 m survey has approximately 1.14 projected-metre cells.
 Web Mercator spacing and ground resolution are recorded separately. The
 experimental QLD mosaic and coarse-scale blocks remain explicitly labelled
 display resamples; mixed resolution is never advertised as native 1 m data.
+
+NSW detail blocks retain lossless Float32 exports on the service's aligned
+5 projected-metre grid, using bilinear interpolation. That Web Mercator grid
+differs from the original elevation grid; nearest-neighbour exports produced
+repeated rows/columns and visible hillshade grid artefacts. NSW exports are
+therefore labelled as resampled service data, not original survey pixels.
+Upgrading regenerates automatic NSW hillshade on demand with fresh cache
+revisions. Existing source files and old snapshots remain available; QLD and
+ordinary map caches are unaffected. Gaia's already saved tiles need refreshing.
 
 Each native block is capped at eight million source samples per survey and split
 into service-grid windows no larger than 1280 × 1280, also respecting the
