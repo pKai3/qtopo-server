@@ -58,6 +58,10 @@ class _HTTPBudget:
         self.downloaded = 0
         self.requests = []
 
+    def on_progress(self, record):
+        """Optional streaming byte observer; transport limits remain enforced here."""
+        pass
+
     def get(self, url, params, destination=None):
         url = url + '?' + urllib.parse.urlencode(params)
         limit = min(MAX_RESPONSE_BYTES, self.limit - self.downloaded)
@@ -82,6 +86,7 @@ class _HTTPBudget:
                     if length < 0 or length > limit:
                         raise ArcGISError('Response exceeds the remaining download budget or 10 MiB request limit; request a smaller area.')
                 record.update(resolved_url=response.geturl(), content_length=length)
+                self.on_progress(record)
                 deadline = time.monotonic() + 45
                 while True:
                     received = record['body_bytes']
@@ -101,6 +106,7 @@ class _HTTPBudget:
                     sink.write(chunk)
                     record['body_bytes'] += len(chunk)
                     self.downloaded += len(chunk)
+                    self.on_progress(record)
                 record['complete'] = True
             return sink.getvalue() if destination is None else record
         except urllib.error.HTTPError as error:
@@ -152,11 +158,12 @@ def _candidate(attributes):
             'metadata_url': a.get('metalink'), 'attributes': a}
 
 
-def list_qld_surveys(bbox, max_download_bytes=64 * MIB):
+def list_qld_surveys(bbox, max_download_bytes=64 * MIB, include_geometry=False):
     """Return intersecting eligible surveys, without claiming complete coverage."""
     bbox = _bbox(bbox)
     http = _HTTPBudget(max_download_bytes)
-    query = {**_spatial_query(bbox), 'where': 'category = 1 AND product_type IN (8,13) AND res_type = 1'}
+    query = {**_spatial_query(bbox), 'where': 'category = 1 AND product_type IN (8,13) AND res_type = 1',
+             **({'returnGeometry':'true','outSR':4326} if include_geometry else {})}
     result = http.json(QLD_URL + '/query', {**query, 'returnIdsOnly': 'true'})
     ids = result.get('objectIds')
     if not isinstance(ids, list):
@@ -174,6 +181,7 @@ def list_qld_surveys(bbox, max_download_bytes=64 * MIB):
         found = {}
         for feature in result.get('features', []):
             survey = _candidate(feature.get('attributes', {}))
+            if include_geometry:survey['footprint'] = feature.get('geometry')
             if survey['raster_id'] in found:
                 raise ArcGISError('Survey catalogue returned duplicate records.')
             found[survey['raster_id']] = survey

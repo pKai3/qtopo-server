@@ -46,6 +46,16 @@ BBOX = dem._geographic([100.2, 200.2, 108.2, 208.2])
 
 
 class LimitsTests(unittest.TestCase):
+    def test_progress_streams_actual_bytes_before_the_response_finishes(self):
+        seen=[]
+        class Metered(dem._HTTPBudget):
+            def on_progress(self,record):seen.append((self.downloaded,record.get('content_length')))
+        body=b'x'*150000
+        with patch.object(dem.urllib.request,'urlopen',return_value=Response(body)):
+            budget=Metered(len(body));self.assertEqual(budget.get('https://example.test',{}),body)
+        self.assertEqual(seen[-1],(len(body),len(body)))
+        self.assertTrue(any(0<n<len(body) for n,_ in seen))
+
     def test_declared_oversize_refused_without_reading(self):
         budget = dem._HTTPBudget(5)
         with patch.object(dem.urllib.request, 'urlopen', return_value=Response(b'123456')):

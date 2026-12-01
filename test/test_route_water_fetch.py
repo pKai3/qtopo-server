@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import urllib.parse
@@ -100,6 +101,22 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(water.provider_for({'bounds':[151,-29,151.1,-28.9],'source':{'url':'https://maps.six.nsw.gov.au/'}}),'nsw')
         with self.assertRaises(water.WaterError):
             water.provider_for({'bounds':[1,2,3,4]})
+
+
+class ParallelTests(TemporaryTest):
+    def test_independent_water_layers_are_fetched_concurrently(self):
+        barrier=threading.Barrier(5,timeout=3)
+        completed=[]
+        def fetch(client,provider,layer_id,name,bounds):
+            barrier.wait()
+            return [],{'layer':layer_id,'name':name,'count':0,'objectIds':[],'complete':True}
+        def clip(source,target,bounds,**kwargs):
+            target.write_text(source.read_text());return 0,0
+        with patch.object(water,'fetch_layer',side_effect=fetch),patch.object(water,'clip_collection',side_effect=clip):
+            directory,meta=water.fetch_cache(BOUNDS,'qld',self.cache,lambda *a,**kw:completed.append(kw),lambda _:None)
+        self.assertEqual(len(meta['layers']),5)
+        self.assertTrue(any(p.get('completed')==5 and p.get('total')==5 for p in completed))
+        self.assertTrue((directory/'water.geojson').exists())
 
 
 class TransferTests(TemporaryTest):

@@ -38,8 +38,8 @@ test('jobs run serially, publish only on success and reload completed output',as
   const a=jobs.create(endpoint),b=jobs.create({...endpoint,title:'Second'});
   assert.equal(a.state,'queued');assert.equal(published.length,0);
   await until(()=>releases.length===1);assert.equal(jobs.get(a.id).state,'running');assert.equal(jobs.get(b.id).state,'queued');
-  await fs.writeFile(path.join(root,a.id,'progress.json'),JSON.stringify({phase:'downloading',message:'Downloading terrain',completed:2,total:6,downloadedBytes:1234,secret:'hidden'}));
-  assert.equal(jobs.get(a.id).completed,2);assert.equal(jobs.get(a.id).secret,undefined);
+  await fs.writeFile(path.join(root,a.id,'progress.json'),JSON.stringify({phase:'downloading',message:'Downloading terrain',completed:2,total:6,downloadedBytes:1234,activeDownloads:4,downloadWorkers:8,chunks:[{id:0,state:'ready',bounds:[152,-28,152.001,-27.999],secret:'hidden'}],secret:'hidden'}));
+  assert.equal(jobs.get(a.id).completed,2);assert.equal(jobs.get(a.id).activeDownloads,4);assert.deepEqual(jobs.get(a.id).chunks,[{id:0,state:'ready',bounds:[152,-28,152.001,-27.999]}]);assert.equal(jobs.get(a.id).secret,undefined);
   releases[0]();await until(()=>releases.length===2);assert.deepEqual(published,[a.id]);
   releases[1]();await until(()=>jobs.get(b.id).state==='ready');assert.equal(peak,1);jobs.close();
   const loaded=[];const restored=createStudyJobs({...options,onReady:c=>loaded.push(c.id)});t.after(()=>restored.close());

@@ -171,11 +171,15 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     if(!['running','error'].includes(job.state))return {};
     try {
       const file=path.join(jobDir(job.id),'progress.json');
-      if(fs.lstatSync(file).isSymbolicLink()||fs.statSync(file).size>16384)return {};
+      if(fs.lstatSync(file).isSymbolicLink()||fs.statSync(file).size>128*1024)return {};
       const p=readJson(file),out={};
       if(typeof p.phase==='string')out.phase=clean(p.phase);
       if(typeof p.message==='string')out.message=clean(p.message);
-      for(const key of ['completed','total','downloadedBytes'])if(Number.isFinite(p[key])&&p[key]>=0)out[key]=p[key];
+      for(const key of ['completed','total','downloadedBytes','activeDownloads','downloadWorkers','reused','retries','missingChunks'])if(Number.isFinite(p[key])&&p[key]>=0)out[key]=p[key];
+      if(Array.isArray(p.chunks)&&p.chunks.length<=1024&&p.chunks.every(c=>Number.isInteger(c.id)&&c.id>=0
+        &&['queued','downloading','ready','unavailable','error'].includes(c.state)&&Array.isArray(c.bounds)&&c.bounds.length===4
+        &&c.bounds.every(Number.isFinite)&&point(c.bounds.slice(0,2))&&point(c.bounds.slice(2))&&c.bounds[0]<c.bounds[2]&&c.bounds[1]<c.bounds[3]))
+        out.chunks=p.chunks.map(c=>({id:c.id,bounds:c.bounds,state:c.state}));
       return out;
     }catch{return {};}
   }

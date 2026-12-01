@@ -76,7 +76,7 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
     width=Math.max(260,svg.clientWidth||640);
     svg.setAttribute('viewBox',`0 0 ${width} ${height}`);svg.replaceChildren();
     bounds=profileBounds(series);
-    svg.toggleAttribute('hidden',!bounds);
+    svg.removeAttribute('hidden');
     if(!bounds){svg.setAttribute('aria-label','Elevation profile unavailable');hover(null);return;}
     for(let z=bounds.min;z<=bounds.max+1e-6;z+=bounds.step) {
       svg.append(el('line',{x1:left,x2:width-right,y1:y(z),y2:y(z),stroke:'#e0e5da'}),el('text',{x:left-7,y:y(z)+3,'text-anchor':'end',class:'profile-axis'},Math.round(z)));
@@ -120,7 +120,11 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
     hover(Math.max(0,Math.min(bounds.length,d)));
   });
   new ResizeObserver(draw).observe(svg.parentElement);
-  return {update(next,message,nextGuides=[],nextAxis={}) {
+  return {pending(message='Recalculating…') {
+    svg.setAttribute('aria-busy','true');svg.classList.add('recalculating');
+    note.textContent=message+(series.length?' Previous profile shown until the new route is ready.':'');
+  },update(next,message,nextGuides=[],nextAxis={}) {
+    svg.removeAttribute('aria-busy');svg.classList.remove('recalculating');
     if(series.length===next.length&&series.every((s,i)=>s.stats===next[i].stats&&s.label===next[i].label)&&note.textContent===message&&JSON.stringify(guides)===JSON.stringify(nextGuides)&&JSON.stringify(axis)===JSON.stringify(nextAxis))return;
     series=next;guides=nextGuides;axis=nextAxis;cursor=null;note.textContent=message;
     legend.replaceChildren(...series.map(s=>{const label=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=s.color;swatch.className='swatch';label.append(swatch,`${s.label} · ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} km`);return label;}));

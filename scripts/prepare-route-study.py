@@ -24,6 +24,11 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
+try:
+    from osgeo import gdal
+except ImportError:
+    gdal = None  # CLI-only developer installations remain supported.
+
 
 def sibling(name):
     spec = importlib.util.spec_from_file_location(name.replace('-', '_'), Path(__file__).with_name(name + '.py'))
@@ -43,6 +48,7 @@ MAX_RETAINED = 20 * 1024**3
 MAX_GPX_BYTES = 25 * MIB
 CHUNK_SIDE = 512
 CHUNK_ATTEMPTS = 20
+DOWNLOAD_WORKERS = 8
 CHUNK_BYTES = 2 * MIB
 DISCOVERY_BYTES = 16 * MIB
 MAX_CANDIDATES = 3
@@ -373,8 +379,9 @@ class DownloadLedger:
     charge on restart because bytes read since its last checkpoint are unknown.
     Normal failures settle to measured bytes, freeing the unused reservation.
     """
-    def __init__(self, path, identity, limit=MAX_DOWNLOAD):
+    def __init__(self, path, identity, limit=MAX_DOWNLOAD, on_change=None):
         self.path, self.limit = path, limit
+        self.on_change = on_change or (lambda: None)
         self.lock, self.local = threading.RLock(), threading.local()
         self.data = {'version': 1, 'identity': identity, 'limit': limit, 'attempts': []}
         if path.exists():
@@ -424,6 +431,7 @@ class DownloadLedger:
             if attempt is None or type(count) is not int or count < 0 or attempt['bodyBytes']+count > attempt['limit']:
                 raise ValueError('Shared terrain client returned inconsistent byte accounting')
             attempt['bodyBytes'] += count; self.save()
+        self.on_change()
 
     def meter(self, arc):
         # Requests, timeouts, decoding and byte bounds remain in the shared
@@ -434,7 +442,28 @@ class DownloadLedger:
         if base is None or not callable(getattr(base, 'get', None)):
             raise ValueError('The shared terrain client lacks download accounting support')
         ledger = self
+        metadata_cache, metadata_lock = {}, threading.Lock()
         class MeteredBudget(base):
+            def json(self, url, params):
+                # Metadata is immutable for this bounded study run. Retain the
+                # exact query (including its bounds); never reuse pixel bodies.
+                key = (url, json.dumps(params, sort_keys=True))
+                with metadata_lock:
+                    cached = metadata_cache.get(key)
+                if cached is not None:
+                    return copy.deepcopy(cached)
+                value = super().json(url, params)
+                with metadata_lock:
+                    metadata_cache[key] = copy.deepcopy(value)
+                return value
+
+            def on_progress(self, record):
+                accounted = getattr(self, '_accounted', 0)
+                count = self.downloaded - accounted
+                self._accounted = self.downloaded
+                if count:
+                    ledger.observe(count)
+
             def get(self, *args, **kwargs):
                 override = getattr(ledger.local,'resource',None)
                 if (override is not None and len(args)>=2 and
@@ -448,11 +477,11 @@ class DownloadLedger:
                     url=arc.QLD_URL+f'/{override["rasterId"]}/image'
                     override.update(url=url,parameters=params)
                     args=(url,params,*remaining)
-                before = self.downloaded
+                self._accounted = self.downloaded
                 try:
                     return super().get(*args, **kwargs)
                 finally:
-                    ledger.observe(self.downloaded-before)
+                    self.on_progress(None)
         arc._HTTPBudget = MeteredBudget
 
     @contextmanager
@@ -466,7 +495,8 @@ class DownloadLedger:
 
 
 def read_numeric_raster(path, expected=None):
-    info = json.loads(terrain.run('gdalinfo', '-json', path))
+    data = gdal.Open(str(path)) if gdal else None
+    info = gdal.Info(data,format='json') if data else json.loads(terrain.run('gdalinfo', '-json', path))
     width, height = checked_grid(info.get('size'), info.get('geoTransform'))
     if (len(info.get('bands', [])) != 1 or info['bands'][0].get('type') != 'Float32' or
             info['bands'][0].get('noDataValue') != -9999 or
@@ -477,6 +507,22 @@ def read_numeric_raster(path, expected=None):
                      any(not math.isclose(a, b, rel_tol=0, abs_tol=1e-6)
                          for a, b in zip(info['geoTransform'], expected['geotransform']))):
         raise ValueError('Terrain grid does not match its provenance')
+    if data:
+        # Docker already includes GDAL's bindings. Avoid starting two GDAL
+        # processes and writing an intermediate raster for every checked chunk.
+        raw=data.GetRasterBand(1).ReadRaster(buf_type=gdal.GDT_Float32)
+        if raw is None or len(raw)!=width*height*4:
+            raise ValueError('Invalid decoded Float32 grid')
+        values=array.array('f',raw)
+        data=None
+    else:
+        values = read_numeric_cli(path,width,height)
+    if any(not math.isfinite(v) for v in values):
+        raise ValueError('Terrain contains non-finite elevation values')
+    return values, info
+
+
+def read_numeric_cli(path,width,height):
     with tempfile.TemporaryDirectory(prefix='.study-numeric-', dir=path.parent) as tmp:
         raw = Path(tmp)/'grid.bin'
         terrain.run('gdal_translate', '-q', '-ot', 'Float32', '-of', 'ENVI', path, raw)
@@ -487,9 +533,7 @@ def read_numeric_raster(path, expected=None):
         values = array.array('f', raw.read_bytes())
         if (sys.byteorder == 'little') != (header['byte order'] == '0'):
             values.byteswap()
-    if any(not math.isfinite(v) for v in values):
-        raise ValueError('Terrain contains non-finite elevation values')
-    return values, info
+    return values
 
 
 def checked_chunk(target, bbox, provider, raster_id, spacing):
@@ -526,13 +570,17 @@ def chunk_jobs(bounds, gt):
     width, height = last_col-first_col, last_row-first_row
     # Full source windows avoid the service's padded partial-edge responses.
     # The review preparer clips the joined source back to the planning bounds.
-    aligned_width=math.ceil(width/CHUNK_SIDE)*CHUNK_SIDE
-    aligned_height=math.ceil(height/CHUNK_SIDE)*CHUNK_SIDE
+    aligned_width=max(width,CHUNK_SIDE)
+    aligned_height=max(height,CHUNK_SIDE)
     if aligned_width*aligned_height > MAX_CELLS:
-        raise ValueError('This area exceeds 50 million source terrain cells. Use closer endpoints, a shorter GPX, or a smaller margin; resolution will not be reduced.')
+        raise ValueError(f'Terrain including the margin needs {aligned_width*aligned_height/1e6:.1f} million cells ({aligned_width:,} × {aligned_height:,}); the limit is 50 million. Reduce the terrain margin or split the study; source resolution is preserved.')
     jobs = []
-    for row in range(first_row, last_row, CHUNK_SIDE):
-        for col in range(first_col, last_col, CHUNK_SIDE):
+    # Keep full-size exports, but overlap the final window instead of padding
+    # the assembled region out to the next 512-cell boundary.
+    rows = sorted({min(row,max(first_row,last_row-CHUNK_SIDE)) for row in range(first_row,last_row,CHUNK_SIDE)})
+    cols = sorted({min(col,max(first_col,last_col-CHUNK_SIDE)) for col in range(first_col,last_col,CHUNK_SIDE)})
+    for row in rows:
+        for col in cols:
             x1, x2 = gt[0]+col*gt[1], gt[0]+(col+CHUNK_SIDE)*gt[1]
             y1, y2 = gt[3]+(row+CHUNK_SIDE)*gt[5], gt[3]+row*gt[5]
             # Request inside each boundary cell. The shared client rounds
@@ -580,9 +628,21 @@ def joined_grid(records):
     return width, height, gt, [(c-left,r-top,w,h) for c,r,w,h in boxes]
 
 
-def mosaic_chunks(records, directory):
+def mosaic_chunks(records, directory, bounds=None):
     """Copy Float32 cells exactly; detect conflicting overlaps and keep nodata."""
+    if not records:
+        raise ValueError('No usable elevation chunks cover the requested region')
     width, height, gt, boxes = joined_grid(records)
+    if bounds:
+        # Survey footprints can end inside the optional planning margin. Keep
+        # those cells explicitly unknown, including entire missing edge chunks.
+        x1,y1=mercator(bounds[:2]); x2,y2=mercator(bounds[2:])
+        left=min(0,math.floor((x1-gt[0])/gt[1])); top=min(0,math.floor((y2-gt[3])/gt[5]))
+        right=max(width,math.ceil((x2-gt[0])/gt[1])); bottom=max(height,math.ceil((y1-gt[3])/gt[5]))
+        width,height=right-left,bottom-top
+        gt=[gt[0]+left*gt[1],gt[1],0,gt[3]+top*gt[5],0,gt[5]]
+        checked_grid([width,height],gt)
+        boxes=[(c-left,r-top,w,h) for c,r,w,h in boxes]
     merged = array.array('f', [-9999]) * (width*height)
     previous = []
     for (_, meta, target), (col,row,w,h) in zip(records, boxes):
@@ -613,15 +673,63 @@ def mosaic_chunks(records, directory):
             'nodata': -9999, 'band_type': 'Float32'}
 
 
+def footprint_covers(geometry, bounds):
+    """Conservative containment of a rectangular crop in an Esri footprint.
+
+    Even/odd rings preserve holes and disjoint parts. A boundary passing through
+    the crop rejects containment even when all four corners are inside.
+    """
+    rings=geometry.get('rings',[]) if isinstance(geometry,dict) else []
+    if not rings or any(not isinstance(ring,list) or len(ring)<4 or ring[0]!=ring[-1]
+                        or any(not isinstance(p,list) or len(p)<2 or not all(type(n) in (int,float) and math.isfinite(n) for n in p[:2]) for p in ring) for ring in rings):return False
+    w,s,e,n=bounds
+    def inside(x,y):
+        result=False
+        for ring in rings:
+            for a,b in zip(ring,ring[1:]):
+                if (a[1]>y)!=(b[1]>y) and x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0]:result=not result
+        return result
+    if not all(inside(x,y) for x,y in [(w,s),(w,n),(e,s),(e,n)]):return False
+    for ring in rings:
+        for a,b in zip(ring,ring[1:]):
+            # Slab intersection: any footprint edge entering the rectangle
+            # means a hole, gap or inset can lie between otherwise valid corners.
+            lo,hi=0.,1.
+            for origin,delta,low,high in [(a[0],b[0]-a[0],w,e),(a[1],b[1]-a[1],s,n)]:
+                if delta==0:
+                    if not low<origin<high:lo,hi=1.,0.;break
+                else:
+                    t0,t1=sorted(((low-origin)/delta,(high-origin)/delta));lo=max(lo,t0);hi=min(hi,t1)
+            if lo<hi:return False
+    return True
+
+
 def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
     if not fetcher_dir or not (fetcher_dir / 'dem_arcgis.py').is_file():
         raise ValueError('The shared terrain fetcher is not configured for this viewer')
     module_spec = importlib.util.spec_from_file_location('study_dem_acquisition', fetcher_dir/'dem_arcgis.py')
     arc = importlib.util.module_from_spec(module_spec); module_spec.loader.exec_module(arc)
     bounds = spec['bounds']
-    ledger = DownloadLedger(directory/'download-budget.json', fingerprint(bounds))
+    report_lock = threading.RLock()
+    transfer = {'completed':0,'total':0,'activeDownloads':0,'downloadWorkers':DOWNLOAD_WORKERS,'reused':0,'retries':0,'missingChunks':0}
+    chunk_states = []
+    phase, message, last_report = 'discovery', 'Finding public ground-elevation surveys…', 0
+    def report(force=False):
+        nonlocal last_report
+        with report_lock:
+            if not force and time.monotonic()-last_report < .25:
+                return
+            last_report=time.monotonic()
+            detail = (f'Downloading terrain · {transfer["completed"]}/{transfer["total"]} chunks checked'
+                      if phase=='download' else message)
+            progress(phase,detail,**transfer,downloadedBytes=ledger.downloaded,chunks=[dict(c) for c in chunk_states])
+    ledger = DownloadLedger(directory/'download-budget.json', fingerprint(bounds), on_change=report)
+    preferred_resource = threading.Event()
     ledger.meter(arc)
     chunks = directory/'chunks'; chunks.mkdir(exist_ok=True)
+
+    class NoCoverage(ValueError):
+        pass
 
     def fetch_one(label, bbox, selection):
         provider, raster_id, spacing = selection['provider'], selection['rasterId'], selection['spacing']
@@ -634,7 +742,7 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
                 if is_probe and (target/'metadata.json').is_file():
                     bbox=aligned_probe_bounds(json.loads((target/'metadata.json').read_text()),bbox)
                 target.rename(chunks/('rejected-'+str(label)+'-'+uuid.uuid4().hex))
-        last,resource_retry = None,False
+        last,resource_retry = None,preferred_resource.is_set()
         for attempt in range(CHUNK_ATTEMPTS):
             guard(8*MIB)
             attempt_dir = chunks/('.attempt-'+str(label)+'-'+uuid.uuid4().hex)
@@ -654,10 +762,24 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
                 return meta,target,False
             except Exception as error:
                 last = error
+                # A missing survey cannot be repaired by repeating the same
+                # catalogue query. Try the next candidate immediately.
+                if ('does not intersect the region' in str(error) or
+                        'has no valid elevation cells in this region' in str(error)):
+                    # These are explicit no-coverage responses, not failed
+                    # downloads or rejected pixels. Never turn corrupt data,
+                    # timeouts, or other service errors into missing terrain.
+                    raise NoCoverage(str(error)) from error
+                if 'different survey' in str(error):
+                    raise ValueError(str(error)) from error
+                with report_lock:
+                    transfer['retries'] += 1
+                report(True)
                 # A bad but fully downloaded raster stays available for audit.
                 # The next call has a new output directory; no fallback values.
                 if provider=='qld' and ('checkerboard' in str(error) or 'zero padding' in str(error)):
                     resource_retry=True
+                    preferred_resource.set()
                     if is_probe and meta:
                         bbox=aligned_probe_bounds(meta,bbox)
                 if attempt < CHUNK_ATTEMPTS-1:
@@ -665,21 +787,37 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
         raise ValueError(f'Terrain chunk {label} failed after {CHUNK_ATTEMPTS} bounded attempts: {last}')
 
     selection_file = directory/'selection.json'
+    anchor_identity=fingerprint([p[:2] for p in points])
+    if selection_file.exists() and json.loads(selection_file.read_text()).get('routeAnchorIdentity')!=anchor_identity:
+        # Older selections checked only the first anchor. Reconsider the
+        # catalogue once; all already downloaded, matching chunks stay reusable.
+        selection_file.rename(directory/('selection-previous-'+uuid.uuid4().hex+'.json'))
     if selection_file.exists():
         saved = json.loads(selection_file.read_text())
         if saved.get('bounds') != bounds:
             raise ValueError('Saved survey selection belongs to different study bounds')
         selection, probe_bbox = saved['selection'],saved['probeBounds']
+        phase,message='probe','Checking a sample of the selected elevation survey…'; report(True)
+        if saved.get('preferRasterResource'):preferred_resource.set()
         probe,_,_ = fetch_one(saved.get('probeLabel','probe'),probe_bbox,selection)
         if probe['request']['bbox_epsg4326']!=probe_bbox:
             saved['probeBounds']=probe['request']['bbox_epsg4326'];atomic_json(selection_file,saved)
     else:
         candidates = []
         if contains([138,-29.5,155,-9],bounds):
-            progress('discovery','Finding public 1 m ground-elevation surveys…', downloadedBytes=ledger.downloaded)
+            report(True)
             with ledger.reserve(DISCOVERY_BYTES,'survey discovery'):
-                surveys = arc.list_qld_surveys(bounds,max_download_bytes=DISCOVERY_BYTES)
-            candidates = [{'provider':'qld','rasterId':s['raster_id'],'spacing':s['native_spacing_metres']}
+                surveys = arc.list_qld_surveys(bounds,max_download_bytes=DISCOVERY_BYTES,include_geometry=True)
+            # Prefer a survey covering both endpoints and the route's interior,
+            # before optional margin coverage or capture date. A bounded sample
+            # ranks long GPXs; every original required point is checked against
+            # the actual numeric DEM before publication.
+            anchors=[points[round((len(points)-1)*i/max(1,min(len(points),64)-1))] for i in range(min(len(points),64))]
+            def coverage(survey):
+                geometry=survey.get('footprint')
+                return sum(footprint_covers(geometry,[p[0]-1e-8,p[1]-1e-8,p[0]+1e-8,p[1]+1e-8]) for p in anchors)
+            surveys.sort(key=lambda survey:(-coverage(survey),not footprint_covers(survey.get('footprint'),bounds)))
+            candidates = [{'provider':'qld','rasterId':s['raster_id'],'spacing':s['native_spacing_metres'],'coversBounds':footprint_covers(s.get('footprint'),bounds),'coveredAnchors':coverage(s)}
                           for s in surveys if s['native_spacing_metres'] == 1 and s['attributes'].get('is_public') == 1][:MAX_CANDIDATES]
         if not candidates and contains([140.9,-37.6,154,-28.15],bounds):
             candidates = [{'provider':'nsw-5m','rasterId':None,'spacing':5}]
@@ -692,6 +830,7 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
         failures = []
         for selection in candidates:
             try:
+                phase,message='probe','Downloading and checking an elevation sample…'; report(True)
                 probe_label = 'probe-'+str(selection['rasterId'] or selection['provider'])
                 probe,_,_ = fetch_one(probe_label,probe_bbox,selection)
                 probe_bbox=probe['request']['bbox_epsg4326']
@@ -700,33 +839,53 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
                     required = [mercator(p) for p in points]
                     if any(not extent['xmin'] <= p[0] <= extent['xmax'] or not extent['ymin'] <= p[1] <= extent['ymax'] for p in required):
                         raise ValueError('Selected survey extent does not cover the full route')
-                atomic_json(selection_file, {'bounds':bounds,'selection':selection,'probeBounds':probe_bbox,
+                atomic_json(selection_file, {'bounds':bounds,'selection':selection,'probeBounds':probe_bbox,'routeAnchorIdentity':anchor_identity,
                                             'probeLabel':probe_label,
-                                            'candidates':candidates,'rejectedCandidates':failures})
+                                            'candidates':candidates,'rejectedCandidates':failures,'preferRasterResource':preferred_resource.is_set()})
                 break
             except ValueError as error:
                 failures.append({'source':selection,'message':str(error)})
         else:
             raise ValueError('No usable survey among the bounded source candidates: ' + '; '.join(f['message'] for f in failures))
     jobs = chunk_jobs(bounds,probe['crop']['geotransform'])
-    completed, reused, records = 0, 0, []
-    progress('download',f'Checking {len(jobs)} source-grid chunks…',completed=0,total=len(jobs),downloadedBytes=ledger.downloaded)
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = {pool.submit(fetch_one,index,bbox,selection):index for index,bbox in jobs}
+    completed, reused, records, missing = 0, 0, [], []
+    chunk_states=[{'id':index,'bounds':bbox,'state':'queued'} for index,bbox in jobs]
+    phase='download'; transfer['total']=len(jobs); report(True)
+    def download(index,bbox):
+        with report_lock:
+            transfer['activeDownloads'] += 1; chunk_states[index]['state']='downloading'
+        report(True)
+        try:
+            result=fetch_one(index,bbox,selection)
+            with report_lock: chunk_states[index]['state']='ready'
+            return result
+        except NoCoverage as error:
+            with report_lock:
+                chunk_states[index]['state']='unavailable'; transfer['missingChunks']+=1
+                missing.append({'bounds':bbox,'reason':str(error)})
+            return None,None,False
+        except Exception:
+            with report_lock: chunk_states[index]['state']='error'
+            raise
+        finally:
+            with report_lock: transfer['activeDownloads'] -= 1
+            report(True)
+    with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+        futures = {pool.submit(download,index,bbox):index for index,bbox in jobs}
         try:
             for future in as_completed(futures):
                 meta,target,was_reused = future.result()
-                records.append((futures[future],meta,target)); completed += 1; reused += int(was_reused)
-                progress('download',f'Checked {completed}/{len(jobs)} terrain chunks ({reused} reused)',
-                         completed=completed,total=len(jobs),downloadedBytes=ledger.downloaded)
+                if meta is not None:records.append((futures[future],meta,target))
+                completed += 1; reused += int(was_reused)
+                with report_lock: transfer.update(completed=completed,reused=reused)
+                report(True)
         except Exception:
-            for future in futures:
-                future.cancel()
+            for future in futures: future.cancel()
             raise
     records.sort(key=lambda row: row[0])
     guard(MAX_CELLS*8)
-    progress('preparation','Assembling checked elevation cells without resampling…',completed=completed,total=len(jobs),downloadedBytes=ledger.downloaded)
-    crop = mosaic_chunks(records,directory)
+    progress('preparation','Assembling elevation…',completed=0,total=0,activeDownloads=0,downloadedBytes=ledger.downloaded)
+    crop = mosaic_chunks(records,directory,bounds)
     source = copy.deepcopy(probe['source'])
     spacing = selection['spacing']
     source.update(nominal_grid_spacing_metres=spacing,
@@ -734,9 +893,11 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points):
                   attribution=source.get('copyright') or ('© State of Queensland' if selection['provider']=='qld' else '© State of New South Wales (Spatial Services)'),
                   description=source.get('survey',{}).get('title') or source.get('description') or 'NSW 5 m elevation',
                   resolution_note=f'Nominal {spacing:g} m source. Checked nearest-neighbour EPSG:3857 service exports joined without resampling; service exports are not the original survey grid. Web Mercator spacing differs from ground metres.')
+    if missing:
+        source['coverage_note']=f'{len(missing)} source windows had no coverage in the selected survey. Missing terrain remains nodata and cannot be routed across; all requested route points must have valid DEM support.'
     atomic_json(directory/'metadata.json', {'source':source,'crop':crop,
                 'download':{'body_bytes':ledger.downloaded,'budget_charged_bytes':ledger.charged,'maximum_bytes':MAX_DOWNLOAD,
-                            'chunks':[str(target.relative_to(directory)) for _,_,target in records]}})
+                            'unavailable':missing,'chunks':[str(target.relative_to(directory)) for _,_,target in records]}})
     return spacing
 
 
@@ -776,10 +937,17 @@ def storage_guard(job_dir, studies_dir):
 def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     request = validate_request(json.loads((job_dir/'request.json').read_text()))
     counters = {}
+    progress_lock = threading.RLock()
+    last_phase = None
     def progress(phase,message,**extra):
-        counters.update(extra)
-        atomic_json(job_dir/'progress.json', {'state':'ready' if phase=='ready' else 'running','phase':phase,'message':message,**counters})
-        print(message,flush=True)
+        nonlocal last_phase
+        with progress_lock:
+            if phase!=last_phase:
+                counters.clear(); last_phase=phase
+            counters.update(extra)
+            atomic_json(job_dir/'progress.json', {'state':'ready' if phase=='ready' else 'running','phase':phase,'message':message,**counters})
+            if extra.get('activeDownloads',0)==0 or phase not in ('download','water'):
+                print(message,flush=True)
     guard = storage_guard(job_dir,studies_dir)
     guard()
     progress('planning','Reading study and checking downloaded terrain…')
@@ -840,6 +1008,9 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
         progress('preparation',f'Preparing {spec["contourIntervalMetres"]} m contours and hillshade…')
         if coverage:
             result = terrain.prepare_terrain(spec,target,stage,enumerate(points))
+        elif not full and request.get('waypoints'):
+            required=[('Start',points[0]),*((f'Waypoint {i}',p) for i,p in enumerate(points[1:-1],1)),('End',points[-1])]
+            result={**terrain.prepare_terrain(spec,target,stage,required),'kind':'endpoints','endpoints':spec['endpoints']}
         else:
             result = recording_tools.prepare_recording(spec,target,stage,full) if full else terrain.prepare_endpoint(spec,target,stage)
     if coverage:
@@ -864,7 +1035,11 @@ def prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     try:
         return _prepare(job_dir,base_pack,studies_dir,fetcher_dir)
     except Exception as error:
-        atomic_json(job_dir/'progress.json',{'state':'error','phase':'error','message':str(error)})
+        try:
+            previous=json.loads((job_dir/'progress.json').read_text())
+        except (OSError,ValueError):
+            previous={'phase':'error'}
+        atomic_json(job_dir/'progress.json',{**previous,'state':'error','message':str(error),'activeDownloads':0})
         raise
 
 

@@ -42,3 +42,23 @@ test('missing DEM remains blank even when the GPX supplies sensor heights',async
   assert.equal(stats.source,'dem');assert.equal(stats.coverage,0);assert.equal(stats.descent,null);
   assert.equal(profileSegments(stats.profile).length,0);assert.equal(profileAt(stats.profile,10),null);
 });
+
+test('preparation progress reports verified chunks and keeps later processing indeterminate',async()=>{
+  const {studyProgress}=await import('../tools/route-review/studies.mjs');
+  const progress=studyProgress({phase:'download',completed:16,total:25,activeDownloads:8,downloadedBytes:45.9*1024**2,retries:3});
+  assert.equal(progress.percent,64);assert.match(progress.label,/64%/);assert.match(progress.detail,/16\/25 chunks checked · 8 active/);
+  assert.equal(studyProgress({phase:'preparation',message:'Preparing contours',completed:25,total:25}).percent,null);
+  assert.equal(studyProgress({phase:'water',completed:2,total:5}).percent,40);
+  const failed=studyProgress({state:'error',phase:'download',message:'Invalid upstream elevations',completed:16,total:25,missingChunks:2});
+  assert.equal(failed.percent,null);assert.equal(failed.label,'Invalid upstream elevations');
+  assert.match(failed.detail,/16\/25 chunks checked · 2 without DEM coverage/);
+});
+
+test('DEM overlay preserves each chunk footprint and download state',async()=>{
+  const {downloadChunks,composeDraftStyle}=await import('../tools/route-review/study-map.mjs');
+  const chunks=downloadChunks([{id:3,bounds:[152,-28,152.01,-27.99],state:'downloading'}]);
+  assert.deepEqual(chunks.features[0].geometry.coordinates[0],[[152,-28],[152.01,-28],[152.01,-27.99],[152,-27.99],[152,-28]]);
+  assert.equal(chunks.features[0].properties.state,'downloading');
+  const style=composeDraftStyle();
+  assert.ok(style.layers.findIndex(l=>l.id==='study-download-fill')<style.layers.findIndex(l=>l.id==='study-draft-line'));
+});

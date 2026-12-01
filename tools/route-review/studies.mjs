@@ -8,11 +8,21 @@ export function parseStudyCoordinate(text) {
   return [values[1],values[0]];
 }
 
+export function studyProgress(job) {
+  const measurable=Number.isFinite(job.completed)&&job.total>0&&['download','water'].includes(job.phase);
+  const percent=measurable&&job.state!=='error'?Math.min(100,Math.floor(100*job.completed/job.total)):null;
+  const label=job.state==='error'?job.message||'Preparation failed':job.phase==='download'?'Downloading terrain':job.phase==='water'?'Downloading water':job.message||job.state;
+  const detail=[measurable?`${job.completed}/${job.total} ${job.phase==='water'?'layers checked':'chunks checked'}`:null,
+    job.activeDownloads?`${job.activeDownloads} active`:null,job.downloadedBytes?`${(job.downloadedBytes/1024**2).toFixed(1)} MiB transferred`:null,
+    job.reused?`${job.reused} reused`:null,job.missingChunks?`${job.missingChunks} without DEM coverage`:null,job.retries?`${job.retries} retries`:null].filter(Boolean).join(' · ');
+  return {percent,label:percent===null?label:`${label} · ${percent}%`,detail};
+}
+
 export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
-  onLibraryChange=async()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{}}) {
+  onPreparation=()=>{},onLibraryChange=async()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{}}) {
   const $=id=>document.getElementById(id),panel=$('study-editor');
-  let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false,active=false;
-  let points=[],history=[],pickIndex=null,searchResult=null,librarySignature;
+  let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false,active=false,preparing=false;
+  let points=[],gpxPoints=[],gpxParts=[],history=[],pickIndex=null,searchResult=null,librarySignature,gpxRevision=0;
   async function api(url,body) {
     const response=await fetch(reviewPath(url),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const result=await response.json();
@@ -26,7 +36,12 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     const recording=isRecording();
     $('study-gpx-fields').hidden=!recording;$('study-endpoint-fields').hidden=recording;
     $('study-gpx').required=recording;
-    $('create-study').disabled=busy||!enabled||(!recording&&points.length<2);
+    const preview=recording?gpxPoints:points,margin=Number($('study-margin').value);
+    if(preview.length>1){const b=preview.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);
+      const width=(b[2]-b[0])*111195*Math.cos((b[1]+b[3])/2*Math.PI/180)+2*margin,height=(b[3]-b[1])*111195+2*margin;
+      $('study-footprint').textContent=`Terrain footprint: ${(width/1000).toFixed(1)} × ${(height/1000).toFixed(1)} km · approximately ${(width*height/1e6).toFixed(1)} km² including the margin.`;
+    }else $('study-footprint').textContent='';
+    $('create-study').disabled=busy||!enabled||(recording?gpxPoints.length<2:points.length<2);
     $('undo-study-point').disabled=!history.length;
     $('study-pick-help').textContent=pickIndex!==null?`Click to replace ${draftLabel(pickIndex,points.length)}.`
       :points.length===0?'Click the map for start A.':points.length===1?'Now click an end B.':'Keep clicking to extend B; previous endpoints become required stops. Drag a marker to adjust it.';
@@ -42,7 +57,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       pick.onclick=()=>{pickIndex=index;renderDraft();};remove.textContent='×';remove.setAttribute('aria-label',`Remove route point ${draftLabel(index,points.length)}`);
       remove.onclick=()=>edit({type:'remove',index});row.append(pick,remove);return row;
     }));
-    if(active)onDraftChange(recording?[]:points,{picking:!recording,pickIndex});
+    if(active)onDraftChange(recording?gpxPoints:points,{picking:!recording,pickIndex,recording,parts:recording?gpxParts:null});
   }
   function edit(change) {
     if(!active||busy||isRecording())return;
@@ -52,13 +67,15 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     }catch(e){setError(e.message);}
   }
   function pick(point) {if(!active)return false;if(!isRecording())edit(pickIndex===null?{type:'append',point}:{type:'move',index:pickIndex,point});return true;}
-  async function close() {
-    if(!active)return;
-    active=false;panel.hidden=true;await onDraftEnd();$('new-study').disabled=!enabled;
+  async function close({job}={}) {
+    if(!active&&!preparing)return;
+    active=false;gpxRevision++;panel.hidden=true;preparing=!!job;
+    await onDraftEnd({preparing});
+    if(job)onPreparation(job);else onPreparation(null);$('new-study').disabled=!enabled;
   }
   async function removeCase(id) {
     await api('/api/studies/delete',{caseId:id});
-    if(pending===id)pending=null;
+    if(pending===id){pending=null;await close();}
     librarySignature=undefined;
     await refresh();
     $('deleted-studies').open=true;
@@ -66,12 +83,13 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   function show(job) {
     const item=document.createElement('div'),title=document.createElement('strong'),status=document.createElement('p');
     item.className='study-job';item.dataset.jobId=job.id;item.dataset.state=job.state;
-    title.textContent=`${job.title}${job.mode==='coverage'?' · terrain expansion':''}`;status.textContent=job.message||job.state;status.className='fine';item.append(title,status);
+    const progress=studyProgress(job);
+    title.textContent=`${job.title}${job.mode==='coverage'?' · terrain expansion':''}`;status.textContent=progress.label;status.className='fine';item.append(title,status);
     if(job.state==='running'||job.state==='queued') {
       const bar=document.createElement('progress');bar.setAttribute('aria-label',`${job.title} terrain preparation`);
-      if(job.total&&Number.isFinite(job.completed)){bar.max=job.total;bar.value=job.completed;}
+      if(progress.percent!==null){bar.max=100;bar.value=progress.percent;}
       item.append(bar);
-      if(job.downloadedBytes){const bytes=document.createElement('small');bytes.textContent=`${(job.downloadedBytes/1024**2).toFixed(1)} MiB downloaded`;item.append(bytes);}
+      if(progress.detail){const detail=document.createElement('small');detail.textContent=progress.detail;item.append(detail);}
     }
     if(job.state==='ready'||job.state==='error') {
       const button=document.createElement('button');button.className='text-button';button.textContent=job.state==='ready'?(job.mode==='coverage'?'Refresh terrain':'Open study ↗'):'Retry preparation';
@@ -114,8 +132,9 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       const signature=JSON.stringify(deleted);
       if(signature!==librarySignature){librarySignature=signature;await onLibraryChange();}
       try{await onCoverageJobs(jobs);}catch(error){jobError(error.message);}
+      if(preparing)onPreparation(jobs.find(j=>j.id===pending)||null);
       const ready=pending&&jobs.find(j=>j.id===pending&&j.state==='ready'&&j.mode!=='coverage');
-      if(ready){pending=null;if(!active)await onReady(ready.caseId||ready.id);}
+      if(ready){pending=null;if(!active){preparing=false;onPreparation(null);await onDraftEnd({restore:false});await onReady(ready.caseId||ready.id);}}
       timer=setTimeout(refresh,running.length?1000:10000);
     }catch(error){jobError(error.message);timer=setTimeout(refresh,10000);}
   }
@@ -131,14 +150,35 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   }
   async function open() {
     if(active||!enabled)return;
-    active=true;points=[];history=[];pickIndex=null;setError('');$('study-form').reset();
+    if(preparing){preparing=false;onPreparation(null);await onDraftEnd({restore:false});}
+    active=true;gpxRevision++;points=[];gpxPoints=[];gpxParts=[];history=[];pickIndex=null;setError('');$('study-form').reset();
     panel.hidden=false;$('new-study').disabled=true;
     try{await onDraftStart();renderDraft();$('study-title').focus();}catch(e){setError(e.message);}
   }
   $('new-study').onclick=open;
   $('close-study').onclick=()=>close();
+  $('study-margin').onchange=renderDraft;
   $('study-kind').onchange=()=>{pickIndex=null;renderDraft();};
-  $('study-gpx').onchange=()=>{const file=$('study-gpx').files[0];if(file&&!$('study-title').value)$('study-title').value=file.name.replace(/\.gpx$/i,'').replaceAll('_',' ');};
+  $('study-gpx').onchange=async()=>{
+    const file=$('study-gpx').files[0],revision=++gpxRevision;gpxParts=[];gpxPoints=[];
+    renderDraft();
+    if(file&&!$('study-title').value)$('study-title').value=file.name.replace(/\.gpx$/i,'').replaceAll('_',' ');
+    try{
+      if(file){
+        if(file.size>24*1024**2)throw new Error('GPX files can be up to 24 MiB');
+        const text=await file.text();if(revision!==gpxRevision||!active)return;
+        const xml=new DOMParser().parseFromString(text,'application/xml');
+        if(xml.querySelector('parsererror')||xml.documentElement.localName!=='gpx'||/<!DOCTYPE|<!ENTITY/i.test(text))throw new Error('Invalid GPX file');
+        let groups=[...xml.getElementsByTagNameNS('*','trkseg')],tag='trkpt';
+        if(!groups.length){groups=[...xml.getElementsByTagNameNS('*','rte')];tag='rtept';}
+        gpxParts=groups.map(group=>[...group.getElementsByTagNameNS('*',tag)].map(node=>[Number(node.getAttribute('lon')??NaN),Number(node.getAttribute('lat')??NaN)]));
+        gpxPoints=gpxParts.flat();
+        if(gpxPoints.length<2||gpxPoints.length>200000||gpxPoints.some(p=>!p.every(Number.isFinite)||Math.abs(p[0])>180||Math.abs(p[1])>=85.051129))throw new Error('GPX needs valid track or route coordinates');
+        setError('');if(isRecording())onDraftChange(gpxPoints,{picking:false,recording:true,parts:gpxParts,fit:true});
+      }
+    }catch(e){gpxPoints=[];gpxParts=[];setError(e.message);}
+    renderDraft();
+  };
   $('undo-study-point').onclick=()=>{if(history.length){points=history.pop();pickIndex=null;setError('');renderDraft();}};
   $('study-append').onclick=()=>{pickIndex=null;renderDraft();};
   $('study-use-search').onclick=()=>{if(searchResult)pick(searchResult.center);};
@@ -159,10 +199,10 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
         body.gpx=await file.text();
       } else Object.assign(body,draftRequest(points));
       const created=await api('/api/studies',body);pending=created.id||created.job?.id;
-      await close();$('study-jobs').open=true;await refresh();
+      await close({job:created.job||created});$('study-jobs').open=true;await refresh();
     }catch(error){setError(error.message);}finally{busy=false;renderDraft();}
   };
-  return {start:refresh,open,get active(){return active;},pick,move:(index,point)=>edit({type:'move',index,point}),close,
+  return {start:refresh,open,get active(){return active;},get previewing(){return active||preparing;},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,
     prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }

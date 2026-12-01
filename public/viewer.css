@@ -23,3 +23,5 @@ fieldset{border:0;padding:0;margin:15px 0 8px;display:grid;grid-template-columns
 #map-activity-message{font-size:11px;line-height:1.4;margin:8px 0 0;color:#5f6d63}
 @media(max-width:600px){.map-panels{width:250px;top:8px;left:8px}.panel{min-height:66px}.controls{padding:0 12px 12px}.panel>summary{padding:12px}.panel>summary strong{font-size:19px}#coordinates{bottom:32px;left:8px}}
 @media(prefers-reduced-motion:reduce){.map-queue-bar>span{transition:none}}
+
+.relief-status { font-variant-numeric:tabular-nums; }.relief-summary { font-size:12px; }.relief-status details { margin-top:4px;font-size:11px; }.relief-status summary { cursor:pointer; }.relief-status dl { display:grid;grid-template-columns:1fr auto;gap:3px 12px;margin:8px 0; }.relief-status dt,.relief-status dd { margin:0; }.relief-status dd { text-align:right; }

@@ -7,8 +7,8 @@ test('storage and request limits use the chosen defaults and are independently c
   assert.equal(defaults.cacheMaxBytes, 10 * 1024 ** 3);
   assert.equal(defaults.cacheMinFreeBytes, 5 * 1024 ** 3);
   assert.equal(defaults.requestTimeoutMs, 120000);
-  assert.equal(defaults.reliefDownloadConcurrency,16);assert.equal(defaults.reliefConcurrency,4);
-  assert.equal(loadConfig({UPSTREAM_CONCURRENCY:'8'}).reliefDownloadConcurrency,8);
+  assert.equal(defaults.reliefDownloadConcurrency,32);assert.equal(defaults.reliefConcurrency,4);
+  assert.equal(loadConfig({UPSTREAM_CONCURRENCY:'8'}).reliefDownloadConcurrency,32);
   assert.equal(loadConfig({RELIEF_DOWNLOAD_CONCURRENCY:'12'}).reliefDownloadConcurrency,12);
   const custom = loadConfig({ CACHE_MAX_GIB: '0', CACHE_MIN_FREE_GIB: '2.5', REQUEST_TIMEOUT_SECONDS: '240', CACHE_CHECK_INTERVAL_SECONDS: '10' });
   assert.equal(custom.cacheMaxBytes, 0); assert.equal(custom.cacheMinFreeBytes, 2.5 * 1024 ** 3);

@@ -100,7 +100,27 @@ class InputTests(TemporaryTest):
         jobs = study.chunk_jobs(bounds,[0,1,0,6500,0,-1])
         self.assertGreater(len(jobs),34)
         with self.assertRaisesRegex(ValueError,'50 million'):
-            study.chunk_jobs([*study.geographic([0,0]),*study.geographic([6900,6900])],[0,1,0,6900,0,-1])
+            study.chunk_jobs([*study.geographic([0,0]),*study.geographic([7100,7100])],[0,1,0,7100,0,-1])
+
+    def test_edge_chunks_overlap_instead_of_rejecting_a_46km2_region(self):
+        bounds=[*study.geographic([0,0]),*study.geographic([6800,6800])]
+        jobs=study.chunk_jobs(bounds,[0,1,0,6800,0,-1])
+        records=[]
+        for index,bbox in jobs:
+            x,y=study.mercator(bbox[:2]); right,top=study.mercator(bbox[2:])
+            records.append((index,{'crop':{'size':[512,512],'geotransform':[round(x),1,0,round(top),0,-1]}},None))
+        w,h,_,_=study.joined_grid(records)
+        self.assertEqual((w,h),(6800,6800))
+        self.assertLess(w*h,study.MAX_CELLS)
+
+    def test_survey_selection_checks_margin_holes_and_disjoint_footprints(self):
+        outer=[[0,0],[10,0],[10,10],[0,10],[0,0]]
+        self.assertTrue(study.footprint_covers({'rings':[outer]},[1,1,9,9]))
+        self.assertFalse(study.footprint_covers({'rings':[outer]},[-1,1,9,9]))
+        hole=[[4,4],[6,4],[6,6],[4,6],[4,4]]
+        self.assertFalse(study.footprint_covers({'rings':[outer,hole]},[1,1,9,9]))
+        self.assertTrue(study.footprint_covers({'rings':[outer,hole]},[1,1,3,3]))
+        self.assertFalse(study.footprint_covers({'rings':[]},[1,1,3,3]))
 
     def test_initial_stops_expand_the_acquisition_region(self):
         route={**request(),'waypoints':[[-126.36,52.24],[-126.30,52.20]]}
@@ -303,6 +323,21 @@ class ReuseTests(TemporaryTest):
         self.assertIn('100–2,000',progress['message'])
         self.assertFalse((self.job/'output').exists())
 
+    def test_download_failure_retains_completed_chunk_progress(self):
+        def fetch(spec,target,fetcher,progress,*args):
+            progress('download','Downloading terrain',completed=2,total=4,downloadedBytes=4096,activeDownloads=2,
+                     chunks=[{'id':0,'bounds':[152,-28,152.001,-27.999],'state':'ready'}])
+            raise ValueError('Repeated invalid upstream elevations')
+        with patch.object(study,'existing_cases',return_value=[]),patch.object(study,'fetch_region',side_effect=fetch):
+            with self.assertRaisesRegex(ValueError,'invalid upstream'):
+                study.prepare(self.job,self.pack,self.studies)
+        progress=json.loads((self.job/'progress.json').read_text())
+        self.assertEqual(progress['state'],'error')
+        self.assertEqual(progress['phase'],'download')
+        self.assertEqual(progress['completed'],2)
+        self.assertEqual(progress['activeDownloads'],0)
+        self.assertEqual(progress['chunks'][0]['state'],'ready')
+
     def coverage_fixture(self):
         original = copy.deepcopy(self.case)
         original.update(id='original-route',title='Keep this recording',fullPointCount=4,
@@ -367,6 +402,19 @@ class ReuseTests(TemporaryTest):
         self.assertEqual(fetch.call_args.args[-1],checked)
         self.assertEqual(result['files']['full-route.json'],original['files']['full-route.json'])
 
+    def test_fresh_endpoint_study_checks_intermediate_waypoint_elevation(self):
+        req={**request(),'waypoints':[[-126.325,52.218]]}
+        write_json(self.job/'request.json',req)
+        checked=[]
+        def prepare(spec,target,stage,points):
+            checked.extend(points)
+            return study.reuse_terrain(self.case,self.donor,spec,stage)
+        with patch.object(study,'existing_cases',return_value=[]),patch.object(study,'fetch_region',return_value=1),\
+                patch.object(study.terrain,'prepare_terrain',side_effect=prepare):
+            result=study.prepare(self.job,self.pack,self.studies)
+        self.assertEqual(checked,[('Start',req['endpoints']['start']),('Waypoint 1',req['waypoints'][0]),('End',req['endpoints']['end'])])
+        self.assertEqual(result['initialWaypoints'],req['waypoints'])
+
     def test_changed_original_or_out_of_range_coverage_never_downloads(self):
         original,directory,full,req = self.coverage_fixture()
         for bad in ({**req,'sourceIdentity':'c'*64},{**req,'ranges':[{'start':1,'end':20}]},
@@ -420,6 +468,18 @@ class NumericTests(TemporaryTest):
             with self.assertRaisesRegex(ValueError,'aligned|spacing'):
                 study.joined_grid([a,changed])
 
+    def test_missing_edge_chunks_stay_nodata_without_changing_valid_cells(self):
+        a=self.record(0,[10,11,12,13],[2,2],[2,1,0,4,0,-1])
+        bounds=[*study.geographic([0,0]),*study.geographic([6,6])]
+        crop=study.mosaic_chunks([a],self.root,bounds)
+        values,info=study.read_numeric_raster(self.root/'elevation.tif',crop)
+        self.assertEqual(info['size'],[6,6])
+        self.assertEqual(list(values[14:16]),[10,11])
+        self.assertEqual(list(values[20:22]),[12,13])
+        self.assertEqual(values.count(-9999),32)
+        with self.assertRaisesRegex(ValueError,'No usable elevation'):
+            study.mosaic_chunks([],self.root,bounds)
+
     def test_real_checkerboard_and_wrong_source_resume_are_rejected(self):
         bbox = [152,-28,152.01,-27.99]
         values = [8.45 if (x+y)%2 else 1370.66 for y in range(32) for x in range(32)]
@@ -445,6 +505,35 @@ class NumericTests(TemporaryTest):
 
 @unittest.skipUnless(shutil.which('gdalinfo') and shutil.which('gdal_translate'),'GDAL CLI fixture checks')
 class FreshFetchTests(TemporaryTest):
+    def test_only_explicit_no_coverage_becomes_an_unknown_chunk(self):
+        fetcher=self.root/'fetcher';fetcher.mkdir();(fetcher/'dem_arcgis.py').write_text('# test adapter')
+        spec={'bounds':[152,-28,152.01,-27.99]};missing=[152.005,-28,152.01,-27.99]
+        meta={'source':{'id':'qld','url':'https://example.test','survey':{'raster_id':503,'title':'Test'},'native_spacing_metres':1},
+              'request':{'bbox_epsg4326':spec['bounds']},'crop':{'geotransform':[0,1,0,0,0,-1]}}
+        class HTTP:
+            def get(self,*args):pass
+        arc=SimpleNamespace(_HTTPBudget=HTTP,list_qld_surveys=lambda *a,**kw:[{'raster_id':503,'native_spacing_metres':1,'attributes':{'is_public':1}}])
+        failed_calls=[]
+        def fetch(provider,bbox,output,**kwargs):
+            if bbox==missing:
+                failed_calls.append(bbox);raise ValueError('Selected survey has no valid elevation cells in this region; no fallback was used.')
+            output.mkdir();return meta
+        arc.fetch_arcgis_region=fetch
+        fake_spec=SimpleNamespace(loader=SimpleNamespace(exec_module=lambda _:None));progress=[]
+        target=self.root/'terrain';target.mkdir()
+        with patch.object(study.importlib.util,'spec_from_file_location',return_value=fake_spec),\
+                patch.object(study.importlib.util,'module_from_spec',return_value=arc),\
+                patch.object(study,'checked_chunk',return_value=meta),\
+                patch.object(study,'chunk_jobs',return_value=[(0,[152,-28,152.005,-27.99]),(1,missing)]),\
+                patch.object(study,'mosaic_chunks',return_value={}) as join:
+            study.fetch_region(spec,target,fetcher,lambda *a,**kw:progress.append(kw),lambda *a:None,[[152.001,-27.995],[152.004,-27.995]])
+        self.assertEqual(len(failed_calls),1)
+        self.assertEqual(len(join.call_args.args[0]),1)
+        self.assertEqual(join.call_args.args[2],spec['bounds'])
+        self.assertEqual(progress[-2]['missingChunks'],1)
+        self.assertEqual([c['state'] for c in progress[-2]['chunks']],['ready','unavailable'])
+        self.assertEqual(json.loads((target/'metadata.json').read_text())['download']['unavailable'][0]['bounds'],missing)
+
     def test_shared_adapter_fresh_fetch_retry_and_resume_with_real_tiffs(self):
         target = self.root/'terrain'; target.mkdir()
         fetcher = self.root/'fetcher'; fetcher.mkdir(); (fetcher/'dem_arcgis.py').write_text('# fake public API for an offline test')
@@ -514,7 +603,7 @@ class FreshFetchTests(TemporaryTest):
         self.assertEqual(run(),1)
         self.assertEqual(len(calls),before)
         self.assertEqual(json.loads((target/'metadata.json').read_text())['download']['body_bytes'],expected_bytes)
-        self.assertIn('1 reused',progress[-2][0][1])
+        self.assertEqual(progress[-2][1]['reused'],1)
 
 
 if __name__=='__main__':

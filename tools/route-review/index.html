@@ -42,6 +42,7 @@
             </details>
           </div>
           <label class="study-field">Terrain around the route<select id="study-margin"><option value="100">100 m margin</option><option value="250">250 m margin</option><option value="500" selected>500 m margin</option><option value="1000">1 km margin</option><option value="2000">2 km margin</option></select></label>
+          <p id="study-footprint" class="fine"></p>
           <p id="study-fetch-help" class="fine">Terrain downloads automatically when needed.</p>
           <p id="study-error" class="study-error" role="alert" hidden></p>
           <button id="create-study" class="primary" type="submit" disabled>Create and preview route</button>
@@ -122,6 +123,10 @@
     <div class="map-shell">
       <div class="map-stage">
       <div id="map" aria-label="Interactive terrain map"></div>
+      <div id="study-preparation" class="study-preparation" role="status" aria-live="polite" hidden>
+        <span id="preparation-spinner" class="preparation-spinner" aria-hidden="true"></span>
+        <div><strong id="preparation-title"></strong><p id="preparation-stage"></p><progress id="preparation-progress" max="100" aria-label="Study download progress"></progress><small id="preparation-detail"></small><div class="chunk-key"><span>□ Queued</span><span>□ Downloading</span><span>□ Ready</span><span>□ No coverage</span></div></div>
+      </div>
       <div id="notice" class="notice" role="status">Loading your saved terrain…</div>
       <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full recording</span><span data-recording-only><i class="swatch recorded"></i> Selected</span><span><i class="swatch attempt"></i> Terrain attempt</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
       <div id="readout" class="readout">Move over the map for elevation</div>

@@ -2,7 +2,7 @@ import * as maplibregl from './vendor/maplibre-gl.mjs';
 import { reviewPath } from './urls.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
 import { createStateSelector } from './preview.mjs';
-import { createStudyMap, composeDraftStyle, studyMapProvider } from './study-map.mjs';
+import { createStudyMap, composeDraftStyle, studyMapProvider, downloadChunkLayers } from './study-map.mjs';
 import { QLD_CONTEXT_SOURCE, VEGETATION_CATEGORIES, qldContextApplies, qldContextStyle, applyQldContext } from './qld-context.mjs';
 import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg } from './core.mjs';
 import { createAttemptQueue } from './attempts.mjs';
@@ -10,7 +10,7 @@ import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings } from './routing-config.mj
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, createElevationChart } from './profile.mjs';
 import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
-import { createStudyEditor, parseStudyCoordinate } from './studies.mjs';
+import { createStudyEditor, parseStudyCoordinate, studyProgress } from './studies.mjs';
 import { caseAssetBase, caseDataKey, coverageRequest, coveragePlan, coverageMessage, createCoverageCoordinator } from './coverage.mjs';
 import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped } from './waypoints.mjs';
 
@@ -41,12 +41,27 @@ const studyEditor=createStudyEditor({onReady:async id=>{
     for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;
     await studyMap.begin(!!state.manifest.application?.qtopo);
   },
-  onDraftEnd:async()=>{
-    await studyMap.end();document.body.classList.remove('creating-study');state.ready=draftReturnReady;
+  onPreparation:renderStudyPreparation,onDraftEnd:async({preparing=false,restore=true}={})=>{
+    document.body.classList.toggle('preparing-study',preparing);
+    if(preparing){studyMap.freeze();document.body.classList.remove('creating-study');$('empty-studies').hidden=true;$('readout').textContent='Preparing terrain for this route…';return;}
+    await studyMap.end({restore});document.body.classList.remove('creating-study');state.ready=restore&&draftReturnReady;
     if(state.c&&visibleCases().some(c=>c.id===state.c.id)&&state.ready){applyLayers();updateAttempts();renderRoutes();}
-    await refreshLibrary({preferredId:!draftReturnReady?draftReturnId:undefined});
+    if(restore)await refreshLibrary({preferredId:!draftReturnReady?draftReturnId:undefined});
   },onDraftChange:(points,options)=>studyMap?.update(points,options),
 });
+function renderStudyPreparation(job) {
+    const overlay=$('study-preparation');overlay.hidden=!job;
+    if(!job){studyMap?.progress({chunks:[]});return;}
+    studyMap?.progress(job);
+    const progress=studyProgress(job),failed=job.state==='error';
+    $('preparation-title').textContent=job.title||'Preparing study';
+    $('preparation-stage').textContent=progress.label;
+    $('preparation-detail').textContent=progress.detail;
+    overlay.classList.toggle('failed',failed);
+    $('preparation-spinner').hidden=failed;
+    const bar=$('preparation-progress');bar.hidden=failed;
+    if(progress.percent===null)bar.removeAttribute('value');else bar.value=progress.percent;
+}
 function visibleCases() {const deleted=new Set((state.manifest.deletedStudies||[]).map(c=>c.id));return state.manifest.cases.filter(c=>!deleted.has(c.id));}
 function renderCaseOptions() {
   const current=state.c?.id,cases=visibleCases();
@@ -56,7 +71,7 @@ function renderCaseOptions() {
 }
 async function refreshLibrary({preferredId}={}) {
   await refreshManifest();
-  if(studyEditor.active)return;
+  if(studyEditor.previewing)return;
   const cases=visibleCases();
   if(preferredId&&cases.some(c=>c.id===preferredId)){$('case-select').value=preferredId;await selectCase(preferredId);}
   else if(!cases.some(c=>c.id===state.c?.id)){
@@ -257,6 +272,7 @@ function caseStyle(c, data) {
       recorded: { type: 'geojson', data: data.recording?feature({type:'MultiLineString',coordinates:recordingParts(data.recording.points,data.recording.gaps)}):empty(),attribution:c.routeEvidence?.copyright||c.sectionEvidence?.copyright||'' },
       gaps: {type:'geojson',data:{type:'FeatureCollection',features:data.recording?.gaps.map(g=>line([data.recording.points[g.afterIndex].slice(0,2),data.recording.points[g.afterIndex+1].slice(0,2)]))||[]}},
       sections: {type:'geojson',data:empty()},
+      'study-downloads': {type:'geojson',data:empty()},
       attempts: {type:'geojson',data:empty()},
       overrides: {type:'geojson',data:empty()},
       waypoints: {type:'geojson',data:empty()},
@@ -275,6 +291,7 @@ function caseStyle(c, data) {
         layout: { 'symbol-placement':'line', 'symbol-spacing':160, 'text-field':['to-string',['get','elevation']], 'text-font':font, 'text-size':10 },
         paint: { 'text-color':'#6b6647', 'text-halo-color':'#f7f7ee', 'text-halo-width':1.3 } },
       { id:'boundary', type:'line', source:'boundary', paint:{'line-color':'#70815c','line-width':1.2,'line-dasharray':[4,3]} },
+      ...downloadChunkLayers(),
       { id:'recorded-halo', type:'line', source:'recorded', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'white','line-width':4,'line-opacity':0.8} },
       { id:'recorded', type:'line', source:'recorded', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'#77857d','line-width':2} },
       { id:'gaps',type:'line',source:'gaps',paint:{'line-color':'#9a668d','line-width':2,'line-dasharray':[2,3]}},
@@ -437,27 +454,33 @@ function renderAttemptGeometry() {
   })});
 }
 function attemptBeingEdited(id) { return drag&&(drag.boundary||drag.waypointId)&&section()?.id===id; }
+let comparisonKey;
 function renderAttempts() {
   if (!state.ready) return;
   renderProfile();
   const s=section(),result=s&&attempts.result(s.id),preparing=preparationStatus();
+  if(!studyEditor.previewing)renderStudyPreparation(preparing);
+  const currentKey=`${state.c.id}:${s?.id}`,pending=s&&(attemptBeingEdited(s.id)||preparing||['queued','running'].includes(result?.status));
+  const retain=pending&&comparisonKey===currentKey;
+  $('attempt-comparison').classList.toggle('recalculating',!!retain);
   const lattice=result?.assumptions?.lattice?.approximateGroundMetres;
   const spacing=lattice?.length===2?`The search grid is approximately ${lattice.map(n=>n.toFixed(1)).join(' × ')} m on the ground.`:'The search grid is no finer than the supplied elevation pixels.';
   $('attempt-terrain-assumptions').textContent=`Uses the ${sourceResolution(state.c)}. ${spacing} Maximum ground slope is ${state.review.routing.maxSlopeDegrees}°. Every touched native DEM cell is checked, including waypoint connections and smoothing. ${state.c.water?'Mapped water is a hard barrier.':'No water polygons are available for this case.'} Explicit straight-line overrides bypass these checks only between the selected stops. Interpolating or sampling more closely does not add finer terrain detail.`;
   const labels={ok:'Ready',queued:'Queued',running:'Calculating…','outside-coverage':'Needs terrain','blocked-water':'Anchor in water','blocked-slope':'Anchor too steep','no-route':'No route','budget-exceeded':'Search limit',error:'Failed'};
   for (const tag of document.querySelectorAll('.attempt-status')) tag.textContent=attemptBeingEdited(tag.dataset.section)?'Editing…':preparing?(preparing.state==='error'?'Preparation failed':'Preparing terrain…'):labels[attempts.result(tag.dataset.section)?.status]||'Queued';
   if(s&&attemptBeingEdited(s.id)) {
-    $('export-attempt').disabled=true;$('attempt-comparison').hidden=true;
+    $('export-attempt').disabled=true;$('attempt-comparison').hidden=!retain;
     $('attempt-summary').textContent='Release the marker to recalculate this section.';
     $('attempt-summary').classList.remove('error');return;
   }
   $('retry-attempts').textContent=preparing?'Retry preparation':'Recalculate';
   $('retry-attempts').disabled=!currentEntry().segments.length||(!!preparing&&preparing.state!=='error');
   $('export-attempt').disabled=result?.status!=='ok';
-  $('attempt-comparison').hidden=result?.status!=='ok';
+  $('attempt-comparison').hidden=result?.status!=='ok'&&!retain;
+  if(result?.status==='ok')comparisonKey=currentKey;
   $('attempt-summary').classList.toggle('error',preparing?preparing.state==='error':!!result&&!['ok','queued','running'].includes(result.status));
   if(preparing) {
-    $('export-attempt').disabled=true;$('attempt-comparison').hidden=true;
+    $('export-attempt').disabled=true;$('attempt-comparison').hidden=!retain;
     $('attempt-summary').textContent=coverageMessage(preparing)+(preparing.state==='error'?' Use Retry preparation to try again.':' Routing resumes when elevation and mapped water are ready.');
   } else if (!s) {
     const entries=currentEntry().segments.map(s=>attempts.result(s.id));
@@ -598,9 +621,14 @@ function renderStats() {
   $('stat-up').textContent = stats.ascent === null ? '—' : `${Math.round(stats.ascent)} m`;
   $('stat-down').textContent = stats.descent === null ? '—' : `${Math.round(stats.descent)} m`;
 }
+let profileKey;
 function renderProfile() {
   if(!state.ready)return;
   const series=[],s=section(),route=alternative();
+  const key=`${state.c.id}:${s?.id||'recording'}:${route?.id||''}`,result=s&&attempts.result(s.id);
+  const pending=s&&!route&&(attemptBeingEdited(s.id)||preparationStatus()||!result||['queued','running'].includes(result.status));
+  if(pending&&profileKey===key){elevationChart.pending(attemptBeingEdited(s.id)?'Editing route…':'Recalculating…');return;}
+  profileKey=key;
   let guides=[],axis={},note=`Heights use the ${sourceResolution(state.c)}. Missing terrain and GPX gaps stay blank.`;
   $('profile-align-control').hidden=!s||!state.data.recording||!!route;
   $('scale-profile').disabled=!$('align-profile').checked;
@@ -636,6 +664,9 @@ function renderProfile() {
       note+=preparationStatus()?` ${coverageMessage(preparationStatus())}`:s?` ${attemptBeingEdited(s.id)?'Release the marker to recalculate.':result?.status==='queued'||result?.status==='running'?'Calculating route…':'No calculated route available.'}`:' Select a section to compare with its calculated route.';
     }
   }
+  const guideRoute=series.find(item=>item.id==='attempt')||series[0];
+  if(guideRoute)guides=[{number:'A',name:'Start',distance:0,travelDistance:0},...guides,
+    {number:'B',name:'End',distance:guideRoute.stats.length,travelDistance:guideRoute.stats.actualLength??guideRoute.stats.length}];
   elevationChart.update(series,note,guides,axis);
 }
 $('align-profile').onchange=renderProfile;

@@ -244,8 +244,8 @@ to reusable DEMs. CRS, grid, nodata and units are validated. NSW declares metre
 heights; QLD uses an explicit metre-height source contract recorded in provenance.
 Set `RELIEF_AUTO_ENABLED=0` to use only the offline publications below.
 
-Acquisition and shading use independent pools: **16 download slots**
-(`RELIEF_DOWNLOAD_CONCURRENCY`, defaulting to `UPSTREAM_CONCURRENCY`) and
+Acquisition and shading use independent pools: **32 download slots**
+(`RELIEF_DOWNLOAD_CONCURRENCY`, independent of vector-tile concurrency) and
 **four processing slots** (`RELIEF_CONCURRENCY=1..4`). Acquisition includes
 numeric validation but performs no hillshade generation. Completed validated
 Float32 blocks wait on disk for a processing slot; shading never holds a download
@@ -574,6 +574,21 @@ The viewer serves its JavaScript locally. Map data and uncached NSW glyphs/sprit
 ## Development and verification
 
 The [bushbash routing viewer](tools/route-review/README.md) runs within QTopo at `/routing/`, using the main map's cached Queensland water/vegetation tiles, place search and bundled DEM acquisition module. A fresh install starts with an empty library; `REVIEW_DATA_DIR` can instead point to an existing prepared pack to serve. QLD 1 m and NSW 5 m terrain acquisition is connected; existing BC terrain packs can be reused. Routing is public and uses a shared study library. Visitors can view prepared recordings and terrain, create studies, and delete or restore studies. Waypoints, selected sections and review edits remain in each browser. Raw original GPX files and worker logs are never HTTP assets. Study changes require same-origin requests; management-network settings apply only to raw server logs. Set `REVIEW_ENABLED=0` to disable it. Browser review exports remain the backup for edits; original GPXs and prepared studies persist under `REVIEW_STUDIES_DIR` and are never bundled into the image.
+
+
+Routing preparation keeps the map and route visible with a progress overlay and
+colour-coded DEM chunk footprints. Terrain downloads use eight workers, share
+exact-query metadata during each study, and skip unavailable surveys without
+repeating the same failed catalogue query. Water layers download in parallel
+(up to five). Progress percentages count checked terrain chunks or water layers;
+transferred bytes and active requests update while responses arrive. Contour and
+geometry processing are separate stages, not part of the download percentage.
+The 50-million-cell limit counts the assembled grid; full edge requests overlap
+instead of padding the region beyond its requested extent.
+Survey selection considers route anchors before optional margin coverage.
+Missing margin cells remain explicit nodata; every endpoint and required waypoint
+must have valid elevation support before the study is published. Invalid upstream
+rasters remain errors, with completed chunks retained for retry.
 
 This work is based on published Stable revision `30852c21d80c8327fde06db851f5bfd1b7668112`, retaining its separate prefetch scheduler. The unified requested/prefetch queue experiment at `5c91fc4` was unsuccessful for the intended speed improvement and is preserved on branch `codex/archive-unsuccessful-unified-queue` and annotated tag `unsuccessful-unified-queue-2026-11-25`. The historical Git branch named `stable` is older than the published Stable image. The benchmark toolkit is retained for optional manual tests; `npm run test:benchmark` is not part of the normal application or image-release tests.
 

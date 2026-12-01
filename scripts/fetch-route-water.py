@@ -12,6 +12,8 @@ islands. No stream buffering, geometry repair, simplification or raster masks.
 """
 import argparse
 import copy
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 import datetime as dt
 import hashlib
 import importlib.util
@@ -43,6 +45,7 @@ MAX_OUTPUT_VERTICES = 500_000  # matches the browser's exact vector barrier limi
 RETRIES = 3
 BATCH_SIZE = 25
 CACHE_VERSION = 1
+DOWNLOAD_WORKERS = 5
 
 QLD = 'https://spatial-gis.information.qld.gov.au/arcgis/rest/services/InlandWaters/WaterCoursesAndBodies/MapServer'
 NSW = 'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_Hydrography/MapServer'
@@ -162,23 +165,34 @@ class RegionalClient:
     def __init__(self,directory,guard,progress):
         self.directory,self.guard,self.progress = directory,guard,progress
         self.downloaded,self.requests,self.started = 0,[],time.monotonic()
+        self.lock=threading.RLock(); self.reserved=0; self.active=0; self.completed=0; self.total=0; self.last_report=0
 
     def _save(self):
         atomic_json(self.directory/'requests.json',{'downloadedBytes':self.downloaded,'requests':self.requests})
 
+    def report(self,force=False):
+        with self.lock:
+            if not force and time.monotonic()-self.last_report<.25: return
+            self.last_report=time.monotonic()
+            self.progress('water',f'Downloading water · {self.completed}/{self.total} layers checked',
+                          completed=self.completed,total=self.total,activeDownloads=self.active,
+                          downloadWorkers=DOWNLOAD_WORKERS,downloadedBytes=self.downloaded)
+
     def get(self,url,params):
         last=None
         for attempt in range(RETRIES):
-            if len(self.requests)>=MAX_REQUESTS or time.monotonic()-self.started>600:
-                raise WaterError('Water query exceeded its bounded request/time limit')
-            remaining=min(MAX_RESPONSE_BYTES,MAX_DOWNLOAD_BYTES-self.downloaded)
-            if remaining<=0:
-                raise WaterError('Water query exceeded its 128 MiB download limit')
-            self.guard(remaining)
-            complete_url=url+'?'+urllib.parse.urlencode({**params,'_qtopoRequest':uuid.uuid4().hex})
-            record={'url':complete_url,'retrievedAt':now(),'bytes':0,'complete':False,
-                    'file':f'response-{len(self.requests):04d}.json'}
-            self.requests.append(record)
+            with self.lock:
+                if len(self.requests)>=MAX_REQUESTS or time.monotonic()-self.started>600:
+                    raise WaterError('Water query exceeded its bounded request/time limit')
+                remaining=min(MAX_RESPONSE_BYTES,MAX_DOWNLOAD_BYTES-self.downloaded-self.reserved)
+                if remaining<=0:
+                    raise WaterError('Water query exceeded its 128 MiB download limit')
+                self.guard(remaining+self.reserved)
+                complete_url=url+'?'+urllib.parse.urlencode({**params,'_qtopoRequest':uuid.uuid4().hex})
+                record={'url':complete_url,'retrievedAt':now(),'bytes':0,'complete':False,
+                        'file':f'response-{len(self.requests):04d}.json'}
+                self.requests.append(record); self.reserved+=remaining; self.active+=1
+            self.report(True)
             path=self.directory/record['file']
             request=urllib.request.Request(complete_url,headers={'Accept-Encoding':'identity','User-Agent':'qtopo-route-water/1','Cache-Control':'no-cache'})
             try:
@@ -202,23 +216,30 @@ class RegionalClient:
                             if length is not None and record['bytes']!=length:
                                 raise OSError('Truncated water response body')
                             break
-                        stream.write(data); record['bytes']+=len(data); self.downloaded+=len(data)
+                        stream.write(data)
+                        with self.lock:
+                            record['bytes']+=len(data); self.downloaded+=len(data); self.reserved-=len(data)
+                        self.report()
                 value=json.loads(path.read_text())
                 if not isinstance(value,dict) or value.get('error') or value.get('remark') or value.get('exceededTransferLimit'):
                     raise WaterError('Water query returned an error or truncated result: '+str(value.get('error') or value.get('remark') or 'transfer limit'))
-                record.update(complete=True,sha256=common.sha(path)); self._save()
-                self.progress('water',f'Checking official water polygons ({self.downloaded:,} bytes downloaded)…',downloadedBytes=self.downloaded)
+                with self.lock:
+                    record.update(complete=True,sha256=common.sha(path)); self._save()
                 return value
             except (OSError,urllib.error.URLError,ValueError) as error:
                 last=error; record['error']=str(error)
                 if path.is_file():
                     record['sha256']=common.sha(path)
-                self._save()
+                with self.lock: self._save()
                 # Semantic failures must not be reinterpreted as no water.
                 if isinstance(error,WaterError):
                     raise
                 if attempt<RETRIES-1:
                     time.sleep(.5*(attempt+1))
+            finally:
+                with self.lock:
+                    self.reserved-=remaining-record['bytes']; self.active-=1
+                self.report(True)
         raise WaterError(f'Official water service failed after {RETRIES} bounded attempts: {last}')
 
 
@@ -345,11 +366,22 @@ def fetch_cache(bounds,provider_id,cache_dir,progress,guard):
     client=RegionalClient(directory,guard,progress)
     try:
         features,layers=[],[]
-        for index,(layer_id,name) in enumerate(provider['layers']):
-            progress('water',f'Fetching {name} polygons ({index+1}/{len(provider["layers"])})…',completed=index,total=len(provider['layers']),downloadedBytes=client.downloaded)
-            found,proof=fetch_layer(client,provider,layer_id,name,bounds)
-            features.extend(found); layers.append(proof)
-            validate_collection({'type':'FeatureCollection','features':features})
+        client.total=len(provider['layers']); client.report(True)
+        with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+            futures={pool.submit(fetch_layer,client,provider,layer_id,name,bounds):layer_id for layer_id,name in provider['layers']}
+            try:
+                for future in as_completed(futures):
+                    found,proof=future.result()
+                    features.extend(found); layers.append(proof)
+                    validate_collection({'type':'FeatureCollection','features':features})
+                    with client.lock: client.completed+=1
+                    client.report(True)
+            except Exception:
+                for future in futures: future.cancel()
+                raise
+        layers.sort(key=lambda layer:layer['layer'])
+        features.sort(key=lambda feature:feature['id'])
+        progress('water-processing','Checking water geometry…',completed=0,total=0,activeDownloads=0,downloadedBytes=client.downloaded)
         raw=directory/'water-source.geojson'; common.write_json(raw,{'type':'FeatureCollection','features':features})
         guard(raw.stat().st_size*4+MIB)
         count,vertices=clip_collection(raw,directory/'water.geojson',bounds,max_vertices=MAX_SOURCE_VERTICES)
