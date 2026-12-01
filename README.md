@@ -109,12 +109,74 @@ base. Profile export/sync works as usual; generated relief is never saved in
 style files. Prepared NSW contours are also used when available.
 
 Shading uses **numeric raster elevations**, not the retained NSW 2 m contour
-catalogue. No DEM is downloaded at boot or during map requests. An unprepared
-provider gets the unchanged base style. Missing tiles inside a prepared extent
-return a valid transparent PNG, including in the native renderer; corrupt or
-unavailable relief fails open to the base map, with bounded diagnostics and no
-upstream elevation requests. Coverage holes remain transparent. The map display
-limit stays z18; the default relief pyramid is z10–17, overzoomed at z18.
+catalogue. With `RELIEF_AUTO_ENABLED=1` (the default), browsing Hillshade queues
+missing DEM tiles in the background. It works in both vector and PNG/Gaia modes,
+including cached PNG requests. Nothing is downloaded at startup. A map request
+never waits for an elevation download or GDAL; it immediately uses existing
+prepared relief or a transparent tile and the usual map. The visible viewer
+adopts completed tiles every second while keeping its camera and appearance.
+Gaia must request/refresh its PNGs again; saved offline tiles cannot update themselves.
+
+Automatic QLD coverage uses the configured regions in `public/regions.json`
+(including the Queensland overview extent), with numeric exports from the
+[QLD elevation time-series service](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/DEM_TimeSeries_AllUsers/ImageServer).
+Discovery selects public ground DEM surveys at 5 m or finer, preferring finer
+then newer surveys, and explicitly locks each export to its survey ID. NSW uses
+the separate [NSW 5 m elevation ImageServer](https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_5M_Elevation/ImageServer).
+Neither service guarantees usable elevation at every location. Survey masks,
+nonfinite samples and nodata remain transparent; no heights are invented.
+
+`RELIEF_QLD_SOURCE=mosaic` enables the separate experimental
+[QLD elevation mosaic](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/QldDem/ImageServer).
+It combines 0.5/1 m LiDAR where available with 30 m SRTM and coastal bathymetry.
+It does not expose contributing raster IDs; provenance records mixed resolution
+without claiming a particular survey or statewide 1 m data. This experiment uses
+`relief/automatic-mosaic`, separate from the default survey index and raw sources
+in `relief/automatic`. Switching the setting changes the snapshot identity and
+cannot reuse tiles from the other source. Run a separate preview instance to
+compare them without changing an existing browser session.
+
+Exports are **display-resolution resamples**, with source resolution recorded;
+QLD is not labelled universally 1 m. Automatic shading uses z12–17 in QLD and
+z12–15 in NSW, overzoomed up to the unchanged z18 display limit. Each export has
+260 × 260 Float32 samples on the global Web Mercator grid, including a two-pixel
+halo. Exports explicitly request lossless TIFF compression. Live testing found
+that identical QLD survey requests can return either correct elevations or grids
+collapsed to the survey-wide minimum and maximum. A quality guard rejects this
+collapse and makes at most sixteen fresh requests within the existing job byte and
+time limits. Invalid responses are retained for diagnosis but never promoted to
+reusable DEMs; old invalid cached exports are also replaced on retry. Other
+errors use the bounded job retry below. CRS, grid, nodata and units are validated.
+NSW declares metre heights; QLD uses an explicit metre-height source contract
+recorded in provenance. Metadata, checksums, publisher credits and source TIFFs
+are retained. These display resamples are not native-resolution routing inputs;
+full-resolution chunk acquisition remains a separate experiment. Adjacent tiles
+share neighbour samples for derivatives. The offline importer below remains
+available for explicitly prepared mosaics; set `RELIEF_AUTO_ENABLED=0` to use only
+those publications.
+
+The queue is serial, low priority, limited to 64 pending tiles and ten minutes of
+recent demand. It starts work only when foreground PNG rendering is idle, cache
+storage is healthy, and memory/free-space checks pass. Defaults are 8 MiB per
+job, 120 seconds per worker, 512 MiB downloaded per UTC day, 8 GiB retained
+automatic data, and the existing 5 GiB free-space floor. It never evicts source
+DEMs, manual publications, style edits or active renders to make room. A failed
+tile gets at most three attempts; confirmed missing coverage is cached for seven
+days. A later visit can request deferred work again. These limits are configurable
+with `RELIEF_QUEUE_LIMIT`, `RELIEF_JOB_TIMEOUT_SECONDS`, `RELIEF_DAILY_MAX_MIB`,
+`RELIEF_MAX_GIB` and `CACHE_MIN_FREE_GIB`. `/api/relief` and the viewer show progress
+or why preparation is waiting, retained coverage in km² at each map scale, cumulative
+transferred bytes, and the last tile's area, download size and worker duration.
+Coverage is grouped by zoom to avoid adding overlapping scale levels together;
+worker duration excludes time waiting in the queue. After fixing a persistent source error, run
+`node scripts/relief.js retry-failed [qld|nsw]` in the app container and reload the
+map to allow new demand. This command does not start a bulk download.
+
+Tiles publish atomically into a retained SQLite index. Each provider has its own
+immutable snapshot; in-flight styles keep their original contents. Only the
+changed Hillshade provider gets a new rendered-cache identity. Existing map
+caches and manual publications are preserved. A missing or failed optional DEM
+never produces a blank base-map PNG or an unbounded upstream retry.
 
 `RELIEF_DIR` defaults to `/data/relief`, outside the disposable cache. To prepare
 a bounded local DEM publication, supply an input JSON like this (paths relative
@@ -170,13 +232,15 @@ same aligned grid/survey. Build all desired regions together to retain them.
 The completed MBTiles and manifest are published under immutable revisions;
 only then is `qld/current.json` or `nsw/current.json` switched atomically. Earlier
 publications remain for in-flight requests and rollback. New requests refresh
-within a second, and the visible viewer checks for revisions every 15 seconds.
+within a second, and the visible viewer checks for revisions every second.
 Only the affected Hillshade provider's style/PNG cache identity changes; existing
 base-map caches and live style files are preserved. Gaia's saved/offline tiles
 still need refreshing. To roll back, atomically replace `current.json` with an
 older `published/<revision>.json`; retain the corresponding MBTiles.
 
-No DEMs or private crops are bundled in the repository or image. The verified
+No DEMs or private crops are bundled in the repository or image. Retained service
+data inherits publisher/survey terms; verify those terms before redistributing
+a dataset. The verified
 local QLD examples use Scenic Rim 2023 LGA, nominal 1 m, from the
 [QLD elevation service](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/DEM_TimeSeries_AllUsers/ImageServer).
 That service contains mixed surveys/resolutions: selecting survey 503 does not

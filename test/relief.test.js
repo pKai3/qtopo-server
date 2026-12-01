@@ -44,7 +44,7 @@ async function publish(root, digit = 'a', provider = 'qld') {
 }
 async function fixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-relief-'));
-  const config = loadConfig({ DATA_DIR: dir, PORT: '0', NSW_CONTOURS_ENABLED: '0', PREFETCH_RADIUS: '0', PREFETCH_ZOOM: '0',
+  const config = loadConfig({ DATA_DIR: dir, RELIEF_AUTO_ENABLED: '0', PORT: '0', NSW_CONTOURS_ENABLED: '0', PREFETCH_RADIUS: '0', PREFETCH_ZOOM: '0',
     CLEANUP_INTERVAL_MINUTES: '0', CACHE_MAX_GIB: '0', CACHE_MIN_FREE_GIB: '0' });
   const messages = [], relief = createRelief(config, { warn: (...args) => messages.push(args) });
   const jobs = [];

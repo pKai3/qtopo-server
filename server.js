@@ -31,6 +31,7 @@ const { createRenderFlyby } = require('./lib/render-flyby');
 const { normalizeVectorValues } = require('./lib/vector-values');
 const { createNswContours } = require('./lib/nsw-contours');
 const { createRelief } = require('./lib/relief');
+const { createReliefAuto } = require('./lib/relief-auto');
 
 async function createApp(config = loadConfig(), dependencies = {}) {
   const admin = createAdminAccess(config);
@@ -44,10 +45,14 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   await contours.refresh();
   const relief = dependencies.relief || createRelief(config, L);
   await relief.refresh();
+  const automaticRelief = dependencies.automaticRelief || await createReliefAuto(config, L).catch(error => {
+    L.warn('RELIEF', `Automatic DEM index unavailable: ${error.message}; using prepared relief/base map`);
+    return createReliefAuto({...config,reliefAutoEnabled:false},L);
+  });
   function currentProfile(id) {
     let profile = profileCatalog.get(id);
     if (usesRelief(profile?.id)) {
-      const reliefDatasets = relief.datasets;
+      const reliefDatasets = automaticRelief.datasets(relief.datasets);
       profile = { ...profile, reliefDatasets, token: hash(`${profile.token}/${JSON.stringify(reliefDatasets)}`) };
     }
     if (!usesNswContours(profile?.id)) return profile;
@@ -123,7 +128,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const profileTile = /^\/([a-z][a-z0-9-]*)\/(\d+)\/(\d+)\/(\d+)\.png$/;
   // Public map data can be used directly by Gaia and other browser clients.
   // Keep status/log endpoints outside this policy, and never enable credentials.
-  app.use(['/raster', '/vector', '/contours', '/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
+  app.use(['/raster', '/vector', '/contours', '/relief', '/relief-auto', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile');
     if (req.method === 'OPTIONS') {
@@ -216,6 +221,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const renderTag = priority => ['RDR', 'PREFETCH', 'PREFETCH-Z'][priority];
   async function rasterFile(p, tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
     interest?.signal?.throwIfAborted();
+    if(priority===PRIORITY.REQUEST && usesRelief(profile.id)) automaticRelief.requestMap(p.id,tile);
     const { style, revision } = await styleForRaster(p, tile, profile);
     interest?.signal?.throwIfAborted();
     const outPath = path.join(config.rasterDir, 'v2', p.id, revision, String(tile.z), String(tile.x), `${tile.y}.png`);
@@ -376,6 +382,17 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if (data[0] === 0x1f && data[1] === 0x8b) res.set('Content-Encoding', 'gzip');
     res.send(data);
   });
+  app.get('/api/relief', (_req,res) => res.set('Cache-Control','no-store').json(automaticRelief.status()));
+  app.get('/relief-auto/:provider/:snapshot/:z/:x/:y.png', async (req,res) => {
+    const tile = parseTile(req.params, MAX_MAP_ZOOM);
+    if (!tile) throw httpError('Invalid relief tile coordinates',400);
+    const result = await automaticRelief.readTile(req.params.provider,req.params.snapshot,tile,
+      // Native metatile buffers are speculative. rasterFile already queues
+      // the requested map footprint; browser source requests queue themselves.
+      {base:req.query.base,priority:resourcePriority(req),enqueue:req.get('X-QTopo-Priority')==null,manual:relief});
+    res.set('Cache-Control',result.immutable?'public, max-age=31536000, immutable':'no-store');
+    res.type('image/png').send(result.data);
+  });
   app.get('/relief/:provider/:revision/:z/:x/:y.png', async (req, res) => {
     const tile = parseTile(req.params, MAX_MAP_ZOOM);
     if (!tile) throw httpError('Invalid relief tile coordinates', 400);
@@ -451,7 +468,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         requestTimeoutSeconds: config.requestTimeoutMs / 1000, cacheMaxBytes: config.cacheMaxBytes, cacheMinFreeBytes: config.cacheMinFreeBytes,
         upstreamConcurrency: config.upstreamConcurrency, prefetchConcurrency: config.prefetchConcurrency, prefetchQueueLimit: config.prefetchQueueLimit, prefetchRadius: config.prefetchRadius, prefetchZoom: config.prefetchZoom },
       providers: Object.keys(providers), renderer: renderStats, cache: cacheStats, prefetch: prefetch.stats,
-      requests: requests.stats, styles: styles.stats, contours: contours.status(),
+      requests: requests.stats, styles: styles.stats, contours: contours.status(), relief: automaticRelief.status(),
     };
   }
   app.use(['/status', '/status.html', '/status.js', '/status.css', '/readyz'], (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
@@ -495,9 +512,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.status(status).json({ error: status === 400 || status === 404 ? err.message : 'Map service temporarily unavailable; please retry.' });
   });
   const healthTimer = setInterval(status, 5000); healthTimer.unref();
-  return { app, providers, actions, storage, start: () => contours.start(), close() {
+  return { app, providers, actions, storage, start: () => {
+    automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queued > 0 || renderer.stats?.active > 0 || storage.stats?.pressure || storage.stats?.readFailed);
+    return contours.start();
+  }, close() {
     stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); cache.close?.();
-    return Promise.all([storage.close(), contours.close(), relief.close()]);
+    return Promise.all([storage.close(), contours.close(), relief.close(), automaticRelief.close()]);
   } };
 }
 async function main() {

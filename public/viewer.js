@@ -134,7 +134,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
       profile = catalog.profiles.find(p => p.id === profile.id);
       switchStyle();
     };
-    attachReliefUpdates({ onProfiles: updateProfiles });
+    attachReliefUpdates({ onProfiles: updateProfiles, element: $('relief-status'), getView: () => ({provider:selection?.provider.id,zoom:map.getZoom()}) });
     attachContourStatus({ element: $('contour-status'), panel: $('map-controls'),
       available: catalog.profiles.some(p => p.id === 'nsw-2m'),
       revision: catalog.profiles.find(p => p.id === 'nsw-2m')?.contourRevision,
