@@ -7,7 +7,7 @@ ARG REVIEW_REVISION=development
 WORKDIR /usr/src/app
 COPY server.js ./server.js
 COPY lib/config.js ./lib/config.js
-COPY public/index.html public/viewer.js public/map-search.mjs public/navigation.css public/navigation.mjs public/routing-access.html ./public/
+COPY public/index.html public/viewer.js public/map-search.mjs public/navigation.css public/navigation.mjs ./public/
 COPY admin/status.html ./admin/status.html
 # Deliberately do not copy dem_arcgis.py, fetch-relief.py or lib/relief*.js:
 # the image supplies those, independently maintained by the DEM project.

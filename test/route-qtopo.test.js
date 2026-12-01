@@ -58,14 +58,14 @@ test('private asset paths work at the QTopo mount and standalone development roo
   }
 });
 
-async function app(t,{enabled=true,empty=false,networks='127.0.0.1/32'}={}){
+async function app(t,{enabled=true,empty=false,networks='',env={}}={}){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-routing-app-')),pack=path.join(dir,'pack');
   await fs.mkdir(path.join(pack,'one'),{recursive:true});
   for(const f of ['elevation.f32','hillshade.png','recorded.geojson','contours.geojson'])await fs.writeFile(path.join(pack,'one',f),'fixture');
   await fs.writeFile(path.join(pack,'manifest.json'),JSON.stringify({version:1,datasetId:'a'.repeat(64),cases:[{id:'one',source:{nativeSpacingMetres:1},files:{}}]}));
   let fetches=0;
   const cache=createCache({fetchImpl:async()=>{fetches++;return new Response(Buffer.from([0x1a,0x00]),{headers:{'Content-Type':'application/x-protobuf'}});}});
-  const config=loadConfig({DATA_DIR:path.join(dir,'data'),PORT:'0',CLEANUP_INTERVAL_MINUTES:'0',CACHE_MAX_GIB:'0',CACHE_MIN_FREE_GIB:'0',PREFETCH_RADIUS:'0',NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0',ADMIN_ALLOWED_NETWORKS:networks,REVIEW_ENABLED:enabled?'1':'0',...(enabled&&!empty?{REVIEW_DATA_DIR:pack}:{} )});
+  const config=loadConfig({DATA_DIR:path.join(dir,'data'),PORT:'0',CLEANUP_INTERVAL_MINUTES:'0',CACHE_MAX_GIB:'0',CACHE_MIN_FREE_GIB:'0',PREFETCH_RADIUS:'0',NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0',ADMIN_ALLOWED_NETWORKS:networks,REVIEW_ENABLED:enabled?'1':'0',...(enabled&&!empty?{REVIEW_DATA_DIR:pack}:{} ),...env});
   const instance=await createApp(config,{cache,renderer:{stats:{},close(){}}});
   const listener=await new Promise(resolve=>{const s=instance.app.listen(0,'127.0.0.1',()=>resolve(s));});
   const url=`http://127.0.0.1:${listener.address().port}`;instance.app.locals.internalOrigin=url;
@@ -73,11 +73,12 @@ async function app(t,{enabled=true,empty=false,networks='127.0.0.1/32'}={}){
   return {url,config,fetches:()=>fetches};
 }
 
-test('routing lives inside QTopo with private APIs and a single normalized tile cache',async t=>{
+test('public routing supports studies without management access and shares the normalized tile cache',async t=>{
   const s=await app(t);
   const get=p=>fetch(s.url+p);
   assert.match(await (await get('/')).text(),/routing-link/);
-  assert.deepEqual((await (await get('/api/providers')).json()).routing,{href:'/routing/',accessible:true});
+  assert.deepEqual((await (await get('/api/providers')).json()).routing,{href:'/routing/'});
+  assert.equal((await get('/api/logs')).status,403,'public routing does not grant access to private logs');
   const redirect=await fetch(s.url+'/routing',{redirect:'manual'});assert.equal(redirect.status,302);assert.equal(redirect.headers.get('location'),'/routing/');
   const page=await get('/routing/');assert.equal(page.status,200);assert.match(await page.text(),/src="\.\/review.mjs"/);
   assert.equal(page.headers.get('access-control-allow-origin'),null);
@@ -89,8 +90,11 @@ test('routing lives inside QTopo with private APIs and a single normalized tile 
   const jobs=await (await get('/routing/api/studies')).json();assert.equal(jobs.enabled,true);assert.equal(jobs.fetchingConfigured,true);
   const bad=await fetch(s.url+'/routing/api/studies',{method:'POST',headers:{Origin:s.url,'Content-Type':'application/json'},body:'{}'});
   assert.equal(bad.status,400,'valid same-origin request reaches the study validator');
-  for(const headers of [{Origin:'https://foreign.example'},{Host:'foreign.example'},{'Sec-Fetch-Site':'cross-site'}]){
-    const r=await new Promise((resolve,reject)=>http.get(s.url+'/routing/data/manifest.json',{headers},res=>{res.resume();res.on('end',()=>resolve(res));}).on('error',reject));
+  for(const headers of [{Origin:'https://foreign.example'},{Origin:s.url,'Sec-Fetch-Site':'cross-site'}]){
+    const r=await new Promise((resolve,reject)=>{
+      const req=http.request(s.url+'/routing/api/studies',{method:'POST',headers:{...headers,'Content-Type':'application/json'}},res=>{res.resume();res.on('end',()=>resolve(res));});
+      req.on('error',reject);req.end('{}');
+    });
     assert.equal(r.statusCode,403,JSON.stringify(headers));assert.equal(r.headers['access-control-allow-origin'],undefined);
   }
   const rejected=await fetch(s.url+'/routing/api/studies',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});assert.equal(rejected.status,403);
@@ -108,28 +112,43 @@ test('routing lives inside QTopo with private APIs and a single normalized tile 
   assert.deepEqual(validateStyleMin({version:8,glyphs:s.url+'/routing/fonts/{fontstack}/{range}.pbf',sources:{'qld-context':c.source},layers:c.layers}),[]);
 });
 
-test('routing can be disabled and its entire mount is restricted to management clients',async t=>{
+test('routing can be disabled without affecting public status or private log restrictions',async t=>{
   const disabled=await app(t,{enabled:false});
   assert.equal((await fetch(disabled.url+'/routing/')).status,404);
   assert.equal((await (await fetch(disabled.url+'/api/providers')).json()).routing,null);
-  const restricted=await app(t,{networks:'192.0.2.0/24'});
-  for(const p of ['/routing','/routing/','/routing/data/manifest.json','/routing/api/studies','/routing/review.mjs'])assert.equal((await fetch(restricted.url+p,{redirect:'manual'})).status,403,p);
-  assert.deepEqual((await (await fetch(restricted.url+'/api/providers')).json()).routing,{href:'/routing/',accessible:false});
-  for(const p of ['/routing','/routing/']) {
-    const page=await fetch(restricted.url+p,{headers:{Accept:'text/html'},redirect:'manual'});
-    assert.equal(page.status,403);assert.match(page.headers.get('content-type'),/text\/html/);
-    assert.equal(page.headers.get('cache-control'),'no-store');
-    assert.match(await page.text(),/Routing access needs setup/);
-  }
-  const api=await fetch(restricted.url+'/routing/data/manifest.json',{headers:{Accept:'text/html'}});
-  assert.equal(api.status,403);assert.match(api.headers.get('content-type'),/application\/json/);
+  assert.equal((await fetch(disabled.url+'/status')).status,200);
+  assert.equal((await fetch(disabled.url+'/api/logs')).status,403);
 });
 
-test('a fresh install starts with an empty private library whose identity survives restarts',async t=>{
+test('public routing works behind HTTPS proxies without allowing private logs or cross-origin writes',async t=>{
+  const s=await app(t,{env:{TRUSTED_PROXIES:'127.0.0.1/32'}});
+  const headers={Host:'topo.example.test','X-Forwarded-For':'192.0.2.42','X-Forwarded-Proto':'https'};
+  // Node fetch controls Host itself; use HTTP so this models the proxy's
+  // actual forwarded hostname and HTTPS origin rather than localhost.
+  const request=(p,options={})=>new Promise((resolve,reject)=>{
+    const req=http.request(s.url+p,{...options,headers:{...headers,...options.headers}},res=>{
+      res.resume();res.on('end',()=>resolve(res));
+    });
+    req.on('error',reject);req.end(options.method==='POST'?'{}':undefined);
+  });
+  for(const p of ['/routing/','/routing/data/manifest.json','/routing/api/studies','/routing/review.mjs']) {
+    const response=await request(p);assert.equal(response.statusCode,200,p);
+    assert.equal(response.headers['access-control-allow-origin'],undefined);
+  }
+  assert.equal((await request('/routing/',{headers:{'Sec-Fetch-Site':'cross-site','Sec-Fetch-Mode':'navigate'}})).statusCode,200,'links from other sites can open public routing');
+  assert.equal((await request('/api/logs')).statusCode,403);
+  assert.equal((await request('/routing/data/one/original.gpx')).statusCode,404);
+  assert.equal((await request('/routing/data/one/worker.log')).statusCode,404);
+  const post=origin=>request('/routing/api/studies',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'}});
+  assert.equal((await post('https://topo.example.test')).statusCode,400,'public same-origin submission reaches study validation');
+  assert.equal((await post('https://foreign.example')).statusCode,403);
+});
+
+test('a fresh install starts with an empty public library whose identity survives restarts',async t=>{
   const s=await app(t,{empty:true});
   const manifest=await(await fetch(s.url+'/routing/data/manifest.json')).json();
   assert.equal(manifest.version,2);assert.deepEqual(manifest.cases,[]);assert.match(manifest.datasetId,/^[a-f0-9]{64}$/);
-  assert.deepEqual((await(await fetch(s.url+'/api/providers')).json()).routing,{href:'/routing/',accessible:true});
+  assert.deepEqual((await(await fetch(s.url+'/api/providers')).json()).routing,{href:'/routing/'});
   const jobs=await(await fetch(s.url+'/routing/api/studies')).json();
   assert.equal(jobs.enabled,true);assert.equal(jobs.fetchingConfigured,true);assert.deepEqual(jobs.jobs,[]);
   const {createReviewHandler}=require('../scripts/route-review-server');

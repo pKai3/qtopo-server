@@ -8,7 +8,7 @@ The reusable [benchmark toolkit](scripts/benchmark/README.md) includes sequentia
 
 ## Terrain route review
 
-The [bushbash routing viewer](tools/route-review/README.md) runs inside QTopo at `/routing/` for configured management clients. Create studies by clicking the map, searching for places/coordinates or importing a GPX. It fetches supported terrain and mapped water, with editable sections, required waypoints, elevation profiles and provisional terrain routing. Personal recordings and studies stay in persistent storage outside the image.
+The [bushbash routing viewer](tools/route-review/README.md) runs inside QTopo at `/routing/` for all visitors. Create studies by clicking the map, searching for places/coordinates or importing a GPX. It fetches supported terrain and mapped water, with editable sections, required waypoints, elevation profiles and provisional terrain routing. Personal recordings and studies stay in persistent storage outside the image.
 
 ## Release channels
 
@@ -53,7 +53,7 @@ Keep using `http://<unraid-host>:<host-port>/raster/{z}/{x}/{y}.png` in Gaia or 
 
 The map includes a compact, independently collapsible **Server activity** panel with Rendering and Waiting queues, using the same requested/nearby/zoom colours as the full activity page. It remembers whether you leave it open and polls only while expanded and the page is visible.
 
-**Map / Routing / Status** buttons stay above the collapsible map controls. Routing remains discoverable when enabled, with a **Private** label if the current connection is not allowed; opening it explains the access setup without exposing any studies. Status is public.
+**Map / Routing / Status** buttons stay above the collapsible map controls. Map, routing and status are public; routing is hidden only when `REVIEW_ENABLED=0`.
 
 **Find a place or coordinates** centres the map and adds a removable pin. Enter a place name and press **Find** or Enter, then choose a result. Names are looked up directly from the browser using the hosted [Photon service](https://github.com/komoot/photon#demo-server), restricted to Australia; no local place database is installed. Only submitted searches are sent, and the last 32 distinct searches are cached in memory for that page session. Photon permits modest use but does not guarantee availability. Coordinate pairs are parsed entirely in the browser, without a lookup: use latitude then longitude, such as `-28.28, 152.70`, or hemisphere notation such as `28°16′48″S 152°42′00″E`. Search keeps the current appearance and map mode; automatic state selection continues to follow the map centre.
 
@@ -61,11 +61,11 @@ Open `/status` on the normal server URL for public, read-only activity charts. `
 
 Raw logs contain requested tile locations and remain restricted. The log panel is shown only to allowed clients:
 
-- `ADMIN_ALLOWED_NETWORKS`: verified client addresses/CIDRs for routing and private logs; empty disables both for web clients.
-- `ADMIN_ALLOWED_HOSTS`: exact names/IPs used for routing and private logs, without schemes or ports.
+- `ADMIN_ALLOWED_NETWORKS`: verified client addresses/CIDRs for private logs; empty disables raw logs for web clients.
+- `ADMIN_ALLOWED_HOSTS`: exact names/IPs used for private logs, without schemes or ports.
 - `TRUSTED_PROXIES`: only the proxy's actual source address as seen by QTopo. This also allows correctly forwarded HTTPS URLs. Never trust an entire Docker/LAN network as a proxy.
 
-A public DNS name still uses its public route when ZeroTier is enabled. That affects private routing studies and logs; status, tile previews and map tiles are public. Allow the actual client address seen by the trusted proxy, or open QTopo through its private LAN/VPN address. Existing Unraid containers need these variables added to their saved template; updating the image alone does not add new template fields. Read full container logs from Unraid or `docker logs` when needed. Forwarded private addresses from untrusted peers cannot enable log access.
+A public DNS name still uses its public route when ZeroTier is enabled. That affects private logs; map, routing and status pages are public. For raw logs, allow the actual client address seen by the trusted proxy or open QTopo through an allowed LAN/VPN address. Existing Unraid containers need log access variables added to their saved template; updating the image alone does not add new template fields. Read full container logs from Unraid or `docker logs` when needed. Forwarded private addresses from untrusted peers cannot enable log access.
 
 The public status page's **Tile flyby** switch shows a sample of freshly rendered
 tiles drifting up the right edge. It is off by default and remembers the browser's
@@ -471,11 +471,11 @@ Additional endpoints:
 | Variable | Default | Meaning |
 |---|---|---|
 | PORT | 8080 | HTTP port |
-| ADMIN_ALLOWED_NETWORKS | empty (routing and web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to use routing and read raw logs; use only your verified LAN/ZeroTier networks |
-| ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for routing and private logs, without schemes or ports; also prevents DNS rebinding |
-| REVIEW_ENABLED | 1 | Enable the private routing viewer; 0 disables its mount and navigation link |
-| REVIEW_DATA_DIR | empty | Optional existing private terrain pack; otherwise initialize an empty library in `/data/routing/base` |
-| REVIEW_STUDIES_DIR | /data/routing/studies | Retained private GPXs, prepared terrain, mapped water, job progress and deletion index |
+| ADMIN_ALLOWED_NETWORKS | empty (web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; map, routing and status are public |
+| ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
+| REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
+| REVIEW_DATA_DIR | empty | Optional existing terrain pack to serve; otherwise initialize an empty library in `/data/routing/base` |
+| REVIEW_STUDIES_DIR | /data/routing/studies | Retained GPX originals, prepared terrain, mapped water, job progress and deletion index; originals are not HTTP assets |
 | REVIEW_STUDIES_MAX_BYTES | 21474836480 | Stop new preparation at 20 GiB retained routing data; does not delete originals |
 | REVIEW_STUDIES_MIN_FREE_BYTES | 5368709120 | Keep 5 GiB free when preparing studies |
 | TRUSTED_PROXIES | empty (none trusted) | Exact reverse-proxy IPs/CIDRs allowed to supply client addresses and HTTPS forwarding headers; never use the whole Docker or LAN subnet |
@@ -573,7 +573,7 @@ The viewer serves its JavaScript locally. Map data and uncached NSW glyphs/sprit
 
 ## Development and verification
 
-The [bushbash routing viewer](tools/route-review/README.md) runs within QTopo at `/routing/`, using the main map's cached Queensland water/vegetation tiles, place search and bundled DEM acquisition module. A fresh install starts with an empty library; `REVIEW_DATA_DIR` can instead point to an existing private prepared pack. QLD 1 m and NSW 5 m terrain acquisition is connected; existing BC terrain packs can be reused. The workspace and its assets require `ADMIN_ALLOWED_NETWORKS` and `ADMIN_ALLOWED_HOSTS`. The **Routing** navigation button is visible whenever routing is enabled; denied browser visits show an access explanation while private APIs remain blocked. Set `REVIEW_ENABLED=0` to disable it. Browser review exports remain the backup for edits; original GPXs and prepared studies persist under `REVIEW_STUDIES_DIR` and are never bundled into the image.
+The [bushbash routing viewer](tools/route-review/README.md) runs within QTopo at `/routing/`, using the main map's cached Queensland water/vegetation tiles, place search and bundled DEM acquisition module. A fresh install starts with an empty library; `REVIEW_DATA_DIR` can instead point to an existing prepared pack to serve. QLD 1 m and NSW 5 m terrain acquisition is connected; existing BC terrain packs can be reused. Routing is public and uses a shared study library. Visitors can view prepared recordings and terrain, create studies, and delete or restore studies. Waypoints, selected sections and review edits remain in each browser. Raw original GPX files and worker logs are never HTTP assets. Study changes require same-origin requests; management-network settings apply only to raw server logs. Set `REVIEW_ENABLED=0` to disable it. Browser review exports remain the backup for edits; original GPXs and prepared studies persist under `REVIEW_STUDIES_DIR` and are never bundled into the image.
 
 This work is based on published Stable revision `30852c21d80c8327fde06db851f5bfd1b7668112`, retaining its separate prefetch scheduler. The unified requested/prefetch queue experiment at `5c91fc4` was unsuccessful for the intended speed improvement and is preserved on branch `codex/archive-unsuccessful-unified-queue` and annotated tag `unsuccessful-unified-queue-2026-11-25`. The historical Git branch named `stable` is older than the published Stable image. The benchmark toolkit is retained for optional manual tests; `npm run test:benchmark` is not part of the normal application or image-release tests.
 

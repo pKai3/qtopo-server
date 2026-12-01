@@ -128,10 +128,12 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     const json=(code,value)=>{const bytes=Buffer.from(JSON.stringify(value));res.writeHead(code,{'Content-Type':'application/json','Content-Length':bytes.length});res.end(req.method==='HEAD'?undefined:bytes);};
     try {
       const origin = new URL(`${req.protocol||'http'}://${req.headers.host}`);
-      // Embedded requests have already passed QTopo's management-network and
-      // host checks. Keep the standalone development server loopback-only.
-      if ((!embedded&&!['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)) || req.headers['sec-fetch-site'] === 'cross-site'
-          || (req.headers.origin && req.headers.origin !== origin.origin)) return fail(403, 'Local review only');
+      // QTopo routing is public. Keep writes same-origin and keep the
+      // standalone development server loopback-only.
+      const readOnly=['GET','HEAD'].includes(req.method);
+      const foreignOrigin=req.headers['sec-fetch-site']==='cross-site'||(req.headers.origin&&req.headers.origin!==origin.origin);
+      if ((!embedded&&!['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname))
+          || ((!embedded||!readOnly)&&foreignOrigin)) return fail(403, 'Review requests must use the same origin');
       const url = new URL(req.url, origin);
       if(url.pathname==='/api/studies'||url.pathname.startsWith('/api/studies/')) {
         try {
@@ -140,7 +142,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           const match=/^\/api\/studies\/(study-[a-f0-9-]{36})(\/retry)?$/.exec(url.pathname);
           if(match&&!match[2]&&['GET','HEAD'].includes(req.method))return json(200,studies.get(match[1]));
           if(req.method!=='POST')return json(405,{error:'Method not allowed'});
-          if(req.headers.origin!==origin.origin)return json(403,{error:'Study changes require the same local origin'});
+          if(req.headers.origin!==origin.origin)return json(403,{error:'Study changes require the same origin'});
           const body=await readStudyBody(req);
           if(url.pathname==='/api/studies/delete')return json(200,studies.remove(body));
           if(url.pathname==='/api/studies/restore')return json(200,studies.restore(body));
