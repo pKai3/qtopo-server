@@ -15,10 +15,45 @@
   </header>
   <main>
     <aside aria-label="Terrain and route controls">
+      <section class="search-section">
+        <form id="map-search" role="search">
+          <label for="map-search-input">Find a place or coordinates</label>
+          <div class="map-search-fields"><input id="map-search-input" type="search" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
+          <ol id="map-search-results" aria-label="Place search results" hidden></ol>
+          <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
+          <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
+          <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
+        </form>
+      </section>
+      <section id="study-editor" hidden>
+        <form id="study-form">
+          <div class="section-title"><h2>New route study</h2><button type="button" id="close-study" class="text-button">Cancel</button></div>
+          <label class="study-field">Study name<input id="study-title" maxlength="160" required placeholder="Ridge traverse"></label>
+          <label class="study-field">Start with<select id="study-kind"><option value="endpoints">Click points on the map</option><option value="recording">A GPX recording</option></select></label>
+          <div id="study-gpx-fields" hidden><label class="study-field">GPX file<input id="study-gpx" type="file" accept=".gpx,application/gpx+xml"></label><p class="fine">The full recording is kept. Select sections and edit required stops after it opens.</p></div>
+          <div id="study-endpoint-fields">
+            <p id="study-pick-help" class="fine" role="status">Click the map for start A.</p>
+            <ol id="study-points" aria-label="New route points"></ol>
+            <div class="edit-actions"><button type="button" id="undo-study-point">Undo point</button><button type="button" id="study-append">Continue clicking</button></div>
+            <button type="button" id="study-use-search" class="text-button" hidden>Add search result as next point</button>
+            <details class="study-coordinates"><summary>Enter coordinates</summary>
+              <label class="study-field">Start A · latitude, longitude<input id="study-start" placeholder="−28.28, 152.69"></label>
+              <label class="study-field">End B · latitude, longitude<input id="study-end" placeholder="−28.27, 152.71"></label>
+            </details>
+          </div>
+          <label class="study-field">Terrain around the route<select id="study-margin"><option value="100">100 m margin</option><option value="250">250 m margin</option><option value="500" selected>500 m margin</option><option value="1000">1 km margin</option><option value="2000">2 km margin</option></select></label>
+          <p id="study-fetch-help" class="fine">Terrain downloads automatically when needed.</p>
+          <p id="study-error" class="study-error" role="alert" hidden></p>
+          <button id="create-study" class="primary" type="submit" disabled>Create and preview route</button>
+        </form>
+      </section>
       <section class="case-section">
         <div class="section-title"><label class="eyebrow" for="case-select">CASE STUDY</label><button id="new-study" class="text-button" disabled>＋ New study</button></div>
         <select id="case-select" disabled><option>Loading terrain…</option></select>
         <p id="case-detail" class="muted"></p>
+        <button id="delete-study" class="text-button danger" disabled>Delete study</button>
+        <p id="empty-studies" class="fine" hidden>No studies selected. Create a new route or restore a deleted study.</p>
+        <details id="deleted-studies" class="study-jobs" hidden><summary>Deleted studies</summary><p class="fine">Restore a study with its saved edits. Terrain and original files are retained.</p><div id="deleted-study-list"></div></details>
         <details id="study-jobs" class="study-jobs" hidden><summary>Study preparation<span id="study-job-count"></span></summary><div id="study-job-list" aria-live="polite"></div><p id="study-job-error" class="fine"></p></details>
       </section>
       <section class="layers-section">
@@ -117,22 +152,6 @@
     <label class="button" for="import-review">Choose file<input id="import-review" type="file" accept=".json,application/json"></label>
     <label class="eyebrow import-label" for="import-content">REVIEW JSON</label><textarea id="import-content" rows="10" spellcheck="false" placeholder="Paste an exported review here…"></textarea>
     <div class="dialog-actions"><button id="merge-import" class="primary">Import review</button><button id="close-import">Cancel</button></div><p id="import-status" class="muted" role="status"></p>
-  </dialog>
-  <dialog id="study-dialog" aria-labelledby="study-title-heading">
-    <form id="study-form">
-      <h2 id="study-title-heading">New route study</h2>
-      <p id="study-fetch-help" class="muted">Terrain downloads automatically when needed.</p>
-      <label class="study-field">Study name<input id="study-title" maxlength="160" required placeholder="Ridge traverse"></label>
-      <label class="study-field">Start with<select id="study-kind"><option value="recording">A GPX recording</option><option value="endpoints">Start and end coordinates</option></select></label>
-      <div id="study-gpx-fields"><label class="study-field">GPX file<input id="study-gpx" type="file" accept=".gpx,application/gpx+xml" required></label><p class="fine">The full recording is kept. You can select sections and edit required stops after it opens.</p></div>
-      <div id="study-endpoint-fields" hidden>
-        <label class="study-field">Start A · latitude, longitude<input id="study-start" placeholder="−28.28, 152.69"></label><button type="button" id="study-start-centre" class="text-button">Use map centre for A</button>
-        <label class="study-field">End B · latitude, longitude<input id="study-end" placeholder="−28.27, 152.71"></label><button type="button" id="study-end-centre" class="text-button">Use map centre for B</button>
-      </div>
-      <label class="study-field">Terrain around the route<select id="study-margin"><option value="100">100 m margin</option><option value="250">250 m margin</option><option value="500" selected>500 m margin</option><option value="1000">1 km margin</option><option value="2000">2 km margin</option></select></label>
-      <p id="study-error" class="study-error" role="alert" hidden></p>
-      <div class="dialog-actions"><button id="create-study" class="primary" type="submit">Create and preview route</button><button type="button" id="close-study">Cancel</button></div>
-    </form>
   </dialog>
   <script type="module" src="./review.mjs"></script>
 </body>

@@ -82,7 +82,8 @@ test('routing lives inside QTopo with private APIs and a single normalized tile 
   const page=await get('/routing/');assert.equal(page.status,200);assert.match(await page.text(),/src="\.\/review.mjs"/);
   assert.equal(page.headers.get('access-control-allow-origin'),null);
   const manifest=await (await get('/routing/data/manifest.json')).json();assert.equal(manifest.application.qtopo,true);assert.equal(manifest.datasetId,'a'.repeat(64));
-  for(const p of ['review.mjs','urls.mjs','qld-context.mjs','studies.mjs','routing-worker.mjs','vendor/maplibre-gl.mjs','data/one/elevation.f32'])assert.equal((await get('/routing/'+p)).status,200,p);
+  for(const p of ['review.mjs','urls.mjs','qld-context.mjs','studies.mjs','study-map.mjs','study-draft.mjs','map-search.mjs','preview.mjs','routing-worker.mjs','vendor/maplibre-gl.mjs','data/one/elevation.f32'])assert.equal((await get('/routing/'+p)).status,200,p);
+  for(const module of ['map-search.mjs','preview.mjs'])assert.equal(await (await get('/routing/'+module)).text(),await (await get('/'+module)).text(),'both pages share search and state selection');
   assert.equal((await get('/data/one/elevation.f32')).status,404);
   assert.equal((await get('/routing/data/one/contours.mbtiles')).status,404);
   const jobs=await (await get('/routing/api/studies')).json();assert.equal(jobs.enabled,true);assert.equal(jobs.fetchingConfigured,true);
@@ -93,6 +94,12 @@ test('routing lives inside QTopo with private APIs and a single normalized tile 
     assert.equal(r.statusCode,403,JSON.stringify(headers));assert.equal(r.headers['access-control-allow-origin'],undefined);
   }
   const rejected=await fetch(s.url+'/routing/api/studies',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});assert.equal(rejected.status,403);
+  const post=(action,origin=s.url)=>fetch(s.url+'/routing/api/studies/'+action,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({caseId:'one'})});
+  assert.equal((await post('delete','https://foreign.example')).status,403);
+  assert.equal((await post('delete')).status,200);
+  assert.equal((await (await get('/routing/data/manifest.json')).json()).deletedStudies[0].id,'one');
+  assert.equal((await post('restore')).status,200);
+  assert.deepEqual((await (await get('/routing/data/manifest.json')).json()).deletedStudies,[]);
   const style=await (await get('/styles/readable/qld.json')).json(),{qldContextStyle}=await context;
   const c=qldContextStyle(style,s.url),raw='/vector/qld/14/15162/9531.pbf';
   assert.equal((await get(raw)).status,200);

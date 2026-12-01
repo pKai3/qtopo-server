@@ -98,13 +98,14 @@ function directoryBytes(directory) {
   return total;
 }
 function validateRequest(value) {
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','marginMetres'].includes(k)))throw error('Invalid study request');
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres'].includes(k)))throw error('Invalid study request');
   if(typeof value.title!=='string'||!value.title.trim()||value.title.length>160)throw error('Give the study a name of up to 160 characters');
   const recording=Object.hasOwn(value,'gpx'),endpoints=Object.hasOwn(value,'endpoints');
   if(recording===endpoints)throw error('Provide either a GPX recording or start and end coordinates');
   const marginMetres=value.marginMetres??500;
   if(!Number.isInteger(marginMetres)||marginMetres<100||marginMetres>2000)throw error('Terrain margin must be 100–2,000 metres');
   if(recording&&(typeof value.gpx!=='string'||!value.gpx.trim()||Buffer.byteLength(value.gpx)>MAX_REQUEST_BYTES))throw error('Provide a GPX file smaller than 25 MiB');
+  if(value.waypoints!==undefined&&(recording||!Array.isArray(value.waypoints)||value.waypoints.length>20||!value.waypoints.every(point)))throw error('Use up to 20 valid intermediate route points');
   if(endpoints) {
     const p=value.endpoints;
     if(!p||typeof p!=='object'||Object.keys(p).sort().join(',')!=='end,start'||!['start','end'].every(k=>
@@ -112,7 +113,7 @@ function validateRequest(value) {
     if(p.start[0]===p.end[0]&&p.start[1]===p.end[1])throw error('Choose different start and end coordinates');
   }
   return {title:value.title.trim(),kind:recording?'recording':'endpoints',marginMetres,
-    ...(recording?{gpx:value.gpx}:{endpoints:{start:[...value.endpoints.start],end:[...value.endpoints.end]}})};
+    ...(recording?{gpx:value.gpx}:{endpoints:{start:[...value.endpoints.start],end:[...value.endpoints.end]},...(value.waypoints?.length?{waypoints:value.waypoints.map(p=>[...p])}:{})})};
 }
 
 function defaultRunner({jobDir,basePack,workerScript,fetcherDir,studiesDir,maxRetainedBytes,minFreeBytes,signal}) {
@@ -137,7 +138,19 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   statfs=directory=>fs.statfsSync(directory),initialCaseCount=0,getCaseSnapshot=()=>null,maxCoverageJobs=200}) {
   if(!Number.isSafeInteger(maxRetainedBytes)||maxRetainedBytes<1||!Number.isSafeInteger(minFreeBytes)||minFreeBytes<0)throw new Error('Invalid study storage limits');
   fs.mkdirSync(studiesDir,{recursive:true,mode:0o700});
-  const root=fs.realpathSync(studiesDir),jobs=new Map(),queue=[];
+  const root=fs.realpathSync(studiesDir),jobs=new Map(),queue=[],deleted=new Map();
+  const deletedFile=path.join(root,'deleted-studies.json');
+  if(fs.existsSync(deletedFile)) {
+    if(fs.lstatSync(deletedFile).isSymbolicLink()||fs.statSync(deletedFile).size>2*1024**2)throw new Error('Invalid deleted-study index');
+    const saved=readJson(deletedFile);
+    if(saved.version!==1||!Array.isArray(saved.studies)||saved.studies.length>5000)throw new Error('Invalid deleted-study index');
+    for(const item of saved.studies) {
+      if(!item||!(/^[a-z0-9-]{1,100}$/).test(item.id)||typeof item.title!=='string'||item.title.length>160||typeof item.deletedAt!=='string')throw new Error('Invalid deleted-study entry');
+      deleted.set(item.id,item);
+    }
+  }
+  const deletedCase=job=>deleted.has(job.targetCaseId||job.id);
+  const saveDeleted=()=>atomicJson(deletedFile,{version:1,studies:[...deleted.values()]});
   let active=null,closed=false;
   const jobDir=id=>path.join(root,id);
   const clean=value=>{
@@ -195,6 +208,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   async function drain() {
     if(closed||active||!queue.length)return;
     const job=jobs.get(queue.shift());
+    if(deletedCase(job)||job.state!=='queued'){setImmediate(drain);return;}
     const controller=new AbortController();
     active={id:job.id,controller};
     let timeout;
@@ -203,13 +217,15 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       set(job,{state:'running',phase:'preparing',message:'Preparing terrain…'});
       timeout=setTimeout(()=>controller.abort(),30*60*1000);timeout.unref?.();
       const code=await runner({jobDir:jobDir(job.id),basePack,workerScript,fetcherDir,studiesDir:root,maxRetainedBytes,minFreeBytes,signal:controller.signal});
+      if(deletedCase(job))throw new Error('Study deleted. Restore it before retrying preparation.');
+      if(controller.signal.reason?.studyDeleted)throw new Error('Preparation stopped when the study was deleted. Retry to continue.');
       if(closed||controller.signal.aborted)throw new Error(closed?'Preparation was interrupted. Retry to continue.':'Preparation exceeded 30 minutes. Retry to continue.');
       if(code!==0)throw new Error(safeProgress(job).message||'Terrain preparation failed. Retry to continue.');
       guard();
       publish(job);
       set(job,{state:'ready',phase:'ready',message:'Terrain ready'});
     } catch(e) {
-      set(job,{state:'error',phase:'error',message:clean(e.message)});
+      set(job,{state:'error',phase:'error',message:deletedCase(job)?'Study deleted. Restore it before retrying preparation.':clean(e.message)});
     } finally {
       clearTimeout(timeout);active=null;
       if(!closed)setImmediate(drain);
@@ -243,8 +259,30 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     }else if(job.state!=='error')set(job,{state:'error',phase:'error',message:'Preparation was interrupted. Retry to continue.'});
   }
   return {
-    list(){return {enabled:true,jobs:[...jobs.values()].map(summary),fetchingConfigured:!!fetcherDir,supportedFetchProviders:fetcherDir?['qld','nsw']:[],reusePreparedTerrain:true,
+    list(){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)).map(summary),deletedStudies:[...deleted.values()],fetchingConfigured:!!fetcherDir,supportedFetchProviders:fetcherDir?['qld','nsw']:[],reusePreparedTerrain:true,
       limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxStudies:Math.max(0,maxStudies-initialCaseCount),maxRetainedBytes,minFreeBytes}};},
+    deleted(){return [...deleted.values()].map(item=>({...item}));},
+    remove(value) {
+      if(!value||Object.keys(value).join(',')!=='caseId'||!(/^[a-z0-9-]{1,100}$/).test(value.caseId))throw error('Invalid study deletion');
+      const id=value.caseId,snapshot=getCaseSnapshot(id),job=jobs.get(id);
+      if(deleted.has(id))return {...deleted.get(id)};
+      if(!snapshot&&(!job||job.mode==='coverage'))throw error('Study not found',404);
+      const item={id,title:snapshot?.case.title||job?.title||id,deletedAt:new Date().toISOString()};
+      deleted.set(id,item);
+      try{saveDeleted();}catch(e){deleted.delete(id);throw e;}
+      for(const related of jobs.values())if((related.targetCaseId||related.id)===id) {
+        if(related.state==='queued')set(related,{state:'error',phase:'error',message:'Study deleted. Restore it before retrying preparation.'});
+        if(active?.id===related.id)active.controller.abort(Object.assign(new Error('Study deleted'),{studyDeleted:true}));
+      }
+      return {...item};
+    },
+    restore(value) {
+      if(!value||Object.keys(value).join(',')!=='caseId'||!(/^[a-z0-9-]{1,100}$/).test(value.caseId))throw error('Invalid study restore');
+      const item=deleted.get(value.caseId);if(!item)throw error('Deleted study not found',404);
+      deleted.delete(value.caseId);
+      try{saveDeleted();}catch(e){deleted.set(value.caseId,item);throw e;}
+      return {id:item.id,restored:true};
+    },
     get(id){const job=jobs.get(id);if(!job)throw error('Study not found',404);return summary(job);},
     create(value) {
       if(closed)throw error('Study preparation is stopping',503);
@@ -262,6 +300,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     },
     coverage(value) {
       if(closed)throw error('Study preparation is stopping',503);
+      if(deleted.has(value?.caseId))throw error('Restore this deleted study before preparing terrain',409);
       const snapshot=getCaseSnapshot(value?.caseId),planned=coverageRequest(value,snapshot);
       const response=job=>({...summary(job),requestedFingerprint:planned.fingerprint,requestMatched:job.fingerprint===planned.fingerprint});
       if(planned.ready)return {id:null,mode:'coverage',caseId:value.caseId,state:'ready',phase:'ready',message:'Terrain and mapped water are ready',assetRevision:snapshot.case.assetRevision,
@@ -285,6 +324,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     retry(id) {
       if(closed)throw error('Study preparation is stopping',503);
       const job=jobs.get(id);if(!job)throw error('Study not found',404);
+      if(deletedCase(job))throw error('Restore this deleted study before retrying',409);
       if(job.unreadable)throw error('This study needs its saved metadata repaired before retrying',409);
       if(job.state!=='error')throw error('Only failed studies can be retried',409);
       guard();

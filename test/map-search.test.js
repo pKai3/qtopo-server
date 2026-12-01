@@ -59,6 +59,13 @@ test('recent repeated queries use only a bounded in-memory cache', async () => {
   assert.equal(requests, 4, 'the oldest cached query was evicted');
 });
 
+test('routing can use the same hosted lookup for international studies without changing the main map default',async()=>{
+  const {createPlaceSearch}=await modulePromise;let url;
+  const lookup=createPlaceSearch({countryCode:null,fetchImpl:async value=>{url=new URL(value);return response([feature('Garibaldi Lake',[-123,50],{country:'Canada',state:'British Columbia'})]);}});
+  assert.equal((await lookup.search('Garibaldi Lake')).results[0].name,'Garibaldi Lake');
+  assert.equal(url.searchParams.has('countrycode'),false);
+});
+
 test('late place responses cannot overwrite a newer search or coordinate selection', async () => {
   const { createPlaceSearch } = await modulePromise;
   const pending = [];

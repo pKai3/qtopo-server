@@ -46,20 +46,85 @@ test('coverage job polling and refresh leave the selected study and open New Stu
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
   const elements=new Map();let closed=0;
-  function element(){return {dataset:{},children:[],append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},setAttribute(){},close(){closed++;},showModal(){},files:[]};}
+  function element(){return {dataset:{},children:[],value:'',append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},setAttribute(){},focus(){},reset(){},files:[]};}
   global.document={getElementById:id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);},createElement:element};
   global.setTimeout=()=>1;global.clearTimeout=()=>{};
   const coverage={id:'coverage',mode:'coverage',caseId:'old-case',title:'Old case',state:'ready',assetRevision:'revision'},study={id:'new',caseId:'new-case',title:'New study',state:'ready'};
   global.fetch=async()=>({ok:true,json:async()=>({enabled:true,jobs:[coverage,study]})});
   const selected=[],observed=[],refreshed=[];
   try {
-    const editor=createStudyEditor({getCentre:()=>({lat:0,lng:0}),onReady:async id=>selected.push(id),onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>refreshed.push(job)});
+    const editor=createStudyEditor({onReady:async id=>selected.push(id),onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>refreshed.push(job),onDraftEnd:async()=>closed++});
     await editor.start();
+    await elements.get('new-study').onclick();assert.equal(editor.active,true);
     assert.equal(observed.length,1);assert.deepEqual(selected,[]);assert.equal(closed,0);
     const items=elements.get('study-job-list').children;
     await items.find(item=>item.dataset.jobId==='coverage').children.at(-1).onclick();
     assert.deepEqual(refreshed,[coverage]);assert.deepEqual(selected,[]);assert.equal(closed,0,'coverage completion cannot dismiss an unrelated New Study form');
-    await items.find(item=>item.dataset.jobId==='new').children.at(-1).onclick();
+    await items.find(item=>item.dataset.jobId==='new').children.find(child=>child.textContent==='Open study ↗').onclick();
     assert.deepEqual(selected,['new-case']);assert.equal(closed,1,'new study Open retains its intended behavior');
   }finally{for(const [key,value]of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}}
+});
+
+test('clicked routes retain ordered intermediate stops when first opened and after review migration',async()=>{
+  const {emptyReview,validateReview}=await core;
+  const created={...custom,initialWaypoints:[[152.05,-28.03],[152.08,-28.02]]},manifest={...pack,cases:[c,created]};
+  const review=validateReview(emptyReview(pack),manifest),stops=review.cases[created.id].segments[0].waypoints;
+  assert.deepEqual(stops.map(w=>w.point),created.initialWaypoints);
+  assert.deepEqual(stops.map(w=>w.positionMode),['free','free']);
+  stops[0].point=[152.06,-28.04];stops.pop();
+  assert.deepEqual(validateReview(review,manifest),review,'saved edits override original creation stops');
+  assert.deepEqual(created.initialWaypoints,[[152.05,-28.03],[152.08,-28.02]]);
+});
+
+test('map drafting labels endpoints, preserves point order and supports moving, removal and undo snapshots',async()=>{
+  const {editDraft,draftRequest,draftLabel}=await import('../tools/route-review/study-draft.mjs');
+  const a=[152,-28],b=[152.01,-28.01],c=[152.02,-28.02];
+  const first=editDraft([],{type:'append',point:a}),two=editDraft(first,{type:'append',point:b}),three=editDraft(two,{type:'append',point:c});
+  assert.deepEqual(three.map((_,i)=>draftLabel(i,three.length)),['A','1','B']);
+  assert.deepEqual(draftRequest(three),{endpoints:{start:a,end:c},waypoints:[b]});
+  const moved=editDraft(three,{type:'move',index:1,point:[152.05,-28.03]});
+  assert.deepEqual(three,[a,b,c],'prior undo snapshots are immutable');
+  assert.deepEqual(editDraft(moved,{type:'remove',index:1}),[a,c]);
+  assert.throws(()=>draftRequest(first),/start and an end/);
+  assert.throws(()=>editDraft(two,{type:'append',point:b}),/different positions/);
+  assert.throws(()=>editDraft(two,{type:'move',index:0,point:[181,2]}),/coordinate limits/);
+  assert.throws(()=>editDraft(Array.from({length:22},(_,i)=>[152+i/100,-28]),{type:'append',point:c}),/20 intermediate/);
+});
+
+test('new-route basemap uses QTopo sources while retaining terrain and excluding old route geometry',async()=>{
+  const {composeDraftStyle,studyMapProvider}=await import('../tools/route-review/study-map.mjs');
+  const base={version:8,sources:{qld:{type:'vector',tiles:['http://localhost/vector/qld/{z}/{x}/{y}.pbf?values=2']}},layers:[{id:'roads',type:'line',source:'qld','source-layer':'Roads'}]};
+  const review={version:8,sources:{contours:{type:'vector',tiles:['http://localhost/routing/tiles/{z}/{x}/{y}.pbf']},attempts:{type:'geojson',data:{type:'FeatureCollection',features:[]}}},layers:[{id:'contours',type:'line',source:'contours','source-layer':'contours'},{id:'attempts',type:'line',source:'attempts'}]};
+  const before=JSON.stringify([base,review]),result=composeDraftStyle(base,review);
+  assert.equal(JSON.stringify([base,review]),before);
+  assert.equal(result.layers.find(l=>l.id==='study-base-roads').source,'study-base-qld');
+  assert.equal(result.layers.some(l=>l.id==='attempts'),false);assert.equal(result.sources.attempts,undefined);
+  assert.ok(result.layers.some(l=>l.id==='contours'));assert.ok(result.sources['study-draft']);
+  assert.deepEqual(require('@maplibre/maplibre-gl-style-spec').validateStyleMin(result),[]);
+  assert.equal(studyMapProvider([152.7,-28.28]),'qld');assert.equal(studyMapProvider([150.2,-33.7]),'nsw');assert.equal(studyMapProvider([-123,50]),null);
+});
+
+test('panning during basemap loading keeps the pending map, and closing a draft rejects late responses',async()=>{
+  const {createStudyMap}=await import('../tools/route-review/study-map.mjs');
+  const originalFetch=global.fetch,requests=[],listeners=new Map(),once=new Map();
+  const original={version:8,sources:{},layers:[{id:'original',type:'background'}]},errors=[];
+  let style=original,provider='nsw';
+  const map={on:(event,fn)=>listeners.set(event,fn),once:(event,fn)=>once.set(event,fn),getStyle:()=>style,
+    getCenter:()=>({lng:152.4,lat:-28.6}),getZoom:()=>14,getCanvas:()=>({style:{}}),getSource:()=>null,jumpTo(){},
+    setStyle(value){style=value;queueMicrotask(()=>{const fn=once.get('style.load');once.delete('style.load');fn?.();});}};
+  global.fetch=url=>new Promise(resolve=>requests.push({url,resolve}));
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  try{
+    const editor=createStudyMap({map,Marker:class{},onMove(){},onError:e=>errors.push(e),providerFor:async()=>provider});
+    await editor.begin(true);await tick();
+    assert.equal(requests.length,1);assert.equal(requests[0].url,'/styles/readable/nsw.json','use the shared state selector at the border');
+    listeners.get('moveend')();await tick();
+    assert.equal(requests.length,1,'panning within the state shares the pending style');
+    requests[0].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'nsw-background',type:'background'}]})});await tick();
+    assert.ok(style.layers.some(l=>l.id==='study-base-nsw-background'));
+    provider='qld';listeners.get('moveend')();await tick();assert.equal(requests.length,2);
+    await editor.end();
+    requests[1].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'late-qld-background',type:'background'}]})});await tick();
+    assert.deepEqual(style,original);assert.deepEqual(errors,[]);
+  }finally{global.fetch=originalFetch;}
 });

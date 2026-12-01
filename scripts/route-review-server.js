@@ -29,6 +29,8 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');
   for(const name of ['urls.mjs','qld-context.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
+  for(const name of ['study-draft.mjs','study-map.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
+  for(const name of ['map-search.mjs','preview.mjs'])add(`/${name}`,path.join(ROOT,'public'),name);
   const ids = new Set();
   function registerCase(c, root, strict=false, replace=false) {
     const pendingFiles=new Map();
@@ -111,7 +113,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob: https://photon.komoot.io; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
     const fail = (code, message) => { res.writeHead(code, { 'Content-Type': 'text/plain' }); res.end(message); };
     const json=(code,value)=>{const bytes=Buffer.from(JSON.stringify(value));res.writeHead(code,{'Content-Type':'application/json','Content-Length':bytes.length});res.end(req.method==='HEAD'?undefined:bytes);};
     try {
@@ -130,6 +132,8 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           if(req.method!=='POST')return json(405,{error:'Method not allowed'});
           if(req.headers.origin!==origin.origin)return json(403,{error:'Study changes require the same local origin'});
           const body=await readStudyBody(req);
+          if(url.pathname==='/api/studies/delete')return json(200,studies.remove(body));
+          if(url.pathname==='/api/studies/restore')return json(200,studies.restore(body));
           if(url.pathname==='/api/studies')return json(202,studies.create(body));
           if(url.pathname==='/api/studies/coverage'){const job=studies.coverage(body);return json(job.state==='ready'?200:202,job);}
           if(match&&match[2]) {
@@ -140,7 +144,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         }catch(e){return json(e.statusCode||500,{error:e.statusCode?e.message:'Could not prepare the study request'});}
       }
       if (!['GET', 'HEAD'].includes(req.method)) return fail(405, 'Read-only server');
-      if(url.pathname==='/data/manifest.json')return json(200,{...manifest,application:{qtopo:embedded}});
+      if(url.pathname==='/data/manifest.json')return json(200,{...manifest,deletedStudies:studies?.deleted()||[],application:{qtopo:embedded}});
       const tile = /^\/data\/([a-z0-9-]+)(?:\/revisions\/([a-z0-9-]+))?\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
       if (tile) {
         const db = tileDatabases.get(tile[2]?`${tile[1]}@${tile[2]}`:tile[1]), z=Number(tile[3]), x=Number(tile[4]), y=Number(tile[5]);

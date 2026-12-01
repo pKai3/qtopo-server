@@ -7,7 +7,7 @@ ARG REVIEW_REVISION=development
 WORKDIR /usr/src/app
 COPY server.js ./server.js
 COPY lib/config.js ./lib/config.js
-COPY public/index.html public/viewer.js ./public/
+COPY public/index.html public/viewer.js public/map-search.mjs ./public/
 # Deliberately do not copy dem_arcgis.py, fetch-relief.py or lib/relief*.js:
 # the image supplies those, independently maintained by the DEM project.
 COPY scripts/route-review-server.js scripts/route-study-jobs.js scripts/prepare-route-study.py scripts/fetch-route-water.py scripts/add-review-water.py scripts/add-endpoint-review.py scripts/add-recording-review.py scripts/prepare-qld-review.py ./scripts/

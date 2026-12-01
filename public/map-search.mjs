@@ -61,7 +61,7 @@ function places(data) {
   return results;
 }
 
-export function createPlaceSearch({ fetchImpl = fetch, endpoint = PHOTON_URL, cacheLimit = 32, timeoutMs = 10000 } = {}) {
+export function createPlaceSearch({ fetchImpl = fetch, endpoint = PHOTON_URL, cacheLimit = 32, timeoutMs = 10000, countryCode = 'AU' } = {}) {
   const cache = new Map();
   let revision = 0, active;
   function cancel() { revision++; active?.abort(); active = null; }
@@ -80,7 +80,7 @@ export function createPlaceSearch({ fetchImpl = fetch, endpoint = PHOTON_URL, ca
     try {
       const url = new URL(endpoint);
       url.searchParams.set('q', query); url.searchParams.set('limit', '5');
-      url.searchParams.set('lang', 'en'); url.searchParams.set('countrycode', 'AU');
+      url.searchParams.set('lang', 'en'); if(countryCode)url.searchParams.set('countrycode',countryCode);
       const response = await fetchImpl(url.href, { signal: request.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
       if (!response.ok) throw new Error(response.status === 429 ? 'Place search is busy. Please wait a moment and try again.' : 'Place search is unavailable. Please try again.');
       const results = places(await response.json());
@@ -102,7 +102,7 @@ export function createPlaceSearch({ fetchImpl = fetch, endpoint = PHOTON_URL, ca
   return { search, cancel };
 }
 
-export function attachMapSearch({ map, Marker, document = globalThis.document, lookup = createPlaceSearch() }) {
+export function attachMapSearch({ map, Marker, document = globalThis.document, lookup = createPlaceSearch(), onChoose = () => {} }) {
   const form = document.getElementById('map-search'), input = document.getElementById('map-search-input');
   const list = document.getElementById('map-search-results'), message = document.getElementById('map-search-message');
   const clear = document.getElementById('map-search-clear');
@@ -118,6 +118,7 @@ export function attachMapSearch({ map, Marker, document = globalThis.document, l
     map.flyTo({ center: result.center, zoom: Math.max(map.getZoom(), 13) });
     list.hidden = true; clear.hidden = false;
     say(`Centred on ${result.name}${result.context && result.context !== 'Coordinates' ? ` · ${result.context}` : ''}.`);
+    onChoose(result);
   }
   input.addEventListener('input', reset);
   input.addEventListener('keydown', event => { if (event.key === 'Escape') { reset(); input.focus(); } });

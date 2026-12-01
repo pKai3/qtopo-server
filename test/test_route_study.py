@@ -102,6 +102,18 @@ class InputTests(TemporaryTest):
         with self.assertRaisesRegex(ValueError,'50 million'):
             study.chunk_jobs([*study.geographic([0,0]),*study.geographic([6900,6900])],[0,1,0,6900,0,-1])
 
+    def test_initial_stops_expand_the_acquisition_region(self):
+        route={**request(),'waypoints':[[-126.36,52.24],[-126.30,52.20]]}
+        spec=study.study_spec(route)
+        self.assertLess(spec['bounds'][0],-126.36)
+        self.assertGreater(spec['bounds'][2],-126.30)
+        self.assertGreater(spec['bounds'][3],52.24)
+        for points in ([[181,0]],[[1,False]],[[1,1]]*21,'wrong'):
+            with self.subTest(points=points),self.assertRaises(ValueError):
+                study.validate_request({**request(),'waypoints':points})
+        with self.assertRaises(ValueError):
+            study.validate_request({**request('recording'),'waypoints':[[1,1]]})
+
     def test_source_cell_requests_round_outward_to_exact_512_windows(self):
         gt=[16961671.259999998,1.1399999999999983,0,-3212268.0599999996,0,-1.14]
         bounds=[153.122737351483,-28.22082160506318,153.18391364851698,-28.197077394936823]

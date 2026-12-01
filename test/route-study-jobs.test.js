@@ -77,6 +77,54 @@ test('disk and study limits fail before scheduling or deleting anything',async t
   assert.throws(()=>count.create(endpoint),/50 studies/);
 });
 
+test('study deletion is persistent and reversible, retaining GPX files and completed terrain',async t=>{
+  const root=await directory(t),published=[],base={id:'base',title:'Original study'};
+  const options={studiesDir:root,basePack:root,statfs:ampleDisk,getCaseSnapshot:id=>id==='base'?{case:base}:null,
+    runner:async({jobDir})=>{await fakeOutput(jobDir);return 0;},onReady:c=>published.push(c.id)};
+  const jobs=createStudyJobs(options),created=jobs.create({title:'Retained original',gpx:'<gpx>original content</gpx>'});
+  await until(()=>jobs.get(created.id).state==='ready');
+  const bytes=await fs.readFile(path.join(root,created.id,'output/case.json'));
+  jobs.remove({caseId:created.id});jobs.remove({caseId:'base'});
+  assert.equal(jobs.list().jobs.length,0);assert.equal(jobs.deleted().length,2);
+  assert.throws(()=>jobs.retry(created.id),/Restore/);
+  assert.throws(()=>jobs.coverage({caseId:'base'}),/Restore/);
+  assert.throws(()=>jobs.remove({caseId:'../outside'}),/Invalid/);
+  assert.throws(()=>jobs.remove({caseId:'missing'}),/not found/);
+  jobs.close();
+  const restored=createStudyJobs(options);t.after(()=>restored.close());
+  assert.equal(restored.list().jobs.length,0);assert.equal(restored.deleted().length,2);
+  assert.equal(await fs.readFile(path.join(root,created.id,'original.gpx'),'utf8'),'<gpx>original content</gpx>');
+  assert.deepEqual(await fs.readFile(path.join(root,created.id,'output/case.json')),bytes);
+  restored.restore({caseId:created.id});restored.restore({caseId:'base'});
+  assert.equal(restored.list().jobs[0].state,'ready');assert.deepEqual(restored.deleted(),[]);
+  assert.equal(published.length,2,'restart reloads retained output without rerunning acquisition');
+});
+
+test('deleting running and queued studies prevents late publication and accidental restart on restore',async t=>{
+  const root=await directory(t);let release,aborted=false,calls=0,published=[];
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,onReady:c=>published.push(c.id),runner:async({jobDir,signal})=>{
+    calls++;signal.addEventListener('abort',()=>{aborted=true;});
+    if(calls===1)await new Promise(r=>release=r);
+    await fakeOutput(jobDir);return 0;
+  }});t.after(()=>jobs.close());
+  const a=jobs.create(endpoint),b=jobs.create({...endpoint,title:'Queued'});
+  await until(()=>release);jobs.remove({caseId:a.id});jobs.remove({caseId:b.id});
+  assert.equal(aborted,true);assert.equal(jobs.list().jobs.length,0);
+  jobs.restore({caseId:b.id});release();await until(()=>jobs.get(a.id).state==='error');await tick();
+  assert.equal(calls,1);assert.deepEqual(published,[]);assert.equal(jobs.get(b.id).state,'error');
+  jobs.retry(b.id);await until(()=>jobs.get(b.id).state==='ready');assert.deepEqual(published,[b.id]);
+});
+
+test('initial stops are validated and retained in the preparation request',async t=>{
+  const waypoints=[[152.02,-28.02],[152.03,-28.03]],input={...endpoint,waypoints};
+  assert.deepEqual(validateRequest(input).waypoints,waypoints);
+  for(const value of [null,[[181,0]],Array(21).fill([1,1]),[[1,NaN]]])assert.throws(()=>validateRequest({...endpoint,waypoints:value}),/intermediate/);
+  assert.throws(()=>validateRequest({title:'GPX',gpx:'<gpx/>',waypoints}),/intermediate/);
+  const root=await directory(t);let seen;
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async({jobDir})=>{seen=JSON.parse(await fs.readFile(path.join(jobDir,'request.json')));return 1;}});t.after(()=>jobs.close());
+  const job=jobs.create(input);await until(()=>jobs.get(job.id).state==='error');assert.deepEqual(seen.waypoints,waypoints);
+});
+
 async function writeCase(root,id,kind='endpoints') {
   const dir=path.join(root,id);await fs.mkdir(dir,{recursive:true});
   const c={id,title:'Test terrain',kind,bounds:[151,-29,153,-27],source:{nativeSpacingMetres:1},

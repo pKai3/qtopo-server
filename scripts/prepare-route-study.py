@@ -103,6 +103,9 @@ def validate_request(request):
             raise ValueError('Choose different start and end coordinates')
     elif 'endpoints' in request:
         raise ValueError('A GPX study cannot also declare endpoints')
+    if 'waypoints' in request and (request['kind']!='endpoints' or not isinstance(request['waypoints'],list)
+            or len(request['waypoints'])>20 or any(not valid_point(p) for p in request['waypoints'])):
+        raise ValueError('Use up to 20 valid intermediate route points')
     return request
 
 
@@ -208,7 +211,7 @@ def read_gpx(path):
 
 def study_spec(request, full=None):
     validate_request(request)
-    points = full['points'] if full else [request['endpoints'][k] for k in ('start', 'end')]
+    points = full['points'] if full else [request['endpoints']['start'], *request.get('waypoints',[]), request['endpoints']['end']]
     west, south = min(p[0] for p in points), min(p[1] for p in points)
     east, north = max(p[0] for p in points), max(p[1] for p in points)
     margin = request.get('marginMetres', 500)
@@ -791,7 +794,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             recording_tools.validate_recording_case(spec,full)
         else:
             terrain.validate_case(spec)
-        points = full['points'] if full else [spec['endpoints'][k] for k in ('start','end')]
+        points = full['points'] if full else [spec['endpoints']['start'], *request.get('waypoints',[]), spec['endpoints']['end']]
     identity = fingerprint({'request':request,'gpxSha256':spec.get('sourceSha256')})
     output = job_dir/'output'
     if output.exists():
@@ -844,6 +847,8 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
         result['kind'] = request['kind']
     else:
         result['userStudy'] = True
+        if request.get('waypoints'):
+            result['initialWaypoints'] = copy.deepcopy(request['waypoints'])
     result.update(planningBounds=spec['bounds'],marginMetres=request.get('marginMetres',500),studyRequestSha256=identity)
     if full and not coverage:
         result['recorded']['gapPolicy'] = 'Explicit GPX segment boundaries only; point spacing does not imply a missing recording.'

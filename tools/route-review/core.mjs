@@ -109,7 +109,7 @@ export function routeStats(points, sample, spacing = 5) {
 export function emptyReview(manifest) {
   return { version: 2, datasetId: manifest.datasetId, routing:routingSettings(), cases: Object.fromEntries(manifest.cases.map(c => [c.id, {
     recordedNotes: '', routes: [], segments: (isEndpointCase(c) ? [{id:'endpoint-route',name:'Start to end'}] : c.suggestedSegments || [])
-      .map(s => ({...s, notes: '', waypoints: []})),
+      .map(s => ({...s, notes: '', waypoints: isEndpointCase(c)?(c.initialWaypoints||[]).map((point,i)=>({id:`initial-stop-${i+1}`,name:`Stop ${i+1}`,point:[...point],positionMode:'free'})):[]})),
   }])) };
 }
 
