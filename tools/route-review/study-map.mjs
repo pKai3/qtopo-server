@@ -19,6 +19,7 @@ export function composeReviewStyle(base,review={version:8,sources:{},layers:[]})
     for(const [id,source] of Object.entries(base.sources||{}))sources[prefix+id]=structuredClone(source);
     for(const original of base.layers||[]) {
       const layer=structuredClone(original);layer.id=prefix+layer.id;
+      if(['line','symbol'].includes(layer.type)&&/contour/i.test(layer['source-layer']||layer.id))layer.metadata={...layer.metadata,'qtopo:study-contour':true,'qtopo:base-visibility':layer.layout?.visibility||'visible'};
       if(layer.source)layer.source=prefix+layer.source;
       baseLayers.push(layer);
     }
@@ -37,6 +38,12 @@ export function composeReviewStyle(base,review={version:8,sources:{},layers:[]})
   const layers=[...baseLayers.slice(0,insert),...terrain,...baseLayers.slice(insert),...overlays];
   if(!layers.some(l=>l.type==='background'))layers.unshift({id:'study-background',type:'background',paint:{'background-color':'#e5e9dc'}});
   return {version:8,sources,layers,...(base?.glyphs||review.glyphs?{glyphs:base?.glyphs||review.glyphs}:{}),...(base?.sprite||review.sprite?{sprite:base?.sprite||review.sprite}:{})};
+}
+// A study's independently generated lines replace the basemap contours. Drawing
+// both produces offset duplicates, including a second set of elevation labels.
+export function syncStudyContours(map, localVisible) {
+  for(const layer of map.getStyle().layers)if(layer.metadata?.['qtopo:study-contour'])
+    map.setLayoutProperty(layer.id,'visibility',localVisible?'none':layer.metadata['qtopo:base-visibility']);
 }
 export function composeDraftStyle(base,review={version:8,sources:{},layers:[]}) {
   const keep=new Set(['relief','water-fill','water-shore','contours','contour-labels']);

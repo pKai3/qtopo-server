@@ -304,6 +304,7 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.equal((await request('/vendor/maplibre-gl-worker.mjs?v=6.19.0')).status,200);
   assert.equal((await request('/routing-worker.mjs')).status,200);
   assert.equal((await request('/routing.mjs')).status,200);
+  assert.equal((await request('/routing-profiles.mjs')).status,200);
   assert.equal((await request('/water.mjs')).status,200);
   assert.equal((await request('/waypoints.mjs')).status,200);
   assert.equal((await request('/data/one/water.geojson')).status,200);

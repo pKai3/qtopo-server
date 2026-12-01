@@ -1,5 +1,11 @@
 // One worker at a time. Geometry edits cancel obsolete work; late messages can
 // never attach a path to newer endpoints or waypoints. Notes do not reroute.
+export function routeSearchProgress(result) {
+  if(result?.status!=='running')return null;
+  const p=result.progress,count=p?.expandedNodes??0,budget=p?.maxExpandedNodes;
+  return {count,budget:Number.isFinite(budget)&&budget>0?budget:null,
+    label:p?`Leg ${p.leg} of ${p.legs} · ${count.toLocaleString()} search steps${budget>0?` · ${Math.round(count/budget*100)}% of search budget`:''}`:'Starting route search…'};
+}
 export function createAttemptQueue({ makeWorker, onUpdate, delay = 300 }) {
   const cache = new Map();
   let plan = null, signature = '', worker = null, timer, epoch = 0, active = null;

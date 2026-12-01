@@ -8,11 +8,13 @@ import {fetchHeatmap} from './heatmap.mjs';
 import { reviewPath } from './urls.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
 import { createStateSelector } from './preview.mjs';
-import { createStudyMap, composeDraftStyle, composeReviewStyle, PICK_CURSOR, studyMapProvider, downloadChunkLayers } from './study-map.mjs';
+import { createStudyMap, composeDraftStyle, composeReviewStyle, syncStudyContours, PICK_CURSOR, studyMapProvider, downloadChunkLayers } from './study-map.mjs';
 import { VEGETATION_CATEGORIES } from './qld-context.mjs';
 import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg } from './core.mjs';
-import { createAttemptQueue } from './attempts.mjs';
+import { createAttemptQueue, routeSearchProgress } from './attempts.mjs';
+import { routeDisplayFeatures, ROUTE_COLORS } from './route-display.mjs';
 import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings } from './routing-config.mjs';
+import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, createElevationChart } from './profile.mjs';
 import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
@@ -147,6 +149,58 @@ function save() {
     $('save-state').classList.add('error');
   }
 }
+function profileNotice(message, error=false) {
+  $('routing-profile-status').textContent=message;
+  $('routing-profile-status').classList.toggle('error',error);
+}
+function renderRoutingProfiles(selected) {
+  const profiles=state.review.routingProfiles;
+  if(selected===undefined)selected=$('routing-profile').value||profiles.find(p=>JSON.stringify(p.settings)===JSON.stringify(state.review.routing))?.id||'';
+  $('routing-profile').replaceChildren(new Option('Choose a profile…',''),...profiles.map(p=>new Option(p.name,p.id)));
+  $('routing-profile').value=profiles.some(p=>p.id===selected)?selected:'';
+  const profile=profiles.find(p=>p.id===$('routing-profile').value);
+  for(const id of ['load-routing-profile','update-routing-profile','delete-routing-profile'])$(id).disabled=!profile;
+  $('export-routing-profiles').disabled=!profiles.length;
+  if(profile)$('routing-profile-name').value=profile.name;
+}
+function saveProfileLibrary(message) {
+  save();
+  try {localStorage.setItem(PROFILE_STORAGE_KEY,JSON.stringify(state.review.routingProfiles));profileNotice(message);}
+  catch {profileNotice('Profiles could not be saved in this browser. Export profiles to keep a copy.',true);}
+}
+function applyRoutingSettings(value) {
+  state.review.routing=routingSettings(value);
+  renderWeightControls();showRoutingHeatmap();save();updateAttempts();renderAttempts();
+}
+$('routing-profile').onchange=()=>{
+  renderRoutingProfiles($('routing-profile').value);
+  profileNotice($('routing-profile').value?'Load to apply these settings, or Update to replace them with the current settings.':'Save the current settings with a name for a person or region.');
+};
+$('load-routing-profile').onclick=()=>{
+  const profile=state.review.routingProfiles.find(p=>p.id===$('routing-profile').value);if(!profile)return;
+  applyRoutingSettings(profile.settings);
+  profileNotice(`Loaded “${profile.name}”. Slider changes leave the saved profile unchanged until you Update.`);
+};
+function saveNamedProfile(update) {
+  try {
+    const id=update?$('routing-profile').value:crypto.randomUUID();if(!id)return;
+    state.review.routingProfiles=saveRoutingProfile(state.review.routingProfiles,{id,name:$('routing-profile-name').value,settings:state.review.routing});
+    renderRoutingProfiles(id);saveProfileLibrary(`${update?'Updated':'Saved'} “${$('routing-profile-name').value}” for use across studies.`);
+  } catch(error){profileNotice(error.message,true);}
+}
+$('save-routing-profile').onclick=()=>saveNamedProfile(false);
+$('update-routing-profile').onclick=()=>saveNamedProfile(true);
+$('delete-routing-profile').onclick=()=>{
+  const id=$('routing-profile').value,profile=state.review.routingProfiles.find(p=>p.id===id);if(!profile)return;
+  state.review.routingProfiles=state.review.routingProfiles.filter(p=>p.id!==id);
+  $('routing-profile-name').value='';renderRoutingProfiles('');saveProfileLibrary(`Deleted “${profile.name}”. Current routing settings are unchanged.`);
+};
+$('export-routing-profiles').onclick=()=>showExport('qtopo-routing-profiles.json',JSON.stringify(routingProfileExport(state.review.routingProfiles),null,2),'application/json');
+window.addEventListener('storage',event=>{
+  if(event.key!==PROFILE_STORAGE_KEY||!state.review)return;
+  try {state.review.routingProfiles=validateRoutingProfiles(event.newValue?JSON.parse(event.newValue):[]);renderRoutingProfiles();save();profileNotice('Saved profiles updated from another tab.');}
+  catch {profileNotice('Could not read profiles changed in another tab. Export a backup of this review.',true);}
+});
 function currentEntry() { return state.review.cases[state.c.id]; }
 function alternative() { return currentEntry().routes.find(r => r.id === state.selected); }
 function section() { return currentEntry().segments.find(s => `section:${s.id}` === state.selected); }
@@ -339,7 +393,7 @@ function caseStyle(c, data) {
       { id:'sections-halo',type:'line',source:'sections',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff9e9','line-width':6,'line-opacity':0.9}},
       { id:'sections',type:'line',source:'sections',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#c36728','line-width':['case',['get','selected'],3.5,2.5]}},
       { id:'attempts-halo',type:'line',source:'attempts',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff','line-width':5,'line-opacity':0.8}},
-      { id:'attempts',type:'line',source:'attempts',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#7550b3','line-width':['case',['get','selected'],3,2],'line-opacity':['case',['get','selected'],1,0.7]}},
+      { id:'attempts',type:'line',source:'attempts',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':['match',['get','travelMode'],'trail',ROUTE_COLORS.trail,'heatmap',ROUTE_COLORS.heatmap,ROUTE_COLORS.bushbash],'line-width':['case',['get','selected'],3,2],'line-opacity':['case',['get','selected'],1,0.7]}},
       { id:'overrides-halo',type:'line',source:'overrides',paint:{'line-color':'white','line-width':6}},
       { id:'overrides',type:'line',source:'overrides',paint:{'line-color':'#a34268','line-width':3,'line-dasharray':[3,2]}},
       { id:'alternatives-halo', type:'line', source:'alternatives', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'white','line-width':['case',['get','selected'],6,4],'line-opacity':0.8} },
@@ -435,6 +489,7 @@ function fitSection() {
 function contourDetail() {
   if(!state.ready)return;
   const interval=visibleContourInterval(state.c,map.getZoom(),state.interval);
+  syncStudyContours(map,$('show-contours').checked&&interval!==null);
   $('contour-detail').textContent=interval===null?'Zoom in for contours.':`Showing ${interval} m lines at this zoom${interval>state.interval?' · zoom in for finer contours':''}.`;
 }
 
@@ -522,7 +577,7 @@ function renderAttemptGeometry() {
   map.getSource('attempts').setData({type:'FeatureCollection',features:currentEntry().segments.flatMap(s=>{
     if(attemptBeingEdited(s.id))return [];
     const result=attempts.result(s.id);
-    return result?.status==='ok' ? [line(result.points,{id:s.id,selected:`section:${s.id}`===state.selected})] : [];
+    return routeDisplayFeatures(result,{id:s.id,selected:`section:${s.id}`===state.selected});
   })});
   map.getSource('overrides').setData({type:'FeatureCollection',features:currentEntry().segments.flatMap(s=>{
     if(attemptBeingEdited(s.id))return [];
@@ -539,6 +594,12 @@ function renderRouteStatus(result,preparing) {
   box.classList.toggle('error',failed||prefError);
   $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?result.message:result?.status==='ok'?`Route ready · ${(result.metrics.length/1000).toFixed(2)} km · Cost ${Number.isFinite(result.metrics.cost)?Math.round(result.metrics.cost).toLocaleString():'partial (overrides)'}`:result?.status==='running'?'Calculating route…':section()?'Queued for routing…':'Select a section to route.');
   $('route-status-retry').hidden=!failed&&!prefError;
+  const progress=routeSearchProgress(result),row=$('route-search-progress'),bar=$('route-search-bar');
+  row.hidden=!progress||!!pending||!!preparing;
+  if(progress){$('route-search-detail').textContent=progress.label;
+    if(progress.budget){bar.max=progress.budget;bar.value=progress.count;}
+    else bar.removeAttribute('value');
+  }
 }
 $('route-status-retry').onclick=()=>{
   for(const key of ['trails','heatmap'])if(state.data?.[key+'Status']==='error')state.data[key+'Status']=undefined;
@@ -596,7 +657,9 @@ function renderAttempts() {
     }));
     $('attempt-summary').textContent=`A → ${s.waypoints.length?s.waypoints.map((_,i)=>i+1).join(' → ')+' → ':''}B · ${s.waypoints.length} required stop${s.waypoints.length===1?'':'s'}. ${isEndpointCase(state.c)?`Estimates sample the ${sourceResolution(state.c)} every 5 m along the attempt.`:'Comparison samples both routes every 5 m.'}${gap?' Recorded gain/loss omitted because the GPX has a gap.':''}`;
     $('cost-breakdown').textContent=Object.entries((result.verifiedTerrainMetrics||result.metrics).breakdown||{}).map(([key,value])=>`${WEIGHT_FIELDS.find(f=>f.key===key)?.label||key}: ${Math.round(value).toLocaleString()}`).join(' · ');
-    $('cost-note').textContent=`Relative score under the current settings; lower is preferred. ${result.overrides?.length?'Only verified legs have a cost; straight overrides are excluded. ':''}${((result.metrics.trailLength||result.verifiedTerrainMetrics?.trailLength||0)/1000).toFixed(2)} km follows mapped trails.`;
+    const trailLength=result.metrics.trailLength||result.verifiedTerrainMetrics?.trailLength||0;
+    $('cost-note').textContent=`Relative score under the current settings; lower is preferred. ${result.overrides?.length?'Only verified legs have a cost; straight overrides are excluded. ':''}${(trailLength/1000).toFixed(2)} km follows mapped trails.`;
+    if(state.review.routing.useTrails)$('attempt-summary').textContent+=` ${(trailLength/1000).toFixed(2)} km on mapped trails.`;
     if(result.overrides?.length)$('attempt-summary').textContent+=` ${result.overrides.length} straight-line override${result.overrides.length===1?'':'s'} (dashed): water and terrain checks bypassed on those legs.`;
   } else {
     const progress=result?.progress;
@@ -605,10 +668,10 @@ function renderAttempts() {
     const missing=result?.status==='outside-coverage'&&anchorName?`${anchorName} is outside the prepared ${sourceResolution(state.c)} or needs missing cells.`
       :result?.status==='blocked-water'&&anchorName?`${anchorName} is in mapped water or on its shoreline. Move it onto land; it has not been snapped automatically.`
       :result?.status==='blocked-slope'&&anchorName?`${anchorName} touches ground above the ${result.maxSlopeDegrees}° slope limit. Move it or change the limit; it has not been snapped automatically.`:null;
-    $('attempt-summary').textContent=missing||result?.message || (result?.status==='running'?`Calculating “${s.name}”…${Number.isFinite(count)?` ${count.toLocaleString()} cells searched.`:''}`:'Queued for terrain routing…');
+    $('attempt-summary').textContent=missing||result?.message || (result?.status==='running'?`Calculating “${s.name}”…${Number.isFinite(count)?` ${count.toLocaleString()} search steps.`:''}`:'Queued for terrain routing…');
   }
   const w=state.review.routing.weights;
-  $('attempt-weights').textContent=`Current cost starts with ${w.distance} × distance + ${w.ascent} × ascent + ${w.descent} × descent. Additional weights: sidehilling ${w.crossSlope}, spur preference ${w.spur}, gullies ${w.gully}, steep grades ${w.steepGrade}. Spur shape looks 12, 32 and 64 m to each side of a point. ${state.review.routing.smoothing?'Smoothing moves points at most 2 m, while preserving required stops.':'Smoothing is off.'} Search allows 500,000 expansions per terrain-routed leg, capped at 2 million per section. These starting weights have not been fitted to your hikes.`;
+  $('attempt-weights').textContent=`Current cost starts with ${w.distance} × distance + ${w.ascent} × ascent + ${w.descent} × descent. Off-track weights: sidehilling ${w.crossSlope}, spur preference ${w.spur}, gullies ${w.gully}, steep grades ${w.steepGrade}. Spur shape looks 12, 32 and 64 m to each side of a point. ${state.review.routing.smoothing?'Smoothing moves off-track points at most 4 m, while preserving required stops and mapped trails.':'Smoothing is off.'} Search allows 500,000 expansions per terrain-routed leg, capped at 2 million per section. These starting weights have not been fitted to your hikes.`;
 }
 function renderWeightControls() {
   $('use-trails').checked=state.review.routing.useTrails;$('use-heatmap').checked=state.review.routing.useHeatmap;
@@ -870,11 +933,17 @@ $('add-waypoint').onclick=()=>{
 };
 $('restore-summits').onclick=()=>{const s=section();if(!s||isEndpointCase(state.c))return;checkpoint();s.ignoredSummits=[];changed();};
 $('retry-attempts').onclick=()=>updateAttempts(true);
-for(const [id,key]of [['use-trails','useTrails'],['use-heatmap','useHeatmap']])$(id).onchange=e=>{state.review.routing[key]=e.target.checked;$('routing-heatmap-options').hidden=!state.review.routing.useHeatmap;save();updateAttempts();renderAttempts();};
-$('routing-heatmap-activity').onchange=e=>{state.review.routing.heatmapActivity=e.target.value;save();updateAttempts();renderAttempts();};
+function showRoutingHeatmap() {
+  if(!state.review.routing.useHeatmap)return;
+  overlayControls.set({...overlayControls.value,heatmap:true,heatmapActivity:state.review.routing.heatmapActivity});
+  try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(overlayControls.value));}catch{}
+  void applyMapOverlays();
+}
+for(const [id,key]of [['use-trails','useTrails'],['use-heatmap','useHeatmap']])$(id).onchange=e=>{state.review.routing[key]=e.target.checked;$('routing-heatmap-options').hidden=!state.review.routing.useHeatmap;if(key==='useHeatmap')showRoutingHeatmap();save();updateAttempts();renderAttempts();};
+$('routing-heatmap-activity').onchange=e=>{state.review.routing.heatmapActivity=e.target.value;showRoutingHeatmap();save();updateAttempts();renderAttempts();};
 $('max-route-slope').onchange=e=>{try{state.review.routing=routingSettings({...state.review.routing,maxRouteSlopeDegrees:Number(e.target.value)});save();updateAttempts();renderAttempts();}catch(error){notice(error.message,true,true);}};
 $('smooth-attempt').onchange=e=>{state.review.routing.smoothing=e.target.checked;save();updateAttempts();renderAttempts();};
-$('reset-weights').onclick=()=>{state.review.routing=routingSettings();renderWeightControls();save();updateAttempts();renderAttempts();};
+$('reset-weights').onclick=()=>applyRoutingSettings();
 $('export-attempt').onclick=()=>{
   const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return;
   try {
@@ -945,8 +1014,16 @@ $('merge-import').onclick = () => {
   try {
     const text=$('import-content').value;
     if(new Blob([text]).size>5*1024*1024)throw new Error('Review files must be smaller than 5 MiB');
-    state.review=mergeReviews(state.review,JSON.parse(text),state.manifest,()=>crypto.randomUUID());
-    state.histories.clear();renderWeightControls();changed();notice('Review imported. Existing notes and alternatives have been kept.',false,true);
+    const imported=JSON.parse(text);
+    if(imported?.type===PROFILE_EXPORT_TYPE) {
+      state.review.routingProfiles=mergeRoutingProfiles(state.review.routingProfiles,readRoutingProfileExport(imported),()=>crypto.randomUUID());
+      renderRoutingProfiles();saveProfileLibrary('Profiles imported. Choose one and Load to use it.');
+      notice('Routing profiles imported. Current route settings are unchanged.',false,true);
+    } else {
+      state.review=mergeReviews(state.review,imported,state.manifest,()=>crypto.randomUUID());
+      state.histories.clear();renderRoutingProfiles();renderWeightControls();showRoutingHeatmap();changed();
+      saveProfileLibrary('Review and its saved profiles imported.');notice('Review imported. Existing notes, alternatives and saved profiles have been kept.',false,true);
+    }
     $('import-dialog').close();
   } catch(error){$('import-status').textContent=`Import failed: ${error.message}`;}
 };
@@ -1043,6 +1120,14 @@ async function start() {
   }
   $('export-review').disabled=false;
   $('open-import').disabled=false;
+  try {
+    // The shared browser library is authoritative: an older terrain pack must
+    // not resurrect a profile that was deleted while viewing another pack.
+    const profiles=localStorage.getItem(PROFILE_STORAGE_KEY);
+    if(profiles!==null)state.review.routingProfiles=validateRoutingProfiles(JSON.parse(profiles));
+    else if(state.review.routingProfiles.length)localStorage.setItem(PROFILE_STORAGE_KEY,JSON.stringify(state.review.routingProfiles));
+  } catch {profileNotice('Saved profiles could not be loaded. Profiles in this review are still available to export.',true);}
+  renderRoutingProfiles();
   renderWeightControls();
   renderCaseOptions();
   const [west,south,east,north]=state.manifest.cases[0]?.bounds||[152.8,-27.6,153.2,-27.2];

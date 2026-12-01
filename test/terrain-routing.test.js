@@ -214,7 +214,7 @@ test('configured weights affect costs, invalid values are rejected, and smoothin
   const smooth=createTerrainRouter(s.grid,s.buffer,{smoothing:true}).route(request);
   assert.equal(raw.status,'ok');assert.equal(smooth.status,'ok');assert.equal(raw.points.length,smooth.points.length);
   assert.deepEqual(smooth.waypointIndices.map(i=>smooth.points[i]),[request.start,...request.waypoints,request.end]);
-  assert.ok(smooth.points.every((p,i)=>distance(p,raw.points[i])<=2+1e-7));
+  assert.ok(smooth.points.every((p,i)=>distance(p,raw.points[i])<=4+1e-7));
   assert.ok(smooth.points.some((p,i)=>distance(p,raw.points[i])>0.05));
   assert.ok(smooth.metrics.cost<=raw.metrics.cost*1.005+1e-6);
   const expensive=createTerrainRouter(s.grid,s.buffer,{smoothing:false,weights:{distance:2}}).route(request);
@@ -327,6 +327,7 @@ test('mapped lines have lower horizontal and vertical cost and alone bypass slop
   const normal=createTerrainRouter(s.grid,s.buffer,{useTrails:false,maxSlopeDegrees:60,maxRouteSlopeDegrees:60}).route({start,end});
   assert.equal(normal.status,'ok');assert.ok(Math.abs(low.metrics.breakdown.ascent/normal.metrics.breakdown.ascent-.2)<1e-5);
   assert.ok(Math.abs(low.metrics.breakdown.distance/low.metrics.length-.2)<1e-5);
+  for(const key of ['steepGrade','crossSlope','gully','spur'])assert.equal(low.metrics.breakdown[key],0,'published trail tread avoids off-track terrain penalties');
   assert.ok(Math.abs(Object.values(low.metrics.breakdown).reduce((a,b)=>a+b,0)-low.metrics.cost)<1e-6);
   assert.equal(createTerrainRouter(s.grid,s.buffer,{trails,useTrails:false,maxSlopeDegrees:15}).route({start,end}).status,'blocked-slope');
   assert.equal(createTerrainRouter(s.grid,s.buffer,{trails,maxSlopeDegrees:15}).route({start:s.coordinate(5,12),end}).status,'blocked-slope','nearby ground does not inherit a trail slope exception');
@@ -340,6 +341,26 @@ test('trails cannot override water or missing native terrain',async()=>{
   assert.equal(createTerrainRouter(missing.grid,missing.buffer,{trails}).route({start,end}).status,'no-route');
 });
 
+test('trail departure is a one-off cost that discourages shortcuts without blocking required departures',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(81,141),start=s.coordinate(25,20),end=s.coordinate(55,20);
+  const trails=trailCollection([start,s.coordinate(25,120),s.coordinate(55,120),end]);
+  const weights={ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0};
+  const off=createTerrainRouter(s.grid,s.buffer,{trails,weights:{...weights,leaveTrail:0}}).route({start,end});
+  const router=createTerrainRouter(s.grid,s.buffer,{trails,weights:{...weights,leaveTrail:100}});
+  const on=router.route({start,end});
+  assert.equal(off.status,'ok');assert.equal(on.status,'ok');
+  assert.ok(off.metrics.trailDepartures>0);assert.ok(on.metrics.trailLength>225);
+  assert.equal(on.metrics.trailDepartures,0);assert.equal(on.metrics.breakdown.leaveTrail,0);
+  assert.ok(on.travelSegments.every(s=>s.mode==='trail'));
+  const forced=router.route({start,end:s.coordinate(55,15)});
+  assert.equal(forced.status,'ok');assert.equal(forced.metrics.trailDepartures,1);
+  assert.equal(forced.metrics.breakdown.leaveTrail,100);
+  assert.ok(Math.abs(forced.metrics.cost-Object.values(forced.metrics.breakdown).reduce((a,b)=>a+b,0))<1e-6);
+  const disabled=createTerrainRouter(s.grid,s.buffer,{trails,useTrails:false,weights}).route({start,end});
+  assert.equal(disabled.metrics.trailDepartures,0);assert.equal(disabled.metrics.breakdown.leaveTrail,0);
+  assert.ok(disabled.travelSegments.every(s=>s.mode==='bushbash'));
+});
+
 function studyHeat(s,alpha){
   const [lon,lat]=s.coordinate(0,0),n=2**15;
   const minX=Math.floor((lon+180)/360*n),minY=Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n);
@@ -349,6 +370,7 @@ test('heat intensity discounts all costs, only strong enabled heat overrides slo
   const {createTerrainRouter}=await routerModule,s=scene(61,21,x=>100+.8*x),start=s.coordinate(5,10),end=s.coordinate(55,10),heatmap=studyHeat(s,255);
   const settings={heatmap,useHeatmap:true,maxSlopeDegrees:15,maxRouteSlopeDegrees:10};
   const strong=createTerrainRouter(s.grid,s.buffer,settings).route({start,end});assert.equal(strong.status,'ok',strong.message);assert.ok(strong.metrics.heatmapLength>49);
+  assert.ok(strong.travelSegments.every(s=>s.mode==='heatmap'));
   const ordinary=createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees:60,maxRouteSlopeDegrees:60}).route({start,end});
   assert.ok(Math.abs(strong.metrics.breakdown.ascent/ordinary.metrics.breakdown.ascent-.35)<1e-5);
   assert.ok(Math.abs(strong.metrics.breakdown.distance/strong.metrics.length-.35)<1e-5);

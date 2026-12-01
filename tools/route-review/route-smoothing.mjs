@@ -120,3 +120,17 @@ export function smoothRouteLeg(vertices, {
   }
   return result;
 }
+
+// Keep mapped trail edges exact while smoothing every intervening off-trail
+// run. Previously one trail edge disabled smoothing for the entire waypoint leg.
+export function smoothTerrainRoute(vertices, options) {
+  const result=vertices.slice();let start=0;
+  for(let i=1;i<=vertices.length;i++) {
+    if(i<vertices.length&&!vertices[i].trailFromPrevious)continue;
+    if(i-start>2)result.splice(start,i-start,...smoothRouteLeg(vertices.slice(start,i),{
+      ...options,passes:6,maxDisplacementMetres:4,
+    }));
+    start=i;
+  }
+  return result;
+}

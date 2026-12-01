@@ -75,6 +75,10 @@ The collapsible key distinguishes general vegetation, rainforest, forest plantat
 
 ## Create a study in the viewer
 
+**Routing settings → Saved routing profiles** remembers complete sets of weights, slope limits, mapped-trail and Strava preferences, and smoothing. Name a profile for a person, region or method, then **Save new**. **Load** applies it to the current review and recalculates routes; subsequent edits leave the saved profile unchanged until **Update**. Profiles are shared across studies in this browser, and deleting a profile leaves the current settings unchanged. They do not switch automatically by location.
+
+Review exports include the profiles. **Export profiles** produces a smaller file that can be imported through the header's **Import** button in any terrain library or another browser. Importing this file adds profiles without changing the current route; conflicting profiles are retained separately. Profiles are browser preferences, not public server accounts or shared edits.
+
 **New study** opens beside the map. Click start **A**, any required intermediate stops, then end **B**; each further click extends B and makes the previous point a stop. Drag markers, select a point to replace it, remove points or use **Undo point**. QTopo's normal map remains available outside the prepared terrain, using the main app's state boundary to switch between QLD and NSW. Choose the terrain margin, then **Create and preview route**. Initial DEM and water requests include every clicked stop.
 
 **Find a place or coordinates** uses the same search module as the main app, with worldwide place lookup for the Canadian studies too. Choose a result to centre the map, then click a route point or use **Add search result as next point**. Decimal and hemisphere/DMS coordinates are parsed locally; place names use the hosted Photon service, without a local database. An optional **Enter coordinates** panel accepts A/B in decimal latitude, longitude order.

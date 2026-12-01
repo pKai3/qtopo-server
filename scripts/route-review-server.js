@@ -8,7 +8,7 @@ const {createStudyJobs,readStudyBody} = require('./route-study-jobs');
 
 const ROOT = path.resolve(__dirname, '..');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
-  '.json': 'application/json', '.geojson': 'application/geo+json', '.png': 'image/png', '.pbf': 'application/x-protobuf', '.f32': 'application/octet-stream' };
+  '.json': 'application/json', '.geojson': 'application/geo+json', '.png': 'image/png', '.ico': 'image/x-icon', '.pbf': 'application/x-protobuf', '.f32': 'application/octet-stream' };
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
   studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false }) {
@@ -33,7 +33,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     if (!file.startsWith(base + path.sep) || !fs.statSync(file).isFile()) throw new Error('Review assets must remain within their directory');
     files.set(url, file);
   }
-  for (const name of ['index.html', 'review.css', 'review.mjs', 'profile.mjs', 'profile-alignment.mjs', 'waypoints.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs', 'routing-config.mjs', 'route-smoothing.mjs', 'summits.mjs', 'water.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
+  for (const name of ['index.html', 'review.css', 'review.mjs', 'profile.mjs', 'profile-alignment.mjs', 'waypoints.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs', 'routing-config.mjs', 'routing-profiles.mjs', 'route-smoothing.mjs', 'route-display.mjs', 'summits.mjs', 'water.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
   for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
@@ -41,6 +41,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   for(const name of ['urls.mjs','qld-context.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   for(const name of ['study-draft.mjs','study-map.mjs','trails.mjs','heatmap.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   for(const name of ['map-search.mjs','preview.mjs','map-overlays.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css'])add(`/${name}`,path.join(ROOT,'public'),name);
+  add('/assets/icons/favicon.ico',path.join(ROOT,'assets/icons'),'favicon.ico');
   const ids = new Set();
   function registerCase(c, root, strict=false, replace=false) {
     const pendingFiles=new Map();

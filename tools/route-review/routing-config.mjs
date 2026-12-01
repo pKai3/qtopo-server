@@ -1,5 +1,6 @@
 export const WEIGHT_FIELDS = Object.freeze([
-  {key:'trailCost',label:'Trail cost multiplier',min:0.05,max:1,step:0.05,value:0.2,help:'0.2 charges 20% of normal distance, climb, descent and terrain costs on mapped trails.'},
+  {key:'trailCost',label:'Trail cost multiplier',min:0.05,max:1,step:0.05,value:0.2,help:'0.2 charges 20% of normal distance, climb and descent on mapped trails. Off-track terrain penalties do not apply to the trail tread.'},
+  {key:'leaveTrail',label:'Leaving a trail',min:0,max:2000,step:25,value:100,help:'One-off cost each time the route leaves a mapped trail. 100 equals 100 m of flat off-track travel at the default distance weight. Set 0 to disable.'},
   {key:'heatmapCost',label:'Strong heat cost multiplier',min:0.05,max:1,step:0.05,value:0.35,help:'Cost at maximum heat intensity; weaker traces get a smaller discount.'},
   {key:'distance',label:'Distance',min:0.1,max:5,step:0.1,value:1,help:'Higher favours shorter routes.'},
   {key:'ascent',label:'Ascent',min:0,max:40,step:1,value:14,help:'Cost per metre climbed; higher avoids extra climbing.'},
@@ -18,7 +19,7 @@ export function routingSettings(value) {
   if(Object.keys(value.weights).some(k=>!WEIGHT_FIELDS.some(f=>f.key===k)))throw new Error('Unknown routing weight');
   const weights={};
   for(const field of WEIGHT_FIELDS) {
-    const n=value.weights[field.key]??(['trailCost','heatmapCost'].includes(field.key)?field.value:undefined);
+    const n=value.weights[field.key]??(['trailCost','heatmapCost','leaveTrail'].includes(field.key)?field.value:undefined);
     if(!Number.isFinite(n)||n<field.min||n>field.max)throw new Error(`${field.label} weight must be between ${field.min} and ${field.max}`);
     weights[field.key]=n;
   }

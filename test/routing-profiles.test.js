@@ -1,0 +1,67 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const profiles = import('../tools/route-review/routing-profiles.mjs');
+const config = import('../tools/route-review/routing-config.mjs');
+const core = import('../tools/route-review/core.mjs');
+
+test('named routing profiles snapshot all preferences and can be updated without mutating the source', async () => {
+  const {saveRoutingProfile} = await profiles, {routingSettings} = await config;
+  const settings = routingSettings();
+  Object.assign(settings, {useTrails:false, useHeatmap:true, heatmapActivity:'run', maxRouteSlopeDegrees:22, maxSlopeDegrees:35, smoothing:false});
+  settings.weights.leaveTrail = 175;settings.weights.spur = 21;
+  const saved = saveRoutingProfile([], {id:'qld', name:' QLD rainforest ', settings});
+  assert.equal(saved[0].name, 'QLD rainforest');
+  assert.deepEqual(saved[0].settings, settings);
+  settings.weights.spur = 6;
+  assert.equal(saved[0].settings.weights.spur, 21, 'slider edits must not mutate saved profiles');
+  const updated = saveRoutingProfile(saved, {id:'qld', name:'Brogan · QLD', settings});
+  assert.equal(updated.length, 1);assert.equal(updated[0].settings.weights.spur, 6);
+  assert.equal(saved[0].name, 'QLD rainforest');assert.equal(saved[0].settings.weights.spur, 21);
+  assert.throws(() => saveRoutingProfile(updated, {id:'other', name:'brogan · qld', settings}), /already saved/);
+});
+
+test('profile import retains conflicting preferences and is idempotent, including long names', async () => {
+  const {mergeRoutingProfiles} = await profiles, {routingSettings} = await config;
+  const name = 'Rainforest '.repeat(7).trim(), original = {id:'region', name, settings:routingSettings()};
+  const incoming = structuredClone(original);incoming.settings.weights.gully = 0;
+  const merged = mergeRoutingProfiles([original], [incoming], () => 'imported');
+  assert.equal(merged.length, 2);assert.equal(merged[0].settings.weights.gully, 8);assert.equal(merged[1].settings.weights.gully, 0);
+  assert.notEqual(merged[0].id, merged[1].id);assert.notEqual(merged[0].name, merged[1].name);
+  assert.deepEqual(mergeRoutingProfiles(merged, [incoming], () => assert.fail('Repeated import')), merged);
+  const changed = structuredClone(incoming);changed.settings.weights.gully = 2;
+  const again = mergeRoutingProfiles(merged, [changed], () => 'imported-2');
+  assert.equal(again.length, 3);assert.ok(again.every(p => p.name.length <= 80));
+  assert.deepEqual(mergeRoutingProfiles(again, [changed], () => assert.fail('Repeated import')), again);
+});
+
+test('profiles export independently of terrain and survive review exports, imports and legacy migration', async () => {
+  const {routingProfileExport,readRoutingProfileExport} = await profiles, {routingSettings} = await config;
+  const {emptyReview, validateReview, mergeReviews} = await core;
+  const manifest = {datasetId:'pack', cases:[]}, review = emptyReview(manifest);
+  review.routingProfiles = [{id:'canada', name:'Canada · ridges', settings:routingSettings()}];
+  review.routingProfiles[0].settings.weights.ascent = 28;
+  assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest), review);
+  const old = structuredClone(review);delete old.routingProfiles;
+  assert.deepEqual(validateReview(old,manifest).routingProfiles, []);
+  const merged = mergeReviews(old,review,manifest,()=>assert.fail());
+  assert.deepEqual(merged.routingProfiles, review.routingProfiles);
+  const exported = routingProfileExport(review.routingProfiles);
+  assert.equal(exported.datasetId, undefined, 'profiles can be shared across independent terrain libraries');
+  assert.deepEqual(readRoutingProfileExport(JSON.parse(JSON.stringify(exported))),review.routingProfiles);
+  assert.throws(()=>readRoutingProfileExport({...exported,version:99}),/Unsupported/);
+  assert.throws(()=>readRoutingProfileExport({type:exported.type,version:1}),/Unsupported/);
+});
+
+test('invalid profiles cannot import impossible weights or slope limits and old profiles gain new defaults', async () => {
+  const {validateRoutingProfiles,MAX_PROFILES} = await profiles, {routingSettings} = await config;
+  const profile = {id:'one', name:'Test', settings:routingSettings()};
+  delete profile.settings.weights.leaveTrail;
+  assert.equal(validateRoutingProfiles([profile])[0].settings.weights.leaveTrail,100);
+  assert.throws(()=>validateRoutingProfiles([profile,profile]),/Invalid saved/);
+  assert.throws(()=>validateRoutingProfiles([{...profile,name:' '}]),/Invalid saved/);
+  assert.throws(()=>validateRoutingProfiles(Array.from({length:MAX_PROFILES+1},(_,i)=>({...profile,id:String(i)}))),/at most/);
+  profile.settings.maxSlopeDegrees=90;
+  assert.throws(()=>validateRoutingProfiles([profile]),/Maximum ground slope/);
+  profile.settings.maxSlopeDegrees=45;profile.settings.weights.trailCost=-1;
+  assert.throws(()=>validateRoutingProfiles([profile]),/Trail cost multiplier/);
+});

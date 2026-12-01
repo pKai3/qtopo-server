@@ -10,6 +10,19 @@ const options = { evaluateEdge: flatEdge, interpolate, distance };
 const length = points => points.slice(1).reduce((sum, p, i) => sum + distance(points[i], p), 0);
 const key = (a, b) => JSON.stringify([a.coordinate, b.coordinate]);
 
+test('mixed trail legs smooth stair steps on both sides without moving any trail edge or junction', async () => {
+  const { smoothTerrainRoute, smoothRouteLeg } = await smoothing;
+  const raw = [[0,0],[8,0],[8,8],[16,8],[24,8],[24,16],[32,16],[32,24],[40,24]].map(([x,y],i)=>vertex(x,y,i));
+  raw[4].trailFromPrevious=true;
+  const result=smoothTerrainRoute(raw,options), previous=smoothRouteLeg(raw.slice(0,4),options);
+  assert.equal(result[0],raw[0]);assert.equal(result.at(-1),raw.at(-1));
+  assert.equal(result[3],raw[3]);assert.equal(result[4],raw[4]);
+  assert.ok(distance(result[1],raw[1])>distance(previous[1],raw[1]),'additional passes soften the visible grid steps');
+  assert.notEqual(result[6],raw[6],'a trail does not suppress smoothing on the rest of the leg');
+  assert.ok(result.every((p,i)=>distance(p,raw[i])<=4));
+  assert.ok(length(result)<length(raw));
+});
+
 function crossesBox(a, b, box) {
   let lo = 0, hi = 1;
   for (const [axis, min, max] of [['x', box[0], box[2]], ['y', box[1], box[3]]]) {

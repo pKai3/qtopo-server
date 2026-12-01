@@ -1,4 +1,5 @@
 import { routingSettings } from './routing-config.mjs';
+import { validateRoutingProfiles, mergeRoutingProfiles } from './routing-profiles.mjs';
 
 const EARTH = 6371008.8;
 const MERCATOR = 6378137;
@@ -107,7 +108,7 @@ export function routeStats(points, sample, spacing = 5) {
 }
 
 export function emptyReview(manifest) {
-  return { version: 2, datasetId: manifest.datasetId, routing:routingSettings(), cases: Object.fromEntries(manifest.cases.map(c => [c.id, {
+  return { version: 2, datasetId: manifest.datasetId, routing:routingSettings(), routingProfiles:[], cases: Object.fromEntries(manifest.cases.map(c => [c.id, {
     recordedNotes: '', routes: [], segments: (isEndpointCase(c) ? [{id:'endpoint-route',name:'Start to end'}] : c.suggestedSegments || [])
       .map(s => ({...s, notes: '', waypoints: isEndpointCase(c)?(c.initialWaypoints||[]).map((point,i)=>({id:`initial-stop-${i+1}`,name:`Stop ${i+1}`,point:[...point],positionMode:'free'})):[]})),
   }])) };
@@ -119,6 +120,7 @@ export function validateReview(value, manifest) {
   }
   const output = emptyReview(manifest);
   output.routing=routingSettings(value.routing);
+  output.routingProfiles=validateRoutingProfiles(value.routingProfiles);
   const text = (s, max) => typeof s === 'string' && s.length <= max;
   if (Object.keys(value.cases).some(id => !manifest.cases.some(c => c.id === id))) throw new Error('Unknown case in review');
   const priorIds = manifest.previousCaseIds?.[value.datasetId];
@@ -209,6 +211,7 @@ export function mergeReviews(current, imported, manifest, newId) {
   // Imported geometry is evaluated using the incoming review's explicit model.
   // Legacy reviews without settings preserve the current model selection.
   if(imported.routing!==undefined)merged.routing=incoming.routing;
+  merged.routingProfiles=mergeRoutingProfiles(merged.routingProfiles,incoming.routingProfiles,newId);
   for (const c of manifest.cases) {
     // An older import contains no decisions about a newly added case. Do not
     // merge its initialised blank section into the user's current work.

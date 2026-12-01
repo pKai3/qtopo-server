@@ -85,11 +85,10 @@ NSW’s published tile index selects the available vector parent at high zooms, 
 
 ### Appearance profiles
 
-The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DEFAULT_PROFILE`, initially `readable`. Choose an **Appearance** in the viewer and use **Copy QLD + NSW tile URL** to add that profile as a separate Gaia source.
+The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DEFAULT_PROFILE`, initially `readable`. Choose a **Basemap** in the viewer and use **Copy QLD + NSW tile URL** to add that profile as a separate Gaia source.
 
 | URL path | Appearance |
 |---|---|
-| `/classic/{z}/{x}/{y}.png` | Existing colours, symbols and desktop sizing |
 | `/readable/{z}/{x}/{y}.png` | Revised colours, water masking and icon-label placement, with prepared NSW 2 m contours when available |
 | `/hillshade/{z}/{x}/{y}.png` | Readable with subtle DEM terrain shading where prepared; ordinary Readable elsewhere |
 | `/ready/hillshade/{z}/{x}/{y}.png` | Same appearance; waits for completed terrain before delivering a PNG to Gaia or another external client |
@@ -100,11 +99,11 @@ The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DE
 | `/mobile/{z}/{x}/{y}.png` | Mobile sizing (formerly Mobile 3×) |
 | `/nsw-2m/{z}/{x}/{y}.png` | Readable with official NSW 2 m derived contours; available after preparation |
 
-`/mobile-3x/{z}/{x}/{y}.png` remains an alias to Mobile, using the same live style and rendered cache. Mobile 2× and the original enlarged variants are retired from the viewer choices; existing URLs remain compatible. Open `/classic` for the Classic viewer. Readable is the default on `/`.
+`/mobile-3x/{z}/{x}/{y}.png` remains an alias to Mobile, using the same live style and rendered cache. Mobile 2× and the original enlarged variants are retired from the viewer choices; existing URLs remain compatible. Classic has been retired; old Classic links and tile URLs now resolve to Readable. Readable is the default on `/`.
 
-These names always select the current recipe; no version suffix is required. QLD/NSW selection remains automatic. The PNG dimensions and XYZ geography stay the same. Readable, Mobile, Mobile 2×, Readable Light, Hiking Light, and the explicit NSW 2 m profile use the independent prepared contour source once available. Classic and the original enlarged variants retain their existing sources. Source data, fonts and sprites are shared; prepared styles, rendered tiles and prefetch groups are isolated by profile. Classic retains the previous cache revision exactly. Saved style files are never overwritten. Recipe changes get fresh server cache revisions without clearing any existing cache; Gaia's own saved/offline tiles still require a refresh or download to see changes.
+These names always select the current recipe; no version suffix is required. QLD/NSW selection remains automatic. The PNG dimensions and XYZ geography stay the same. Readable, Mobile, Mobile 2×, Readable Light, Hiking Light, and the explicit NSW 2 m profile use the independent prepared contour source once available. Source data, fonts and sprites are shared; prepared styles, rendered tiles and prefetch groups are isolated by profile. Saved style files are never overwritten. Recipe changes get fresh server cache revisions without clearing any existing cache; Gaia's own saved/offline tiles still require a refresh or download to see changes.
 
-Readable and Mobile use softer land/contour colours and stronger text halos. Power lines are thin grey dashes at every display scale. In QLD, opaque water polygons cover waterway skeleton lines inside permanent water bodies while keeping external creek segments and drawing shorelines, roads and bridges above them. QLD point symbols that previously centred icon and text together let their label choose a clear side; the icon remains at its actual location. Existing custom label offsets are respected. NSW uses its own published ordering and collision rules, with larger features and revised water/contour colours. Pre-rendered NSW map sheets cannot be restyled.
+Readable and Mobile use softer land/contour colours and stronger text halos. Walking trails have dark green strokes and light outlines in both bundled and installed profiles. Maintained Readable and Mobile styles ship with the app, so fresh installs and local previews use the same defaults as the live map. Power lines are thin grey dashes at every display scale. In QLD, opaque water polygons cover waterway skeleton lines inside permanent water bodies while keeping external creek segments and drawing shorelines, roads and bridges above them. QLD point symbols that previously centred icon and text together let their label choose a clear side; the icon remains at its actual location. Existing custom label offsets are respected. NSW uses its own published ordering and collision rules, with larger features and revised water/contour colours. Pre-rendered NSW map sheets cannot be restyled.
 
 Advanced clients can request `/raster/{profile}/{provider}/{z}/{x}/{y}.png` or `/styles/{profile}/{provider}.json`. Legacy provider-specific routes follow the configured default. `/api/providers` lists profiles, aliases, retired-choice visibility and absolute tile templates; `/?profile=mobile&mode=raster` opens the Mobile preview.
 
@@ -133,12 +132,20 @@ Compute uses `/?profile=readable&hillshade=compute`; external clients can still
 use `/ready/hillshade/{z}/{x}/{y}.png`. `DEFAULT_PROFILE` remains `readable`.
 
 **Light** uses Esri's [World Hillshade](https://services.arcgisonline.com/arcgis/rest/services/Elevation/World_Hillshade/MapServer)
-as ready-made browser tiles, without downloading DEMs or preparing shading.
+as ready-made tiles, without downloading DEMs or preparing terrain shading.
+QTopo converts their brightness into transparent black shadows, preserving
+basemap colours in both vector and raster views. The opacity slider controls
+shadow strength. Source images and converted PNGs share the disposable resource
+cache; concurrent requests reuse the same download and conversion.
 It uses globally available zoom 13 tiles and enlarges them at closer zooms.
 Source attribution is retained; these tiles are not stored as offline DEM data.
+Each active overlay has a **Copy tile URL** button. Hillshade URLs contain only
+transparent shading; Strava URLs retain the selected activity and palette.
+Set overlay opacity in the receiving map app. Light accepts zooms through 18
+by enlarging its zoom 13 source, matching the browser view.
 
-**Strava heatmap** has a separate toggle, opacity, activity filter and colour
-palette. All 47 activity/group choices and six palettes from the
+**Strava heatmap** has **Off / All / Foot / Cycle / Water / Winter** controls,
+opacity, a specific activity filter and a colour palette. All 47 activity/group choices and six palettes from the
 [heatmap guide](https://tjasz.github.io/heatmap/) are available. Tiles use the
 fixed `strava.csinger.com` upstream through QTopo's normal resource cache,
 with independent cache keys per activity and colour; zoom 15 tiles enlarge at
@@ -456,7 +463,7 @@ ssh root@your-server 'docker exec qtopo-server-latest node scripts/profiles.js e
 ssh root@your-server 'docker exec -i qtopo-server-latest node scripts/profiles.js sync -' < mobile-3x.json
 ```
 
-Use `docker exec -u <PUID>:<PGID>` when the container runs as a configured Unraid user. The CLI also accepts ordinary file paths and has `list` and `validate` commands. The JSON's `id` determines the URL: keeping `mobile-3x` updates that existing source; changing it to a new name creates another source. Classic is protected from file overrides, and syncing does not change `DEFAULT_PROFILE`.
+Use `docker exec -u <PUID>:<PGID>` when the container runs as a configured Unraid user. The CLI also accepts ordinary file paths and has `list` and `validate` commands. The JSON's `id` determines the URL: keeping `mobile-3x` updates that existing source; changing it to a new name creates another source. Retired Classic URLs remain aliases to Readable, and syncing does not change `DEFAULT_PROFILE`.
 
 One file contains both state styles. Sync validates it before installation and keeps the previous file under `/data/styles/history`. Sync a history file to roll back. New requests detect changes within 250 ms; in-flight requests finish with their captured style. Only changed styles get new raster cache identities, and old tiles remain available for rollback. Live profiles use immediate HTTP revalidation, but Gaia's downloaded/offline tiles may still need refreshing in the app. Invalid file edits keep the last valid in-memory profile; always use the CLI to avoid leaving invalid data on disk across a restart.
 
@@ -680,3 +687,7 @@ The live rendering checks depend on public government services. If an upstream s
 The bundled NSW style is a snapshot of its published service style, with its source URL recorded in metadata. Existing local styles are never overwritten by an update.
 
 Automatic state selection uses the shared QLD–NSW border from the [ABS ASGS 2021 State and Territory boundary](https://geo.abs.gov.au/arcgis/rest/services/ASGS2021/STE/MapServer/0), simplified to approximately 5 metres and rounded to six decimal places. © Australian Bureau of Statistics, CC BY 4.0. The NSW vector basemap also covers the ACT. The shared border is extended across service coverage to retain river and coastal water. It is used to combine map imagery, not as a surveyed boundary.
+
+Routing renders mapped trail/road travel in blue, Strava-guided travel in amber, and bushbashing in purple. Explicit straight-line overrides remain dashed. The **Leaving a trail** weight adds a one-off departure cost (default 100; 0 disables it), in addition to the cheaper distance/climb/descent cost on mapped trails. Route progress reports search steps and budget use, not a guessed completion percentage. Terrain expansion reuses verified matching source chunks on their original grid and downloads only missing windows.
+
+**Routing settings → Saved routing profiles** saves named sets of weights, slope limits, trail/Strava preferences and smoothing for a person or region. Profiles persist across studies in the same browser. Load to apply, Update to replace a saved snapshot, or export/import profiles independently of terrain data to share them with another browser. Review exports include the profile library as well.
