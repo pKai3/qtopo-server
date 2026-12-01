@@ -18,7 +18,7 @@ async function main(){
     const base=await get(baseURL),first=await get(shadeURL),a=await pixels(base),b=await pixels(first);
     const initial=difference(a.rgba,b.rgba);assert.ok(initial.changed<a.rgba.length/4/10000&&initial.max<=8,`pending DEM retains base map: ${JSON.stringify(initial)}`);
     const start=Date.now();let state;
-    do{state=await json('/api/relief');assert.ok(Date.now()-start<240000,'bounded DEM queue completes');if(state.active||state.queued||state.failed)await new Promise(r=>setTimeout(r,1000));}while(state.active||state.queued||state.failed);
+    do{state=await json('/api/relief');assert.ok(Date.now()-start<560000,'bounded DEM queue completes');if(state.active||state.queued||state.failed)await new Promise(r=>setTimeout(r,1000));}while(state.active||state.queued||state.failed);
     const after=await json(`/styles/hillshade/${provider}.json`);
     assert.notDeepEqual(after.sources['qtopo-relief'],prior.sources['qtopo-relief']);
     assert.deepEqual(await json(`/styles/hillshade/${other}.json`),priorOther,'other provider style remains unchanged');

@@ -4,7 +4,7 @@ const { loadConfig } = require('../lib/config');
 
 test('storage and request limits use the chosen defaults and are independently configurable', () => {
   const defaults = loadConfig({});
-  assert.equal(defaults.cacheMaxBytes, 20 * 1024 ** 3);
+  assert.equal(defaults.cacheMaxBytes, 10 * 1024 ** 3);
   assert.equal(defaults.cacheMinFreeBytes, 5 * 1024 ** 3);
   assert.equal(defaults.requestTimeoutMs, 120000);
   const custom = loadConfig({ CACHE_MAX_GIB: '0', CACHE_MIN_FREE_GIB: '2.5', REQUEST_TIMEOUT_SECONDS: '240', CACHE_CHECK_INTERVAL_SECONDS: '10' });

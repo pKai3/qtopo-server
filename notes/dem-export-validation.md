@@ -17,7 +17,7 @@ The underlying publisher/server cause has not been established.
 
 The first automatic downloader retained an invalid TIFF before testing values,
 then reused that same TIFF on every retry. This made otherwise recoverable gaps
-persistent. The corrected loader checks retained values before reuse, preserves
+persistent. The initial corrected loader checks retained values before reuse, preserves
 rejected bytes for diagnosis, and promotes only a validated response to the
 reusable source pointer. It makes at most 16 fresh exports per job within the
 same 8 MiB/time budgets. The queue still stops after three failed jobs; persistent
@@ -56,10 +56,9 @@ previously verified native-grid crop supplied an independent pixel comparison.
 The 2048 square had 2,049,012 overlapping reference samples, with zero RMSE and
 zero maximum difference. Other trials obtained valid 1024 square exports too;
 chunk dimensions do not determine whether the service returns correct values.
-These one-off timings are not throughput benchmarks. Large native chunks remain
-research: the main live downloader still retains 260 square **display resamples**,
-not routing-ready native-resolution blocks. Reusing larger retained native blocks
-across map zooms needs a separate bounded acquisition/cache integration.
+These one-off timings are not throughput benchmarks. At that stage large native chunks remained research; the per-tile downloader
+retained 260 square display resamples. The follow-up below replaces that acquisition
+mechanism at fine map scales.
 
 ## Checks
 
@@ -71,3 +70,70 @@ across map zooms needs a separate bounded acquisition/cache integration.
   relief source; avoiding redraw of unchanged relief tiles remains future work.
 - Gaia first-download/preparation workflow remains deferred. There was no live
   server deployment.
+
+## Follow-up: four workers and shared native blocks
+
+The next implementation groups neighbouring demand into fixed blocks and runs
+up to four workers. Fine QLD blocks use the native survey service grid and supply
+three zoom levels (16 detail tiles, four intermediate tiles and one parent).
+The mosaic remains a separate, explicitly resampled experiment.
+
+A cold-cache run requesting the same 48 z17 tiles completed in 8.14 seconds,
+with the first block published after 3.62 seconds. Six native blocks generated
+126 tiles across zooms 15–17, covering 6.94 km²; all 48 requested tiles were ready.
+Total transfer was 29.09 MiB, including metadata and rejected responses. Four
+workers were active. The fixed blocks deliberately cover more than the requested
+3.47 km²; neighbouring and lower-zoom tiles can then be served without another
+download. These are observed local runs, not guaranteed latency or a controlled
+network benchmark.
+
+Resource reservations now account for concurrent workers. Each block remains
+bounded to 32 MiB/120 seconds, and publication is atomic per completed block.
+New timing fields separate upstream service/transfer time, retry delay, local
+preparation and worker overhead. Browser drawing is not part of those timings.
+
+Instrumented follow-up QLD blocks spent approximately 0.59–0.88 seconds in local
+validation/resampling/shading and 1.34–3.40 seconds in upstream service/transfer.
+Worker startup/IPC added about 0.10–0.17 seconds. Shared metadata-lock wait and
+intentional retry delays are recorded separately, so they are not mistaken for
+local CPU work. A second cold run filled the same requested area in 11.18 seconds;
+a later pan encountered a bounded retry for one block, so these fast runs do not
+eliminate the publisher's intermittent bad-export tail latency.
+
+NSW's block encountered upstream timeouts before succeeding on its bounded retry
+(9.2 seconds for the successful job). Its original four-minute smoke-test wait
+expired just before recovery; post-recovery checks confirmed shaded PNG output,
+immutable earlier snapshots and stable caches. The smoke wait now accommodates
+the configured three-job timeout/backoff ceiling rather than pretending service
+latency is always short.
+
+A pan trial filled five new blocks promptly but one rejected-value job entered
+the older 60-second backoff, taking 72.5 seconds to finish all 48 requested tiles.
+The final scheduler distinguishes this known numeric-validation failure from
+network failures: it retries invalid values after 5 then 15 seconds, while
+network failures retain 60/120-second delays. The three-job cap remains intact.
+
+
+### Shared cache and matched comparison (2026-12-01)
+
+Both local previews now use four DEM workers, at most four simultaneous service
+requests, and a one-block ring of lower-priority prefetch. The daily transfer
+quota was removed at the user's request. Automatic source TIFFs, shaded tiles,
+vector tiles and rendered PNGs share the normal 10 GiB cache budget. Eviction
+removes terrain areas and index entries together, protects active workers, and
+permits fresh demand afterward. Explicit manual/routing datasets remain retained.
+The shared cleaner can make room before a bounded DEM download starts.
+
+246 JavaScript tests and 34 Python/GDAL checks passed for the block/cache work.
+The subsequent redundant-scan optimization passed the 24 affected JS checks and
+14 fetch checks (one new test). Managed workers no longer scan the whole terrain
+cache before and after every job; the shared cleaner owns this accounting.
+
+An opportunistic comparison of 30 recent completed blocks in each live preview,
+with different user-selected areas, measured survey/mosaic median total times of
+4.61/5.71 s, service/export times of 1.72/4.29 s, and local preparation times of
+2.56/1.36 s. These precede removal of per-worker directory scans and are not a
+controlled source benchmark. Both previews continued publishing normal shaded
+blocks after the survey preview passed its former daily quota. One survey block
+remains exhausted after invalid numeric exports; its base-map fallback remains
+visible, rather than retrying without limit or inventing relief.

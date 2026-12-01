@@ -44,17 +44,21 @@ export function reliefAttribution(profile, provider) {
 
 export function reliefStatus(status,view={}) {
   if(!status.enabled) return 'Terrain shading where prepared; the usual map elsewhere.';
-  const paused = {'daily-limit':'daily download limit reached','retained-limit':'retained data limit reached',
-    'waiting-space':'waiting for disk space','waiting-memory':'waiting for memory','waiting-map':'waiting for map rendering',
+  const paused = {'waiting-space':'reclaiming cache space','waiting-memory':'waiting for memory','waiting-map':'waiting for map rendering',
     'waiting-resources':'waiting for resources'}[status.phase];
+  const active=status.queueUnit==='blocks'?`${status.active || 0}/${status.concurrency} areas active · `:'';
   let message = paused ? `Terrain shading: ${paused}. The usual map remains available.`
-    : status.active || status.queued ? `Preparing terrain shading · ${status.ready || 0} tiles ready · ${status.queued || 0} queued. Updates automatically.`
+    : status.active || status.queued ? `Preparing terrain shading · ${active}${status.ready || 0} tiles ready · ${status.queued || 0} queued. Updates automatically.`
     : `Terrain shading loads as you browse · ${status.ready || 0} tiles ready. The usual map shows where elevation is unavailable.`;
-  if(status.failed)message+=` ${status.failed} tiles could not prepare elevation; the usual map remains visible.`;
+  if(status.failed)message+=` ${status.failed} ${status.queueUnit==='blocks'?(status.failed===1?'area':'areas'):(status.failed===1?'tile':'tiles')} could not prepare elevation; the usual map remains visible.`;
+  if(status.prefetchQueued||status.prefetchActive)message+=` Nearby prefetch: ${status.prefetchActive||0} active, ${status.prefetchQueued||0} queued.`;
+  if(status.cachePolicy==='shared'&&status.cacheBytes!=null)message+=` Shared map cache: ${(status.cacheBytes/1024**3).toFixed(2)}${status.maxCacheBytes?` / ${(status.maxCacheBytes/1024**3).toFixed(0)}`:''} GiB; older areas are evicted as needed.`;
   const zoom=Math.min(Math.round((view.zoom??16)+1),view.provider==='nsw'?15:17);
   const coverage=(status.coverage||[]).filter(c=>c.zoom===zoom && (!view.provider||view.provider==='auto'||view.provider===c.provider));
   if(coverage.length) message+=` Retained at this map scale: ${coverage.map(c=>`${c.areaKm2.toFixed(2)} km² in ${c.provider.toUpperCase()}`).join('; ')}.`;
   if(status.transferredBytes)message+=` Downloaded: ${(status.transferredBytes/1024**2).toFixed(1)} MiB.`;
-  if(status.lastTile) {const t=status.lastTile;message+=` Last tile: ${t.areaKm2.toFixed(2)} km² · ${(t.elapsedMs/1000).toFixed(1)} s · ${(t.downloadedBytes/1024**2).toFixed(2)} MiB.`;}
+  if(status.lastBlock){const b=status.lastBlock;message+=` Last area: ${b.areaKm2.toFixed(2)} km² · ${b.tiles} tiles across zoom levels · ${(b.elapsedMs/1000).toFixed(1)} s · ${(b.downloadedBytes/1024**2).toFixed(2)} MiB.`;
+    if(b.timings?.localPreparationSeconds!=null)message+=` Service/download: ${((b.timings.metadataSeconds||0)+(b.timings.exportSeconds||0)).toFixed(1)} s; local preparation: ${b.timings.localPreparationSeconds.toFixed(1)} s.`;}
+  else if(status.lastTile) {const t=status.lastTile;message+=` Last tile: ${t.areaKm2.toFixed(2)} km² · ${(t.elapsedMs/1000).toFixed(1)} s · ${(t.downloadedBytes/1024**2).toFixed(2)} MiB.`;}
   return message;
 }

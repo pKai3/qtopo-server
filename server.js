@@ -70,7 +70,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const renderer = dependencies.renderer || createRenderer(config, undefined, flyby, {}, files);
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
   const nativeZoom = dependencies.nativeZoom || createTileIndex(config, cache, files);
-  const storage = dependencies.storage || createCacheStorage(config, L, { files });
+  const storage = dependencies.storage || createCacheStorage(config, L, { files, stores: automaticRelief.cacheStore ? [automaticRelief.cacheStore] : [] });
+  automaticRelief.attachStorage?.(storage);
   files.written = size => storage.written?.(size);
   const app = express();
   const interruptedResponses = new WeakSet();
@@ -513,11 +514,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   });
   const healthTimer = setInterval(status, 5000); healthTimer.unref();
   return { app, providers, actions, storage, start: () => {
-    automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queued > 0 || renderer.stats?.active > 0 || storage.stats?.pressure || storage.stats?.readFailed);
+    automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queued > 0 || renderer.stats?.active > 0);
     return contours.start();
-  }, close() {
+  }, async close() {
     stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); cache.close?.();
-    return Promise.all([storage.close(), contours.close(), relief.close(), automaticRelief.close()]);
+    await storage.close(); // Finish structured-cache eviction before closing its index.
+    return Promise.all([contours.close(), relief.close(), automaticRelief.close()]);
   } };
 }
 async function main() {
