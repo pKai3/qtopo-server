@@ -47,8 +47,8 @@ async function fixture(t) {
   const config = loadConfig({ DATA_DIR: dir, RELIEF_AUTO_ENABLED: '0', PORT: '0', NSW_CONTOURS_ENABLED: '0', PREFETCH_RADIUS: '0', PREFETCH_ZOOM: '0',
     CLEANUP_INTERVAL_MINUTES: '0', CACHE_MAX_GIB: '0', CACHE_MIN_FREE_GIB: '0' });
   const messages = [], relief = createRelief(config, { warn: (...args) => messages.push(args) });
-  const jobs = [];
-  const instance = await createApp(config, { relief, nativeZoom: async () => 12,
+  const jobs = [], lookups=[];
+  const instance = await createApp(config, { relief, nativeZoom: async (...args) => {lookups.push(args);return 12;},
     cache: { stats: {}, get() { throw new Error('No upstream requests allowed'); }, close() {} },
     renderer: { stats: {}, close() {}, async render(job) {
       jobs.push(job);
@@ -61,7 +61,7 @@ async function fixture(t) {
   const url = `http://127.0.0.1:${listener.address().port}`;
   instance.app.locals.internalOrigin = url;
   t.after(async () => { listener.closeAllConnections(); await new Promise(r => listener.close(r)); await instance.close(); await fs.rm(dir, { recursive: true, force: true }); });
-  return { config, relief, jobs, messages, url, root: config.reliefDir };
+  return { config, relief, jobs, lookups, messages, url, root: config.reliefDir };
 }
 
 test('Hillshade is optional, follows Readable and preserves both browser and native base maps before DEM preparation', async t => {
@@ -77,6 +77,36 @@ test('Hillshade is optional, follows Readable and preserves both browser and nat
     assert.equal((await fetch(`${s.url}/raster/hillshade/${provider}/15/30258/19054.png`)).status, 200);
     assert.equal(s.jobs.at(-1).style.sources[SOURCE], undefined);
   }
+});
+
+test('transparent hillshade profiles contain only relief, bypass vector coverage and export an empty editable base',async t=>{
+  const s=await fixture(t);
+  for(const id of ['hillshade-overlay','hillshade-mosaic-overlay']) {
+    const catalog=await (await fetch(s.url+'/api/providers')).json(),profile=catalog.profiles.find(p=>p.id===id);
+    assert.equal(profile.overlay,true);assert.equal(profile.rasterReady,`${s.url}/ready/${id}/{z}/{x}/{y}.png`);
+    for(const provider of ['qld','nsw']) {
+      const style=await (await fetch(`${s.url}/styles/${id}/${provider}.json`)).json();
+      assert.deepEqual(style,{version:8,sources:{},layers:[]},'unprepared overlay has no base map');
+      const response=await fetch(`${s.url}/ready/${id}/${provider}/15/30258/19054.png`);
+      assert.equal(response.status,200);assert.equal(response.headers.get('x-qtopo-terrain'),'complete');
+      assert.equal(response.headers.get('cache-control'),'public, max-age=0');
+      assert.deepEqual(s.jobs.at(-1).style,style);
+    }
+    const exported=await profileCLI(['export',id,'-'],s.config);await syncProfile(s.config,exported);
+    assert.deepEqual(exported.styles.qld,{version:8,sources:{},layers:[]});
+    const invalid=structuredClone(exported);invalid.styles.qld.layers.push({id:'opaque',type:'background'});
+    assert.throws(()=>validateProfile(invalid),/editable base must be empty/);
+  }
+  await publish(s.root);await publish(s.root,'b','nsw');await s.relief.refresh(true);
+  for(const id of ['hillshade-overlay','hillshade-mosaic-overlay'])for(const provider of ['qld','nsw']) {
+    const style=await (await fetch(`${s.url}/styles/${id}/${provider}.json`)).json();
+    assert.deepEqual(validateStyleMin(style),[]);assert.deepEqual(Object.keys(style.sources),[SOURCE]);
+    assert.equal(style.layers.length,1);assert.equal(style.layers[0].source,SOURCE);assert.equal(style.layers[0].type,'raster');
+    assert.equal(style.sprite,undefined);assert.equal(style.glyphs,undefined);
+    assert.equal((await fetch(`${s.url}/ready/${id}/${provider}/15/30258/19054.png`)).status,200);
+    assert.equal((await fetch(`${s.url}/raster/${id}/nsw-topo/15/30258/19054.png`)).status,400);
+  }
+  assert.equal(s.lookups.length,0,'relief-only requests do not need vector tile indexes');
 });
 
 test('publishing relief affects only that provider and appearance; original revisions remain available', async t => {
@@ -147,6 +177,8 @@ test('Hillshade inherits live Readable edits, exports only its base and respects
   const base = { format: 1, id: 'readable', name: 'My Readable', styles: { qld: require('../styles/style.json'), nsw: require('../styles/nsw.style.json') } };
   await syncProfile(s.config, base); await catalog.refresh(true);
   const profile = catalog.get('hillshade'); assert.deepEqual(profile.styles, base.styles);
+  const mosaic=catalog.get('hillshade-mosaic');assert.deepEqual(mosaic.styles,base.styles);
+  assert.equal((await profileCLI(['export','hillshade-mosaic','-'],s.config)).styles.qld.sources[SOURCE],undefined);
   const exported = await profileCLI(['export', 'hillshade', '-'], s.config);
   assert.equal(exported.id, 'hillshade'); assert.equal(exported.styles.qld.sources[SOURCE], undefined);
   await syncProfile(s.config, { ...exported, name: 'My relief' });
@@ -154,6 +186,7 @@ test('Hillshade inherits live Readable edits, exports only its base and respects
   const token = catalog.get('hillshade').token;
   await syncProfile(s.config, { ...base, name: 'New base' }); await catalog.refresh(true);
   assert.equal(catalog.get('hillshade').token, token);
+  assert.notEqual(catalog.get('hillshade-mosaic').token,mosaic.token,'mosaic independently follows the edited Readable base');
   const malicious = structuredClone(base); malicious.styles.qld.layers.push({ id: SOURCE, type: 'background' });
   assert.throws(() => validateProfile(malicious), /reserved/);
   assert.throws(() => loadConfig({ RELIEF_DIR: '/data/raster/relief' }), /separate/);

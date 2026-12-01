@@ -6,7 +6,7 @@ const os=require('node:os');
 const {EventEmitter}=require('node:events');
 const {createHash}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
-const {createReliefAuto,eligible,blockTiles,blockFor}=require('../lib/relief-auto');
+const {createReliefAuto,createReliefPool,eligible,blockTiles,blockFor}=require('../lib/relief-auto');
 const {loadConfig}=require('../lib/config');
 const {EMPTY}=require('../lib/relief');
 const tile={z:16,x:60655,y:38123};
@@ -54,10 +54,10 @@ async function fixture(t,changes={},behavior={}){
     else {finishes.push(finish);if(!behavior.hold)scheduled=setTimeout(finish,5);}
     return child;
   };
-  const deps={spawn:launch,now:()=>clock,memory:()=>memory};
+  const deps={spawn:launch,now:()=>clock,memory:()=>memory,pool:behavior.pool};
   const service=await createReliefAuto(config,{},deps);
   t.after(async()=>{await service.close();await fs.rm(dir,{recursive:true,force:true});});
-  return {service,config,deps,root:path.join(config.reliefDir,'automatic'),get calls(){return calls;},get renders(){return renders;},finishRender:(i=renderFinishes.length-1)=>renderFinishes[i](),progress:(i=progresses.length-1)=>progresses[i](),finish:(i=finishes.length-1)=>finishes[i](),memory:value=>{memory=value;},advance:n=>{clock+=n;}};
+  return {service,config,deps,root:path.join(config.reliefDir,config.reliefQldSource==='mosaic'?'automatic-mosaic':'automatic'),get calls(){return calls;},get renders(){return renders;},finishRender:(i=renderFinishes.length-1)=>renderFinishes[i](),progress:(i=progresses.length-1)=>progresses[i](),finish:(i=finishes.length-1)=>finishes[i](),memory:value=>{memory=value;},advance:n=>{clock+=n;}};
 }
 test('automatic relief returns immediately, publishes provider snapshots atomically and preserves old fallback',async t=>{
   const f=await fixture(t,{}, {hold:true}),s=f.service,old=snapshot(s),nsw=s.datasets().nsw;
@@ -119,6 +119,34 @@ test('published data survives restart and shutdown terminates active work withou
   const g=await fixture(t,{}, {hold:true});g.service.start();g.service.request('qld',tile);await until(()=>g.calls===1);
   await g.service.close();
   const db=new DatabaseSync(path.join(g.root,'index.sqlite'));assert.equal(db.prepare('SELECT count(*) AS n FROM tiles').get().n,0);db.close();
+});
+
+test('NSW sampling upgrade regenerates on demand without reusing old shading or changing QLD snapshots',async t=>{
+  const f=await fixture(t),s=f.service,nsw={z:15,x:30274,y:19071};
+  s.start();s.request('qld',tile);s.request('nsw',nsw);
+  await until(()=>s.status().ready===42&&s.status().active===0);
+  const prior=s.datasets(),oldSnapshot=prior.nsw.tiles.split('/')[3];await s.close();
+  const raw=path.join(f.root,'blocks/nsw/13/7568/4767/original.tif');await fs.writeFile(raw,'preserve source');
+  const db=new DatabaseSync(path.join(f.root,'index.sqlite')),old=Buffer.from('old grid shading');
+  db.prepare("UPDATE tiles SET png=?,sha256=? WHERE provider='nsw'").run(old,hash(old));
+  db.exec("DELETE FROM metadata WHERE key IN ('nsw-sampling-recipe','nsw-first-revision'); UPDATE block_jobs SET state='queued',stage='render' WHERE provider='nsw'");
+  db.close();
+  const updated=await createReliefAuto(f.config,{},f.deps);t.after(()=>updated.close());
+  assert.deepEqual(updated.datasets().qld,prior.qld);
+  const fresh=updated.datasets().nsw.tiles.split('/')[3];assert.notEqual(fresh,oldSnapshot);
+  assert.deepEqual((await updated.readTile('nsw',oldSnapshot,nsw,{enqueue:false})).data,old,'old snapshots remain immutable');
+  assert.deepEqual((await updated.readTile('nsw',fresh,nsw,{enqueue:false})).data,EMPTY,'new snapshots cannot fall back to old grid artefacts');
+  assert.equal(updated.status().ready,21);assert.equal(updated.status().queued,0,'boot must not redownload old views');
+  assert.equal(await fs.readFile(raw,'utf8'),'preserve source');
+  const check=new DatabaseSync(path.join(f.root,'index.sqlite'));
+  assert.equal(check.prepare("SELECT stage FROM block_jobs WHERE provider='nsw'").get().stage,'download','old render work must reacquire corrected elevations');check.close();
+  const before=f.calls;updated.start();
+  const release=await updated.acquireMap('nsw',nsw);release();
+  assert.equal(f.calls,before+1,'finished delivery waits for a new download');
+  assert.deepEqual(updated.datasets().qld,prior.qld);
+  const regenerated=updated.datasets();await updated.close();
+  const reopened=await createReliefAuto(f.config,{},f.deps);t.after(()=>reopened.close());
+  assert.deepEqual(reopened.datasets(),regenerated,'migration runs only once');
 });
 
 test('experimental mosaic uses separate retained state and cannot reuse survey snapshots',async t=>{
@@ -291,4 +319,32 @@ test('waiting external clients keep their queued DEM block and start ahead of ne
   const state=()=>db.prepare('SELECT state FROM block_jobs WHERE provider=? AND z=? AND x=? AND y=?').get('qld',b.z,b.x,b.y).state;
   assert.equal(state(),'queued');s.start();await until(()=>f.calls===1);assert.equal(state(),'running');
   abort.abort(new Error('client left'));await rejected;db.close();
+});
+
+test('survey and mosaic share acquisition and processing caps without sharing source snapshots',async t=>{
+  const pool=createReliefPool(),settings={reliefDownloadConcurrency:2,reliefConcurrency:1},behavior={pool,hold:true,holdRender:true};
+  const a=await fixture(t,settings,behavior),b=await fixture(t,{...settings,reliefQldSource:'mosaic',reliefUrlPrefix:'/relief-auto-mosaic'},behavior);
+  assert.notEqual(snapshot(a.service),snapshot(b.service));assert.match(b.service.datasets().qld.tiles,/^\/relief-auto-mosaic\//);
+  for(const f of [a,b]){f.service.request('qld',tile);f.service.request('qld',{...tile,x:tile.x+4});f.service.start();}
+  await until(()=>a.calls+b.calls===2);assert.equal(pool.active.size,2);
+  const first=a.calls?a:b;await first.finish(0);
+  await until(()=>a.renders+b.renders===1&&a.calls+b.calls===3);
+  assert.equal([...pool.active].filter(r=>r.job.stage==='download').length,2);
+  assert.equal([...pool.active].filter(r=>r.job.stage==='render').length,1);
+  const other=first.calls>1?first:(first===a?b:a);await other.finish(other===first?1:0);
+  await until(()=>a.calls+b.calls===4);
+  assert.equal(a.renders+b.renders,1,'another source cannot bypass the shared CPU cap');
+  await first.finishRender(0);await until(()=>a.renders+b.renders===2);
+  assert.ok(a.service.status().ready+b.service.status().ready>=21);
+  await a.service.close();assert.equal(pool.active.size,b.service.status().active);
+});
+
+test('an external mosaic waiter takes priority over survey speculation in the shared pool',async t=>{
+  const pool=createReliefPool(),settings={reliefDownloadConcurrency:1,reliefConcurrency:1},behavior={pool,hold:true};
+  const a=await fixture(t,settings,behavior),b=await fixture(t,{...settings,reliefQldSource:'mosaic'},behavior),abort=new AbortController();
+  a.service.request('qld',tile);
+  const pending=b.service.acquireMap('qld',{z:15,x:Math.floor(tile.x/2),y:Math.floor(tile.y/2)},{signal:abort.signal});
+  const rejected=assert.rejects(pending,/client left/);
+  a.service.start();b.service.start();await until(()=>b.calls===1);assert.equal(a.calls,0);
+  abort.abort(new Error('client left'));await rejected;await b.service.close();await until(()=>a.calls===1);
 });

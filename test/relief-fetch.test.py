@@ -217,4 +217,43 @@ class BlockTests(unittest.TestCase):
             # before Float32 storage; different origins can differ by one ULP.
             np.testing.assert_allclose(da.ReadAsArray()[:,offset:],db.ReadAsArray()[:,:width],rtol=0,atol=3.1e-5)
 
+    def test_nsw_reprojected_service_grid_does_not_make_a_hillshade_lattice(self):
+        class ReprojectedNSW(HTTP):
+            def json(self,url,params):
+                return {**SERVICE,'pixelSizeX':5,'pixelSizeY':5,'extent':{'xmin':0,'ymax':0}}
+            def get(self,url,params,destination):
+                super().get(url,params,destination)
+                data=gdal.Open(str(destination),gdal.GA_Update);t=data.GetGeoTransform()
+                xx=t[0]+(np.arange(data.RasterXSize)+.5)*t[1]
+                yy=t[3]+(np.arange(data.RasterYSize)+.5)*t[5]
+                # A sloping plane on an original grid with different spacing.
+                # Nearest reprojection duplicates rows/columns periodically;
+                # bilinear interpolation exactly reconstructs this plane.
+                if params['interpolation']=='RSP_NearestNeighbor':
+                    xx=np.round(xx/5.7)*5.7;yy=np.round(yy/5.7)*5.7
+                values=800-.4*(xx[None,:]-16987000)-.3*(yy[:,None]+3284000)
+                values[80:90,80:90]=-9999
+                data.GetRasterBand(1).WriteArray(values.astype('float32'));data=None
+        class OldNearestNSW(ReprojectedNSW):
+            def get(self,url,params,destination):
+                return super().get(url,{**params,'interpolation':'RSP_NearestNeighbor'},destination)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);cfg=self.options(root/'fixed');cfg.provider='nsw';cfg.z=13;cfg.x=7568;cfg.y=4767
+            http=ReprojectedNSW();result=worker.fetch_tile(cfg,http)
+            self.assertFalse(result['nativeGrid']);self.assertEqual(len(http.exports),1)
+            self.assertEqual(http.exports[0]['interpolation'],'RSP_BilinearInterpolation')
+            self.assertEqual(result['sources'][0]['sampling'],'aligned-service-grid-bilinear')
+            self.assertEqual(result['sources'][0]['exportSpacingProjectedMetres'],[5,5])
+            self.assertIn('not original native',result['sources'][0]['processing'])
+            def shade(result,root,x=30274):
+                tile=next(t for t in result['tiles'] if t['tile']==[15,x,19071])
+                return gdal.Open(str(root/tile['png'])).ReadAsArray()[3]
+            fixed=shade(result,cfg.root)
+            cfg.root=root/'old';old=worker.fetch_tile(cfg,OldNearestNSW());bad=shade(old,cfg.root)
+            self.assertLess(float(fixed.std()),.6,'a plane should have uniform shading')
+            self.assertGreater(float(bad.std()),2,'fixture must expose nearest-neighbour grid artefacts')
+            self.assertLess(sum(t['validPixels'] for t in result['tiles']),21*65536,'nodata stays masked')
+            cfg.root=root/'fixed';again=ReprojectedNSW();worker.fetch_tile(cfg,again)
+            self.assertEqual(again.exports,[],'corrected exports are reusable')
+
 if __name__=='__main__':unittest.main()

@@ -213,3 +213,70 @@ unchanged demand/focus is coalesced, and waiting polls only read unless work nee
 requeuing. Active external waiters are protected from queue displacement and
 take precedence in both pools. Downloads no longer wait on PNG rendering;
 shading yields to actual foreground PNG work, not speculative prefetch.
+
+### Survey and mosaic appearances in one server
+
+`hillshade-mosaic` now provides its own live and finished PNG URLs alongside
+`hillshade`. It uses the QLD mosaic index and source URL namespace; NSW uses the
+existing shared preparation. The two QLD sources retain separate snapshots and
+cache identities, but share one acquisition/processing admission pool and cache
+budget. External waiters take priority across both sources. The existing source
+environment setting remains compatible without opening the mosaic index twice.
+
+265 JavaScript tests passed, covering source selection, NSW reuse, shared pool
+limits, priority across sources, cache identity isolation and selective browser
+refresh. Native smoke checks passed for both appearances in covered and uncovered
+QLD/NSW areas. A first finished mosaic request on the combined local server
+returned a 1024-pixel PNG in 7.91 s with X-QTopo-Terrain: complete. Browser
+inspection confirmed the Mosaic Hillshade selector, its finished-link button,
+automatic publication updates, preserved contours/labels and no console errors.
+
+### NSW hillshade grid artefacts
+
+At 152.6086, -28.2957, the isolated deployed NSW relief tiles showed a fine
+rectangular lattice. Shading the downloaded 995 × 995 Float32 DEM directly
+reproduced it before QTopo's local warping or tile boundaries. An otherwise
+identical lossless export with `RSP_BilinearInterpolation` removed the lattice.
+Adjacent identical elevation samples fell from 11.90% horizontally / 12.35%
+vertically with nearest-neighbour export to 0.00134% / 0.00238% with bilinear.
+The comparison used the same bounds, 5 projected-metre grid and shading settings.
+
+NSW's published Web Mercator grid must not be treated as unchanged original
+survey pixels. NSW detail exports now use bilinear interpolation on that same
+aligned service grid and explicitly record their resampling in provenance.
+QLD survey sampling and retained routing inputs are unchanged. See the publisher's
+[export interpolation parameter](https://developers.arcgis.com/rest/services-reference/enterprise/export-image/).
+
+The one-time NSW recipe migration changes its published revision, defers old
+work for reacquisition on demand, and excludes the old shading from new snapshots.
+Old immutable snapshots and source files remain available until normal cache
+eviction. QLD revisions and ordinary map caches remain unchanged. A synthetic
+reprojected sloping-plane regression reproduces the lattice with nearest sampling
+and checks uniform corrected shading, masked nodata, provenance and source reuse.
+Migration tests cover old snapshots, fresh fallback, finished delivery and restart
+reuse. All 266 JavaScript tests and 17 acquisition/GDAL tests passed locally.
+Both local previews use the correction. Browser vector and native raster views
+at the reported location showed continuous relief without the lattice or console
+errors. The completed 1024-pixel PNG returned HTTP 200 in 0.61 s. Its successful
+DEM attempt spent 21.87 s in export and 0.59 s in local preparation. An earlier
+45-second upstream read timeout plus the bounded retry delay pushed the first
+finished request past its 120-second deadline; the fix removes the grid, but does
+not claim to solve source latency or external-client timeout behaviour.
+
+### Transparent hillshade overlays
+
+`hillshade-overlay` and `hillshade-mosaic-overlay` expose live and finished PNG
+URLs plus standalone browser styles. They contain only the existing alpha-masked
+relief, use the same acquisition services and snapshots as their full-map
+counterparts, and omit vector coverage lookups, vector sources, glyphs, sprites,
+contours and backgrounds. Missing coverage is transparent. The finished path
+retains its bounded wait and completed-terrain guarantee. Live style edits and
+ordinary map caches remain separate.
+
+267 JavaScript tests passed. Native checks cover both overlay profiles in covered
+and uncovered QLD/NSW tiles: 1024-pixel dimensions, black-only RGB, translucent
+alpha, completely transparent missing coverage, and matching live/finished
+pixels. An isolated native border-compositor check preserved alpha 60 on one
+side and 90 on the other, without stacking shadows. Local browser vector and
+raster previews showed only shading, the new selectors and finished-link button,
+with no console errors. Both local preview containers use this implementation.

@@ -82,14 +82,19 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
       $('mode-label').textContent = raster ? 'Raster' : 'Vector';
       $('mode').disabled = provider.type === 'raster';
       $('profile').disabled = provider.type === 'raster';
-      $('relief-status').hidden = profile.id !== 'hillshade' || provider.type === 'raster';
-      $('copy-url').textContent=profile.rasterReady?'Copy finished Hillshade URL for Gaia':'Copy QLD + NSW tile URL';
+      $('relief-status').hidden = !profile.rasterReady || provider.type === 'raster';
+      $('copy-url').textContent=profile.rasterReady?`Copy finished ${profile.name} URL for Gaia`:'Copy QLD + NSW tile URL';
       $('hillshade-delivery').hidden=!profile.rasterReady;
+      $('hillshade-delivery').textContent=profile.overlay
+        ? 'Transparent hillshade only. Add the Gaia link above your normal map; it waits for finished shading. Areas without elevation stay transparent.'
+        : 'The browser updates as terrain arrives. The Gaia link waits for finished shading; areas without elevation use the normal map.';
       $('copy-live-url').hidden=!profile.rasterReady;
-      $('layers').disabled = raster;
-      $('layers').style.opacity = raster ? '0.45' : '1';
+      $('copy-live-url').textContent=`Copy live ${profile.name} tile URL`;
+      $('layers').disabled = raster || profile.overlay;
+      $('layers').style.opacity = raster || profile.overlay ? '0.45' : '1';
       $('tile-size').textContent = raster ? `${selected.tileSize} × ${selected.tileSize} raster tiles · ${selected.attribution}`
         : `Interactive vectors · ${selected.name}${provider.id === 'auto' ? ' · selected by map centre' : ''} · ${selected.attribution}`;
+      if(profile.overlay)$('tile-size').textContent=`Transparent hillshade only · ${raster?`${selected.tileSize} × ${selected.tileSize} PNG tiles`:'interactive preview'}`;
       $('status').textContent = ''; $('status').className = '';
       params.set('profile', profile.id); params.set('provider', provider.id); params.set('mode', $('mode').value);
       history.replaceState(null, '', (profile.id === 'classic' ? '/classic' : '/') + '?' + params.toString() + location.hash);
@@ -122,7 +127,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
         if (key === currentStyle) { syncUI(); return; }
         syncUI();
         const dataset=profile.relief?.[selection.provider.id];
-        if(base===currentBase && profile.id==='hillshade' && (selection.mode==='raster'||map.getSource('qtopo-relief'))) {
+        if(base===currentBase && profile.rasterReady && (selection.mode==='raster'||map.getSource('qtopo-relief'))) {
           currentStyle=key;const before=shownRelief;shownRelief=dataset;reliefChanged=true;
           if(selection.mode==='raster') {if(map.getSource('topo'))map.refreshTiles('topo');}
           else await refreshReliefTiles({map,provider:selection.provider.id,before,after:dataset,isCurrent:()=>currentStyle===key});
@@ -160,7 +165,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
       catch { window.prompt('Copy this QLD + NSW URL into Gaia or your GPS app:', url); }
     });
     $('copy-live-url').addEventListener('click',async()=>{
-      try{await navigator.clipboard.writeText(profile.raster);$('status').textContent='Live Hillshade URL copied. Early tiles may contain the base map while terrain prepares.';}
+      try{await navigator.clipboard.writeText(profile.raster);$('status').textContent=profile.overlay?'Live overlay URL copied. Tiles stay transparent while terrain prepares.':'Live Hillshade URL copied. Early tiles may contain the base map while terrain prepares.';}
       catch{window.prompt('Copy this live preview URL:',profile.raster);}
     });
     await switchStyle();
@@ -170,7 +175,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
       profile = catalog.profiles.find(p => p.id === profile.id);
       switchStyle();
     };
-    attachReliefUpdates({ onProfiles: updateProfiles, element: $('relief-status'), getView: () => ({provider:selection?.provider.id,zoom:map.getZoom()}) });
+    attachReliefUpdates({ onProfiles: updateProfiles, element: $('relief-status'), getView: () => ({provider:selection?.provider.id,zoom:map.getZoom(),profile:profile.id,overlay:profile.overlay}) });
     attachContourStatus({ element: $('contour-status'), panel: $('map-controls'),
       available: catalog.profiles.some(p => p.id === 'nsw-2m'),
       revision: catalog.profiles.find(p => p.id === 'nsw-2m')?.contourRevision,

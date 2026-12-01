@@ -15,7 +15,8 @@ export function attachReliefUpdates({ onProfiles, element, getView=()=>({}), doc
         if (!stopped && !doc.hidden && !controller.signal.aborted && Array.isArray(catalog.profiles)) onProfiles(catalog.profiles);
       }
       if(element) {
-        const status = await fetchImpl('/api/relief', {cache:'no-store',signal:controller.signal});
+        const view=getView(),source=['hillshade-mosaic','hillshade-mosaic-overlay'].includes(view.profile)&&view.provider!=='nsw'?'?profile=hillshade-mosaic':'';
+        const status = await fetchImpl('/api/relief'+source, {cache:'no-store',signal:controller.signal});
         if(status.ok && !stopped && !doc.hidden) element.textContent = reliefStatus(await status.json(),getView());
       }
     } catch { /* Optional relief availability must never interrupt the map. */ }
@@ -43,15 +44,15 @@ export function reliefAttribution(profile, provider) {
 }
 
 export function reliefStatus(status,view={}) {
-  if(!status.enabled) return 'Terrain shading where prepared; the usual map elsewhere.';
+  if(!status.enabled) return view.overlay?'Terrain shading where prepared; transparent elsewhere.':'Terrain shading where prepared; the usual map elsewhere.';
   const paused = {'waiting-space':'reclaiming cache space','waiting-memory':'waiting for memory','waiting-map':'waiting for map rendering',
     'waiting-resources':'waiting for resources'}[status.phase];
   const active=status.downloading!=null?`${status.downloading}/${status.downloadConcurrency} downloading · ${status.processing}/${status.processingConcurrency} processing · `
     : status.queueUnit==='blocks'?`${status.active || 0}/${status.concurrency} areas active · `:'';
-  let message = paused ? `Terrain shading: ${paused}. The usual map remains available.`
+  let message = paused ? `Terrain shading: ${paused}. ${view.overlay?'Unprepared areas stay transparent.':'The usual map remains available.'}`
     : status.active || status.queued ? `Preparing terrain shading · ${active}${status.ready || 0} tiles ready · ${status.queued || 0} queued. Updates automatically.`
-    : `Terrain shading loads as you browse · ${status.ready || 0} tiles ready. The usual map shows where elevation is unavailable.`;
-  if(status.failed)message+=` ${status.failed} ${status.queueUnit==='blocks'?(status.failed===1?'area':'areas'):(status.failed===1?'tile':'tiles')} could not prepare elevation; the usual map remains visible.`;
+    : `Terrain shading loads as you browse · ${status.ready || 0} tiles ready. ${view.overlay?'Areas without elevation stay transparent.':'The usual map shows where elevation is unavailable.'}`;
+  if(status.failed)message+=` ${status.failed} ${status.queueUnit==='blocks'?(status.failed===1?'area':'areas'):(status.failed===1?'tile':'tiles')} could not prepare elevation; ${view.overlay?'those areas stay transparent':'the usual map remains visible'}.`;
   if(status.prefetchQueued||status.prefetchActive)message+=` Nearby prefetch: ${status.prefetchActive||0} active, ${status.prefetchQueued||0} queued.`;
   if(status.cachePolicy==='shared'&&status.cacheBytes!=null)message+=` Shared map cache: ${(status.cacheBytes/1024**3).toFixed(2)}${status.maxCacheBytes?` / ${(status.maxCacheBytes/1024**3).toFixed(0)}`:''} GiB; older areas are evicted as needed.`;
   const zoom=Math.min(Math.round((view.zoom??16)+1),view.provider==='nsw'?15:17);

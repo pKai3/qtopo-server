@@ -7,7 +7,7 @@ const { validateStyleMin } = require('@maplibre/maplibre-gl-style-spec');
 const { loadConfig } = require('../lib/config');
 const { createProviders } = require('../lib/providers');
 const { seedStyles, createStyleCache, getStyle, styleRevision, renderStyle } = require('../lib/styles');
-const { profiles } = require('../lib/profiles');
+const { profiles, isReliefOverlay } = require('../lib/profiles');
 
 test('profiles validate for both states, preserve Classic and keep independent cache identities', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-profiles-'));
@@ -24,7 +24,7 @@ test('profiles validate for both states, preserve Classic and keep independent c
       revisions.add(prepared.revision); emptyRevisions.add(prepared.atZoom(null).revision);
       assert.deepEqual(validateStyleMin(prepared.style), [], `${id}/${profile.id}`);
       for (const scale of [0.5, 1, 3]) assert.deepEqual(validateStyleMin(renderStyle(prepared.style, scale)), []);
-      assert.deepEqual(prepared.style.sources, original.sources, 'no change to source detail or tile coordinates');
+      assert.deepEqual(prepared.style.sources, isReliefOverlay(profile.id)?{}:original.sources, 'overlays omit base sources; map profiles preserve their source detail');
       for (const layer of prepared.style.layers.filter(l => l.id.startsWith('powerlines-'))) {
         const before = original.layers.find(l => l.id === layer.id);
         if (profile.refined) {

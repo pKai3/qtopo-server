@@ -50,6 +50,10 @@ async function main() {
     assert.equal(finished.status,200);assert.equal(finished.headers.get('x-qtopo-terrain'),'complete');
     assert.deepEqual(Buffer.from(await finished.arrayBuffer()),shaded,'finished delivery reuses the prepared PNG');
     const a=await pixels(base), b=await pixels(shaded);
+    if(process.env.RELIEF_AUTO_ENABLED==='0') {
+      const mosaic=await get(`/ready/hillshade-mosaic/${provider}/${tile}.png`);
+      unchanged(b.data,(await pixels(mosaic)).data,'both appearances use the configured manual relief when acquisition is disabled');
+    }
     assert.equal(b.image.width,size); assert.equal(b.image.height,size);
     let changed=0, coloured=0;
     for (let i=0;i<a.data.length;i+=4) {
@@ -60,6 +64,20 @@ async function main() {
     if (name==='covered') assert.ok(changed>1000,'native output must show shading');
     else unchanged(a.data,b.data,'uncovered map matches Readable');
     assert.deepEqual(await get(`/raster/hillshade/${provider}/${tile}.png`),shaded,'cached request is stable');
+    for(const id of ['hillshade-overlay','hillshade-mosaic-overlay']) {
+      const overlay=await get(`/ready/${id}/${provider}/${tile}.png`),p=await pixels(overlay);
+      assert.equal(p.image.width,size);assert.equal(p.image.height,size);
+      let shadows=0,maximumAlpha=0;
+      for(let i=0;i<p.data.length;i+=4) {
+        assert.equal(p.data[i]+p.data[i+1]+p.data[i+2],0,'overlay contains only black shadow pixels');
+        maximumAlpha=Math.max(maximumAlpha,p.data[i+3]);if(p.data[i+3])shadows++;
+      }
+      assert.ok(maximumAlpha<128,'shading must stay translucent without an opaque background');
+      if(name==='covered')assert.ok(shadows>1000,'covered overlay contains visible relief');
+      else assert.equal(shadows,0,'missing coverage is fully transparent');
+      assert.deepEqual(await get(`/raster/${id}/${provider}/${tile}.png`),overlay,'live and finished overlay pixels agree');
+      await fs.writeFile(`/tmp/smoke/relief/${name}-${provider}-${id}.png`,overlay);
+    }
     const canvas=createCanvas(size*2,size+40),ctx=canvas.getContext('2d');
     ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
     ctx.drawImage(a.image,0,40);ctx.drawImage(b.image,size,40);
