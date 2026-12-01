@@ -20,7 +20,8 @@ async function main() {
   }
   await syncProfile(config, original);
   const first = await tile(), changed = structuredClone(original);
-  const roads = changed.styles.qld.layers.filter(l => l.id.startsWith('roads-') && l.type === 'line');
+  // Select the underlying road data, independent of profile-specific layer IDs.
+  const roads = changed.styles.qld.layers.filter(l => l.type === 'line' && l['source-layer']?.startsWith('Roads ('));
   assert.ok(roads.length);
   for (const road of roads) road.paint['line-color'] = '#f000f0';
   await syncProfile(config, changed);
