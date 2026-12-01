@@ -76,6 +76,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   automaticRelief.attachStorage?.(storage);
   files.written = size => storage.written?.(size);
   const app = express();
+  const routeReview=config.routeReviewDataDir?require('./scripts/route-review-server').createReviewHandler({
+    dataDir:config.routeReviewDataDir,studiesDir:config.routeStudiesDir,fetcherDir:config.routeFetcherDir,
+    maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,
+  }):null;
   const interruptedResponses = new WeakSet();
   app.set('trust proxy', admin.trustProxy);
   let activeRasterRequests = 0;
@@ -352,6 +356,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const available = profileCatalog.list().map(p => currentProfile(p.id)).filter(Boolean);
     const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x']);
     res.set('Cache-Control', 'no-cache').json({
+      routing: routeReview&&admin.canReadLogs(req)?{href:'/routing/'}:null,
       defaultProvider: config.defaultProvider, defaultProfile: config.defaultProfile === 'nsw-2m' && !contours.dataset ? 'readable' : config.defaultProfile,
       profiles: available.filter(p => p.id !== 'mobile-3x' || !available.some(other => other.id === 'mobile')).map(p => {
         const id = p.id === 'mobile-3x' ? 'mobile' : p.id;
@@ -528,6 +533,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if (typeof after !== 'string' || !/^\d+$/.test(after) || !Number.isSafeInteger(Number(after)) || (session != null && (typeof session !== 'string' || session.length > 64))) throw httpError('Invalid preview cursor', 400);
     res.set('Cache-Control', 'no-store').json(flyby.read(Number(after), session));
   });
+  if(routeReview) {
+    app.get(/^\/routing$/,admin.authorize,(_req,res)=>res.redirect(302,'/routing/'));
+    app.use('/routing',admin.authorize,routeReview.handle);
+  }
   app.get('/raster', (_req, res) => res.redirect(302, '/?mode=raster'));
   app.get('/classic', (_req, res) => res.sendFile(path.join(config.root, 'public/index.html')));
   app.use(express.static(path.join(config.root, 'public')));
@@ -548,7 +557,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queuedByPriority?.requested > 0 || renderer.stats?.activeByPriority?.requested > 0);
     return contours.start();
   }, async close() {
-    stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); cache.close?.();
+    stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); cache.close?.();routeReview?.close();
     await storage.close(); // Finish structured-cache eviction before closing its index.
     return Promise.all([contours.close(), relief.close(), automaticRelief.close()]);
   } };

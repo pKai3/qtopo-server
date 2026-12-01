@@ -2,7 +2,7 @@
 
 A private local map for terrain-routing case studies. Recording cases show the full original GPX and editable sections; endpoint cases use supplied coordinates with fixed start/end anchors. Both support required waypoints, manually drawn alternatives and provisional automated terrain attempts. Source resolution, credits and contour intervals are shown per case; the Queensland examples use verified **1 m LiDAR**, while the British Columbia endpoint example uses **30 m MRDEM** terrain.
 
-The tool has its own Docker image and loopback server. Personal GPXs, DEMs and reviews stay outside Git and outside the image. Production QTopo and its release workflows are unchanged. Once the pack is prepared, the viewer makes no external map requests.
+The viewer runs inside QTopo at `/routing/`, using its existing Queensland tile endpoint, normalization and cache. The local development image extends the published `pkai3/qtopo-server:latest`; personal GPXs, DEMs and reviews stay outside Git and the image. This does not publish a release. Prepared terrain is local; contextual map tiles can be fetched through QTopo when absent from its cache.
 
 ## Prepare the Queensland recording pack
 
@@ -53,15 +53,25 @@ Additional private studies retain the full O’Reilly’s–Running Creek and Mo
 
 ## Run locally
 
-With Docker running and the project's pinned MapLibre dependency installed:
+With Docker running, from a routing checkout containing the currently published QTopo revision:
 
 ```sh
 bash scripts/run-route-review.sh /absolute/path/to/qld-review-v2
 ```
 
-Open **http://127.0.0.1:8789**. The **`qtopo-route-review`** container binds only to loopback, mounts the pack read-only and restarts with Docker. Re-running the script rebuilds and replaces only this labelled container. Code is copied into the image, so it does not depend on a temporary development checkout. `REVIEW_VENDOR_DIR` may point to another checkout's `node_modules/maplibre-gl/dist`. Stop with `docker stop qtopo-route-review`.
+Open **http://127.0.0.1:8789/routing/**, or use **Bushbash routing →** on the main map at **http://127.0.0.1:8789/**. Keeping the existing host and port preserves browser reviews when moving from the standalone root page. The **`qtopo-route-review`** container binds only to loopback, mounts the pack read-only and restarts with Docker. Re-running the script replaces only this labelled container. Stop with `docker stop qtopo-route-review`.
 
-Alternatively, run `REVIEW_DATA_DIR=/absolute/path/to/qld-review-v2 node scripts/route-review-server.js` with Node 24 and the installed MapLibre dependency. The server exposes an explicit asset list and local hostnames only; study mutations require same-origin JSON. It does not expose originals, private logs, the research folder or full MBTiles files. Set `REVIEW_STUDIES_DIR` and `REVIEW_DEM_FETCHER_DIR` to enable the same study jobs outside Docker; Python/GDAL/Tippecanoe must be installed.
+The runner pulls `:latest`, pins its digest and checks that its source revision has been merged into this checkout before overlaying integration files. It never copies or mounts another checkout's in-progress DEM fetchers: `dem_arcgis.py`, `fetch-relief.py` and the relief handlers come from the released base image. Set `REVIEW_BASE_IMAGE` to a specific released digest for a repeatable build. `REVIEW_BUILD_ONLY=1` leaves the running viewer alone. The local image keeps QTopo's standard entrypoint and DEM handlers; it disables the bulk NSW contour importer for this local test instance.
+
+QTopo's disposable map cache lives in `REVIEW_QTOPO_DATA_DIR` (default `route-qtopo-data` beside the pack), shared by the main map and routing page in this instance. Pack, studies and cache must be separate directories. Never share a live cache directory between independent containers. The runner grants management access to loopback and Docker Desktop's local gateway, with exact localhost hostnames. In another installation configure `REVIEW_DATA_DIR`, `REVIEW_STUDIES_DIR`, `ADMIN_ALLOWED_NETWORKS` and `ADMIN_ALLOWED_HOSTS` explicitly. The entire routing mount, including private terrain and job APIs, requires management access; study writes additionally require same-origin requests. Without `REVIEW_DATA_DIR`, the mount and navigation link are disabled.
+
+For a standalone terrain-only development harness, run `REVIEW_DATA_DIR=/absolute/path/to/qld-review-v2 node scripts/route-review-server.js` with Node 24 and the installed MapLibre dependency. It has no QTopo context overlays. Both deployments expose an explicit asset list, excluding originals, private logs, research folders and full MBTiles files. Set `REVIEW_STUDIES_DIR` and `REVIEW_DEM_FETCHER_DIR` to enable study jobs in the standalone harness; Python/GDAL/Tippecanoe must be installed.
+
+## Queensland map context
+
+Queensland cases can show **Water** and **Vegetation** from QTopo's existing readable style and `/vector/qld/{z}/{x}/{y}.pbf?values=2` endpoint. Creek lines, named watercourses, mapped water areas and vegetation categories use the same tile cache and Esri-value fixes as the main map. These overlays are restricted to QLD-sourced cases. Independent visibility switches preserve the camera, selections, waypoints and routing results; preferences persist in the browser. Failed style loading offers **Retry map layers** without blocking terrain routing.
+
+The collapsible key distinguishes general vegetation, rainforest, forest plantation and mangrove. These broad categories do not describe undergrowth density or traversability, and currently do not affect route costs. Creek lines are map context rather than automatic barriers. Routing still uses complete, verified water polygons acquired for the study extent; it does not infer safe crossings from simplified display tiles or hide barriers when the Water checkbox is off.
 
 ## Create a study in the viewer
 
@@ -77,15 +87,14 @@ Every new or expanded region also acquires official water polygons for its entir
 
 **Study preparation** shows queued/downloading/preparing/water/ready/error states, completed chunks and transferred bytes. Failed or interrupted jobs can be retried; successful source chunks are retained. Ready studies and coverage revisions reappear after a container restart without replacing existing browser review edits. Job inputs and generated terrain live in `REVIEW_STUDIES_DIR` (by default `route-studies` beside the immutable pack); GPX originals and worker logs are never HTTP assets. Default storage limits are 20 GiB retained study data and 5 GiB free disk, with up to 50 studies including the prepared cases. Coverage revisions do not consume additional study slots. Active preparation is serial, with bounded parallel source requests and a 50-million-cell study limit.
 
-Example using the same shared fetcher checkout as the main-map DEM work:
+Example with a separate private study directory:
 
 ```sh
-REVIEW_DEM_FETCHER_DIR=/absolute/path/to/shared-fetcher/scripts \
 REVIEW_STUDIES_DIR=/absolute/path/to/private/route-studies \
 bash scripts/run-route-review.sh /absolute/path/to/review-pack
 ```
 
-The fetcher directory is a read-only runtime mount, allowing the other project's implementation to be reused without copying its in-progress code. `REVIEW_BUILD_ONLY=1` builds without replacing the live viewer. The container has 4 CPUs and 3 GiB RAM for study preparation; prepared source data remains separate from browser routing workers. Review JSON contains editing choices, not the server's terrain or original GPX files, so back up the private study directory as well when moving installations.
+The image uses its bundled shared acquisition module. Route studies retain their own validated native source chunks; they do not yet reuse the main map's higher-level DEM block cache. The container has 4 CPUs and 3 GiB RAM for study preparation; prepared source data remains separate from browser routing workers. Review JSON contains editing choices, not the server's terrain or original GPX files, so back up the private study directory as well when moving installations.
 
 ## Select sections and required stops
 

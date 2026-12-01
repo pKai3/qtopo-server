@@ -10,8 +10,8 @@ const ROOT = path.resolve(__dirname, '..');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.json': 'application/json', '.geojson': 'application/geo+json', '.png': 'image/png', '.pbf': 'application/x-protobuf', '.f32': 'application/octet-stream' };
 
-function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs }) {
+function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
+  studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false }) {
   const dataRoot = fs.realpathSync(dataDir);
   const manifest = JSON.parse(fs.readFileSync(path.join(dataRoot, 'manifest.json'), 'utf8'));
   if (![1,2].includes(manifest.version) || !/^[a-f0-9]{64}$/.test(manifest.datasetId) || !Array.isArray(manifest.cases) || !manifest.cases.length || manifest.cases.length > 50) throw new Error('Invalid terrain review pack');
@@ -28,6 +28,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');
+  for(const name of ['urls.mjs','qld-context.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   const ids = new Set();
   function registerCase(c, root, strict=false, replace=false) {
     const pendingFiles=new Map();
@@ -105,7 +106,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
       registerCase(c,root,true,replace);
       if(replace)manifest.cases[manifest.cases.findIndex(item=>item.id===c.id)]=c;else manifest.cases.push(c);
     }}):null;
-  const server = http.createServer(async (req, res) => {
+  const handle = async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
@@ -114,8 +115,10 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
     const fail = (code, message) => { res.writeHead(code, { 'Content-Type': 'text/plain' }); res.end(message); };
     const json=(code,value)=>{const bytes=Buffer.from(JSON.stringify(value));res.writeHead(code,{'Content-Type':'application/json','Content-Length':bytes.length});res.end(req.method==='HEAD'?undefined:bytes);};
     try {
-      const origin = new URL(`http://${req.headers.host}`);
-      if (!['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname) || req.headers['sec-fetch-site'] === 'cross-site'
+      const origin = new URL(`${req.protocol||'http'}://${req.headers.host}`);
+      // Embedded requests have already passed QTopo's management-network and
+      // host checks. Keep the standalone development server loopback-only.
+      if ((!embedded&&!['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)) || req.headers['sec-fetch-site'] === 'cross-site'
           || (req.headers.origin && req.headers.origin !== origin.origin)) return fail(403, 'Local review only');
       const url = new URL(req.url, origin);
       if(url.pathname==='/api/studies'||url.pathname.startsWith('/api/studies/')) {
@@ -137,7 +140,7 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
         }catch(e){return json(e.statusCode||500,{error:e.statusCode?e.message:'Could not prepare the study request'});}
       }
       if (!['GET', 'HEAD'].includes(req.method)) return fail(405, 'Read-only server');
-      if(url.pathname==='/data/manifest.json')return json(200,manifest);
+      if(url.pathname==='/data/manifest.json')return json(200,{...manifest,application:{qtopo:embedded}});
       const tile = /^\/data\/([a-z0-9-]+)(?:\/revisions\/([a-z0-9-]+))?\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
       if (tile) {
         const db = tileDatabases.get(tile[2]?`${tile[1]}@${tile[2]}`:tile[1]), z=Number(tile[3]), x=Number(tile[4]), y=Number(tile[5]);
@@ -163,8 +166,13 @@ function createReviewServer({ dataDir, vendorDir = path.join(ROOT, 'node_modules
       if (!res.headersSent) fail(400, 'Invalid request');
       else res.destroy();
     }
-  });
-  server.on('close', () => { studies?.close();for(const {db} of new Set(tileDatabases.values()))db.close(); });
+  };
+  return {handle,close(){studies?.close();for(const {db} of new Set(tileDatabases.values()))db.close();}};
+}
+
+function createReviewServer(options) {
+  const review=createReviewHandler(options),server=http.createServer(review.handle);
+  server.on('close',()=>review.close());
   return server;
 }
 
@@ -176,4 +184,4 @@ if (require.main === module) {
   server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`Terrain review listening on port ${port}; private data: ${process.env.REVIEW_DATA_DIR}`));
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.close(() => process.exit(0)));
 }
-module.exports = { createReviewServer };
+module.exports = { createReviewServer, createReviewHandler };

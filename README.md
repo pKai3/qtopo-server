@@ -525,6 +525,8 @@ The viewer serves its JavaScript locally. Map data and uncached NSW glyphs/sprit
 
 ## Development and verification
 
+The optional [bushbash routing viewer](tools/route-review/README.md) runs within QTopo at `/routing/` when `REVIEW_DATA_DIR` points to a private prepared terrain pack. It uses the main map's cached Queensland water and vegetation tiles and the bundled DEM acquisition module. The route-review runner extends the published `:latest` image and keeps private studies outside the image. Routing pages and assets require the configured management networks and hostnames; the main map shows its routing link only to those clients.
+
 This work is based on published Stable revision `30852c21d80c8327fde06db851f5bfd1b7668112`, retaining its separate prefetch scheduler. The unified requested/prefetch queue experiment at `5c91fc4` was unsuccessful for the intended speed improvement and is preserved on branch `codex/archive-unsuccessful-unified-queue` and annotated tag `unsuccessful-unified-queue-2026-11-25`. The historical Git branch named `stable` is older than the published Stable image. The benchmark toolkit is retained for optional manual tests; `npm run test:benchmark` is not part of the normal application or image-release tests.
 
 Run these commands in the **Unraid terminal** (replace the container name for stable):

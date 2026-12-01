@@ -17,6 +17,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
     const response = await fetch('/api/providers');
     if (!response.ok) throw new Error('Could not load the map list.');
     const catalog = await response.json();
+    $('routing-link').hidden=!catalog.routing;
     const initial = catalog.providers.find(p => p.id === catalog.defaultProvider);
     catalog.providers.unshift({ ...catalog.automatic, id: 'auto', name: 'QLD + NSW — automatic', type: 'vector', center: initial.center, zoom: initial.zoom });
     let provider = catalog.providers.find(p => p.id === params.get('provider')) || catalog.providers[0];

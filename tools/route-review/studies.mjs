@@ -1,3 +1,5 @@
+import { reviewPath } from './urls.mjs';
+
 export function parseStudyCoordinate(text) {
   const values=String(text).trim().replaceAll('−','-').split(/[\s,]+/).filter(Boolean).map(Number);
   if(values.length!==2||!values.every(Number.isFinite)||Math.abs(values[0])>=85.051129||Math.abs(values[1])>180)
@@ -6,12 +8,12 @@ export function parseStudyCoordinate(text) {
 }
 
 // The editor talks only to a study-job API. Acquisition/provider details remain
-// behind it, so the same editor can be embedded in the main topo app later.
+// behind it; the same editor runs inside QTopo and in the development harness.
 export function createStudyEditor({onReady,getCentre,onCoverageJobs=async()=>{},onCoverageReady=async()=>{}}) {
   const $=id=>document.getElementById(id),dialog=$('study-dialog');
   let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false;
   async function api(url,body) {
-    const response=await fetch(url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const response=await fetch(reviewPath(url),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const result=await response.json();
     if(!response.ok)throw new Error(result.message||result.error||`Study request failed (${response.status})`);
     return result;

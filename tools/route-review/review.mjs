@@ -1,4 +1,6 @@
-import * as maplibregl from '/vendor/maplibre-gl.mjs';
+import * as maplibregl from './vendor/maplibre-gl.mjs';
+import { reviewPath } from './urls.mjs';
+import { QLD_CONTEXT_SOURCE, VEGETATION_CATEGORIES, qldContextApplies, qldContextStyle, applyQldContext } from './qld-context.mjs';
 import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg } from './core.mjs';
 import { createAttemptQueue } from './attempts.mjs';
 import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings } from './routing-config.mjs';
@@ -16,6 +18,7 @@ const line = (coordinates, properties) => feature({ type: 'LineString', coordina
 const font = ['Open Sans Regular,Arial Unicode MS Regular'];
 const state = { manifest: null, review: null, c: null, data: null, selected: 'recorded', drawing: false, picking: null, interval: 5, generation: 0, ready: false, histories: new Map() };
 const cache = new Map();
+const qldContext={status:'idle',data:null};
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey;
 let manifestRefresh=Promise.resolve();
 const coverage=createCoverageCoordinator({
@@ -115,7 +118,7 @@ function showExport(name, content, type) {
 }
 
 async function fetchAsset(c, name, signal) {
-  const response = await fetch(`${caseAssetBase(c)}/${name}`, { signal });
+  const response = await fetch(reviewPath(`${caseAssetBase(c)}/${name}`), { signal });
   if (!response.ok) throw new Error(`Could not load ${name}`);
   const buffer = await response.arrayBuffer();
   const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -156,7 +159,7 @@ function refreshManifest(job) {
   const refresh=async()=>{
     let manifest=state.manifest;
     if(!job||!manifest.cases.some(c=>c.id===job.caseId&&c.assetRevision===job.assetRevision)) {
-      const response=await fetch('/data/manifest.json',{cache:'no-store'});
+      const response=await fetch(reviewPath('/data/manifest.json'),{cache:'no-store'});
       if(!response.ok)throw new Error('Could not refresh the terrain manifest');
       manifest=await response.json();
       if(manifest.datasetId!==state.manifest.datasetId)throw new Error('The base terrain pack changed. Reload the viewer to continue.');
@@ -208,11 +211,11 @@ function calculatedStats(result) {
 function caseStyle(c, data) {
   const [w, s, e, n] = c.bounds;
   return {
-    version: 8, glyphs: `${location.origin}/fonts/{fontstack}/{range}.pbf`,
+    version: 8, glyphs: `${location.origin}${reviewPath('/fonts/{fontstack}/{range}.pbf')}`,
     sources: {
       relief: { type: 'image', url: data.shade, coordinates: [[w,n],[e,n],[e,s],[w,s]] },
       water: {type:'geojson',data:data.water||empty(),attribution:c.water?.copyright||''},
-      contours: { type: 'vector', tiles:[`${location.origin}${caseAssetBase(c)}/contours/{z}/{x}/{y}.pbf`], minzoom:c.contourMinZoom??12, maxzoom:c.contourMaxZoom??18, bounds:c.bounds, attribution:c.source.copyright||c.source.title },
+      contours: { type: 'vector', tiles:[`${location.origin}${reviewPath(`${caseAssetBase(c)}/contours/{z}/{x}/{y}.pbf`)}`], minzoom:c.contourMinZoom??12, maxzoom:c.contourMaxZoom??18, bounds:c.bounds, attribution:c.source.copyright||c.source.title },
       boundary: { type: 'geojson', data: line([[w,s],[e,s],[e,n],[w,n],[w,s]]) },
       recorded: { type: 'geojson', data: data.recording?feature({type:'MultiLineString',coordinates:recordingParts(data.recording.points,data.recording.gaps)}):empty(),attribution:c.routeEvidence?.copyright||c.sectionEvidence?.copyright||'' },
       gaps: {type:'geojson',data:{type:'FeatureCollection',features:data.recording?.gaps.map(g=>line([data.recording.points[g.afterIndex].slice(0,2),data.recording.points[g.afterIndex+1].slice(0,2)]))||[]}},
@@ -256,6 +259,7 @@ function caseStyle(c, data) {
 }
 function applyLayers() {
   if (!state.ready) return;
+  updateQldContext();
   for (const [control, layers] of [['show-shade',['relief']], ['show-water',['water-fill','water-shore']], ['show-contours',['contours','contour-labels']], ['show-recorded',['recorded','recorded-halo','gaps']], ['show-attempts',['attempts','attempts-halo','overrides','overrides-halo']]]) {
     for (const layer of layers) map.setLayoutProperty(layer, 'visibility', $(control).checked ? 'visible' : 'none');
   }
@@ -263,6 +267,28 @@ function applyLayers() {
   map.setFilter('contour-labels', ['==', ['%', ['get','elevation'], Math.max(state.interval,state.interval === 1 ? 10 : 50)], 0]);
   renderGeometry();
   contourDetail();
+}
+function updateQldContext() {
+  const active=!!state.manifest.application?.qtopo&&qldContextApplies(state.c);
+  $('vegetation-toggle').hidden=!active;
+  $('show-vegetation').disabled=qldContext.status!=='ready';
+  $('context-detail').hidden=!active;
+  $('retry-context').hidden=!active||qldContext.status!=='error';
+  $('vegetation-key').hidden=!active||qldContext.status!=='ready'||!$('show-vegetation').checked;
+  if(!active)return;
+  if(qldContext.status==='idle')loadQldContext();
+  $('context-detail').textContent=qldContext.status==='ready'?'QTopo creek lines and vegetation are map context. Vegetation categories do not describe undergrowth density.'
+    :qldContext.status==='error'?'QTopo map layers could not load. Terrain routing is still available.':'Loading QTopo water and vegetation…';
+  if(qldContext.status==='ready')applyQldContext(map,qldContext.data,{water:$('show-water').checked,vegetation:$('show-vegetation').checked});
+}
+async function loadQldContext() {
+  qldContext.status='loading';
+  try {
+    const response=await fetch('/styles/readable/qld.json',{signal:AbortSignal.timeout(15000)});
+    if(!response.ok)throw new Error('QTopo style could not load');
+    qldContext.data=qldContextStyle(await response.json(),location.origin);qldContext.status='ready';
+  }catch{qldContext.status='error';}
+  if(state.ready)applyLayers();
 }
 function fitBounds(bounds) {
   const [w,s,e,n] = bounds;
@@ -292,8 +318,8 @@ function renderCaseDetails(c,data) {
   $('source-processing').textContent = [c.source.description,c.source.processing].filter(Boolean).join(' ');
   $('source-licence').textContent = [c.source.copyright,c.source.licence,c.routeEvidence?.copyright||c.sectionEvidence?.copyright].filter(Boolean).join('. ');
   $('source-link').href = c.source.metadataUrl;
-  $('water-toggle').hidden=!c.water;
-  $('water-detail').textContent=c.water?(c.water.featureCount?'Mapped water is excluded even when hidden, except on explicit straight-line overrides.':'No water areas are mapped in this crop; unmapped water remains unknown.'):'Water exclusion unavailable: this case has no water polygons.';
+  $('water-toggle').hidden=!c.water&&!(state.manifest.application?.qtopo&&qldContextApplies(c));
+  $('water-detail').textContent=c.water?(c.water.featureCount?'Mapped water areas are excluded even when hidden, except on explicit straight-line overrides.':'No open-water polygons are mapped in this crop. Creek lines can still be present.'):'Water exclusion unavailable: this case has no water polygons.';
   $('water-source').textContent=c.water?`${c.water.title}. ${c.water.licence}. Mapped polygons are excluded; unmapped water and changing shorelines remain unknown. Crossings require an explicit straight-line override.`:'';
   $('water-source-link').hidden=!c.water;
   if(c.water)$('water-source-link').href=c.water.metadataUrl;
@@ -682,7 +708,15 @@ $('export-attempt').onclick=()=>{
 $('remove-section').onclick=()=>{const s=section();if(!s||(isEndpointCase(state.c)&&currentEntry().segments.length===1))return;checkpoint();currentEntry().segments=currentEntry().segments.filter(item=>item.id!==s.id);state.selected=defaultSelection();state.picking=null;changed();};
 $('export-sections').onclick=()=>{try{showExport(`${state.c.id}-selected-sections.gpx`,selectedGpx(currentEntry(),state.data.recording),'application/gpx+xml');}catch(error){notice(error.message,true,true);}};
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.picking){state.picking=null;notice('');renderGeometry();}});
-for (const id of ['show-shade','show-contours','show-water','show-recorded','show-attempts']) $(id).onchange = applyLayers;
+for (const id of ['show-shade','show-contours','show-water','show-vegetation','show-recorded','show-attempts']) $(id).onchange = ()=>{
+  try{localStorage.setItem('qtopo-review-context',JSON.stringify({water:$('show-water').checked,vegetation:$('show-vegetation').checked}));}catch{}
+  applyLayers();
+};
+$('retry-context').onclick=()=>{
+  for(const layer of qldContext.data?.layers||[])if(map.getLayer(layer.id))map.removeLayer(layer.id);
+  if(map.getSource(QLD_CONTEXT_SOURCE))map.removeSource(QLD_CONTEXT_SOURCE);
+  qldContext.status='idle';qldContext.data=null;applyLayers();
+};
 for (const button of document.querySelectorAll('[data-interval]')) button.onclick = () => {
   state.interval = Number(button.dataset.interval);
   for (const item of document.querySelectorAll('[data-interval]')) item.setAttribute('aria-pressed',String(item===button));
@@ -789,8 +823,13 @@ function checkStudyEndpoint(s,boundary,point) {
 }
 
 async function start() {
-  const response=await fetch('/data/manifest.json');if(!response.ok)throw new Error('Could not load terrain manifest');
+  const response=await fetch(reviewPath('/data/manifest.json'));if(!response.ok)throw new Error('Could not load terrain manifest');
   state.manifest=await response.json();
+  $('qtopo-map-link').hidden=!state.manifest.application?.qtopo;
+  try{const saved=JSON.parse(localStorage.getItem('qtopo-review-context'));for(const [key,id] of [['water','show-water'],['vegetation','show-vegetation']])if(typeof saved?.[key]==='boolean')$(id).checked=saved[key];}catch{}
+  $('vegetation-key-items').replaceChildren(...VEGETATION_CATEGORIES.map(({name,color})=>{
+    const label=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=color;label.append(swatch,name);return label;
+  }));
   if(state.manifest.version!==2)throw new Error('Prepare a version 2 terrain review pack.');
   storageKey=`qtopo-route-review-v1:${state.manifest.datasetId}`;
   let saved;
