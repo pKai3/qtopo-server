@@ -38,7 +38,7 @@ import {attachMapShell} from './map-shell.mjs';
     $('profile').value = profile.id;
     let overlays;
     const initialOverlays=basemapOverlaySettings(profile,overlaysFromParams(params),{initial:true,mode:params.get('mode'),params});
-    const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,onChange:()=>{if(selection)void switchStyle();}});
+    const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,heatmapSources:catalog.heatmapSources,onChange:()=>{if(selection)void switchStyle();}});
     let selection, currentStyle, currentBase, shownRelief, reliefChanged=false, revision = 0, stateSelector;
     const requestedRasterTiles=new Map();
     $('mode').value = params.get('mode') === 'raster' ? 'raster' : 'vector';
@@ -89,7 +89,7 @@ import {attachMapShell} from './map-shell.mjs';
     const applyOverlays=async()=>{if(!selection)return;const selected=selection,value=basemapDisplayOverlays(selected.provider,overlayControls.value);try{
       const providerId=selected.provider.id==='auto'&&value.hillshade!=='compute'?(await loadStateSelector())(map.getCenter()):selected.provider.id;
       if(selection!==selected)return;
-      return await overlays.update({provider:providerId,...value,profiles:catalog.profiles});
+      return await overlays.update({provider:providerId,...value,profiles:catalog.profiles,heatmapSources:catalog.heatmapSources});
     }catch(error){$('status').textContent=error.message;$('status').className='error';}};
     function loadStateSelector(){return stateSelector ||= fetch('/assets/basemap-regions.geojson').then(async response=>{
       if(!response.ok)throw new Error('Could not load the state boundary.');return createStateSelector(await response.json());

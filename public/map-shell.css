@@ -23,5 +23,7 @@
   .maplibregl-ctrl-bottom-right{right:env(safe-area-inset-right);bottom:env(safe-area-inset-bottom)}
   .maplibregl-ctrl-group button{width:40px;height:40px}
   .maplibregl-ctrl-attrib.maplibregl-compact{min-height:30px;max-width:calc(100vw - 56px)}
+  /* MapLibre starts credits expanded; keep every credit reachable in a short scroll area. */
+  .maplibregl-ctrl-attrib-inner{max-height:min(96px,25dvh);overflow-y:auto;overscroll-behavior:contain}
 }
 @media(prefers-reduced-motion:reduce){#map-panel,#map-panel-toggle{transition:none}}

@@ -7,7 +7,7 @@ export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-m
   panel = element(panel); toggle = element(toggle); fullscreen = element(fullscreen);
   if (!panel || !toggle || !fullscreen) throw new Error('Map panel controls are missing');
   const phone = win.matchMedia(COMPACT_MAP_QUERY), listeners = [];
-  let expanded = false, wasOpen = false, destroyed = false, resizeFrame, resizeTimer;
+  let expanded = false, wasOpen = false, destroyed = false, ownsNative = false, resizeFrame, resizeTimer;
   const key = () => `${storageKey}:${phone.matches ? 'phone' : 'desktop'}`;
   const savedOpen = () => {
     try { const saved = win.localStorage.getItem(key()); if (saved !== null) return saved === 'open'; } catch {}
@@ -42,9 +42,13 @@ export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-m
     apply();
   }
   const nativeFullscreen = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const ownsNativeFullscreen = () => ownsNative && nativeFullscreen() === document.documentElement;
+  async function releaseNativeFullscreen() {
+    try { if (ownsNativeFullscreen()) await (document.exitFullscreen || document.webkitExitFullscreen)?.call(document); } catch {}
+  }
   function finishFullscreen() {
     if (!expanded) return;
-    expanded = false; opened = wasOpen; apply();
+    expanded = false; ownsNative = false; opened = wasOpen; apply();
     fullscreen.focus({preventScroll:true});
   }
   async function enterFullscreen() {
@@ -53,15 +57,16 @@ export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-m
     const root = document.documentElement;
     const request = root.requestFullscreen || root.webkitRequestFullscreen;
     // A denial or an unsupported API still leaves a usable edge-to-edge map.
-    try { if (request) await request.call(root); } catch {}
+    const previousNative = nativeFullscreen();
+    try { if (request && !previousNative) { await request.call(root); ownsNative = nativeFullscreen() === root; } } catch {}
     if (destroyed || !expanded) {
-      try { if (nativeFullscreen()) await (document.exitFullscreen || document.webkitExitFullscreen)?.call(document); } catch {}
+      await releaseNativeFullscreen();
     }
   }
   async function exitFullscreen() {
     if (!expanded) return;
-    try { if (nativeFullscreen()) await (document.exitFullscreen || document.webkitExitFullscreen)?.call(document); } catch {}
-    if (nativeFullscreen()) return;
+    if (ownsNativeFullscreen()) await releaseNativeFullscreen();
+    if (ownsNativeFullscreen()) return;
     finishFullscreen();
   }
   listen(toggle, 'click', () => setOpen(!opened));
@@ -84,6 +89,7 @@ export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-m
     get isOpen() { return opened; }, get isFullscreen() { return expanded; }, get isPhone() { return phone.matches; },
     destroy() {
       destroyed = true; listeners.forEach(remove => remove());
+      void releaseNativeFullscreen(); expanded = false;
       win.cancelAnimationFrame(resizeFrame); win.clearTimeout(resizeTimer);
       panel.inert = false; panel.removeAttribute('aria-hidden');
       document.body.classList.remove('map-panel-closed', 'map-fullscreen', 'map-shell-ready');

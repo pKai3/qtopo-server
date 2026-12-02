@@ -1,5 +1,6 @@
 import {fetchHeatmap} from './heatmap.mjs';
 import {heatmapTileWindow,processedTileParts} from './processed-heatmap.mjs';
+import {heatmapInputKey} from './heatmap-options.mjs';
 
 const SOURCE='strava-processed',PROTOCOL='qtopo-processed-heat',MAX_CACHE_BYTES=32*1024*1024;
 const aborted=()=>new DOMException('Processed heatmap changed','AbortError');
@@ -115,25 +116,29 @@ export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},make
     const url=`${PROTOCOL}://${c.id}/{z}/{x}/{y}/${settings.heatmapColor}.png`;
     if(map.getSource(SOURCE)&&style.sources[SOURCE]?.tiles?.[0]!==url)remove();
     if(!map.getSource(SOURCE)) {
-      map.addSource(SOURCE,{type:'raster',tiles:[url],tileSize:512,maxzoom:15,bounds:c.bounds,attribution:'Strava Global Heatmap · processed routing strength'});
+      map.addSource(SOURCE,{type:'raster',tiles:[url],tileSize:512,maxzoom:15,bounds:c.bounds,attribution:'Strava Heatmap · processed routing strength'});
       map.addLayer({id:SOURCE,type:'raster',source:SOURCE,paint:{'raster-opacity':settings.heatmapOpacity,'raster-fade-duration':0,'raster-resampling':'linear'}},before);
     }
     map.setPaintProperty(SOURCE,'raster-opacity',settings.heatmapOpacity);map.moveLayer?.(SOURCE,before);
     onStatus('Processed routing strength · width + short-gap smoothing');
   }
   return {
-    heatmapFor(key,activity){if(context?.key!==key||context.activity!==activity||context.error)return null;context.borrowed=true;return context.promise;},
+    heatmapFor(key,activity,source='global',revision='') {
+      if(context?.key!==key||context.inputKey!==heatmapInputKey({heatmapActivity:activity,heatmapSource:source,heatmapRevision:revision})||context.error)return null;
+      context.borrowed=true;return context.promise;
+    },
     update(value,{key,bounds,heat}={}) {
       if(disposed)return;
       const oldColor=settings?.heatmapColor;
       settings=value;visible=!!value.heatmap&&value.heatmapView==='processed'&&!!key&&!!bounds;
-      if(context&&(context.key!==key||context.activity!==value.heatmapActivity)) {remove();releaseContext();}
+      const inputKey=heatmapInputKey(value);
+      if(context&&(context.key!==key||context.inputKey!==inputKey)) {remove();releaseContext();}
       if(!visible){remove();cancelPixels();if(context&&(context.error||context.controller&&!context.borrowed&&!context.settled))releaseContext();onStatus('');return;}
       if(oldColor!==value.heatmapColor)cancelPixels();
       if(!context) {
-        const c={id:++sequence,key,bounds:bounds.slice(),activity:value.heatmapActivity,heat:null,borrowed:false,settled:false,controller:heat?null:new AbortController()};context=c;
+        const c={id:++sequence,key,inputKey,bounds:bounds.slice(),activity:value.heatmapActivity,source:value.heatmapSource||'global',revision:value.heatmapRevision||'',heat:null,borrowed:false,settled:false,controller:heat?null:new AbortController()};context=c;
         onStatus('Loading heatmap for processed view…');
-        try{c.promise=Promise.resolve(heat||loadHeatmap(bounds,{activity:c.activity,signal:c.controller.signal,onProgress:(done,total)=>{if(context===c&&visible)onStatus(`Loading processed view · ${done}/${total} tiles`);}}));}
+        try{c.promise=Promise.resolve(heat||loadHeatmap(bounds,{activity:c.activity,source:c.source,revision:c.revision,signal:c.controller.signal,onProgress:(done,total)=>{if(context===c&&visible)onStatus(`Loading processed view · ${done}/${total} tiles`);}}));}
         catch(error){c.promise=Promise.reject(error);}
         c.promise.then(result=>{c.settled=true;if(context===c&&!disposed){c.heat=result;display();}}).catch(error=>{c.settled=true;c.error=error;if(context===c&&visible)onStatus(`Processed heatmap unavailable: ${error.message}`);});
       }

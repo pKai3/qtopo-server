@@ -81,7 +81,7 @@ last viewer disconnecting; history is bounded to 32 small images for 15 seconds.
 
 Use **`/raster/{z}/{x}/{y}.png`** for the automatic regional map, with a global fallback, at zooms 0–18. Set the GPS source’s maximum zoom to 18; the browser uses the same limit. The server selects the QLD or NSW vector service by location, renders the selected vector data to PNG, and combines both renders within tiles that cross the state boundary. Output is always TILE_PX (1024 by default), with the same XYZ grid as before. Keep the tile-size setting that already works for QLD in your GPS app. The 1024px output is rendered directly from vectors at double pixel density, preserving the same geographic extent and label scale. If your container explicitly sets `TILE_PX=512`, change it to `1024` to use the higher resolution.
 
-NSW’s published tile index selects the available vector parent at high zooms, avoiding requests for nonexistent child tiles. The renderer draws those vectors at the requested zoom. Both states render directly at the configured output resolution; the automatic route does not use scanned map sheets. QLD-only tiles reuse the existing QLD cache without changing their pixels. Previously downloaded blank NSW tiles in a GPS app may need refreshing.
+NSW’s published tile index selects the available vector parent at high zooms, avoiding requests for nonexistent child tiles. The renderer draws those vectors at the requested zoom. Both states render directly at the configured output resolution; the automatic route does not use scanned map sheets. Automatic raster tiles use the same combined cartography throughout the world, with an opaque ground layer, consistent ocean colours and one layer order across regional boundaries. Their cache is separate from standalone provider tiles. Labels-only and hillshade-only exports remain transparent. Previously downloaded tiles in a GPS app may need refreshing.
 
 ### Appearance profiles
 
@@ -157,11 +157,59 @@ tint, and vector shading excludes the full-tile base and highlight polygons.
 **Strava heatmap** has **Off / All / Foot / Cycle / Water / Winter** controls,
 opacity, a specific activity filter and a colour palette. All 47 activity/group choices and six palettes from the
 [heatmap guide](https://tjasz.github.io/heatmap/) are available. Tiles use the
-fixed `strava.csinger.com` upstream through QTopo's normal resource cache,
+default `strava.csinger.com` upstream through QTopo's normal resource cache,
 with independent cache keys per activity and colour; zoom 15 tiles enlarge at
 closer zooms. Empty tiles stay transparent. Main-map URLs retain overlay
 settings. These display controls do not change routing weights or routing's
 separate activity selection.
+
+Additional personal Strava proxies can be added with `STRAVA_HEATMAP_SOURCES`,
+a JSON array. No personal source is enabled by default. Each enabled entry is
+a named source available in the map and routing selectors; selecting it for
+display does not change the independently selected routing source. The automatic
+**Global + personal heatmaps** choice combines Global with every enabled personal
+source, including additional owners added later. Overlap reinforces strength as
+`1 - product(1 - alpha)`: two traces at alpha 156/255 become 217/255; a trace seen
+in only one source is unchanged. Strength stays capped at 1, with alpha-weighted
+colour. Both display and routing use the combined result. For example, with a personal proxy already configured for
+its owner's heatmap target, the environment value can be:
+
+```json
+[
+  {
+    "id": "my-tracks",
+    "name": "My Strava tracks",
+    "urlTemplate": "http://strava-personal:8080/{color}/{z}/{x}/{y}.png?missing=empty&filter_type={activity}&include_everyone=true&include_followers_only=true&include_only_me=true&respect_privacy_zones=true&include_commutes=false",
+    "tileSize": 512,
+    "ttlHours": 1
+  }
+]
+```
+
+Add another entry for each separately configured owner/proxy. The existing
+`global` source is unchanged; `global` and `combined` are reserved IDs. IDs use lowercase letters, digits
+and hyphens, beginning with a letter. Templates require `{z}`, `{x}` and `{y}`;
+`{activity}` and `{color}` are optional substitutions. Use the exact tile path
+and query supported by that proxy; fixed query values remain fixed when the
+activity selector changes. `tileSize` is 256 or 512 (default 512); routing
+normalizes either to its 512-pixel grid. Routing requests the purple palette
+independently of the display colour, so that palette must be available in a
+template containing `{color}`. `ttlHours` defaults to 1 for personal sources
+and must be greater than zero and at most 168. `enabled: false` removes an
+entry from the catalog without requiring an upstream template.
+
+Restart QTopo after configuration changes. Cache identities include source,
+template and settings; an optional `revision` string can force fresh content.
+The combined revision includes every enabled source and the combination recipe.
+Its cache expires with the earliest component; a failed component makes the
+combined request fail so it cannot silently show or route with a partial set.
+The catalog publishes only names, IDs, dimensions and opaque revisions, never
+upstream URLs. Personal upstream URLs are omitted from download logs. The
+proxy retains its own Strava session; QTopo does not discover or import browser
+cookies. Source selection, filtering and revisions survive saved map URLs and
+routing settings. Configured sources use the existing QTopo application access;
+this configuration does not add per-person access controls.
+
 Browser vectors and server PNGs use the same transparent raster overlay. It is
 placed above initial land fills and below all strokes, contours and labels;
 later water/urban fills keep their existing masking. It follows the live
@@ -505,6 +553,7 @@ Additional endpoints:
 | ADMIN_ALLOWED_NETWORKS | empty (web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; map, routing and status are public |
 | ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
 | REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
+| STRAVA_HEATMAP_SOURCES | empty (global only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
 | REVIEW_DATA_DIR | empty | Optional existing terrain pack to serve; otherwise initialize an empty library in `/data/routing/base` |
 | REVIEW_STUDIES_DIR | /data/routing/studies | Retained GPX originals, prepared terrain, mapped water, job progress and deletion index; originals are not HTTP assets |
 | REVIEW_STUDIES_MAX_BYTES | 21474836480 | Stop new preparation at 20 GiB retained routing data; does not delete originals |
@@ -597,7 +646,7 @@ Focus tracking uses the client address supplied by Express's existing exact prox
 
 Zoom prefetch adds only the requested tile’s parent and four children, within the map’s zoom limits and never above zoom 18. Same-zoom neighbour prefetch obeys the same limit, including when a legacy client explicitly requests a higher tile. Queued requests and same-zoom neighbours take priority; zoom work can use spare background capacity while those earlier jobs are still running. Requesting an already queued or running prefetch render reclassifies it as requested, sharing the existing work. The status charts count render jobs (up to four vector tiles each), not HTTP requests: cached PNG responses bypass the workers and appear in the session and cache counters. With `RENDER_CONCURRENCY=8`, prefetch can use up to seven workers by default, reserving one for incoming requests. The reserved slot also reserves memory, so background work cannot silently consume it when RAM limits usable concurrency. Requested tiles can interrupt running speculative work if necessary; running requested jobs remain protected. A new neighbour may still wait for running zoom work. `PREFETCH_CONCURRENCY` can lower background usage, and `PREFETCH_RADIUS=0` disables all prefetch. Prefetch uses the same state selection, resolution and cache as requested tiles and is logged as `PREFETCH` or `PREFETCH-Z`. Increasing concurrency uses more CPU and RAM; low CPU with active downloads can indicate workers waiting for data. 1024px tiles also require more rendering work, storage and bandwidth than 512px tiles.
 
-QLD vector prefetch groups sibling tiles by their metatile grid, including automatic tiles wholly inside QLD. Waiting for several outputs from one grid no longer consumes several prefetch group slots. Each tile still checks its own output; group membership never assumes another tile was saved. NSW style variants, border composites and raster providers remain individually counted. `/readyz` reports both active prefetch tiles and `activeGroups`; the render queue remains the final limit on simultaneous native jobs.
+QLD vector prefetch groups sibling tiles by their metatile grid, including automatic tiles wholly inside QLD. Automatic and standalone QLD requests use separate groups because they render different styles. Waiting for several outputs from one provider's grid no longer consumes several prefetch group slots. Each tile still checks its own output; group membership never assumes another tile was saved. NSW style variants, border composites and raster providers remain individually counted. `/readyz` reports both active prefetch tiles and `activeGroups`; the render queue remains the final limit on simultaneous native jobs.
 
 The `/status` page updates every 250ms while visible, waiting for each response before scheduling the next refresh so requests never overlap. It shows effective settings and the image commit, worker/download activity, queue age, successful raster cache hits, bytes sent, disconnects, and median/95th-percentile timings over the most recent 256 samples. Cached ready time ends before streaming the PNG; response time includes server-side transfer, not display in Gaia. Requested render queue timing starts when a real client asks for a tile and excludes earlier prefetch waiting; joining an active prefetch has zero queue wait. All render queue and other worker timings include foreground and background jobs. First tile ready measures worker start to its first saved PNG, while worker elapsed includes the full grid. PNG data sent counts successful response sizes handed to the operating system, not confirmed reception in Gaia. Counters reset on restart. Prefetch reuse tracking is bounded to the most recent 1,024 newly prefetched files, so it is not a complete lifetime hit ratio. Two animated stacked bars split Rendering and Waiting into requested tiles, nearby prefetch and zoom prefetch. Rendering uses a fixed scale of worker capacity; Waiting uses the combined renderer and enabled prefetch queue limits, with unused space in grey. The Waiting figures combine pending prefetch checks and jobs waiting for a render worker; Rendering counts work already running. Bars transition over 200ms, respect reduced-motion preferences, and include exact counts alongside colours. The optional **Split by client** view adds anonymous per-client Rendering and Waiting bars with the same requested/nearby/zoom colours. Shared jobs count once in a separate row; work without a current client is grouped as Other work. Client labels follow the existing source-address grouping and expire after inactivity or restart; devices sharing an address may appear together. The opt-in `/readyz?clients=1` response contains only anonymous labels and counts, never addresses, tile keys or coordinates. The browser remembers the view preference and retains idle rows briefly to avoid flicker. Polling pauses when the page is hidden. Render queue timing only measures time waiting for a worker, so its median may be zero while prefetch work remains. The expandable application log fetches new entries every 250ms only while open and visible; Pause freezes the view for reading. It keeps at most 500 recent entries in memory (up to 8 KiB per entry), with full container output still available in Unraid. Status polling does not request map tiles.
 

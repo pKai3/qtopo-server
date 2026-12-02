@@ -57,6 +57,60 @@ test('split tunnel casings remain symmetric and bridge distinctions survive resi
   assert.deepEqual(style.layers.find(l=>l.id==='RoadSegment UnderConstruction'),defaults.styles.nsw.layers.find(l=>l.id==='RoadSegment UnderConstruction'));
 });
 
+test('valid live QLD width edits preserve road classes that cannot safely share numeric casing curves',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-harmony-edits-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const config=loadConfig({DATA_DIR:dir}),providers=createProviders(config),cache=createStyleCache(config);
+  await seedStyles(config,providers);
+  const widths=[{low:undefined},{low:['step',['zoom'],1,13,5]},
+    {low:['interpolate',['exponential',1.2],['zoom'],7,1,18,7]},{low:0.25},
+    {low:['interpolate',['linear'],['zoom'],14,5,18,7],high:['interpolate',['linear'],['zoom'],0,5,3,7]}];
+  for(const [index,{low,high}] of widths.entries()) {
+    const profile=structuredClone(defaults);profile.token=`custom-casing-${index}`;
+    const paint=qldRoad(profile.styles.qld,'Highway',12,true);
+    if(low===undefined)delete paint['line-width'];else paint['line-width']=low;
+    if(high)qldRoad(profile.styles.qld,'Highway',14,true)['line-width']=high;
+    assert.deepEqual(validateStyleMin(profile.styles.qld),[], 'the live QLD edit is valid');
+    for(const provider of ['nsw','vic']) {
+      const {style}=await cache.get(providers[provider],profile),original=provider==='nsw'?defaults.styles.nsw:vic;
+      assert.deepEqual(validateStyleMin(style),[]);
+      const affected=provider==='nsw'?['RoadAgg_M/PrimaryRoad_2/0','RoadSegment Tunnel/PrimaryRoad_2/1','RoadSegment Bridge/PrimaryRoad/2']
+        :['Roads/TR_ROAD/Freeway_2/0','Roads/TR_ROAD/Highway_2/0'];
+      for(const id of affected)assert.deepEqual(style.layers.find(layer=>layer.id===id),original.layers.find(layer=>layer.id===id),`${index}/${provider}/${id}`);
+    }
+  }
+});
+
+test('road colour expressions transfer only when independent of provider-specific feature fields',()=>{
+  const qld=structuredClone(defaults.styles.qld),paint=qldRoad(qld,'Highway',12);
+  paint['line-color']=['case',['==',['get','_symbol'],0],'#123456','#abcdef'];
+  assert.deepEqual(validateStyleMin(qld),[]);
+  let style=harmonizeStateStyle(defaults.styles.nsw,'nsw',qld);
+  const road=id=>style.layers.find(layer=>layer.id===id);
+  assert.deepEqual(road('RoadAgg_M/PrimaryRoad_2/0'),defaults.styles.nsw.layers.find(layer=>layer.id==='RoadAgg_M/PrimaryRoad_2/0'));
+  paint['line-color']=['step',['zoom'],'#123456',13,'#abcdef'];
+  style=harmonizeStateStyle(defaults.styles.nsw,'nsw',qld);
+  assert.deepEqual(validateStyleMin(style),[]);
+  assert.deepEqual(road('RoadAgg_M/PrimaryRoad_2/0').paint['line-color'],paint['line-color']);
+  delete paint['line-color'];
+  style=harmonizeStateStyle(defaults.styles.nsw,'nsw',qld);
+  assert.equal(road('RoadAgg_M/PrimaryRoad_2/0').paint['line-color'],'#000000','an omitted colour retains the style specification default');
+});
+
+test('custom tunnel offsets remain editable and a zero offset stays centered',()=>{
+  const id='RoadSegment Tunnel/PrimaryRoad_2/1';
+  for(const offset of [['step',['zoom'],-1,13,-3],['case',['has','right'],1,-1],['interpolate',['linear'],['zoom'],7,-1,18,1]]) {
+    const nsw=structuredClone(defaults.styles.nsw),before=nsw.layers.find(layer=>layer.id===id);before.paint['line-offset']=offset;
+    assert.deepEqual(validateStyleMin(nsw),[]);
+    const style=harmonizeStateStyle(nsw,'nsw',defaults.styles.qld);
+    assert.deepEqual(style.layers.find(layer=>layer.id===id),before);
+    assert.deepEqual(validateStyleMin(style),[]);
+  }
+  const nsw=structuredClone(defaults.styles.nsw);nsw.layers.find(layer=>layer.id===id).paint['line-offset']=0;
+  const style=harmonizeStateStyle(nsw,'nsw',defaults.styles.qld);
+  assert.equal(style.layers.find(layer=>layer.id===id).paint['line-offset'],0);
+  assert.deepEqual(validateStyleMin(style),[]);
+});
+
 test('Victoria adopts QLD road hierarchy and land/water/park palette without changing source features or resource routes',()=>{
   const before=structuredClone(vic),style=harmonizeStateStyle(vic,'vic',defaults.styles.qld);
   assert.deepEqual(validateStyleMin(style),[]);
@@ -114,4 +168,9 @@ test('named browser and raster styles share harmony while original-colour and ar
   const custom=structuredClone(defaults.styles.nsw);custom.layers.find(l=>l.id==='RoadAgg_M/PrimaryRoad_2/0').paint['line-color']='#123456';
   assert.equal((await cache.get(providers.nsw,{id:'personal',styles:{nsw:custom}})).style.layers.find(l=>l.id==='RoadAgg_M/PrimaryRoad_2/0').paint['line-color'],'#123456');
   assert.equal((await cache.get(providers.vic,'size-2x')).style.metadata?.['qtopo:state-harmony'],undefined);
+  for(const profile of ['size-2x','size-3x',{id:'personal',styles:{qld:defaults.styles.qld}}]) {
+    const {style}=await cache.get(providers.qld,profile);
+    assert.ok(!style.sources[OVERVIEW_SOURCE], 'original-colour and personal profiles do not receive generated context');
+    assert.ok(!style.layers.some(layer=>layer.source===OVERVIEW_SOURCE));
+  }
 });

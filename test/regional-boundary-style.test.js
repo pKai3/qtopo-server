@@ -84,6 +84,18 @@ test('replacement NSW boundaries reproduce existing ABS vertices without a commo
   assert.deepEqual(act.geometry.coordinates, original.features.find(f => f.properties.state_code_2021 === '8').geometry.coordinates);
 });
 
+test('a custom profile hiding QLD boundaries retains its visible NSW common border', () => {
+  const source = components();
+  source.qld.layers.find(layer => layer['source-layer'] === 'State Border').layout = { visibility: 'none' };
+  const style = combineStyles(source);
+  const nsw = style.layers.find(layer => layer.id === 'nsw:Border');
+  assert.ok(nsw, 'NSW remains the visible common-border owner when QLD is hidden');
+  assert.deepEqual(nsw.paint, source.nsw.layers.find(layer => layer.id === 'Border').paint);
+  assert.equal(style.layers.find(layer => layer.id === 'qld:state-border').layout.visibility, 'none');
+  assert.ok(!style.sources[BORDER_SOURCE], 'no orphaned replacement source is added');
+  assert.deepEqual(validateStyleMin(style), []);
+});
+
 test('only QLD native state-border lines bypass ownership clipping; ordinary crossing lines still clip', async () => {
   const { PbfWriter } = await import('pbf');
   const writer = new PbfWriter(), points = [[4950, 5000], [5050, 5000], [4975, 5000], [5025, 5000]];

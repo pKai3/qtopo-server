@@ -1,7 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
-test('exclusive routing modes round-trip existing profiles and synchronize the overlay in both directions',async()=>{
+test('exclusive routing modes round-trip existing profiles and synchronize overlay visibility',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const {ROUTING_MODES,routingMode,withRoutingMode,routingOverlaySettings,routingPreferenceData}=await import('../tools/route-review/routing-mode.mjs');
   for(const mode of ROUTING_MODES){
@@ -14,6 +14,15 @@ test('exclusive routing modes round-trip existing profiles and synchronize the o
   }
   assert.equal(routingMode({useTrails:true,useHeatmap:true}).id,'both','legacy combined profiles remain explicit');
   assert.throws(()=>withRoutingMode(routingSettings(),'unknown'),/Unknown/);
+});
+test('routing mode overlay visibility preserves independently selected display source and activity',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
+  const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24),heatmapActivity:'sport_Hike'});
+  const display={heatmapSource:'global',heatmapRevision:'',heatmapActivity:'run',heatmapColor:'orange',heatmapOpacity:.4};
+  const overlay=routingOverlaySettings(display,settings);
+  assert.deepEqual(overlay,{...display,heatmap:true});
+  overlay.heatmapSource='other';assert.equal(settings.heatmapSource,'my-hikes');
 });
 test('switching away from Strava cancels its worker and excludes cached heat from the new request',async t=>{
   const {createAttemptQueue}=await import('../tools/route-review/attempts.mjs');

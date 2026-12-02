@@ -59,3 +59,29 @@ test('an exit during a pending fullscreen request cannot strand the browser in f
   assert.equal(shell.isFullscreen,false);assert.equal(f.document.fullscreenElement,null);
   shell.destroy();
 });
+
+test('destroying a shell releases its native fullscreen, including a request still in flight',async()=>{
+  const {attachMapShell}=await import('../public/map-shell.mjs');
+  for(const delayed of [false,true]) {
+    const f=fixture({native:true});let resolveRequest;
+    if(delayed)f.document.documentElement.requestFullscreen=()=>new Promise(resolve=>{resolveRequest=()=>{f.document.fullscreenElement=f.document.documentElement;resolve();};});
+    const shell=attachMapShell(f),pending=shell.enterFullscreen();
+    if(!delayed)await pending;
+    shell.destroy();if(delayed)resolveRequest();await pending;
+    assert.equal(f.document.fullscreenElement,null);
+    assert.equal(shell.isFullscreen,false);
+    assert.equal(f.classes.has('map-fullscreen'),false);
+  }
+});
+
+test('exiting or destroying the map shell preserves fullscreen entered by another control',async()=>{
+  const {attachMapShell}=await import('../public/map-shell.mjs');
+  for(const destroy of [false,true]) {
+    const f=fixture({native:true}),other={};f.document.fullscreenElement=other;
+    const shell=attachMapShell(f);await shell.enterFullscreen();
+    if(destroy)shell.destroy();else await shell.exitFullscreen();
+    assert.equal(f.document.fullscreenElement,other);
+    assert.equal(shell.isFullscreen,false);
+    if(!destroy)shell.destroy();
+  }
+});

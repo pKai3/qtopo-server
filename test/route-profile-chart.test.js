@@ -28,7 +28,7 @@ async function chart(run) {
   const component=createElevationChart({svg,legend,note,readout,onHover:points=>located.push(points)});
   const stats={length:1000,profile:[{distance:0,elevation:100,coordinate:[0,0]},{distance:1000,elevation:200,coordinate:[1,1]}]};
   component.update([{id:'route',label:'Route',color:'#7550b3',stats}],'Ready');
-  try{await run({svg,readout,located,component,stats,resize:()=>resize(),screen:next=>{screen=next;},cursor:()=>svg.querySelector('.profile-cursor')?.children[0]});}
+  try{await run({svg,note,readout,located,component,stats,resize:()=>resize(),screen:next=>{screen=next;},cursor:()=>svg.querySelector('.profile-cursor')?.children[0]});}
   finally{for(const [key,value]of Object.entries(original)){if(value===undefined)delete global[key];else global[key]=value;}}
 }
 
@@ -88,5 +88,34 @@ test('elevation guides keep endpoints orange and numbered stops purple, includin
       assert.equal(guide.children[3].attributes.fill,key==='2'?color:'white');
     }
     assert.equal(svg.children.find(child=>child.attributes?.['data-profile']==='route').attributes.stroke,'#7550b3','endpoint identity never changes route line colours');
+  });
+});
+
+test('elevation profile reserves only occupied guide rows and keeps the plotted height unchanged',async()=>{
+  await chart(({svg,component,stats})=>{
+    const series=[{id:'route',label:'Route',color:'#7550b3',stats}],height=()=>Number(svg.attributes.height);
+    const plotHeight=()=>{
+      const line=svg.children.find(child=>child.attributes?.['data-profile']==='route');
+      const ys=line.attributes.points.split(' ').map(p=>Number(p.split(',')[1]));return Math.max(...ys)-Math.min(...ys);
+    };
+    const emptyHeight=height();assert.equal(plotHeight(),102);
+    component.update(series,'Ready',[{number:'A',distance:0},{number:'B',distance:1000}]);
+    const oneRowHeight=height();assert.ok(oneRowHeight>emptyHeight);assert.equal(plotHeight(),102);
+    component.update(series,'Ready',[{number:'A',distance:0},{number:1,distance:5},{number:'B',distance:1000}]);
+    assert.equal(height()-oneRowHeight,18);assert.equal(plotHeight(),102);
+  });
+});
+
+test('one profile footer switches between hover help, recalculation state and inspected heights',async()=>{
+  await chart(({svg,note,readout,component,stats})=>{
+    assert.match(readout.textContent,/Hover or use/);assert.equal(note.textContent,'Ready');
+    component.pending();assert.match(readout.textContent,/Recalculating.*Previous profile/);
+    assert.equal(svg.attributes['aria-busy'],'true');
+    svg.events.keydown({key:'Home',preventDefault(){}});
+    assert.match(readout.textContent,/Recalculating.*Route: 100 m/);
+    svg.events.pointerleave();assert.match(readout.textContent,/Recalculating/);
+    component.update([{id:'route',label:'Route',color:'#7550b3',stats}],'Heights from the shared DEM.');
+    assert.match(readout.textContent,/Hover or use/);assert.equal(note.textContent,'Heights from the shared DEM.');
+    assert.equal(svg.attributes['aria-busy'],undefined);
   });
 });

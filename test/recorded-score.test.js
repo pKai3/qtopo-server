@@ -110,7 +110,7 @@ test('GPX scoring uses width/centre heat costs and crossing-aware departures, in
   const {createTerrainRouter}=await engine,s=scene(97,97,()=>100),p=s.coordinate;
   const heatmap=heat(s,(x,y)=>Math.abs(x-40)<16&&y<64?100:0),options={scoringOnly:true,useTrails:false,useHeatmap:true,heatmap};
   const scorer=createTerrainRouter(s.grid,s.buffer,options),points=[p(40,8),p(40,88)],score=scorer.scorePolyline({points});
-  assert.match(score.assumptions.heatmap.source,/Strava all\/purple;/);
+  assert.match(score.assumptions.heatmap.source,/Strava global\/all\/purple;/);
   assert.match(score.assumptions.heatmap.source,/short-gap continuity/);
   assert.equal(score.status,'ok');assert.equal(score.metrics.heatmapDepartures,1);assert.equal(score.metrics.breakdown.leaveHeatmap,100);
   assert.ok(score.metrics.breakdown.distance<score.metrics.length*.7,'broad faint trace uses the routing width discount');

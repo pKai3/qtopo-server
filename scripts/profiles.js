@@ -6,6 +6,7 @@ const { createStyleCache } = require('../lib/styles');
 const { readProfile, validateProfile, createProfileCatalog, syncProfile, MAX_BYTES } = require('../lib/profile-files');
 const { formatStyleJson } = require('../lib/style-format');
 const {RELIEF_SOURCE}=require('../lib/profiles');
+const {OVERVIEW_SOURCE}=require('../lib/style-harmony');
 async function readInput(input, stdin) {
   if (input !== '-') return readProfile(input);
   const chunks = []; let bytes = 0;
@@ -31,12 +32,14 @@ async function main(args = process.argv.slice(2), config = loadConfig(), stdin =
     const profile = catalog.get(input);
     if (!profile) throw new Error('Unknown profile');
     const providers = createProviders(config), cache = createStyleCache(config), styles = {};
-    // Export the editable base, not a snapshot of generated contours or their
-    // dataset revision. The original ID below restores composition on import.
+    // Export the editable provider base. Generated contours, relief and World
+    // overview context are composed again from the profile ID on import; an
+    // imported vector source would otherwise be redirected to QLD/NSW tiles.
     const appearance = profile.id === 'nsw-2m' ? { ...profile, id: 'readable' } : profile;
     for (const id of ['qld', 'nsw']) {
       const style=structuredClone((await cache.get(providers[id], appearance)).style);
-      delete style.sources[RELIEF_SOURCE];style.layers=style.layers.filter(layer=>layer.source!==RELIEF_SOURCE);
+      for (const source of [RELIEF_SOURCE, OVERVIEW_SOURCE]) delete style.sources[source];
+      style.layers=style.layers.filter(layer=>![RELIEF_SOURCE, OVERVIEW_SOURCE].includes(layer.source));
       styles[id]=style;
     }
     const document = validateProfile({ format: 1, id: profile.id, name: profile.name, styles });

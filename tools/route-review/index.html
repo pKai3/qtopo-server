@@ -165,7 +165,8 @@
             <div id="routing-mode" class="overlay-segments" role="group" aria-label="Routing mode"></div>
             <p class="fine">Strava uses heatmap strength instead of mapped trails. Its exit penalty starts after roughly 24 m following near a trace centre; simply crossing a trace does not incur it. Required stops reset that history. Both enables both sources. Overlay visibility and colour only change the display.</p>
             <div id="routing-heatmap-options" class="heatmap-options" hidden>
-              <label>Routing activities<select id="routing-heatmap-activity"></select></label>
+              <label id="routing-heatmap-source-label" for="routing-heatmap-source" class="heatmap-source" hidden>Routing source<select id="routing-heatmap-source"><option value="global">Global heatmap</option></select></label>
+              <label for="routing-heatmap-activity">Routing activities<select id="routing-heatmap-activity"></select></label>
             </div>
           </div><p class="fine">Mapped trails and strong heat reduce travel costs and override slope limits. Water and missing terrain remain barriers.</p><label class="weight-row">Maximum route slope (°)<input id="max-route-slope" type="number" min="1" max="89" step="1" value="30"><span class="weight-help">Slope along your path. Switchbacks can reduce this.</span></label><div class="weight-row"><label for="max-slope">Maximum ground slope (°)</label><input id="max-slope" type="number" min="1" max="89" step="1" value="45" aria-describedby="max-slope-help"><input id="max-slope-slider" type="range" min="1" max="89" step="1" value="45" aria-label="Maximum ground slope slider" aria-describedby="max-slope-help"><span id="max-slope-help" class="weight-help">Steepness of the hillside in any direction. Switchbacks do not reduce this limit; trails and strong heat can override it.</span></div>
         <details class="weight-panel"><summary>Routing weights</summary><p class="fine">Applied to all sections. Higher values give that factor more influence; these are relative costs, not walking speeds.</p><div id="weight-controls"></div><label class="compact-check smoothing-control"><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><p class="fine">Smoothing preserves required stops and checks each moved segment against the terrain.</p><button id="reset-weights" class="text-button">Reset routing settings</button></details>
@@ -220,9 +221,11 @@
             <label class="profile-align"><input id="align-profile" type="checkbox" checked> Align shared waypoints</label>
             <label class="profile-align"><input id="scale-profile" type="checkbox" checked> Scale sections by route length</label>
           </div>
-          <svg id="profile" role="img" tabindex="0" aria-label="Elevation profile" aria-describedby="profile-note"></svg>
-          <div id="profile-readout" class="profile-readout">Hover over the profile to locate heights on the map.</div>
-          <p id="profile-note" class="profile-note">Select a section to compare its GPX and proposed route.</p>
+          <svg id="profile" height="136" role="img" tabindex="0" aria-label="Elevation profile" aria-describedby="profile-note"></svg>
+          <div class="profile-footer">
+            <div id="profile-readout" class="profile-readout">Hover or use ←/→ to inspect heights.</div>
+            <details class="profile-info"><summary>Details</summary><p id="profile-note" class="profile-note">Select a section to compare its GPX and proposed route.</p></details>
+          </div>
         </div>
       </details>
     </div>

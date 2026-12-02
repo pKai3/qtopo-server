@@ -30,6 +30,9 @@ test('world style binds its two native vector sources separately and removes all
   assert.deepEqual(style.sources.contours.tiles, ['/vector/world-contours/{z}/{x}/{y}.pbf']);
   assert.equal(style.sources.esri.maxzoom, 16); assert.equal(style.sources.contours.maxzoom, 16);
   assert.ok(!style.layers.some(l => l.source === 'hillshade'));
+  const ground=style.layers.find(l=>l.type==='background');
+  assert.equal(ground.paint['background-color'],require('../lib/combined-style').qldBackgroundColor(await getStyle(config,providers.qld)));
+  assert.equal(ground.paint['background-opacity']??1,1,'standalone World remains an opaque basemap after removing baked shade');
   assert.equal(style.sprite, '/resources/world/sprites/sprite'); assert.match(providers.world.spriteBase, /d38e980fc20141a49231b9fcea1c9bc0/);
   assert.deepEqual(validateStyleMin(style), []);
 });

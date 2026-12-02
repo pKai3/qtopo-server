@@ -15,7 +15,7 @@ export function withRoutingMode(settings,id) {
   return routingSettings({...settings,useTrails:mode.useTrails,useHeatmap:mode.useHeatmap});
 }
 export function routingOverlaySettings(overlays,settings) {
-  return {...overlays,heatmap:settings.useHeatmap===true,heatmapActivity:settings.heatmapActivity};
+  return {...overlays,heatmap:settings.useHeatmap===true};
 }
 // Disabled sources never cross the worker boundary, even if already downloaded.
 export function routingPreferenceData(data,settings={}) {

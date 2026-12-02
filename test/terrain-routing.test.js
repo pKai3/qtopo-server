@@ -377,6 +377,16 @@ function patternedHeat(s,pattern){
   }
   return heat;
 }
+test('route and recorded scoring assumptions retain the selected personal heatmap source and revision',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(25,25),start=s.coordinate(4,12),end=s.coordinate(20,12);
+  const options={heatmap:studyHeat(s,128),useHeatmap:true,useTrails:false,smoothing:false,heatmapActivity:'sport_Hike',heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24)};
+  const router=createTerrainRouter(s.grid,s.buffer,options),result=router.route({start,end}),score=router.scorePolyline([start,end]);
+  assert.equal(result.status,'ok');
+  for(const value of [router.assumptions,result.assumptions,score.assumptions]) {
+    assert.equal(value.heatmap.sourceId,'my-hikes');assert.equal(value.heatmap.revision,options.heatmapRevision);
+    assert.match(value.heatmap.source,/my-hikes\/sport_Hike\/purple/);
+  }
+});
 test('faint Strava traces give a proportional travel discount without granting slope exceptions',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(65,33),start=s.coordinate(4,16),end=s.coordinate(60,16);
   for(const alpha of [1,32,64,128,255]){

@@ -6,9 +6,16 @@ const path = require('node:path');
 const { createProfileCatalog, validateProfile, readProfile, syncProfile, migrateLegacyProfiles } = require('../lib/profile-files');
 const { createStyleCache, seedStyles } = require('../lib/styles');
 const { NSW_CONTOUR_SOURCE } = require('../lib/profiles');
+const { OVERVIEW_SOURCE } = require('../lib/style-harmony');
 const { createProviders } = require('../lib/providers');
 const { loadConfig } = require('../lib/config');
 const { main } = require('../scripts/profiles');
+function withoutOverview(style) {
+  const base = structuredClone(style);
+  delete base.sources[OVERVIEW_SOURCE];
+  base.layers = base.layers.filter(layer => layer.source !== OVERVIEW_SOURCE);
+  return base;
+}
 function document(id = 'test-mobile', color = '#123456') {
   const style = { version: 8, sources: { map: { type: 'vector', tiles: ['https://example.invalid/{z}/{x}/{y}.pbf'] } },
     layers: [{ id: 'roads', type: 'line', source: 'map', 'source-layer': 'Roads', paint: { 'line-color': color, 'line-width': 1 } }] };
@@ -109,12 +116,40 @@ test('CLI accepts bounded stdin and exports JSON for SSH streaming', async t => 
   assert.equal(prepared.style.glyphs, '/resources/auto/fonts/{fontstack}/{range}.pbf', 'QLD retains its original font namespace while settlement labels can use NSW fonts');
 });
 
+test('maintained overview context is regenerated after export and sync without entering editable or renamed profiles', async t => {
+  const { config } = await setup(t), providers = createProviders(config);
+  config.root = path.resolve(__dirname, '..');
+  await seedStyles(config, providers);
+  const catalog = createProfileCatalog(config), cache = createStyleCache(config);
+  for (const id of ['readable', 'mobile-2x', 'mobile-3x']) {
+    const editable = await main(['export', id, '-'], config);
+    assert.ok(!Object.hasOwn(editable.styles.qld.sources, OVERVIEW_SOURCE));
+    assert.ok(!editable.styles.qld.layers.some(layer => layer.source === OVERVIEW_SOURCE));
+    editable.styles.qld.layers.find(layer => layer.id === 'national-park').paint['fill-color'] = '#123456';
+    await syncProfile(config, editable);
+    await catalog.refresh(true);
+    const rendered = (await cache.get(providers.qld, catalog.get(id))).style;
+    assert.deepEqual(rendered.sources[OVERVIEW_SOURCE].tiles, ['/vector/world/{z}/{x}/{y}.pbf?region=qld']);
+    assert.ok(rendered.layers.some(layer => layer.source === OVERVIEW_SOURCE && layer['source-layer'] === 'Admin0 forest or park'
+      && layer.paint['fill-color'] === '#123456'), 'generated parks follow the edited QLD palette');
+    assert.deepEqual(await main(['export', id, '-'], config), editable, `${id} remains editable after round-trip`);
+
+    const personal = { ...editable, id: `personal-${id}`, name: 'Personal map' };
+    await syncProfile(config, personal);
+    await catalog.refresh(true);
+    const custom = (await cache.get(providers.qld, catalog.get(personal.id))).style;
+    assert.ok(!Object.hasOwn(custom.sources, OVERVIEW_SOURCE), 'renaming a profile opts out of generated overview context');
+    assert.equal(custom.layers.find(layer => layer.id === 'national-park').paint['fill-color'], '#123456');
+    assert.deepEqual(await main(['export', personal.id, '-'], config), personal);
+  }
+});
+
 test('2 m profile exports editable Readable base styles before any contour dataset is ready', async t => {
   const { config } = await setup(t), providers = createProviders(config);
   await seedStyles({ ...config, root: path.resolve(__dirname, '..') }, providers);
   const exported = await main(['export', 'nsw-2m', '-'], config), cache = createStyleCache(config);
   assert.equal(exported.id, 'nsw-2m'); assert.equal(exported.name, 'NSW · 2 m contours');
-  for (const id of ['qld', 'nsw']) assert.deepEqual(exported.styles[id], (await cache.get(providers[id], 'readable')).style);
+  for (const id of ['qld', 'nsw']) assert.deepEqual(exported.styles[id], withoutOverview((await cache.get(providers[id], 'readable')).style));
   assert.ok(!Object.hasOwn(exported.styles.nsw.sources, NSW_CONTOUR_SOURCE));
   assert.ok(!JSON.stringify(exported).includes('/contours/nsw/'), 'exports do not pin a prepared dataset');
   assert.deepEqual(validateProfile(exported), exported);
@@ -157,7 +192,9 @@ test('2 m export edits survive sync and re-export while rendering uses the curre
     assert.equal(url.href, new URL(original.tiles[0], 'http://local').href);
   }
   assert.equal(current.style.layers.find(layer => layer.type === 'background').paint['background-color'], '#eef0e8');
-  assert.deepEqual((await cache.get(providers.qld, prepared('b'))).style, editable.styles.qld);
+  const qld = (await cache.get(providers.qld, prepared('b'))).style;
+  assert.deepEqual(withoutOverview(qld), editable.styles.qld);
+  assert.deepEqual(qld.sources[OVERVIEW_SOURCE].tiles, ['/vector/world/{z}/{x}/{y}.pbf?region=qld']);
   assert.deepEqual(await main(['export', 'nsw-2m', '-'], config), editable, 'the new active dataset never enters the editable document');
 });
 
@@ -191,7 +228,7 @@ test('2 m appearance follows live Readable styles and revisions in catalog, rend
   assert.equal(await cache.get(providers.nsw, withDataset(catalog.get('nsw-2m'))), after);
   const exported = await main(['export', 'nsw-2m', '-'], config);
   assert.equal(exported.id, 'nsw-2m');
-  for (const id of ['qld', 'nsw']) assert.deepEqual(exported.styles[id], (await cache.get(providers[id], catalog.get('readable'))).style);
+  for (const id of ['qld', 'nsw']) assert.deepEqual(exported.styles[id], withoutOverview((await cache.get(providers[id], catalog.get('readable'))).style));
   assert.ok(!Object.hasOwn(exported.styles.nsw.sources, NSW_CONTOUR_SOURCE));
 });
 

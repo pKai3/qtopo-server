@@ -97,6 +97,37 @@ test('standalone and combined QLD route Public Sans to NSW and retain every othe
   assert.equal(combinedGlyphRequest(legacy.layers[0].layout['text-font'].join(',')).provider, 'local');
 });
 
+test('imported v1 overview profiles upgrade without adding a second font namespace', async () => {
+  const config = loadConfig({}), providers = createProviders(config);
+  // The old exported format stores routed font names even though getStyle
+  // restores the provider glyph URL when it imports the editable profile.
+  const saved = {
+    version: 8, metadata: { 'qtopo:qld-overview': 1 },
+    glyphs: '/resources/auto/fonts/{fontstack}/{range}.pbf', sprite: '/resources/qld/sprites/sprite',
+    sources: { qld: { type: 'vector', tiles: ['/vector/qld/{z}/{x}/{y}.pbf'] } },
+    layers: ['qld', 'local', 'nsw'].map(provider => ({
+      id: `${provider}-label`, type: 'symbol', source: 'qld', 'source-layer': 'Localities', minzoom: 7,
+      layout: { 'text-field': '{name}', 'text-font': [`${provider}__Noto Sans Regular`] },
+    })),
+  };
+  const before = structuredClone(saved), imported = await getStyle(config, providers.qld, saved);
+  assert.equal(imported.glyphs, '/resources/qld/fonts/{fontstack}/{range}.pbf');
+  const upgraded = qldOverviewStyle(imported), combined = combineStyles({ qld: upgraded });
+  assert.deepEqual(validateStyleMin(upgraded), []);
+  assert.notEqual(upgraded.metadata['qtopo:qld-overview'], 1);
+  assert.equal(upgraded.glyphs, '/resources/auto/fonts/{fontstack}/{range}.pbf');
+  for (const original of saved.layers) {
+    const actual = upgraded.layers.find(layer => layer.id === original.id);
+    assert.deepEqual(actual.layout['text-font'], original.layout['text-font']);
+    assert.deepEqual(combinedGlyphRequest(actual.layout['text-font'].join(',')), {
+      provider: original.id.split('-')[0], fontstack: 'Noto Sans Regular',
+    });
+    assert.deepEqual(combined.layers.find(layer => layer.id === `qld:${original.id}`).layout['text-font'], original.layout['text-font']);
+  }
+  assert.deepEqual(qldOverviewStyle(upgraded), upgraded, 'the next load does not migrate the profile again');
+  assert.deepEqual(saved, before, 'migration leaves the editable profile unchanged');
+});
+
 test('saved Default and Mobile profiles share the NSW typography scale in browser and raster styles with new cache revisions', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-low-zoom-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
