@@ -11,6 +11,17 @@ const { getProfile, NSW_CONTOUR_SOURCE } = require('../lib/profiles');
 const { regionRevision } = require('../lib/vector-regions');
 const { validateStyleMin, featureFilter } = require('@maplibre/maplibre-gl-style-spec');
 
+test('native alpha correction invalidates vector PNG recipes without changing passthrough raster identity',()=>{
+  const style={version:8,sources:{},layers:[]},config={tilePx:1024,labelScale:1,metatileSize:2,renderBufferPx:64};
+  const legacy=provider=>hash(JSON.stringify({version:2,style,pixels:1024,scale:1,upstream:provider.cacheId,
+    ...(provider.type==='vector'?{renderVersion:3,metatileSize:2,buffer:64}:{})}));
+  for(const type of ['vector','raster']) {
+    const provider={type,cacheId:'test-source'};
+    if(type==='vector')assert.notEqual(styleRevision(style,config,provider),legacy(provider));
+    else assert.equal(styleRevision(style,config,provider),legacy(provider));
+  }
+});
+
 test('local terrain cache keys preserve source, manual-publication and style-edit isolation',async t=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-local-relief-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const config=loadConfig({DATA_DIR:dir}),providers=createProviders(config);await seedStyles(config,providers);
@@ -135,7 +146,7 @@ test('prepared NSW contours follow QLD intervals across zoom boundaries without 
       for (const elevation of [...Array.from({ length: 481 }, (_, i) => i * 2 - 160), undefined, null, '80', 81]) {
         const layers = contours.filter(layer => zoom >= layer.minzoom && zoom < (layer.maxzoom ?? 24)
           && layer.matches({ zoom }, { type: 2, properties: { elevation } }));
-        const visible = interval !== null && typeof elevation === 'number' && elevation % interval === 0;
+        const visible = interval !== null && typeof elevation === 'number' && elevation !== 0 && elevation % interval === 0;
         const description = `${id} z${zoom} elevation ${elevation}`;
         assert.equal(layers.filter(layer => layer.type === 'line').length, visible ? 1 : 0, description);
         const label = visible && elevation % Math.max(interval, 10) === 0;

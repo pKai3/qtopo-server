@@ -1,7 +1,7 @@
 :root{font-family:system-ui,-apple-system,sans-serif;color:#20352e;background:#eef2ec}
 *{box-sizing:border-box}body{margin:0}#map{position:absolute;inset:0}
-.map-ui{position:absolute;top:14px;left:14px;width:380px;max-width:calc(100vw - 68px);max-height:calc(100dvh - 85px);display:flex;flex-direction:column;gap:8px;z-index:2;pointer-events:none}
-.map-panels{width:300px;max-width:100%;min-height:0;display:flex;flex-direction:column;gap:8px}
+.map-ui{position:absolute;top:14px;left:var(--map-ui-left,14px);width:380px;max-width:calc(100vw - 68px);max-height:calc(100dvh - 85px);display:flex;flex-direction:column;gap:8px;z-index:2;pointer-events:none}
+.map-panels{width:var(--map-controls-width,300px);max-width:100%;min-height:0;display:flex;flex-direction:column;gap:8px}
 .panel,.map-activity,.map-search-panel{background:#fffefb;border:1px solid #dce2d9;border-radius:12px;box-shadow:0 4px 20px #20352e20;pointer-events:auto}
 .map-search-panel{padding:12px;flex:none}#map-search>label{margin:0 0 6px}
 .panel{position:relative;min-height:82px;overflow:auto;flex:0 1 auto}
@@ -31,7 +31,7 @@ fieldset{border:0;padding:0;margin:15px 0 8px;display:grid;grid-template-columns
 .overlay-controls {grid-template-columns:1fr;gap:6px}.overlay-controls label:not(.check){margin:0}.overlay-controls .check{margin-top:4px}
 
 /* A map viewport with a retractable control drawer at every screen size. */
-.viewer-page{height:100dvh;overflow:hidden;--map-panel-edge:394px}
+.viewer-page{height:100dvh;overflow:hidden;--map-panel-edge:calc(var(--map-ui-left,14px) + var(--map-controls-width,300px))}
 .viewer-page .maplibregl-ctrl-top-right{top:54px;right:env(safe-area-inset-right)}
 .viewer-page.map-panel-closed .map-ui{transform:translateX(calc(-100% - 18px))}
 @media(max-width:760px),(max-width:1000px) and (max-height:500px){

@@ -28,7 +28,7 @@ async function main(){
     if(path.includes('overlay'))assert.ok(translucent>size*size*.7,'hillshade-only export must remain transparent');
     else assert.equal(translucent,0,'standalone World must also be an opaque basemap');
   }
-  for(const [name,coordinate]of [['cordeaux',[152.393,-28.0418,15]],['border',[152.717932,-28.34442,13]]]){
+  for(const [name,coordinate]of [['cordeaux',[152.393,-28.0418,15]],['border',[152.717932,-28.34442,13]],['burnaby',[-122.96354,49.27735,13]]]){
     const {z,x,y}=tile(...coordinate),images={};
     for(const selection of ['all','base','labels']){
       const response=await fetch(`${origin}/default/${z}/${x}/${y}.png?layers=${selection}`,{signal:AbortSignal.timeout(180000)});
@@ -47,6 +47,14 @@ async function main(){
     const full=ctx.getImageData(0,0,size,size).data;
     let difference=0;for(let i=0;i<full.length;i++)difference+=Math.abs(full[i]-combined[i]);
     const mean=difference/full.length;assert.ok(mean<2,`${name}: splitting misaligned or altered the map (${mean})`);
+    // Most map pixels contain no labels, which can hide severe halo darkening
+    // in a whole-tile average. Check the partially transparent edges directly.
+    let edgeDifference=0,edgeChannels=0;
+    for(let i=0;i<labels.length;i+=4)if(labels[i+3]>0&&labels[i+3]<255)for(let k=0;k<3;k++){
+      edgeDifference+=Math.abs(full[i+k]-combined[i+k]);edgeChannels++;
+    }
+    assert.ok(edgeChannels>0,`${name}: anti-aliased label edges are present`);
+    assert.ok(edgeDifference/edgeChannels<3,`${name}: transparent label edges darkened (${edgeDifference/edgeChannels})`);
     // Darkening behind the label tile cannot change an opaque text/icon pixel.
     ctx.clearRect(0,0,size,size);ctx.drawImage(images.base,0,0);ctx.fillStyle='rgba(0,0,0,.6)';ctx.fillRect(0,0,size,size);ctx.drawImage(images.labels,0,0);
     const shaded=ctx.getImageData(0,0,size,size).data;

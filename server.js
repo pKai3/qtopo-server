@@ -504,7 +504,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const browserStyle = absoluteStyle((await styles.get(p, await profileFor(req))).style, origin(req));
     // Bypass previously cached raw Esri tiles without invalidating PNG caches.
     if (p.id === 'qld') for (const source of Object.values(browserStyle.sources || {})) {
-      if (source.type === 'vector') source.tiles = source.tiles.map(url => `${url}?values=2`);
+      if (source.type === 'vector') source.tiles = source.tiles.map(url => {
+        const [pathname,query]=url.split('?');
+        if(!pathname.startsWith(`${origin(req)}/vector/qld/`))return url;
+        const params=new URLSearchParams(query||'');params.set('values','2');
+        return `${pathname}?${params}`;
+      });
     }
     if (p.tileMap) for (const source of Object.values(browserStyle.sources || {})) {
       // Only the provider's base tiles are sparse; prepared 2 m contours have

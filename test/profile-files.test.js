@@ -125,6 +125,7 @@ test('maintained overview context is regenerated after export and sync without e
     const editable = await main(['export', id, '-'], config);
     assert.ok(!Object.hasOwn(editable.styles.qld.sources, OVERVIEW_SOURCE));
     assert.ok(!editable.styles.qld.layers.some(layer => layer.source === OVERVIEW_SOURCE));
+    assert.ok(!editable.styles.qld.layers.some(layer => layer.metadata?.['qtopo:place-marker']), 'place dots regenerate from the editable labels');
     editable.styles.qld.layers.find(layer => layer.id === 'national-park').paint['fill-color'] = '#123456';
     await syncProfile(config, editable);
     await catalog.refresh(true);
