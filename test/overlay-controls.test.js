@@ -11,19 +11,22 @@ function documentFixture() {
   return {root,find:predicate=>find(root,predicate)};
 }
 
-test('hillshade captions stay concise while slider and persisted setting retain the full 0–100% range',async()=>{
+test('hillshade sources are available on the options while opacity retains the full 0–100% range',async()=>{
   const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
   const f=documentFixture(),changes=[],control=attachOverlayControls(f.root,{study:true,value:{hillshade:'compute',hillshadeOpacity:1},onChange:value=>changes.push(value)});
   const input=f.find(node=>node.attributes['aria-label']==='Hillshade opacity'),note=f.root.children.find(node=>node.className==='overlay-subtitle');
   assert.equal(Number(input.min),0);assert.equal(Number(input.max),100);assert.equal(Number(input.value),100);
-  assert.equal(note.hidden,false);assert.equal(note.textContent,'Study DEM hillshade');
+  assert.equal(note.hidden,true);
+  const shade=f.find(node=>node.attributes['aria-label']==='Hillshade');
+  assert.deepEqual(shade.children.map(button=>button.title),['No hillshade','Esri vector hillshade','Esri World Hillshade','Study DEM hillshade']);
   input.value=50;input.oninput();assert.equal(control.value.hillshadeOpacity,.5);assert.equal(changes.at(-1).hillshadeOpacity,.5);
-  control.set({hillshade:'global-vector',hillshadeOpacity:1});assert.equal(note.textContent,'Esri vector hillshade');
-  control.set({hillshade:'light',hillshadeOpacity:1});assert.equal(note.textContent,'Esri World Hillshade');
+  control.set({hillshade:'global-vector',hillshadeOpacity:1});assert.equal(note.hidden,true);
+  control.set({hillshade:'light',hillshadeOpacity:1});assert.equal(note.hidden,true);
   control.set({hillshade:'off'});assert.equal(note.hidden,true);
   const main=documentFixture();attachOverlayControls(main.root,{value:{hillshade:'compute',hillshadeOpacity:1}});
   const computedNote=main.root.children.find(node=>node.className==='overlay-subtitle');
-  assert.equal(computedNote.hidden,false);assert.equal(computedNote.textContent,'Regional elevation data · raster fallback elsewhere');
+  assert.equal(computedNote.hidden,true);
+  assert.equal(main.find(node=>node.dataset.value==='compute').title,'Regional elevation data · raster fallback elsewhere');
 });
 
 test('baked basemap shade hides additional shade controls without changing saved preference or other overlays',async()=>{
@@ -43,7 +46,7 @@ test('baked basemap shade hides additional shade controls without changing saved
   assert.equal(restored.hillshade,'global-vector');assert.equal(restored.hillshadeOpacity,.34,'shared URLs retain the preference too');
   control.setHillshadeIncluded(false);
   assert.equal(shade.hidden,false);assert.ok(shade.children.every(button=>!button.disabled));assert.equal(input.disabled,false);
-  assert.equal(Number(input.value),34);assert.equal(note.textContent,'Esri vector hillshade');
+  assert.equal(Number(input.value),34);assert.equal(note.hidden,true);
 });
 
 test('map source choices retain display settings, follow source revisions and expose unavailable saved selections',async()=>{

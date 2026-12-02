@@ -1,7 +1,43 @@
 // Navigation/search stay in the persistent toolbar and study controls stay in
 // the drawer. Only the profile preference changes with the compact layout.
+
+// Fit into the largest clear rectangle, rather than assuming that floating
+// controls take up a fixed strip. All coordinates are relative to the map.
+export function fitPaddingForOverlays({width,height},overlays,margin=20) {
+  const inset=Math.min(margin,width/4,height/4);
+  const area={left:inset,right:width-inset,top:inset,bottom:height-inset};
+  const blocks=overlays.filter(r=>r.right>0&&r.left<width&&r.bottom>0&&r.top<height&&r.right>r.left&&r.bottom>r.top)
+    .map(r=>({left:Math.max(area.left,r.left-inset),right:Math.min(area.right,r.right+inset),
+      top:Math.max(area.top,r.top-inset),bottom:Math.min(area.bottom,r.bottom+inset)}));
+  const edges=[...new Set([area.left,area.right,...blocks.flatMap(r=>[r.left,r.right])])].sort((a,b)=>a-b);
+  let best=area,bestSize=0;
+  function consider(left,right,top,bottom) {
+    const size=(right-left)*(bottom-top);
+    if(right>left&&bottom>top&&size>bestSize){best={left,right,top,bottom};bestSize=size;}
+  }
+  for(let i=0;i<edges.length-1;i++)for(let j=i+1;j<edges.length;j++) {
+    const left=edges[i],right=edges[j];let top=area.top;
+    const occupied=blocks.filter(r=>r.left<right&&r.right>left).sort((a,b)=>a.top-b.top);
+    for(const block of occupied){consider(left,right,top,block.top);top=Math.max(top,block.bottom);}
+    consider(left,right,top,area.bottom);
+  }
+  return {left:best.left,right:width-best.right,top:best.top,bottom:height-best.bottom};
+}
+
+export function routingFitPadding(mapElement) {
+  const doc=mapElement.ownerDocument,view=doc.defaultView,viewport=mapElement.getBoundingClientRect();
+  const selector='#map-toolbar,#map-panel,#route-status,#elevation-panel,#elevation-panel-toggle,#map-panel-toggle,#map-fullscreen-toggle,#readout,#notice,.maplibregl-ctrl';
+  const overlays=[...doc.querySelectorAll(selector)].filter(element=>
+    !element.closest('[hidden],[inert],[aria-hidden="true"]')&&element.getClientRects().length&&view.getComputedStyle(element).visibility!=='hidden'
+  ).map(element=>{const r=element.getBoundingClientRect();return {
+    left:r.left-viewport.left,right:r.right-viewport.left,top:r.top-viewport.top,bottom:r.bottom-viewport.top,
+  };});
+  return fitPaddingForOverlays(viewport,overlays);
+}
+
 export function attachRoutingLayout({shell,panel,profile,profileToggle,media,root=panel.ownerDocument.body,onResize=()=>{},ResizeObserver=globalThis.ResizeObserver}) {
   let compact=false,profileOpen=profileToggle.getAttribute('aria-expanded')!=='false',desktopProfileOpen=profileOpen;
+  let fullscreen=false,windowedProfileOpen=profileOpen,windowedCompact=compact;
   // The profile floats beside the desktop drawer and below it on phones.
   // Measure its height for phone clearance and map readouts, never the canvas.
   function profileHeight() {
@@ -19,6 +55,16 @@ export function attachRoutingLayout({shell,panel,profile,profileToggle,media,roo
     profileHeight();
   }
   function toggleProfile() {profileOpen=!profileOpen;profileState();}
+  function syncFullscreen() {
+    if(fullscreen===shell.isFullscreen)return;
+    fullscreen=shell.isFullscreen;
+    if(fullscreen){
+      windowedProfileOpen=profileOpen;windowedCompact=compact;
+      if(!compact)desktopProfileOpen=profileOpen;
+      profileOpen=false;
+    } else profileOpen=compact===windowedCompact?windowedProfileOpen:compact?false:desktopProfileOpen;
+    profileState();
+  }
   profileToggle.addEventListener('click',toggleProfile);
   const profileObserver=new ResizeObserver(profileHeight);
   profileObserver.observe(profile);
@@ -26,9 +72,9 @@ export function attachRoutingLayout({shell,panel,profile,profileToggle,media,roo
     if(shell.isPhone||shell.isFullscreen)shell.close({persist:false});
   }
   function sync() {
-    if(media.matches) {
+    if(!fullscreen&&media.matches) {
       if(!compact){desktopProfileOpen=profileOpen;profileOpen=false;}
-    } else {
+    } else if(!fullscreen) {
       if(compact)profileOpen=desktopProfileOpen;
     }
     compact=media.matches;profileState();onResize();
@@ -42,7 +88,7 @@ export function attachRoutingLayout({shell,panel,profile,profileToggle,media,roo
     if(draftMapActions.has(button.id)||button.classList.contains('study-point'))beginMapInteraction();
   }
   media.addEventListener('change',sync);panel.addEventListener('click',click);sync();
-  return {beginMapInteraction,openControls:()=>shell.open({persist:false}),
+  return {beginMapInteraction,syncFullscreen,openControls:()=>shell.open({persist:false}),
     destroy(){media.removeEventListener('change',sync);panel.removeEventListener('click',click);
       profileObserver.disconnect();root.style.removeProperty('--routing-profile-height');
       profileToggle.removeEventListener('click',toggleProfile);

@@ -116,3 +116,65 @@ test('elevation handle fully closes the profile, releases clearance and keeps a 
   f.profileResize(37);assert.equal(f.profileToggle.hidden,false);
   layout.destroy();assert.equal(f.profileToggle.events.size,0);assert.equal(f.profile.events.size,0);assert.equal(f.profile.inert,false);
 });
+
+test('fullscreen retracts the profile but its handle reopens it, then restores the windowed preference',async()=>{
+  const {attachRoutingLayout}=await import('../tools/route-review/routing-layout.mjs');
+  for(const profileOpen of [true,false]) {
+    const f=fixture({profileOpen}),layout=attachRoutingLayout(f);
+    f.shell.isFullscreen=true;layout.syncFullscreen();
+    assert.equal(f.profile.inert,true);assert.equal(f.profileToggle.hidden,false);
+    assert.equal(f.profileToggle.getAttribute('aria-label'),'Show elevation profile');
+    f.profileToggle.emit('click');assert.equal(f.profile.inert,false);
+    layout.syncFullscreen();assert.equal(f.profile.inert,false,'opening the side drawer does not reset the profile');
+    f.shell.isFullscreen=false;layout.syncFullscreen();
+    assert.equal(f.profile.inert,!profileOpen);
+    assert.equal(f.profileToggle.getAttribute('aria-expanded'),String(profileOpen));layout.destroy();
+  }
+});
+
+test('fullscreen resize keeps its profile usable and restores the appropriate windowed layout',async()=>{
+  const {attachRoutingLayout}=await import('../tools/route-review/routing-layout.mjs');
+  const f=fixture(),layout=attachRoutingLayout(f);
+  f.shell.isFullscreen=true;layout.syncFullscreen();f.profileToggle.emit('click');
+  f.change(true);assert.equal(f.profile.inert,false);
+  f.shell.isFullscreen=false;layout.syncFullscreen();assert.equal(f.profile.inert,true);
+  f.change(false);assert.equal(f.profile.inert,false,'desktop preference is retained');layout.destroy();
+});
+
+test('fitting keeps bounds clear of the current drawers, toolbar and map controls',async()=>{
+  const {fitPaddingForOverlays}=await import('../tools/route-review/routing-layout.mjs');
+  const view={width:1200,height:1000},toolbar={left:14,top:14,right:394,bottom:220},
+    drawer={left:14,top:228,right:394,bottom:986},profile={left:408,top:760,right:1186,bottom:986},
+    status={left:580,top:10,right:1140,bottom:52};
+  const rect=p=>({left:p.left,top:p.top,right:view.width-p.right,bottom:view.height-p.bottom});
+  const overlaps=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
+  for(const side of [false,true])for(const bottom of [false,true]) {
+    const blocks=[toolbar,status,...(side?[drawer]:[]),...(bottom?[profile]:[])];
+    const p=fitPaddingForOverlays(view,blocks),r=rect(p);
+    assert.ok(r.right-r.left>500);assert.ok(r.bottom-r.top>400);
+    assert.ok(blocks.every(block=>!overlaps(r,block)),`fits without covering content with drawers ${side}/${bottom}`);
+  }
+  const both=fitPaddingForOverlays(view,[toolbar,drawer,profile,status]);
+  const neither=fitPaddingForOverlays(view,[toolbar,status]);
+  assert.ok(both.left>neither.left);assert.ok(both.bottom>neither.bottom);
+  assert.deepEqual(fitPaddingForOverlays(view,[]),{left:20,right:20,top:20,bottom:20});
+  assert.deepEqual(fitPaddingForOverlays(view,[{left:-400,right:-2,top:10,bottom:980},{left:10,right:1190,top:1010,bottom:1220}]),
+    {left:20,right:20,top:20,bottom:20},'offscreen drawers do not consume fit space');
+});
+
+test('fit padding stays valid in a small viewport and ignores hidden or retracted UI',async()=>{
+  const {routingFitPadding,fitPaddingForOverlays}=await import('../tools/route-review/routing-layout.mjs');
+  const view={width:390,height:844,left:20,top:10};
+  const visible={left:34,right:336,top:24,bottom:230};
+  const element=(rect,{hidden=false,visibility='visible'}={})=>({
+    closest:()=>hidden, getClientRects:()=>[rect],getBoundingClientRect:()=>rect,visibility,
+  });
+  const doc={defaultView:{getComputedStyle:element=>({visibility:element.visibility})},querySelectorAll:()=>[
+    element(visible),element({left:20,right:410,top:240,bottom:800},{hidden:true}),
+    element({left:20,right:410,top:240,bottom:800},{visibility:'hidden'}),
+  ]};
+  const padding=routingFitPadding({ownerDocument:doc,getBoundingClientRect:()=>view});
+  assert.deepEqual(padding,{left:20,right:20,top:240,bottom:20});
+  const tiny=fitPaddingForOverlays({width:30,height:20},[]);
+  assert.ok(tiny.left+tiny.right<30);assert.ok(tiny.top+tiny.bottom<20);
+});

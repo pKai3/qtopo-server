@@ -52,7 +52,7 @@ fieldset{border:0;padding:0;margin:15px 0 8px;display:grid;grid-template-columns
 
 .viewer-page .map-toolbar .map-search-panel{width:100%}
 .viewer-page.map-fullscreen .map-toolbar{display:none}
-.viewer-page.map-fullscreen .map-ui{top:0;height:100dvh;max-height:100dvh}
+.viewer-page.map-fullscreen .map-ui{top:max(14px,env(safe-area-inset-top));height:auto;max-height:calc(100dvh - max(14px,env(safe-area-inset-top)) - 50px - env(safe-area-inset-bottom))}
 
 #map-controls .controls>label:first-child{margin-top:8px}
 

@@ -32,7 +32,7 @@ import {createWaypointReorder,reorderWaypoints} from './waypoint-reorder.mjs';
 import {attachMapShell,COMPACT_MAP_QUERY} from './map-shell.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
-import {attachRoutingLayout} from './routing-layout.mjs';
+import {attachRoutingLayout,routingFitPadding} from './routing-layout.mjs';
 
 const $ = id => document.getElementById(id);
 const sidebarTabs=attachSidebarTabs();
@@ -49,12 +49,12 @@ const baseStyles=new Map();
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey,pendingRouteAnimation;
 let overlays,overlayControls,overlayCatalog,overlayGeneration=0,reliefUpdates,processedHeatmap;
 const layerOpacities={},originalOpacities=new Map();
-let studyMap,studyContextView,draftReturnReady=false,draftReturnId,stateSelector;
+let studyMap,studyContextView,draftReturnReady=false,draftReturnId,stateSelector,routingLayout;
 let manifestRefresh=Promise.resolve();
 const mapShell=attachMapShell({panel:'#map-panel',toggle:'#map-panel-toggle',fullscreen:'#map-fullscreen-toggle',
-  storageKey:'qtopo-routing-panel',onResize:()=>map?.resize()});
+  storageKey:'qtopo-routing-panel',onResize:()=>map?.resize(),onChange:()=>routingLayout?.syncFullscreen()});
 const mapToolbar=attachMapToolbar($('map-toolbar'));
-const routingLayout=attachRoutingLayout({shell:mapShell,panel:$('map-panel'),
+routingLayout=attachRoutingLayout({shell:mapShell,panel:$('map-panel'),
   profile:$('elevation-panel'),profileToggle:$('elevation-panel-toggle'),media:matchMedia(COMPACT_MAP_QUERY),onResize:()=>map?.resize()});
 const coverage=createCoverageCoordinator({
   prepare:request=>studyEditor.prepareCoverage(request),retry:id=>studyEditor.retryCoverage(id),
@@ -644,7 +644,7 @@ async function loadBasemap(point) {
 }
 function fitBounds(bounds) {
   const [w,s,e,n] = bounds;
-  map.fitBounds([[w,s],[e,n]], { padding: { top:80,bottom:70,left:35,right:55 }, duration:0, maxZoom:18 });
+  map.fitBounds([[w,s],[e,n]], { padding:routingFitPadding($('map')), duration:0, maxZoom:18 });
 }
 function fit() { fitBounds(state.c.bounds); }
 function fitSection() {
@@ -663,7 +663,8 @@ function contourDetail() {
   for(const id of ['contours','contour-labels'])if(map.getLayer(id))map.setLayoutProperty(id,'visibility',ready?'visible':'none');
   $('contour-controls').hidden=!computed;
   const basemap=state.data?.basemap?.layers.some(l=>/contour/i.test(l['source-layer']||l.id)&&l.layout?.visibility!=='none');
-  if(!computed){$('contour-detail').textContent=basemap?'Using basemap contour layers.':'This basemap has no contour layers. Select Study DEM; contours must finish computing before they can be displayed.';return;}
+  $('contour-detail').hidden=!computed&&basemap;
+  if(!computed){$('contour-detail').textContent=basemap?'':'This basemap has no contour layers. Select Study DEM; contours must finish computing before they can be displayed.';return;}
   if(!map.getLayer('contours')){
     const item=state.c.display?.contours,failed=item?.state==='error';
     $('contour-detail').textContent=(failed?'DEM contour preparation failed. Retry display layers in Study preparation.':item?'DEM contours are preparing in the background.':'DEM contours are unavailable for this study.')
@@ -811,11 +812,11 @@ function renderRouteStatus(result,preparing) {
   const selectedMode=routingMode(state.review.routing).label;
   const completedMode=result?.assumptions?routingMode({useTrails:result.assumptions.trails?.enabled===true,useHeatmap:result.assumptions.heatmap?.enabled===true}).label:selectedMode;
   const costPerKm=Number.isFinite(result?.metrics?.cost)&&result.metrics.length>0?Math.round(result.metrics.cost*1000/result.metrics.length).toLocaleString():'—';
-  $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?result.message:result?.status==='ok'?`Route ready · ${completedMode} · ${(result.metrics.length/1000).toFixed(2)} km · Cost ${Number.isFinite(result.metrics.cost)?Math.round(result.metrics.cost).toLocaleString():'partial (overrides)'} · ${costPerKm} cost/km`:result?.status==='running'?`Calculating route · ${selectedMode}…`:result?.status==='queued'&&result.message?result.message:section()?`Queued for routing · ${selectedMode}…`:'Select a section to route.');
+  $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?result.message:result?.status==='ok'?`Route ready · ${completedMode} · ${(result.metrics.length/1000).toFixed(2)} km`:result?.status==='running'?`Calculating route · ${selectedMode}…`:result?.status==='queued'&&result.message?result.message:section()?`Queued for routing · ${selectedMode}…`:'Select a section to route.');
+  $('route-status-message').title=result?.status==='ok'?`Cost ${Number.isFinite(result.metrics.cost)?Math.round(result.metrics.cost).toLocaleString():'partial (overrides)'} · ${costPerKm} cost/km`:'';
   if(result&&result.status!=='ok'&&section()&&!attemptBeingEdited(section().id)&&!pending) {
     const complete=result.completedLegs?.filter(leg=>leg?.status==='ok').length||0,total=section().waypoints.length+1;
-    const live=result.status==='running'&&result.provisionalLegs?.some(Boolean);
-    $('route-status-message').textContent+=` · ${complete}/${total} legs complete. ${live?'Faint purple dashes show a changing search preview; moving dashes show unfinished joins.':'Purple dashes are uncalculated joins.'}`;
+    $('route-status-message').textContent+=` · ${complete}/${total} legs complete`;
   }
   $('route-status-retry').hidden=!failed&&!prefError;
   $('route-status-spinner').hidden=!!failed||prefError||(!pending&&!['queued','running'].includes(result?.status));
@@ -1170,9 +1171,9 @@ $('delete-study').onclick=async()=>{
   catch(error){notice(error.message,true);}
   finally{$('delete-study').disabled=!visibleCases().length;}
 };
-$('fit').onclick = fit;
-$('fit-recording').onclick=()=>{if(isEndpointCase(state.c))return;selectRoute('recorded');fitBounds(state.c.fullBounds);};
-$('fit-section').onclick=fitSection;
+$('fit').onclick = ()=>{if(mapShell.isPhone)routingLayout.beginMapInteraction();fit();};
+$('fit-recording').onclick=()=>{if(isEndpointCase(state.c))return;if(mapShell.isPhone)routingLayout.beginMapInteraction();selectRoute('recorded');fitBounds(state.c.fullBounds);};
+$('fit-section').onclick=()=>{if(mapShell.isPhone)routingLayout.beginMapInteraction();fitSection();};
 $('show-route-points').onclick=()=>{const s=currentEntry().segments[0];if(s)selectRoute(`section:${s.id}`);};
 $('add-section').onclick=()=>{
   if(!state.ready||isEndpointCase(state.c))return;

@@ -1,7 +1,7 @@
 // The controls remain the same DOM while the map gets the whole viewport.
 // CSS expansion also works in mobile browsers without the Fullscreen API.
 export const COMPACT_MAP_QUERY = '(max-width:760px), (max-width:1000px) and (max-height:500px)';
-export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-map-panel', onResize = () => {}, document = globalThis.document} = {}) {
+export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-map-panel', onResize = () => {}, onChange = () => {}, document = globalThis.document} = {}) {
   const win = document.defaultView || globalThis;
   const element = value => typeof value === 'string' ? document.querySelector(value) : value;
   panel = element(panel); toggle = element(toggle); fullscreen = element(fullscreen);
@@ -34,6 +34,7 @@ export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-m
     fullscreen.setAttribute('aria-pressed', String(expanded));
     fullscreen.setAttribute('aria-label', expanded ? 'Exit fullscreen' : 'Enter fullscreen');
     fullscreen.title = expanded ? 'Exit fullscreen' : 'Enter fullscreen';
+    onChange({isOpen:opened,isFullscreen:expanded});
     resize();
   }
   function setOpen(value, {persist = true} = {}) {
