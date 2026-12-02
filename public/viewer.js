@@ -14,6 +14,7 @@ import {copyIcon} from './copy-icon.mjs';
 import {attachMapShell} from './map-shell.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
+import {attachMapTerrain} from './map-terrain.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
   let activeMap;
@@ -97,6 +98,7 @@ import {collapsedAttributionControl} from './map-attribution.mjs';
       if(!response.ok)throw new Error('Could not load the state boundary.');return createStateSelector(await response.json());
     }).catch(error=>{stateSelector=null;throw error;});}
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
+    attachMapTerrain(map);
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
     map.addControl(collapsedAttributionControl(maplibregl.AttributionControl), 'bottom-left');
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');

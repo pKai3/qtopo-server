@@ -48,6 +48,10 @@ function plannedBounds(points,margin=500) {
   const dy=margin/111195,dx=dy/Math.cos((b[1]+b[3])/2*Math.PI/180);return [b[0]-dx,b[1]-dy,b[2]+dx,b[3]+dy];
 }
 function sourceIdentity(c) {return c.kind==='endpoints'?digest(c.endpoints):c.recorded?.sourceSha256||c.files?.['full-route.json']?.sha256;}
+function demChoice(value='auto') {
+  if(!['auto','mapterhorn'].includes(value))throw error('Choose Automatic or Mapterhorn terrain');
+  return value;
+}
 function hasTerrain(c,directory,points) {
   const grid=c.grid,gt=grid?.transform;
   if(!grid||!Array.isArray(gt)||gt.length!==6||grid.crs!=='EPSG:3857'||grid.encoding!=='float32-le')return false;
@@ -61,10 +65,11 @@ function hasTerrain(c,directory,points) {
   });
 }
 function coverageRequest(value,snapshot) {
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['caseId','segments','marginMetres','bounds'].includes(k))
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['caseId','segments','marginMetres','bounds','demSource'].includes(k))
     ||typeof value.caseId!=='string'||!Array.isArray(value.segments)||!value.segments.length||value.segments.length>50)throw error('Invalid coverage request');
   const c=snapshot?.case,directory=snapshot?.directory;
   if(!c||c.id!==value.caseId||!directory)throw error('Study not found',404);
+  const demSource=demChoice(value.demSource??c.demSource??'auto'),sourceChanged=(c.source?.id==='mapterhorn')!==(demSource==='mapterhorn');
   const marginMetres=value.marginMetres??500;
   if(!Number.isInteger(marginMetres)||marginMetres<100||marginMetres>2000)throw error('Terrain margin must be 100–2,000 metres');
   const endpoint=c.kind==='endpoints',ranges=[],requiredPoints=[];
@@ -106,9 +111,10 @@ function coverageRequest(value,snapshot) {
   }
   const identity=sourceIdentity(c);
   if(!identity)throw error('Study has no verified original source identity',409);
-  const request={mode:'coverage',targetCaseId:c.id,title:c.title,kind:endpoint?'endpoints':'recording',marginMetres,bounds,ranges:merged,requiredPoints:unique,sourceIdentity:identity,...(explicitChoice?{requestedBounds}:{})};
-  const fingerprint=digest({caseId:c.id,sourceIdentity:identity,ranges:merged,requiredPoints:unique,marginMetres,...(explicitChoice?{bounds:requestedBounds}:{})});
-  return {request,fingerprint,ready:terrainReady&&waterReady&&(!requestedBounds||contains(c.bounds,requestedBounds))&&(!explicitChoice||JSON.stringify(requestedBounds)===JSON.stringify(c.requestedBounds??null))};
+  const choice=demSource==='mapterhorn'?{demSource}:{};
+  const request={mode:'coverage',targetCaseId:c.id,title:c.title,kind:endpoint?'endpoints':'recording',marginMetres,bounds,ranges:merged,requiredPoints:unique,sourceIdentity:identity,...(explicitChoice?{requestedBounds}:{}),...choice};
+  const fingerprint=digest({caseId:c.id,sourceIdentity:identity,ranges:merged,requiredPoints:unique,marginMetres,...(explicitChoice?{bounds:requestedBounds}:{}),...choice});
+  return {request,fingerprint,ready:!sourceChanged&&terrainReady&&waterReady&&(!requestedBounds||contains(c.bounds,requestedBounds))&&(!explicitChoice||JSON.stringify(requestedBounds)===JSON.stringify(c.requestedBounds??null))};
 }
 function atomicJson(file, value) {
   const temporary = `${file}.${randomUUID()}.tmp`;
@@ -127,7 +133,8 @@ function directoryBytes(directory,seen=new Set()) {
   return total;
 }
 function validateRequest(value) {
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres','bounds'].includes(k)))throw error('Invalid study request');
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres','bounds','demSource'].includes(k)))throw error('Invalid study request');
+  const demSource=demChoice(value.demSource);
   if(typeof value.title!=='string'||!value.title.trim()||value.title.length>160)throw error('Give the study a name of up to 160 characters');
   const recording=Object.hasOwn(value,'gpx'),endpoints=Object.hasOwn(value,'endpoints');
   if(recording===endpoints)throw error('Provide either a GPX recording or start and end coordinates');
@@ -142,7 +149,7 @@ function validateRequest(value) {
     if(p.start[0]===p.end[0]&&p.start[1]===p.end[1])throw error('Choose different start and end coordinates');
   }
   const bounds=value.bounds==null?null:explicitBounds(value.bounds,recording?[]:[value.endpoints.start,...value.waypoints||[],value.endpoints.end]);
-  return {title:value.title.trim(),kind:recording?'recording':'endpoints',marginMetres,...(bounds?{bounds}:{}),
+  return {title:value.title.trim(),kind:recording?'recording':'endpoints',marginMetres,...(bounds?{bounds}:{}),...(demSource==='mapterhorn'?{demSource}:{}),
     ...(recording?{gpx:value.gpx}:{endpoints:{start:[...value.endpoints.start],end:[...value.endpoints.end]},...(value.waypoints?.length?{waypoints:value.waypoints.map(p=>[...p])}:{})})};
 }
 
@@ -458,7 +465,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   for(const item of deleted.values())if(['pending','error'].includes(item.state))scheduleRemoval(item);
   return {
     list(){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)).map(summary),deletedCaseIds:[...deleted.keys()],deletionCleanup:deletionCleanup(),
-      fetchingConfigured:true,supportedFetchProviders:[...(fetcherDir?['qld','nsw']:[]),'canada-mrdem-30'],reusePreparedTerrain:true,
+      fetchingConfigured:true,supportedFetchProviders:[...(fetcherDir?['qld','nsw']:[]),'canada-mrdem-30','mapterhorn'],reusePreparedTerrain:true,
       limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxStudies:Math.max(0,maxStudies-baseCount()),maxRetainedBytes,minFreeBytes}};},
     deletedCaseIds(){return [...deleted.keys()];},
     retryCleanup(value) {
@@ -496,13 +503,15 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       }
       const points=[request.endpoints.start,...request.waypoints||[],request.endpoints.end];
       return {title:request.title,endpoints:request.endpoints,waypoints:request.waypoints||[],marginMetres:request.marginMetres,
+        ...(request.demSource?{demSource:request.demSource}:{}),
         ...(request.bounds?{bounds:request.bounds}:{}),planningBounds:request.bounds||plannedBounds(points,request.marginMetres)};
     },
     revise(id,value) {
       if(closed)throw error('Study preparation is stopping',503);
       const draft=this.draft(id),directory=jobDir(id),previous=readJson(path.join(directory,'request.json'));
-      const patchOnly=value&&typeof value==='object'&&Object.keys(value).every(k=>['bounds','marginMetres'].includes(k));
+      const patchOnly=value&&typeof value==='object'&&Object.keys(value).every(k=>['bounds','marginMetres','demSource'].includes(k));
       const source=patchOnly?{title:previous.title,marginMetres:previous.marginMetres,...(previous.bounds?{bounds:previous.bounds}:{}),
+        ...(previous.demSource?{demSource:previous.demSource}:{}),
         ...(previous.kind==='recording'?{gpx:fs.readFileSync(path.join(directory,'original.gpx'),'utf8')}:{endpoints:previous.endpoints,waypoints:previous.waypoints||[]}),...value}:value;
       const input=validateRequest(source);if(input.kind!==previous.kind)throw error('Keep this study’s original route type');
       if(input.kind==='recording'&&input.gpx!==fs.readFileSync(path.join(directory,'original.gpx'),'utf8'))throw error('Keep the original GPX when revising its terrain box');
@@ -510,6 +519,8 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       guard();
       const archive=path.join(directory,'revisions',randomUUID());fs.mkdirSync(archive,{recursive:true,mode:0o700});
       fs.copyFileSync(path.join(directory,'request.json'),path.join(archive,'request.json'));
+      if((previous.demSource==='mapterhorn'||input.demSource==='mapterhorn')&&fs.existsSync(path.join(directory,'terrain')))
+        fs.renameSync(path.join(directory,'terrain'),path.join(archive,'terrain'));
       for(const name of ['output','terrain/download-budget.json','terrain/selection.json']) {
         const file=path.join(directory,name);
         if(fs.existsSync(file))fs.renameSync(file,path.join(archive,path.basename(name)));

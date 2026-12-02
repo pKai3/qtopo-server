@@ -195,7 +195,7 @@ test('a failed recording can change only its area and retain the original GPX wi
     assert.equal($('study-gpx').required,false);assert.equal($('study-recording-kept').hidden,false);
     editor.changeBounds([151.9,-28.1,152.1,-27.9]);await $('study-form').onsubmit({preventDefault(){}});
     const posted=requests.find(r=>r.body);
-    assert.ok(posted.url.endsWith('/failed-gpx/revise'));assert.deepEqual(posted.body,{bounds:[151.9,-28.1,152.1,-27.9],marginMetres:500});
+    assert.ok(posted.url.endsWith('/failed-gpx/revise'));assert.deepEqual(posted.body,{bounds:[151.9,-28.1,152.1,-27.9],marginMetres:500,demSource:'auto'});
     assert.deepEqual(previews.at(-1).points,route);assert.equal(posted.body.gpx,undefined);
   });
 });

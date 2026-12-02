@@ -23,6 +23,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import route_display
 import dem_canada
+import dem_mapterhorn
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -85,6 +86,8 @@ def fingerprint(value):
 def validate_request(request):
     if not isinstance(request, dict) or request.get('kind') not in ('recording', 'endpoints'):
         raise ValueError('Provide a GPX recording or start and end coordinates')
+    if request.get('demSource','auto') not in ('auto','mapterhorn'):
+        raise ValueError('Choose Automatic or Mapterhorn terrain')
     if not isinstance(request.get('id'), str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', request['id']):
         raise ValueError('Invalid study id')
     if not isinstance(request.get('title'), str) or not request['title'].strip() or len(request['title']) > 160:
@@ -245,7 +248,7 @@ def describe_request(job_dir):
     request=validate_request(json.loads((job_dir/'request.json').read_text()))
     full=read_gpx(job_dir/'original.gpx') if request['kind']=='recording' else None
     spec=study_spec(request,full)
-    result={key:request[key] for key in ('title','kind','endpoints','waypoints','marginMetres','bounds') if key in request}
+    result={key:request[key] for key in ('title','kind','endpoints','waypoints','marginMetres','bounds','demSource') if key in request}
     result['planningBounds']=spec['bounds']
     if full:result['recording']=full
     selection=job_dir/'terrain/selection.json'
@@ -852,6 +855,19 @@ def fetch_canadian_region(spec, directory, progress, guard, points, reuse_dirs=(
 
 
 def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_dirs=()):
+    if spec.get('demSource')=='mapterhorn':
+        # Numeric terrain is global; publication still requires mapped water.
+        water_tools.provider_for({'bounds':spec['bounds'],'source':{'url':dem_mapterhorn.TILES}})
+        if dem_canada.supports(spec['bounds']):
+            water_tools.preflight_canadian_water(dem_canada.review_bounds(spec['bounds']),directory.parent/'water',progress,guard)
+        ledger=DownloadLedger(directory/'download-budget.json',fingerprint({'bounds':spec['bounds'],'source':'mapterhorn'}))
+        remaining=MAX_DOWNLOAD-ledger.charged
+        if remaining<=0:raise ValueError('The study download budget is exhausted')
+        meta=dem_mapterhorn.fetch_region(spec['bounds'],directory,max_download_bytes=remaining,max_pixels=MAX_CELLS,
+                                       progress=progress,guard=guard,reserve=ledger.reserve,on_bytes=ledger.observe)
+        meta['download'].update(body_bytes=ledger.downloaded,budget_charged_bytes=ledger.charged,maximum_bytes=MAX_DOWNLOAD)
+        atomic_json(directory/'metadata.json',meta)
+        return meta['source']['nominal_grid_spacing_metres']
     if dem_canada.supports(spec['bounds']):
         # Reject incomplete basemap-water coverage before any large DEM read.
         # The completed barrier cache also serves the later rounded review grid.
@@ -1165,6 +1181,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
         else:
             terrain.validate_case(spec)
         points = full['points'] if full else [spec['endpoints']['start'], *request.get('waypoints',[]), spec['endpoints']['end']]
+    spec['demSource']=request.get('demSource','auto')
     identity = fingerprint({'request':request,'gpxSha256':spec.get('sourceSha256')})
     output = job_dir/'output'
     if output.exists():
@@ -1195,6 +1212,8 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     if coverage:
         donors.insert(0,(original,original_dir))
     for case,directory in donors:
+        if (case.get('source',{}).get('id')=='mapterhorn') != (spec['demSource']=='mapterhorn'):
+            continue
         if contains(case['bounds'],spec['bounds']):
             try:
                 if not supported_points(case,directory,points):
@@ -1231,6 +1250,8 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             result['initialWaypoints'] = copy.deepcopy(request['waypoints'])
     result.update(planningBounds=spec['bounds'],marginMetres=request.get('marginMetres',500),studyRequestSha256=identity,
                   studyInputFiles={'request':request_file_sha,**({'gpx':spec['sourceSha256']} if full and not coverage else {})})
+    if spec['demSource']=='mapterhorn':result['demSource']='mapterhorn'
+    else:result.pop('demSource',None)
     if 'requestedBounds' in request:
         if request['requestedBounds'] is None:result.pop('requestedBounds',None)
         else:result['requestedBounds']=request['requestedBounds']

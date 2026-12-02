@@ -68,7 +68,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       greyOutside:$('study-grey-outside').checked,fit});
   }
   function renderBounds() {
-    const bounds=selectedBounds(),spacing=estimatedStudySpacing(bounds,nativeSpacing),size=studyBoundsSize(bounds,spacing||1);
+    const bounds=selectedBounds(),spacing=$('study-dem-source').value==='mapterhorn'?null:estimatedStudySpacing(bounds,nativeSpacing),size=studyBoundsSize(bounds,spacing||1);
     $('study-bounds-mode').value=boundsMode;$('study-bounds-mode').disabled=busy;$('study-margin').disabled=boundsMode==='custom'||busy;
     $('study-reset-bounds').disabled=!bounds||busy;$('study-fit-bounds').disabled=!bounds;
     for(const [i,key]of ['west','south','east','north'].entries()){$(`study-bounds-${key}`).value=bounds?bounds[i].toFixed(6):'';$(`study-bounds-${key}`).disabled=!bounds||busy;}
@@ -257,6 +257,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     active=true;gpxRevision++;points=[];gpxPoints=[];gpxParts=[];history=[];pickIndex=null;editingId=id;setError('');$('study-form').reset();
     areaContext=area;failedRecording=request?.kind==='recording';pendingArea=null;boundsMode='auto';customBounds=null;boundsInputError=false;
     nativeSpacing=area?.nativeSpacingMetres||request?.nativeSpacingMetres||null;
+    $('study-dem-source').value=area?.demSource||request?.demSource||'auto';
     studyKind=failedRecording?'recording':'endpoints';$('study-margin').value=String(request?.marginMetres||500);$('study-grey-outside').checked=true;
     if(request) {
       $('study-title').value=request.title;
@@ -278,6 +279,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   };
   $('close-study').onclick=()=>close();
   $('study-margin').onchange=()=>renderDraft();
+  $('study-dem-source').onchange=()=>renderDraft();
   $('study-bounds-mode').onchange=()=>{boundsInputError=false;setError('');boundsMode=$('study-bounds-mode').value;if(boundsMode==='custom')customBounds=automaticStudyBounds(requiredPoints(),Number($('study-margin').value));else customBounds=null;renderDraft();};
   $('study-reset-bounds').onclick=()=>{boundsMode='auto';customBounds=null;boundsInputError=false;setError('');renderDraft({fit:true});};
   $('study-fit-bounds').onclick=()=>emitDraft({fit:true});
@@ -341,14 +343,15 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     try {
       const bounds=validateStudyBounds(selectedBounds(),requiredPoints());
       if(areaContext) {
-        const request={...structuredClone(areaContext.request),bounds},created=await api('/api/studies/coverage',request);
+        const request={...structuredClone(areaContext.request),bounds,demSource:$('study-dem-source').value},created=await api('/api/studies/coverage',request);
         if(created.state==='ready'){await close();await onCoverageReady(created);}
         else {pending=created.id;pendingArea={request,fingerprint:created.requestedFingerprint};await close({job:created});$('study-jobs').open=true;await refresh();}
         return;
       }
       const body={title:$('study-title').value.trim(),marginMetres:Number($('study-margin').value)};
+      if($('study-dem-source').value==='mapterhorn')body.demSource='mapterhorn';
       if(failedRecording) {
-        const created=await api(`/api/studies/${editingId}/revise`,{bounds:boundsMode==='custom'?bounds:null,marginMetres:body.marginMetres});pending=created.id||created.job?.id;
+        const created=await api(`/api/studies/${editingId}/revise`,{bounds:boundsMode==='custom'?bounds:null,marginMetres:body.marginMetres,demSource:$('study-dem-source').value});pending=created.id||created.job?.id;
         await close({job:created.job||created});$('study-jobs').open=true;await refresh();return;
       } else if(isRecording()) {
         const file=$('study-gpx').files[0];if(!file)throw new Error('Choose a GPX file');

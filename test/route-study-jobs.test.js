@@ -10,6 +10,11 @@ const {createStudyJobs,validateRequest,coverageRequest}=require('../scripts/rout
 const {createReviewServer}=require('../scripts/route-review-server');
 const ampleDisk=()=>({bavail:100000000,bsize:4096});
 const endpoint={title:'A new ridge',endpoints:{start:[152,-28],end:[152.001,-28.001]}};
+test('Mapterhorn is an explicit terrain choice and unknown sources are rejected',()=>{
+  assert.equal(validateRequest({...endpoint,demSource:'mapterhorn'}).demSource,'mapterhorn');
+  assert.equal(validateRequest({...endpoint,demSource:'auto'}).demSource,undefined);
+  assert.throws(()=>validateRequest({...endpoint,demSource:'arbitrary'}),/Choose Automatic/);
+});
 const emptyWater=bounds=>({file:'water.geojson',coverageBounds:[...bounds],featureCount:0,completeQuery:true,queryLayers:[{complete:true,count:0,objectIds:[]}]});
 const tick=()=>new Promise(r=>setTimeout(r,5));
 async function until(predicate){for(let i=0;i<200;i++){if(await predicate())return;await tick();}throw new Error('Timed out waiting for study');}
@@ -33,7 +38,7 @@ test('new study requests require one valid source, bounded coordinates and margi
 test('Canadian acquisition is available without the optional Australian fetcher',async t=>{
   const root=await directory(t),jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk});t.after(()=>jobs.close());
   assert.equal(jobs.list().fetchingConfigured,true);
-  assert.deepEqual(jobs.list().supportedFetchProviders,['canada-mrdem-30']);
+  assert.deepEqual(jobs.list().supportedFetchProviders,['canada-mrdem-30','mapterhorn']);
 });
 
 test('explicit study bounds ignore automatic margin and failed GPX areas can be revised without replacing recordings',async t=>{
@@ -301,6 +306,13 @@ test('coverage planning uses original ranges, validates waypoints and retains wa
   const withWater=await terrainFixture(root,'wet',{water:true}),ready=coverageRequest({...request,caseId:'wet'},{case:withWater,directory:path.join(root,'wet')});
   assert.equal(ready.ready,true);
   const wetSnapshot={case:withWater,directory:path.join(root,'wet')},wetRequest={...request,caseId:'wet'};
+  const switched=coverageRequest({...wetRequest,demSource:'mapterhorn'},wetSnapshot);
+  assert.equal(switched.ready,false,'changing DEM must rebuild terrain even inside prepared bounds');
+  assert.equal(switched.request.demSource,'mapterhorn');assert.notEqual(switched.fingerprint,ready.fingerprint);
+  withWater.source.id='mapterhorn';withWater.demSource='mapterhorn';
+  assert.equal(coverageRequest(wetRequest,wetSnapshot).request.demSource,'mapterhorn','area edits retain their DEM source');
+  assert.equal(coverageRequest({...wetRequest,demSource:'auto'},wetSnapshot).ready,false,'switching back also rebuilds');
+  delete withWater.source.id;delete withWater.demSource;
   delete withWater.water.completeQuery;
   assert.equal(coverageRequest(wetRequest,wetSnapshot).ready,false,'legacy empty data is not proof of a complete water query');
   withWater.water.completeQuery=true;
@@ -642,7 +654,7 @@ test('local API persists and publishes studies without exposing originals or all
     const bytes=body===undefined?'':JSON.stringify(body),origin=`http://127.0.0.1:${server.address().port}`;
     const req=http.request(origin+route,{method,headers:{...(method==='POST'?{'Content-Type':'application/json',Origin:origin}:{}),...headers}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,text,json:()=>JSON.parse(text)}));});req.on('error',reject);req.end(bytes);
   });
-  const config=(await request('/api/studies')).json();assert.equal(config.enabled,true);assert.deepEqual(config.supportedFetchProviders,['qld','nsw','canada-mrdem-30']);
+  const config=(await request('/api/studies')).json();assert.equal(config.enabled,true);assert.deepEqual(config.supportedFetchProviders,['qld','nsw','canada-mrdem-30','mapterhorn']);
   for(const name of ['pending-route.mjs','processed-heatmap.mjs','processed-heatmap-worker.mjs','processed-heatmap-display.mjs','heatmap-following.mjs'])assert.equal((await request('/'+name)).status,200,`${name} is served to the browser`);
   assert.equal((await request('/api/studies/cleanup',{method:'POST',body:{}})).status,200);
   assert.equal((await request('/api/studies/cleanup',{method:'POST',body:{caseId:'existing'}})).status,400);

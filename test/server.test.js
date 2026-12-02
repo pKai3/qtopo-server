@@ -34,6 +34,23 @@ async function server(t, dependencies = {}, env = {}) {
 }
 const actionHeaders = { 'Content-Type': 'application/json', 'X-QTopo-Action': 'status-page' };
 
+test('Mapterhorn tiles are same-origin, byte-preserving and return missing coverage as 404',async t=>{
+  const bytes=Buffer.from('5249464612000000574542505650384c050000002fffc17f0000','hex');
+  let calls=0;
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{
+    calls++;return url.endsWith('/1.webp')?new Response(null,{status:404}):new Response(bytes);
+  }});
+  const s=await server(t,{cache,renderer:{stats:{},close(){}}},{RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0'});
+  const tile='/terrain/mapterhorn/16/1/2.webp';
+  let response=await fetch(s.url+tile);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/image\/webp/);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes);assert.match(response.headers.get('cache-control'),/604800/);
+  response=await fetch(s.url+tile,{method:'HEAD'});assert.equal(response.status,200);assert.equal((await response.arrayBuffer()).byteLength,0);
+  assert.equal(calls,1);
+  assert.equal((await fetch(s.url+'/terrain/mapterhorn/16/1/1.webp')).status,404);
+  assert.equal((await fetch(s.url+'/terrain/mapterhorn/16/1/1.webp')).status,404);assert.equal(calls,2);
+  assert.equal((await fetch(s.url+'/terrain/mapterhorn/17/1/2.webp')).status,400);assert.equal(calls,2);
+});
+
 test('computed Default copy URLs wait, bake70% once, preserve World borders and stay out of selectable profiles',async t=>{
   let available=false,resolve,releases=0;const gate=new Promise(r=>resolve=r),jobs=[],waits=[];
   const automaticRelief={

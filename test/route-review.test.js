@@ -288,7 +288,8 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   }
   await fs.writeFile(path.join(dir,'manifest.json'),JSON.stringify(pack));
   const vendor=path.join(dir,'vendor');await fs.mkdir(vendor);for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendor,name),'fixture');
-  const server=createReviewServer({dataDir:dir,vendorDir:vendor});
+  let terrainRequests=0;
+  const server=createReviewServer({dataDir:dir,vendorDir:vendor,terrainFetch:async()=>{terrainRequests++;return new Response(null,{status:404});}});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   const request=(route,headers={},method='GET')=>new Promise((resolve,reject)=>{
@@ -298,6 +299,10 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.match(home.headers['content-security-policy'],/connect-src 'self'/);
   assert.equal(home.headers['cross-origin-opener-policy'],'same-origin');
   assert.equal(home.headers['cross-origin-embedder-policy'],'require-corp');
+  assert.equal((await request('/map-terrain.mjs')).status,200);
+  assert.equal((await request('/terrain/mapterhorn/16/1/1.webp')).status,404);
+  assert.equal((await request('/terrain/mapterhorn/16/1/1.webp')).status,404);assert.equal(terrainRequests,1);
+  assert.equal((await request('/terrain/mapterhorn/17/1/1.webp')).status,400);assert.equal(terrainRequests,1);
   assert.equal((await request('/data/one/elevation.f32')).status,200);
   assert.equal((await request('/data/endpoints/elevation.f32')).status,200);
   assert.equal((await request('/data/endpoints/hillshade.png')).status,200);

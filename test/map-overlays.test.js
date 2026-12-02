@@ -8,6 +8,23 @@ function fakeMap(){
     addLayer(l,before){const i=style.layers.findIndex(l=>l.id===before);if(i<0)style.layers.push(l);else style.layers.splice(i,0,l);},
     removeLayer(id){style.layers=style.layers.filter(l=>l.id!==id);},setPaintProperty(id,k,v){this.getLayer(id).paint[k]=v;}};
 }
+test('Mapterhorn hillshade caps DEM detail, preserves its cached source and has no raster export URL',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const {overlaySettings,overlaysFromParams,overlaysToParams}=await import('../public/heatmap-options.mjs');
+  const map=fakeMap(),controller=createMapOverlays(map);
+  await controller.update({hillshade:'mapterhorn',hillshadeOpacity:.7,heatmap:false});
+  const source=map.getSource('mapterhorn-hillshade');
+  assert.equal(source.encoding,'terrarium');assert.equal(source.tileSize,512);assert.equal(source.maxzoom,16);
+  assert.deepEqual(source.tiles,['/terrain/mapterhorn/{z}/{x}/{y}.webp']);
+  assert.equal(map.getLayer('mapterhorn-hillshade').type,'hillshade');
+  assert.equal(map.getLayer('mapterhorn-hillshade').paint['hillshade-shadow-color'],'rgba(0,0,0,0.4)');
+  assert.ok(map.style.layers.indexOf(map.getLayer('mapterhorn-hillshade'))<map.style.layers.indexOf(map.getLayer('labels')));
+  await controller.update({hillshadeOpacity:.4});assert.equal(map.getSource('mapterhorn-hillshade'),source);
+  assert.equal(map.getLayer('mapterhorn-hillshade').paint['hillshade-shadow-color'],'rgba(0,0,0,0.228571)');
+  const restored=overlaysFromParams(overlaysToParams(new URLSearchParams(),overlaySettings({hillshade:'mapterhorn'})));
+  assert.equal(restored.hillshade,'mapterhorn');
+  await controller.update({hillshade:'light'});assert.equal(map.getSource('mapterhorn-hillshade'),undefined);
+});
 test('overlay updates during a draft style reload retain settings until the new style is available',async()=>{
   const {createMapOverlays}=await import('../public/map-overlays.mjs');
   const map=fakeMap(),controller=createMapOverlays(map),addSource=map.addSource;
