@@ -22,18 +22,12 @@
           <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
           <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
         </form>
-  </div>
-  <main>
-    <aside id="map-panel" aria-label="Terrain and route controls">
-      <header>
-    <div class="identity"><span class="mark" aria-hidden="true">⌁</span><div><h1>Bushbash review</h1><p id="source-resolution-label">TERRAIN ROUTE STUDIES</p></div></div>
-    <div class="header-actions"><span class="offline"><i></i> Local terrain</span><button id="export-review" disabled>Export review</button><button id="open-import" disabled>Import</button></div>
-      </header>
-      <details id="routing-map-tools-drawer"><summary>Map key</summary>
         <div class="map-tools">
       <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full GPX</span><span data-recording-only><i class="swatch recorded"></i> GPX section</span><span><i class="swatch trail"></i> Trail / road</span><span title="Guided by heat intensity and trace width; not a verified trail"><i class="swatch heatmap"></i> Strava-guided</span><span><i class="swatch attempt"></i> Bushbash</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
         </div>
-      </details>
+  </div>
+  <main>
+    <aside id="map-panel" aria-label="Terrain and route controls">
       <section id="study-editor" hidden>
         <form id="study-form">
           <div class="section-title"><h2 id="study-editor-title">New route study</h2><button type="button" id="close-study" class="text-button">Cancel</button></div>
@@ -74,6 +68,10 @@
         <select id="case-select" disabled><option>Loading terrain…</option></select>
         <p id="case-detail" class="muted"></p>
         <div class="study-case-actions"><button id="edit-study-area" class="text-button" disabled>Edit terrain area</button><button id="delete-study" class="text-button danger" disabled>Delete study</button></div>
+        <details class="route-backup"><summary>Route backup</summary>
+          <p>Save editable routes, notes and settings. Loading keeps existing work.</p>
+          <div><button id="export-review" type="button" disabled>Save backup</button><button id="open-import" type="button" disabled>Load backup</button></div>
+        </details>
         <p id="empty-studies" class="fine" hidden>No studies yet. Create a new route to begin.</p>
       </section>
       <section class="attempt-section">
@@ -246,10 +244,10 @@
     <p id="export-status" class="muted" role="status"></p>
   </dialog>
   <dialog id="import-dialog" aria-labelledby="import-title">
-    <h2 id="import-title">Import a review or routing profiles</h2><p class="muted">Choose an exported JSON file or paste its contents. Existing notes, alternatives and saved profiles are kept. A review also applies its routing settings; a profiles file adds presets without changing the current route.</p>
+    <h2 id="import-title">Load route backup or routing profiles</h2><p class="muted">Choose an exported JSON file or paste its contents. Existing notes, alternatives and saved profiles are kept. A review also applies its routing settings; a profiles file adds presets without changing the current route.</p>
     <label class="button" for="import-review">Choose file<input id="import-review" type="file" accept=".json,application/json"></label>
     <label class="eyebrow import-label" for="import-content">JSON</label><textarea id="import-content" rows="10" spellcheck="false" placeholder="Paste an exported review or profiles here…"></textarea>
-    <div class="dialog-actions"><button id="merge-import" class="primary">Import</button><button id="close-import">Cancel</button></div><p id="import-status" class="muted" role="status"></p>
+    <div class="dialog-actions"><button id="merge-import" class="primary">Load</button><button id="close-import">Cancel</button></div><p id="import-status" class="muted" role="status"></p>
   </dialog>
   <script type="module" src="./review.mjs"></script>
 </body>

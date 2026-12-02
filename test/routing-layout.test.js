@@ -15,6 +15,10 @@ function fixture({compact=false,profileOpen=true}={}) {
     contains(node){return this===node||this.children.some(child=>child.contains(node));},
   });
   const body=element(),header=element('header'),main=element(),panel=element(),home=element(),tools=element(),afterTools=element(),drawer=element(),profile={open:profileOpen};
+  body.style={values:new Map(),setProperty(key,value){this.values.set(key,value);},removeProperty(key){this.values.delete(key);}};
+  profile.height=180;profile.getBoundingClientRect=()=>({height:profile.height});
+  let observed,measure,disconnected=false;
+  class ResizeObserver { constructor(callback){measure=callback;}observe(node){observed=node;}disconnect(){disconnected=true;} }
   body.append(header);body.append(main);main.append(panel);main.append(home);panel.append(drawer);home.append(tools);home.append(afterTools);
   const media={...element(),matches:compact},calls=[];
   const shell={isPhone:compact,isFullscreen:false,close:options=>calls.push(['close',options]),open:options=>calls.push(['open',options])};
@@ -24,7 +28,8 @@ function fixture({compact=false,profileOpen=true}={}) {
     if(!outside)panel.append(node);
     return {node,click:()=>panel.emit('click',{target:{closest:()=>node}})};
   };
-  return {body,header,main,panel,home,tools,afterTools,drawer,profile,media,shell,calls,button,
+  return {body,root:body,header,main,panel,home,tools,afterTools,drawer,profile,media,shell,calls,button,ResizeObserver,
+    profileResize(height){profile.height=height;measure();},get observed(){return observed;},get disconnected(){return disconnected;},
     onResize:()=>resizeCalls.push(true),resizeCalls,
     change(value){media.matches=shell.isPhone=value;media.emit('change');},
   };
@@ -47,6 +52,17 @@ test('routing layout leaves persistent navigation/search and drawer controls in 
   layout.destroy();
   assert.equal(f.panel.children[0],f.header);assert.deepEqual(f.home.children,[f.tools,f.afterTools]);
   assert.equal(f.media.events.size,0);assert.equal(f.panel.events.size,0);
+});
+
+test('floating profile clearance follows open, collapsed, resized and hidden profiles without resizing the map',async()=>{
+  const {attachRoutingLayout}=await import('../tools/route-review/routing-layout.mjs');
+  const f=fixture(),layout=attachRoutingLayout(f),value=()=>f.body.style.values.get('--routing-profile-height');
+  assert.equal(f.observed,f.profile);assert.equal(value(),'180px');
+  const resizes=f.resizeCalls.length;
+  for(const height of [29,220.5,0,180]){f.profileResize(height);assert.equal(value(),`${height}px`);}
+  assert.equal(f.resizeCalls.length,resizes,'the observer only sizes the drawer, never the map');
+  layout.openControls();assert.equal(value(),'180px');
+  layout.destroy();assert.equal(f.disconnected,true);assert.equal(value(),undefined);
 });
 
 test('phone elevation starts collapsed without overwriting the desktop profile preference',async()=>{

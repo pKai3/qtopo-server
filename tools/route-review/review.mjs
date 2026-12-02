@@ -154,7 +154,7 @@ function showEmptyStudy() {
   state.generation++;abort?.abort();coverage.deactivate();attempts.reset();recordedScores.reset();state.ready=false;state.c=null;state.data=null;
   studyMap?.setOutside(null,false);
   state.drawing=false;state.picking=null;document.body.classList.add('empty-study');$('empty-studies').hidden=false;
-  $('case-detail').textContent='';$('source-resolution-label').textContent='TERRAIN ROUTE STUDIES';$('readout').textContent='Find a place, then create a route.';
+  $('case-detail').textContent='';$('readout').textContent='Find a place, then create a route.';
   for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;
   const generation=state.generation;
   map.setStyle(composeDraftStyle(null,map.getStyle()),{diff:false});notice('');
@@ -675,7 +675,6 @@ function contourDetail() {
 function renderCaseDetails(c,data) {
   const endpoint=isEndpointCase(c);
   document.title=`${c.title} · Bushbash review`;
-  $('source-resolution-label').textContent=`${sourceResolution(c)} · ${endpoint?'ENDPOINT STUDY':'RECORDED HIKES'}`;
   $('case-detail').textContent = endpoint?(c.userStudy?'Editable start, end and required stops':'Fixed start and end · editable required stops'):`${(data.distances.at(-1)/1000).toFixed(2)} km full recording · ${c.fullPointCount.toLocaleString()} points`;
   $('source-title').textContent = c.source.title;
   $('source-resolution').textContent=`${c.source.nativeSpacingMetres} m is the source grid resolution. The contour buttons choose the vertical interval; contours are unsmoothed. ${c.source.resolutionNote||''}`;
@@ -726,7 +725,6 @@ async function selectCase(id) {
   state.c=c;state.data=null;
   studyMap?.setOutside(c.bounds,$('grey-outside').checked);
   document.title=`${c.title} · Bushbash review`;
-  $('source-resolution-label').textContent=`${sourceResolution(c)} · ${isEndpointCase(c)?'ENDPOINT STUDY':'RECORDED HIKES'}`;
   $('case-detail').textContent='Loading elevation data…';
   $('readout').textContent='Route points shown · loading elevation data…';
   for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;

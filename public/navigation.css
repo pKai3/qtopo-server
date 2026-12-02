@@ -1,4 +1,5 @@
-:root{--map-toolbar-top:max(14px,env(safe-area-inset-top));--map-panel-top:calc(var(--map-toolbar-top) + var(--map-toolbar-height,150px) + 8px)}
+:root{--map-toolbar-top:max(14px,env(safe-area-inset-top))}
+body{--map-panel-top:calc(var(--map-toolbar-top) + var(--map-toolbar-height,150px) + 8px)}
 .map-toolbar{position:fixed;top:var(--map-toolbar-top);left:14px;width:380px;max-width:calc(100vw - 74px);display:flex;flex-direction:column;align-items:flex-start;gap:8px;z-index:18;pointer-events:none;max-height:calc(100dvh - var(--map-toolbar-top) - 100px);overflow:auto;scrollbar-width:thin}
 .map-toolbar>*{pointer-events:auto;flex:none;box-sizing:border-box}
 .app-navigation{box-sizing:border-box;width:300px;max-width:100%;display:flex;align-items:center;gap:4px;padding:4px;background:#fffefb;border:1px solid #dce2d9;border-radius:10px;box-shadow:0 2px 12px #20352e12;font:600 13px/1.3 system-ui,-apple-system,sans-serif;pointer-events:auto;flex:none}
