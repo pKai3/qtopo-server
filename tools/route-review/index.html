@@ -9,15 +9,25 @@
   <link rel="stylesheet" href="./review.css">
   <link rel="stylesheet" href="./overlay-controls.css">
   <link rel="stylesheet" href="./map-shell.css">
+  <link rel="stylesheet" href="./navigation.css">
 </head>
 <body class="routing-page">
-  <header>
-    <div class="identity"><span class="mark" aria-hidden="true">⌁</span><div><h1>Bushbash review</h1><p id="source-resolution-label">TERRAIN ROUTE STUDIES</p></div></div>
-    <div class="header-actions"><nav id="qtopo-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/status">Status</a></nav><span class="offline"><i></i> Local terrain</span><button id="export-review" disabled>Export review</button><button id="open-import" disabled>Import</button></div>
-  </header>
+  <div id="map-toolbar" class="map-toolbar">
+    <nav id="qtopo-navigation" class="app-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/routing/" aria-current="page">Routing</a><a href="/status">Status</a></nav>
+        <form id="map-search" class="map-search-panel" role="search">
+          <label for="map-search-input">Find a place or coordinates</label>
+          <div class="map-search-fields"><input id="map-search-input" type="search" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
+          <ol id="map-search-results" aria-label="Place search results" hidden></ol>
+          <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
+          <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
+          <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
+        </form>
+        <div class="map-tools">
+      <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full GPX</span><span data-recording-only><i class="swatch recorded"></i> GPX section</span><span><i class="swatch trail"></i> Trail / road</span><span title="Guided by heat intensity and trace width; not a verified trail"><i class="swatch heatmap"></i> Strava-guided</span><span><i class="swatch attempt"></i> Bushbash</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
+        </div>
+  </div>
   <main>
     <aside id="map-panel" aria-label="Terrain and route controls">
-      <details id="routing-map-tools-drawer" hidden><summary>Search and map key</summary></details>
       <section id="study-editor" hidden>
         <form id="study-form">
           <div class="section-title"><h2 id="study-editor-title">New route study</h2><button type="button" id="close-study" class="text-button">Cancel</button></div>
@@ -36,6 +46,7 @@
             </details>
           </div>
           </div>
+          <label class="study-field">Elevation source<select id="study-dem-source"><option value="auto">Automatic · regional DEM</option><option value="mapterhorn">Mapterhorn</option></select></label>
           <label class="study-field">Terrain area<select id="study-bounds-mode"><option value="auto">Fit route automatically</option><option value="custom">Custom rectangle</option></select></label>
           <label class="study-field">Terrain around the route<select id="study-margin"><option value="100">100 m margin</option><option value="250">250 m margin</option><option value="500" selected>500 m margin</option><option value="1000">1 km margin</option><option value="2000">2 km margin</option></select></label>
           <div class="edit-actions"><button type="button" id="study-reset-bounds">Reset around route</button><button type="button" id="study-fit-bounds">Fit area ↗</button></div>
@@ -58,6 +69,10 @@
         <select id="case-select" disabled><option>Loading terrain…</option></select>
         <p id="case-detail" class="muted"></p>
         <div class="study-case-actions"><button id="edit-study-area" class="text-button" disabled>Edit terrain area</button><button id="delete-study" class="text-button danger" disabled>Delete study</button></div>
+        <details class="route-backup"><summary>Route backup</summary>
+          <p>Save editable routes, notes and settings. Loading keeps existing work.</p>
+          <div><button id="export-review" type="button" disabled>Save backup</button><button id="open-import" type="button" disabled>Load backup</button></div>
+        </details>
         <p id="empty-studies" class="fine" hidden>No studies yet. Create a new route to begin.</p>
       </section>
       <section class="attempt-section">
@@ -78,7 +93,8 @@
         </div>
         <div id="sidebar-panel-layers" class="sidebar-panel" role="tabpanel" data-sidebar-panel="layers" aria-labelledby="sidebar-tab-layers" tabindex="0" hidden>
       <details class="layers-section compact-panel sidebar-section" open><summary>Map layers</summary>
-        <label class="study-field" for="routing-basemap">Basemap</label><div class="basemap-selection"><select id="routing-basemap"><option value="default">Default</option></select><details class="basemap-copy-menu"><summary id="routing-copy-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="routing-copy-basemap" type="button" disabled>Copy basemap URL</button><button id="routing-copy-vector-shade" type="button" hidden>Copy with vector hillshade</button><button id="routing-copy-computed-shade" type="button" hidden>Copy with computed hillshade</button><button id="routing-copy-unshaded" type="button" hidden>Copy without hillshade</button></div></details></div>
+        <div class="basemap-heading"><label class="study-field" for="routing-basemap">Basemap</label><details class="basemap-copy-menu"><summary id="routing-copy-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="routing-copy-basemap" type="button" disabled>Copy basemap URL</button><button id="routing-copy-vector-shade" type="button" hidden>Copy with vector hillshade</button><button id="routing-copy-computed-shade" type="button" hidden>Copy with computed hillshade</button><button id="routing-copy-unshaded" type="button" hidden>Copy without hillshade</button></div></details></div>
+        <select id="routing-basemap"><option value="default">Default</option></select>
         <label class="compact-check study-grey-control"><input id="grey-outside" type="checkbox" checked>Grey basemap outside terrain area</label>
         <div class="section-title"><h2>Contours</h2><button id="fit" class="text-button" disabled>Fit terrain ↗</button><button id="fit-recording" class="text-button" disabled>Full route ↗</button></div>
         <div id="contour-source" class="overlay-segments" role="group" aria-label="Contours inside study"><button type="button" data-value="base" aria-pressed="true">Basemap contours</button><button type="button" data-value="dem" aria-pressed="false">Study DEM contours</button></div>
@@ -151,8 +167,8 @@
         <div id="sidebar-panel-routing" class="sidebar-panel" role="tabpanel" data-sidebar-panel="routing" aria-labelledby="sidebar-tab-routing" tabindex="0" hidden>
           <section class="routing-tab-content">
         <details id="routing-settings" class="compact-panel sidebar-section" open><summary>Routing settings</summary>
-          <label class="compact-check"><input id="live-search-preview" type="checkbox" aria-describedby="live-search-preview-help"> Live search preview</label>
-          <p id="live-search-preview-help" class="fine">Shows new searches; use Recalculate for the current route. Turning off hides previews immediately. Paths may jump between branches; stats and exports use finished routes.</p>
+          <label class="compact-check" title="Shows new searches on the map and elevation profile. Use Recalculate for the current route. Turning off hides previews; stats and exports use finished routes."><input id="live-search-preview" type="checkbox" checked aria-describedby="live-search-preview-help"> Live search preview</label>
+          <p id="live-search-preview-help" class="sr-only">Shows new searches on the map and elevation profile; use Recalculate for the current route. Turning off hides previews immediately. Paths may jump between branches; stats and exports use finished routes.</p>
           <div class="routing-profiles" role="group" aria-labelledby="routing-profile-label">
             <label id="routing-profile-label" for="routing-profile">Saved routing profiles</label>
             <div class="routing-profile-picker"><select id="routing-profile"><option value="">Choose a profile…</option></select><button id="load-routing-profile" disabled>Load</button></div>
@@ -162,8 +178,8 @@
             <p id="routing-profile-status" class="fine" role="status">Remember settings for a person or region. Saved in this browser across studies; export to share.</p>
           </div><div class="trail-options">
             <div class="overlay-heading">Routing mode</div>
-            <div id="routing-mode" class="overlay-segments" role="group" aria-label="Routing mode"></div>
-            <p class="fine">Strava uses heatmap strength instead of mapped trails. Its exit penalty starts after roughly 24 m following near a trace centre; simply crossing a trace does not incur it. Required stops reset that history. Both enables both sources. Overlay visibility and colour only change the display.</p>
+            <div id="routing-mode" class="overlay-segments" role="group" aria-label="Routing mode" aria-describedby="routing-mode-help" title="Strava follows heatmap traces; Both also uses mapped trails. Its exit penalty starts after roughly 24 m following a trace, resets at required stops, and does not apply to simply crossing a trace. Overlay visibility and colour only change the display."></div>
+            <p id="routing-mode-help" class="sr-only">Strava uses heatmap strength instead of mapped trails. Its exit penalty starts after roughly 24 m following near a trace centre; simply crossing a trace does not incur it. Required stops reset that history. Both enables both sources. Overlay visibility and colour only change the display.</p>
             <div id="routing-heatmap-options" class="heatmap-options" hidden>
               <label id="routing-heatmap-source-label" for="routing-heatmap-source" class="heatmap-source" hidden>Routing source<select id="routing-heatmap-source"><option value="global">Global heatmap</option></select></label>
               <label for="routing-heatmap-activity">Routing activities<select id="routing-heatmap-activity"></select></label>
@@ -200,22 +216,11 @@
         <div><strong id="preparation-title"></strong><p id="preparation-stage"></p><progress id="preparation-progress" max="100" aria-label="Study download progress"></progress><small id="preparation-detail"></small><div class="chunk-key"><span>□ Queued</span><span>□ Downloading</span><span>□ Ready</span><span>□ No coverage</span></div></div>
       </div>
       <div id="notice" class="notice" role="status">Loading your saved terrain…</div>
-      <div class="map-tools">
-      <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full GPX</span><span data-recording-only><i class="swatch recorded"></i> GPX section</span><span><i class="swatch trail"></i> Trail / road</span><span title="Guided by heat intensity and trace width; not a verified trail"><i class="swatch heatmap"></i> Strava-guided</span><span><i class="swatch attempt"></i> Bushbash</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
-        <form id="map-search" class="map-search-panel" role="search">
-          <label for="map-search-input">Find a place or coordinates</label>
-          <div class="map-search-fields"><input id="map-search-input" type="search" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
-          <ol id="map-search-results" aria-label="Place search results" hidden></ol>
-          <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
-          <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
-          <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
-        </form>
-      </div>
+
       <div id="readout" class="readout">Move over the map for elevation</div>
-      <div id="coverage-label" class="coverage-label">Prepared terrain extent</div>
       </div>
-      <details id="elevation-panel" class="elevation-panel" open>
-        <summary>Elevation profile <span id="profile-legend" class="profile-legend"></span></summary>
+      <section id="elevation-panel" class="elevation-panel" aria-labelledby="elevation-title">
+        <div class="profile-heading"><h2 id="elevation-title">Elevation profile</h2><span id="profile-legend" class="profile-legend"></span></div>
         <div class="profile-body">
           <div id="profile-align-control" class="profile-controls" hidden>
             <label class="profile-align"><input id="align-profile" type="checkbox" checked> Align shared waypoints</label>
@@ -227,9 +232,10 @@
             <details class="profile-info"><summary>Details</summary><p id="profile-note" class="profile-note">Select a section to compare its GPX and proposed route.</p></details>
           </div>
         </div>
-      </details>
+      </section>
     </div>
   </main>
+  <button id="elevation-panel-toggle" type="button" aria-controls="elevation-panel" aria-expanded="true" aria-label="Hide elevation profile" title="Hide elevation profile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg></button>
   <button id="map-panel-toggle" type="button" aria-controls="map-panel" aria-expanded="true" aria-label="Hide map panels" title="Hide map panels"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
   <button id="map-fullscreen-toggle" type="button" aria-pressed="false" aria-label="Enter fullscreen" title="Enter fullscreen"><svg class="fullscreen-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg><svg class="fullscreen-exit" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3m13 5h-5V3M8 21v-5H3m13 5v-5h5"/></svg></button>
   <dialog id="export-dialog" aria-labelledby="export-title">
@@ -239,10 +245,10 @@
     <p id="export-status" class="muted" role="status"></p>
   </dialog>
   <dialog id="import-dialog" aria-labelledby="import-title">
-    <h2 id="import-title">Import a review or routing profiles</h2><p class="muted">Choose an exported JSON file or paste its contents. Existing notes, alternatives and saved profiles are kept. A review also applies its routing settings; a profiles file adds presets without changing the current route.</p>
+    <h2 id="import-title">Load route backup or routing profiles</h2><p class="muted">Choose an exported JSON file or paste its contents. Existing notes, alternatives and saved profiles are kept. A review also applies its routing settings; a profiles file adds presets without changing the current route.</p>
     <label class="button" for="import-review">Choose file<input id="import-review" type="file" accept=".json,application/json"></label>
     <label class="eyebrow import-label" for="import-content">JSON</label><textarea id="import-content" rows="10" spellcheck="false" placeholder="Paste an exported review or profiles here…"></textarea>
-    <div class="dialog-actions"><button id="merge-import" class="primary">Import</button><button id="close-import">Cancel</button></div><p id="import-status" class="muted" role="status"></p>
+    <div class="dialog-actions"><button id="merge-import" class="primary">Load</button><button id="close-import">Cancel</button></div><p id="import-status" class="muted" role="status"></p>
   </dialog>
   <script type="module" src="./review.mjs"></script>
 </body>

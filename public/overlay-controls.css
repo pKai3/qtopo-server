@@ -4,6 +4,7 @@
 .overlay-segments {display:flex;border:1px solid #cbd7cc;border-radius:7px;overflow:hidden;background:#f0f4ed;min-width:0}
 .overlay-segments button {flex:1;min-width:0;width:auto;margin:0;border:0;border-radius:0;padding:8px 5px;color:#425d4c;background:transparent;font:inherit;font-size:11px;line-height:1.3;cursor:pointer;box-shadow:none}
 .overlay-segments button+button {border-left:1px solid #d8e0d4}
+.overlay-segments[aria-label="Hillshade"] button {flex:1 1 auto;white-space:nowrap;padding-inline:4px}
 .overlay-segments button:hover {background:#e2ebdc}
 .overlay-segments button[aria-pressed=true] {background:#285b45;color:white;font-weight:650}
 .overlay-segments button:focus-visible {outline:2px solid #46765a;outline-offset:-3px}
@@ -25,13 +26,17 @@
 .overlay-copy [role=status] {font-size:10px;color:#526b58}.overlay-copy input {width:100%;min-width:0;font-size:11px}
 @media(max-width:600px){.overlay-segments button{padding:8px 2px;font-size:10px}}
 .basemap-selection {display:flex;align-items:center;gap:6px;min-width:0}.basemap-selection select {min-width:0;flex:1}
-.copy-icon,.overlay-copy button.copy-icon {display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:34px;padding:6px;margin:0;border:1px solid #cbd7cc;border-radius:6px;background:#f4f7f1;color:#285b45;cursor:pointer}
+.copy-icon,.overlay-copy button.copy-icon {display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;min-height:0;padding:2px;margin:0;border:0;border-radius:3px;background:transparent;color:#285b45;cursor:pointer}
+.copy-icon svg{width:14px;height:14px}
 .copy-icon:hover {background:#e2ebdc}.copy-icon:focus-visible {outline:2px solid #46765a;outline-offset:2px}
-.copy-icon[hidden] {display:none}.overlay-heading .overlay-copy {margin-left:auto}.overlay-segments button:disabled {opacity:.45;cursor:default}
+.copy-icon[hidden] {display:none}.overlay-heading .overlay-copy {margin-left:0}.overlay-segments button:disabled {opacity:.45;cursor:default}
+.basemap-heading{display:flex;align-items:center;gap:6px;margin:8px 0 4px;font-size:12px;font-weight:600;line-height:18px}
+.basemap-heading>label{margin:0!important;font-size:inherit!important}
+.basemap-heading+select{width:100%;min-width:0}
 .basemap-copy-menu {position:relative;flex:none;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important;overflow:visible!important;background:transparent!important}
-.basemap-copy-menu>summary.copy-icon {list-style:none;padding:6px;font-size:inherit}
+.basemap-copy-menu>summary.copy-icon {list-style:none;padding:2px;font-size:inherit}
 .basemap-copy-menu>summary::-webkit-details-marker {display:none}
 .basemap-copy-menu>summary::after {display:none!important}
-.basemap-copy-options {position:absolute;right:0;top:calc(100% + 5px);z-index:8;min-width:235px;padding:5px;border:1px solid #cbd7cc;border-radius:7px;background:#fff;box-shadow:0 5px 18px #18382430}
+.basemap-copy-options {position:absolute;left:-60px;top:calc(100% + 5px);z-index:8;min-width:235px;padding:5px;border:1px solid #cbd7cc;border-radius:7px;background:#fff;box-shadow:0 5px 18px #18382430}
 .basemap-copy-options button {display:block;width:100%;padding:10px;text-align:left;font:inherit;font-size:12px;border:0;background:transparent;color:#285b45;margin:0;white-space:nowrap}
 .basemap-copy-options button:hover {background:#edf3e8}.basemap-copy-options button[hidden] {display:none}

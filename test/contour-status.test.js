@@ -122,7 +122,7 @@ test('a failed appearance refresh is retried while preparation remains ready', a
   assert.equal(view.element.title,'NSW 2 m: ready · used by Default');
 });
 
-test('a newly published revision refreshes the selected profile metadata once even when an older dataset was ready', async t => {
+test('a newly published revision refreshes metadata without a visible status control', async t => {
   const previous = 'a'.repeat(64), next = 'b'.repeat(64);
   let revision = previous, catalogs = 0;
   const updates = [];
@@ -130,7 +130,7 @@ test('a newly published revision refreshes the selected profile metadata once ev
     if (url === '/api/contours') return response(status({ phase: 'ready', available: true, revision }));
     catalogs++;
     return response({ profiles: [{ ...readable, contourRevision: revision }, { ...contours, contourRevision: revision }] });
-  }, { available: true, revision: previous, onProfiles: profiles => updates.push(profiles) });
+  }, { element: undefined, available: true, revision: previous, onProfiles: profiles => updates.push(profiles) });
   t.after(() => view.control.destroy()); await flush();
   assert.equal(catalogs, 0);
   revision = next; await view.tick();

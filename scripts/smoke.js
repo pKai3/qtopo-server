@@ -97,7 +97,7 @@ async function main() {
   const blankPixels = blankContext.getImageData(0, 0, size, size).data;
   for (let i = 3; i < blankPixels.length; i += 4) assert.equal(blankPixels[i], 0);
   const catalog = await (await fetch(origin + '/api/providers')).json();
-  assert.deepEqual(catalog.providers.map(p=>p.id).sort(),['nsw','nsw-topo','qld','sa-topo','tas-topo','vic','world']);
+  assert.deepEqual(catalog.providers.map(p=>p.id).sort(),['canada','nsw','nsw-topo','qld','sa-topo','tas-topo','vic','world']);
   assert.deepEqual(catalog.providers.filter(p=>p.previewOnly).map(p=>p.id).sort(),['sa-topo','tas-topo','vic']);
   for(const [id,type,bakedHillshade]of [['vic','vector',false],['tas-topo','raster',true],['sa-topo','raster',true]]) {
     const provider=catalog.providers.find(p=>p.id===id);

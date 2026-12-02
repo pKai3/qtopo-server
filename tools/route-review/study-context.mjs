@@ -43,7 +43,7 @@ export function composeContextStyle(base,current,geometry) {
   return style;
 }
 
-export function createStudyContext({map,makeMarker,readPreview=()=>null,savePreview=()=>{}}) {
+export function createStudyContext({map,makeMarker,readPreview=()=>null,savePreview=()=>{},onGeometry=()=>{}}) {
   let active=null,markers=[];
   function clear(){active=null;for(const marker of markers)marker.remove();markers=[];}
   function start(c,entry,recording) {
@@ -56,6 +56,7 @@ export function createStudyContext({map,makeMarker,readPreview=()=>null,savePrev
       map.getSource('study-context')?.setData(token.geometry.lines);
       for(const marker of markers)marker.remove();
       markers=token.geometry.markers.map(makeMarker);
+      onGeometry(token.geometry);
     };
     map.setStyle(composeContextStyle(null,map.getStyle(),token.geometry));draw();
     return {

@@ -13,6 +13,9 @@ export function downloadChunkLayers() {
     {id:'study-download-outline',type:'line',source:'study-downloads',paint:{'line-color':color,'line-width':1,'line-opacity':.7}}];
 }
 export function studyMapProvider([lng,lat]) {
+  // Map access only; numerical terrain and water have their own checked
+  // coverage. The explicit Canadian basemap is not part of Australia auto.
+  if(lng>=-141&&lng<=-52&&lat>=41&&lat<=84)return 'canada';
   if(lng>=138&&lng<=155&&lat>=-29.2&&lat<=-9)return 'qld';
   if(lng>=140.9&&lng<=154&&lat>=-37.6&&lat<=-28.15)return 'nsw';
   return null;
@@ -161,7 +164,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     const center=map.getCenter(),selection=++selectionRevision;
     let current;
     try{
-      const next=integrated?'auto':null;
+      const next=integrated?((await providerFor([center.lng,center.lat]))==='canada'?'canada':'auto'):null;
       if(!active||selection!==selectionRevision||(!force&&next===provider))return;
       provider=next;current=++revision;controller?.abort();controller=new AbortController();
       const profile=getProfile(),key=`${profile}/${next}`;let base=styles.get(key);
@@ -185,7 +188,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
       const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(composeDraftStyle(null,original),{diff:false});await loaded;
       draw();void basemap(true);
     },
-    update(value,opts){points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&(opts.bounds||points.length>1)){const box=opts.bounds||points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15});}},
+    update(value,opts){points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&(opts.bounds||points.length>1)){const box=opts.bounds||points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15,duration:600});}},
     progress(job){if(Array.isArray(job?.chunks)){chunks=job.chunks;map.getSource('study-downloads')?.setData(downloadChunks(chunks));}},
     freeze(){options={...options,picking:false,boundsEditing:false};draw();},
     async end({restore=true}={}) {

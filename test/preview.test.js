@@ -100,16 +100,16 @@ test('legacy profile links keep explicit URL overlays and use Default defaults w
   const {overlaysFromParams}=await import('../public/heatmap-options.mjs');
   const initial=(profile,query,mode)=>{const params=new URLSearchParams(query);return basemapOverlaySettings(profile,overlaysFromParams(params),{initial:true,mode,params});};
   for(const mode of ['vector','raster']) {
-    const selected=initial(vectorProfile,'',mode);assert.equal(selected.hillshade,mode==='raster'?'light':'off');
-    if(mode==='raster')assert.equal(selected.hillshadeOpacity,.7);
+    const selected=initial(vectorProfile,'',mode);assert.equal(selected.hillshade,'light');
+    assert.equal(selected.hillshadeOpacity,.7);
     for(const hillshade of ['off','light','compute','global-vector']) {
       const query=`hillshade=${hillshade}&shadeOpacity=23&strava=0&stravaColor=purple`;
       assert.deepEqual(initial(vectorProfile,query,mode),overlaysFromParams(new URLSearchParams(query)));
     }
-    const opacityOnly=initial(vectorProfile,'shadeOpacity=12',mode);assert.equal(opacityOnly.hillshade,mode==='raster'?'light':'off');assert.equal(opacityOnly.hillshadeOpacity,.12);
+    const opacityOnly=initial(vectorProfile,'shadeOpacity=12',mode);assert.equal(opacityOnly.hillshade,'light');assert.equal(opacityOnly.hillshadeOpacity,.12);
   }
   const normal={id:'default',hillshadeMode:'light',rasterShade:{mode:'light',opacity:.7}};
-  assert.equal(initial(normal,'','vector').hillshade,'off');
+  assert.equal(initial(normal,'','vector').hillshade,'light');
   assert.equal(initial(normal,'','raster').hillshade,'light');assert.equal(initial(normal,'','raster').hillshadeOpacity,.7);
   assert.equal(initial(normal,'shadeOpacity=20','raster').hillshadeOpacity,.2);
 });

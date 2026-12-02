@@ -75,6 +75,18 @@ test('sidebar markup keeps case and status accessible and preserves the three co
   }
 });
 
+test('route backups remain beside case controls while the visible key stays outside the drawer',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../tools/route-review/index.html'),'utf8');
+  const caseControls=html.slice(html.indexOf('<section class="case-section">'),html.indexOf('<section class="attempt-section">'));
+  assert.match(caseControls,/<details class="route-backup"><summary>Route backup<\/summary>/);
+  assert.match(caseControls,/id="export-review"[^>]*>Save backup<\/button>/);
+  assert.match(caseControls,/id="open-import"[^>]*>Load backup<\/button>/);
+  assert.doesNotMatch(html,/source-resolution-label|Local terrain|class="identity"|routing-map-tools-drawer/);
+  const key=html.indexOf('class="map-key"');
+  assert.ok(key>html.indexOf('id="map-toolbar"')&&key<html.indexOf('<aside'),'key floats with search outside the drawer');
+  assert.doesNotMatch(html.slice(html.indexOf('id="map-toolbar"'),key),/<details/,'key is always visible rather than inside a disclosure');
+});
+
 test('compact route controls expose one GPX toggle, with search and detailed preparation outside the fixed cards',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../tools/route-review/index.html'),'utf8');
   const header=html.slice(html.indexOf('<section class="attempt-section">'),html.indexOf('class="sidebar-tabs"'));
@@ -87,8 +99,7 @@ test('compact route controls expose one GPX toggle, with search and detailed pre
     const i=html.indexOf(`id="${id}"`);assert.ok(i>scroll&&i<panel,`${id} shares the lower scroll area and remains reachable from every tab`);
   }
   const search=html.indexOf('id="map-search"');
-  assert.ok(search>html.indexOf('</aside>')&&search>html.indexOf('class="map-key"'));
-  assert.ok(search<html.indexOf('id="readout"'),'search is on the map below the legend');
+  assert.ok(search>html.indexOf('id="map-toolbar"')&&search<html.indexOf('<aside'),'search stays in the persistent toolbar outside the drawer');
   assert.match(html,/<form id="map-search" class="map-search-panel" role="search">/);
   assert.doesNotMatch(html,/Terrain attempt/i);
   assert.doesNotMatch(html,/deleted-stud|restore a deleted study/i,'permanently deleted studies have no restore bin');

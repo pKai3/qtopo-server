@@ -19,7 +19,7 @@ function hashFile(file) {
 }
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile }) {
+  studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch }) {
   if(initializeEmpty) {
     fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
     const target=path.join(dataDir,'manifest.json');
@@ -31,6 +31,20 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     }
   }
   const dataRoot = fs.realpathSync(dataDir);
+  let terrainCache, terrainStorage, terrainTiles, terrainFiles;
+  function standaloneTerrain() {
+    if (!terrainTiles) {
+      const root=path.join(dataRoot,'.map-cache'),ttl=7*24*60*60*1000;
+      const config={resourceDir:root,vectorDir:root,rasterDir:root,resourceTTL:ttl,vectorTTL:ttl,rasterTTL:ttl,
+        emptyTTL:1800000,cacheMaxBytes:256*1024**2,cacheMinFreeBytes:512*1024**2,cleanupInterval:3600000};
+      terrainFiles=require('../lib/cache-files').createCacheFiles();
+      terrainStorage=require('../lib/cache-storage').createCacheStorage(config,undefined,{files:terrainFiles});
+      terrainFiles.written=size=>terrainStorage.written(size);
+      terrainCache=require('../lib/cache').createCache({files:terrainFiles,fetchImpl:terrainFetch,concurrency:8});
+      terrainTiles=require('../lib/mapterhorn').createMapterhornTiles(config,terrainCache);
+    }
+    return terrainTiles;
+  }
   const manifest = JSON.parse(fs.readFileSync(path.join(dataRoot, 'manifest.json'), 'utf8'));
   if (![1,2].includes(manifest.version) || !/^[a-f0-9]{64}$/.test(manifest.datasetId) || !Array.isArray(manifest.cases) || manifest.cases.length > 50) throw new Error('Invalid terrain review pack');
   const files = new Map();
@@ -57,9 +71,11 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');
   for(const name of ['urls.mjs','qld-context.mjs','sidebar.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   add('/routing-layout.mjs',path.join(ROOT,'tools/route-review'),'routing-layout.mjs');
+  add('/map-coordinates.mjs',path.join(ROOT,'public'),'map-coordinates.mjs');
+  add('/map-terrain.mjs',path.join(ROOT,'public'),'map-terrain.mjs');
   for(const name of ['study-draft.mjs','study-map.mjs','study-context.mjs','trails.mjs','heatmap.mjs','heatmap-following.mjs','routing-mode.mjs','study-bounds.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   for(const name of ['processed-heatmap.mjs','processed-heatmap-worker.mjs','processed-heatmap-display.mjs','recorded-score.mjs','recorded-score-worker.mjs','heat-state-index.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
-  for(const name of ['map-search.mjs','map-shell.mjs','map-shell.css','map-attribution.mjs','preview.mjs','map-overlays.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css','copy-icon.mjs','vector-hillshade.json'])add(`/${name}`,path.join(ROOT,'public'),name);
+  for(const name of ['map-search.mjs','map-shell.mjs','map-shell.css','map-attribution.mjs','map-toolbar.mjs','navigation.css','preview.mjs','map-overlays.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css','copy-icon.mjs','vector-hillshade.json'])add(`/${name}`,path.join(ROOT,'public'),name);
   add('/assets/icons/favicon.ico',path.join(ROOT,'assets/icons'),'favicon.ico');
   const ids = new Set();
   function registerCase(c, root, strict=false, replace=false) {
@@ -202,6 +218,20 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         }catch(e){return json(e.statusCode||500,{error:e.statusCode?e.message:'Could not prepare the study request'});}
       }
       if (!['GET', 'HEAD'].includes(req.method)) return fail(405, 'Read-only server');
+      const terrain=/^\/terrain\/mapterhorn\/(\d+)\/(\d+)\/(\d+)\.webp$/.exec(url.pathname);
+      if (terrain && !embedded) {
+        const tile={z:Number(terrain[1]),x:Number(terrain[2]),y:Number(terrain[3])};
+        const source=standaloneTerrain(),scope=terrainFiles.scope();
+        try {
+          const result=await source.readTile(tile,file=>scope.hold(file));
+          res.setHeader('Cache-Control',`public, max-age=${result.empty?1800:604800}`);
+          if(result.empty){res.writeHead(404);return res.end();}
+          const bytes=await fs.promises.readFile(result.path);
+          res.writeHead(200,{'Content-Type':'image/webp','Content-Length':bytes.length});
+          return res.end(req.method==='HEAD'?undefined:bytes);
+        } catch(error) { return fail(error.status||502,'Could not load terrain tile'); }
+        finally { scope.close(); }
+      }
       if(url.pathname==='/data/manifest.json')return json(200,{...manifest,deletedCaseIds:studies?.deletedCaseIds()||[],application:{qtopo:embedded}});
       const tile = /^\/data\/([a-z0-9-]+)(?:\/revisions\/([a-z0-9-]+))?\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
       if (tile) {
@@ -229,7 +259,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       else res.destroy();
     }
   };
-  return {handle,close(){studies?.close();for(const {db} of new Set(tileDatabases.values()))db.close();}};
+  return {handle,close(){studies?.close();terrainCache?.close();terrainStorage?.close();for(const {db} of new Set(tileDatabases.values()))db.close();}};
 }
 
 function createReviewServer(options) {

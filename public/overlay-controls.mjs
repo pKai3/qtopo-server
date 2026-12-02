@@ -14,7 +14,7 @@ export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={
   sync(value);return {set:sync};
 }
 
-export function attachOverlayControls(element,{value={},onChange=()=>{},heatmapSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'compute',label:'Compute'}],study=false}={}) {
+export function attachOverlayControls(element,{value={},onChange=()=>{},heatmapSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Compute'}],study=false}={}) {
   const doc=element.ownerDocument;let settings=overlaySettings(value),hillshadeIncluded=false,sources=[];
   const node=(tag,className,text)=>{const el=doc.createElement(tag);if(className)el.className=className;if(text)el.textContent=text;return el;};
   element.classList.add('map-overlay-controls');
@@ -42,6 +42,8 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},heatmapS
     row.append(button,status,fallback);return {row,reset(){status.textContent='';fallback.hidden=true;}};
   }
   const shadeTitle=node('div','overlay-heading','Hillshade'),shade=segments('Hillshade',hillshadeModes,'hillshade');
+  const shadeDescriptions={off:'No hillshade','global-vector':'Esri vector hillshade',light:'Esri World Hillshade',mapterhorn:'Mapterhorn elevation · live hillshade',compute:study?'Study DEM hillshade':'Regional elevation data · raster fallback elsewhere'};
+  for(const button of shade.children)button.title=shadeDescriptions[button.dataset.value]||button.textContent;
   const shadeOpacity=opacity('Hillshade opacity','hillshadeOpacity');
   const shadeCopy=copyURL('hillshade','Copy hillshade overlay URL');shadeTitle.append(shadeCopy.row);
   const heatLabel=node('div','overlay-heading','Strava heatmap');
@@ -84,10 +86,9 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},heatmapS
     for(const button of shade.children)button.disabled=hillshadeIncluded;
     shadeOpacity.input.disabled=hillshadeIncluded;
     shadeOpacity.row.hidden=hillshadeIncluded||settings.hillshade==='off';
-    shadeCopy.row.hidden=hillshadeIncluded||settings.hillshade==='off'||(study&&settings.hillshade==='compute');heatCopy.row.hidden=!settings.heatmap||(study&&settings.heatmapView==='processed');shadeCopy.reset();heatCopy.reset();
-    const studyShade=study&&settings.hillshade==='compute';
-    shadeNote.hidden=!hillshadeIncluded&&settings.hillshade==='off';
-    shadeNote.textContent=hillshadeIncluded?'Hillshade included in basemap':studyShade?'Study DEM hillshade':settings.hillshade==='compute'?'Regional elevation data · raster fallback elsewhere':settings.hillshade==='global-vector'?'Esri vector hillshade':'Esri World Hillshade';
+    shadeCopy.row.hidden=hillshadeIncluded||settings.hillshade==='off'||settings.hillshade==='mapterhorn'||(study&&settings.hillshade==='compute');heatCopy.row.hidden=!settings.heatmap||(study&&settings.heatmapView==='processed');shadeCopy.reset();heatCopy.reset();
+    shadeNote.hidden=!hillshadeIncluded;
+    shadeNote.textContent=hillshadeIncluded?'Hillshade included in basemap':'';
     for(const [control,key]of [[shadeOpacity,'hillshadeOpacity'],[heatOpacity,'heatmapOpacity']]){control.input.value=Math.round(settings[key]*100);control.output.value=`${control.input.value}%`;}
   }
   function changed(){sync();onChange({...settings});}

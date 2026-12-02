@@ -59,7 +59,9 @@ export function alignProfiles({recorded,calculated,recording,section,result,samp
     calculatedAnchors.push({number,distance:d,coordinate:point.slice(0,2),elevation:Number.isFinite(elevation)?elevation:null});
     if(typeof number==='number')guides.push({number,name:waypoints[i-1].name,distance:d,travelDistance:d,shared:false});
   }
-  rawCalculated=profileWithAnchors(calculated,calculatedAnchors);
+  // A live profile already contains exact endpoints of every known leg. Do
+  // not insert finite anchors into its unsolved spans: they must stay blank.
+  if(!calculated.partial)rawCalculated=profileWithAnchors(calculated,calculatedAnchors);
   const start=section?.start,end=section?.end;
   if(!recorded||!recording?.points||!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>=recording.points.length
       ||recorded.length<=DISTANCE_EPSILON||calculated.length<=DISTANCE_EPSILON

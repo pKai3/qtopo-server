@@ -58,6 +58,69 @@ test('missing DEM remains blank even when the GPX supplies sensor heights',async
   assert.equal(profileSegments(stats.profile).length,0);assert.equal(profileAt(stats.profile,10),null);
 });
 
+test('live elevation profiles show out-of-order completed legs and dashed search prefixes without sampling unsolved joins',async()=>{
+  const {routeAttemptProfile,profileAt,profileTravelParts}=await profile;
+  const {routeStats}=await import('../tools/route-review/core.mjs');
+  const {routeProfileRanges,ROUTE_COLORS}=await import('../tools/route-review/route-display.mjs');
+  const anchors=[0,100,200,300,400].map(m=>point(m)),samples=[];
+  const finished=(a,b,mode)=>({status:'ok',points:[anchors[a],anchors[b]],travelSegments:[{startPointIndex:0,endPointIndex:1,mode}]});
+  const attempt={status:'running',completedLegs:[finished(0,1,'trail'),undefined,undefined,finished(3,4,'heatmap')],
+    provisionalLegs:[undefined,{points:[anchors[1],point(140)]}]};
+  const statsForLeg=leg=>({...routeStats(leg.points,p=>{samples.push(p[0]*111195.08);return 100+p[0]*111195.08;}),travelSegments:routeProfileRanges(leg)});
+  const live=routeAttemptProfile(attempt,anchors,statsForLeg);
+  assert.equal(live.stats.partial,true);assert.equal(live.stats.complete,false);assert.equal(live.stats.ascent,null);
+  assert.ok(samples.every(m=>m<=140.001||m>=299.999),'unsearched joins do not query the DEM');
+  assert.ok(profileAt(live.stats.profile,120));assert.equal(profileAt(live.stats.profile,160),null);
+  assert.equal(profileAt(live.stats.profile,250),null);assert.ok(profileAt(live.stats.profile,350));
+  const parts=profileTravelParts(live.stats,ROUTE_COLORS.bushbash);
+  assert.deepEqual(parts.map(p=>[p.color,p.provisional]),[[ROUTE_COLORS.trail,false],[ROUTE_COLORS.bushbash,true],[ROUTE_COLORS.heatmap,false]]);
+  assert.deepEqual(live.result.waypointIndices.map(i=>live.result.points[i]),anchors);
+  assert.equal(attempt.completedLegs.filter(Boolean).length,2,'display construction never changes route results');
+});
+
+test('live profile alignment preserves unknown spans, shared GPX heights and missing terrain',async()=>{
+  const {routeAttemptProfile,recordedProfile,profileAt,profileTravelParts}=await profile;
+  const {routeStats}=await import('../tools/route-review/core.mjs');
+  const {alignProfiles}=await import('../tools/route-review/profile-alignment.mjs');
+  const anchors=[0,100,200,300].map(m=>point(m)),recording={points:anchors,gaps:[]};
+  const sample=p=>p[0]*111195.08>225?null:100+p[0]*111195.08;
+  const attempt={status:'running',completedLegs:[undefined,undefined,{status:'ok',points:anchors.slice(2)}],
+    provisionalLegs:[{points:[anchors[0],point(40)]}]};
+  const live=routeAttemptProfile(attempt,anchors,leg=>routeStats(leg.points,sample));
+  const section={start:0,end:3,waypoints:anchors.slice(1,3).map((p,i)=>({point:p,name:`Stop ${i+1}`}))};
+  for(const scaleByLength of [true,false]) {
+    const comparison=alignProfiles({recorded:recordedProfile(recording,sample),calculated:live.stats,recording,section,result:live.result,sample,scaleByLength});
+    assert.equal(comparison.aligned,true);
+    assert.equal(profileAt(comparison.calculated.profile,1/3),null,'an unsolved waypoint cannot gain an invented profile sample');
+    assert.equal(profileAt(comparison.calculated.profile,.5),null,'alignment cannot fill a missing leg');
+    assert.equal(profileAt(comparison.calculated.profile,.95),null,'missing DEM stays blank');
+    const shared=comparison.anchors.find(a=>a.number===2).position;
+    assert.equal(profileAt(comparison.calculated.profile,shared).elevation,profileAt(comparison.recorded.profile,shared).elevation);
+    assert.equal(profileTravelParts(comparison.calculated,'purple')[0].provisional,true);
+  }
+});
+
+test('completed legs replace live prefixes and disabling, failure or a fresh attempt removes provisional profiles',async()=>{
+  const {routeAttemptProfile,profileAt,profileTravelParts}=await profile;
+  const {routeStats}=await import('../tools/route-review/core.mjs');
+  const anchors=[0,100,200].map(m=>point(m)),finished={status:'ok',points:anchors.slice(0,2)};
+  const stats=leg=>routeStats(leg.points,()=>100),preview={points:[anchors[0],point(40)]};
+  const running={status:'running',completedLegs:[],provisionalLegs:[preview]};
+  assert.equal(profileTravelParts(routeAttemptProfile(running,anchors,stats).stats,'purple')[0].provisional,true);
+  for(const attempt of [null,{...running,provisionalLegs:[]},{...running,status:'error'},{status:'queued'}]) {
+    const waiting=routeAttemptProfile(attempt,anchors,()=>assert.fail('Unsolved legs must not be sampled'));
+    assert.deepEqual(waiting.result.points,anchors);
+    assert.deepEqual(waiting.result.waypointIndices,[0,1,2]);
+    assert.ok(Math.abs(waiting.stats.length-200)<.01);
+    assert.deepEqual(profileTravelParts(waiting.stats,'purple'),[]);
+    assert.equal(profileAt(waiting.stats.profile,75),null);
+  }
+  const completed={...running,completedLegs:[finished]},live=routeAttemptProfile(completed,anchors,stats);
+  assert.ok(profileAt(live.stats.profile,75));assert.equal(profileAt(live.stats.profile,150),null);
+  assert.equal(profileTravelParts(live.stats,'purple')[0].provisional,false,'completed geometry wins even if an older prefix is present');
+  assert.equal(routeAttemptProfile({...completed,status:'ok'},anchors,stats),null,'final results use the normal exact full-route profile');
+});
+
 test('preparation progress reports verified chunks and keeps later processing indeterminate',async()=>{
   const {studyProgress}=await import('../tools/route-review/studies.mjs');
   const progress=studyProgress({phase:'download',completed:16,total:25,activeDownloads:8,downloadedBytes:45.9*1024**2,retries:3});

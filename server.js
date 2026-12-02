@@ -11,6 +11,7 @@ const { createProfileCatalog } = require('./lib/profile-files');
 const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay } = require('./lib/profiles');
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
+const { createMapterhornTiles, TTL:MAPTERHORN_TTL, MAX_ZOOM:MAPTERHORN_MAX_ZOOM } = require('./lib/mapterhorn');
 const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
 const { createComputedHillshade, computedDatasets, validateComputedRequest, COMPUTED_ALPHA_SCALE, COMPUTED_PRESET_OPACITY } = require('./lib/computed-hillshade');
 const {createComputedFallback,fallbackDataset,fallbackReferences}=require('./lib/computed-fallback');
@@ -89,6 +90,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const cache = dependencies.cache || createCache({ timeoutMs: config.upstreamTimeoutMs, emptyTTL: config.emptyTTL, concurrency: config.upstreamConcurrency, logger: L, files });
   const heatmapTiles = createHeatmapTiles(config, cache, files);
   const lightHillshade = createLightHillshade(config, cache, files, dependencies.lightHillshadeTransform);
+  const mapterhorn = createMapterhornTiles(config, cache);
   const computedFallback=createComputedFallback({regionRevision,rasterMask:regionRasterMask,
     ...(dependencies.computedFallbackTransform?{transform:dependencies.computedFallbackTransform}:{}),
     readPrepared:async(provider,reference,tile,context)=>{
@@ -454,7 +456,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   app.get('/api/providers', async (req, res) => {
     await Promise.all([profileCatalog.refresh(), contours.refresh(), relief.refresh()]);
     const available = profileCatalog.list().map(p => currentProfile(p.id)).filter(Boolean);
-    const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x']);
+    const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x', 'mobile-light', 'readable-light', 'nsw-2m']);
     res.set('Cache-Control', 'no-cache').json({
       heatmapSources: heatmapCatalog(stravaSources),
       routing: routeReview?{href:'/routing/'}:null,
@@ -584,6 +586,15 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.set('Cache-Control', result.immutable ? 'public, max-age=31536000, immutable' : 'no-store');
     res.type('image/png').send(await computedHillshade.readTile(result.data,{...req.query,tile}));
   });
+  app.get('/terrain/mapterhorn/:z/:x/:y.webp', fileRequest(async (req, res, signal) => {
+    const tile = parseTile(req.params, MAPTERHORN_MAX_ZOOM);
+    if (!tile) throw httpError('Invalid Mapterhorn tile coordinates', 400);
+    const result = await mapterhorn.readTile(tile, holdFile);
+    signal.throwIfAborted(); headers(res, (result.empty ? config.emptyTTL : MAPTERHORN_TTL) / 1000);
+    // A real 404 lets MapLibre use an ancestor where fine coverage is absent.
+    if (result.empty) return res.status(404).end();
+    await sendFile(res, result.path, 'image/webp');
+  }));
   app.get(['/overlays/hillshade/light-v1/:z/:x/:y.png','/overlays/hillshade/light-v2/:z/:x/:y.png','/overlays/hillshade/light-v3/:z/:x/:y.png'], fileRequest(async (req, res, signal) => {
     const tile = parseTile(req.params, MAX_MAP_ZOOM);
     if (!tile) throw httpError('Invalid Light hillshade tile', 400);
@@ -694,7 +705,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const p = providerFor(req, 'vector');
     const name = req.params.file;
     if (!/^sprite(@2x)?\.(png|json)$/.test(name)) throw httpError('Invalid sprite resource', 400);
-    const url = `${p.spriteBase||p.resourceBase+'/sprites'}/${name}`;
+    const url = p.spriteUrl ? p.spriteUrl + name.slice('sprite'.length) : `${p.spriteBase||p.resourceBase+'/sprites'}/${name}`;
     const kind = name.endsWith('.png') ? 'image' : 'json';
     const file = path.join(config.resourceDir, 'v2', p.id, hash(url), name);
     await holdFile(file);

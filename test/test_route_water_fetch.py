@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import io
 import json
+import math
 from pathlib import Path
 import shutil
 import tempfile
@@ -96,11 +97,85 @@ class QueryTests(unittest.TestCase):
         with self.assertRaises(water.WaterError):
             water.validate_collection({'type':'FeatureCollection','features':[None]})
 
-    def test_provider_chooses_official_freshwater_atlas_for_bc(self):
-        self.assertEqual(water.provider_for({'bounds':[-126.4,52.1,-126.2,52.3]}),'bc')
+    def test_canadian_bbox_uses_shared_basemap_water(self):
+        for bounds in ([-126.4,52.1,-126.2,52.3],[-115.58,51.16,-115.55,51.19],[-118.1,52.8,-118,52.9]):
+            self.assertEqual(water.provider_for({'bounds':bounds}),water.CBMT_PROVIDER)
         self.assertEqual(water.provider_for({'bounds':[151,-29,151.1,-28.9],'source':{'url':'https://maps.six.nsw.gov.au/'}}),'nsw')
         with self.assertRaises(water.WaterError):
             water.provider_for({'bounds':[1,2,3,4]})
+
+    def test_canadian_boundary_uses_whole_envelope_and_rejects_cross_border_or_changed_proof(self):
+        bounds=[-115.58,51.16,-115.55,51.19]
+        class Client:
+            calls=[]
+            def get(self,url,params):
+                self.calls.append((url,params))
+                if not url.endswith('/query'):
+                    spec=next(value for value in water.JURISDICTIONS.values() if value['url']==url)
+                    return {**spec,'geometryType':'esriGeometryPolygon','fields':[{'name':'OBJECTID','type':'esriFieldTypeOID'}]}
+                if params.get('returnCountOnly'):return {'count':self.count}
+                return {'objectIdFieldName':'OBJECTID','objectIds':self.ids}
+        client=Client();client.count=1;client.ids=[1]
+        provider,proof=water.canadian_provider(client,bounds)
+        self.assertEqual(provider,'ab');self.assertTrue(water.checked_jurisdiction(proof,bounds))
+        for _,query in client.calls[1:]:
+            self.assertEqual(query['spatialRel'],'esriSpatialRelWithin')
+            self.assertEqual(json.loads(query['geometry'])['xmin'],bounds[0])
+        client.count=0;client.ids=None
+        with self.assertRaisesRegex(water.WaterError,'cross-border'):
+            water.canadian_provider(client,bounds)
+        client.count=1;client.ids=[]
+        with self.assertRaisesRegex(water.WaterError,'incomplete'):
+            water.canadian_provider(client,bounds)
+        self.assertFalse(water.checked_jurisdiction(proof,[-116,51,-115,52]))
+
+    def test_alberta_filter_is_applied_to_all_queries_and_icefields_rejected(self):
+        provider=water.PROVIDERS['ab'];metadata={**METADATA,'id':72,'name':'Lake/River (20K)'}
+        feature=copy.deepcopy(FEATURE);feature['properties']['FEATURE_TYPE']='RIV-MAJ'
+        class Client:
+            calls=[]
+            def get(self,url,params):
+                self.calls.append(params)
+                if not url.endswith('/query'):return metadata
+                if params.get('returnCountOnly'):return {'count':1}
+                if params.get('returnIdsOnly'):return {'objectIdFieldName':'objectid','objectIds':[7]}
+                return {'type':'FeatureCollection','features':[feature]}
+        client=Client();features,proof=water.fetch_layer(client,provider,72,'Lake/River (20K)',BOUNDS)
+        self.assertEqual(len(features),1)
+        self.assertTrue(all(q['where']==provider['where'] for q in client.calls[1:]))
+        self.assertNotIn('ICEFIELD',provider['where']);self.assertNotIn('QUARRY',provider['where'])
+        feature['properties']['FEATURE_TYPE']='ICEFIELD'
+        with self.assertRaisesRegex(water.WaterError,'non-water'):
+            water.fetch_layer(client,provider,72,'Lake/River (20K)',BOUNDS)
+
+
+class CanadianReuseTests(TemporaryTest):
+    def test_unproven_bc_water_cannot_be_reused_for_alberta(self):
+        self.case['bounds']=[-115.58,51.16,-115.55,51.19]
+        asset=self.output/'water.geojson';asset.write_text('{"type":"FeatureCollection","features":[]}')
+        self.case['water']={'title':'BC Freshwater Atlas','coverageBounds':self.case['bounds'],'featureCount':0,
+            'completeQuery':True,'queryLayers':[{'complete':True,'count':0,'objectIds':[]}],'url':water.BC}
+        self.case['files']['water.geojson']={'bytes':asset.stat().st_size,'sha256':water.common.sha(asset)}
+        with patch.object(water,'fetch_cache',side_effect=water.WaterError('fresh jurisdiction check required')) as fetch,\
+                self.assertRaisesRegex(water.WaterError,'fresh jurisdiction'):
+            water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        self.assertEqual(fetch.call_args.args[1],water.CBMT_PROVIDER)
+        self.assertEqual(json.loads(asset.read_text())['features'],[])
+
+    def test_verified_provincial_query_can_cover_a_contained_crop(self):
+        bounds=[-123.06,49.94,-123.04,49.96];self.case['bounds']=bounds
+        asset=self.output/'water.geojson';asset.write_text('{"type":"FeatureCollection","features":[]}')
+        jurisdiction={'provider':'bc','url':water.JURISDICTIONS['bc']['url'],'complete':True,'count':1,'objectIds':[1617],
+            'spatialRel':'esriSpatialRelWithin','queryBounds':[-123.07,49.93,-123.03,49.97]}
+        self.case['water']={'coverageBounds':bounds,'featureCount':0,'completeQuery':True,'jurisdiction':jurisdiction,
+            'queryLayers':[{'complete':True,'count':0,'objectIds':[]}]}
+        self.case['files']['water.geojson']={'bytes':asset.stat().st_size,'sha256':water.common.sha(asset)}
+        with patch.object(water,'fetch_cache') as fetch:
+            updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        fetch.assert_not_called();self.assertEqual(updated,self.case)
+        for invalid in ({'complete':True,'plan':{}},None):
+            broken=copy.deepcopy(self.case);broken['water']['tileCoverage']=invalid
+            self.assertFalse(water.checked_canadian_water(broken['water'],bounds),'present invalid tile proof cannot fall back to valid jurisdiction')
 
 
 class ParallelTests(TemporaryTest):
@@ -148,9 +223,98 @@ class TransferTests(TemporaryTest):
             client.get(PROVIDER['url'],{})
         self.assertEqual(client.downloaded,0)
 
+    def test_binary_gzip_is_retained_and_charged_without_unbounded_decompression(self):
+        import gzip
+        payload=gzip.compress(b'tile geometry');response=Response(payload);response.headers['Content-Encoding']='gzip'
+        client=self.client()
+        with patch.object(water.urllib.request,'urlopen',return_value=response):
+            path=client.get(water.CBMT_URL+'/tile/13/2725/1450.pbf',binary=True)
+        self.assertEqual(path.read_bytes(),payload);self.assertEqual(client.downloaded,len(payload));self.assertTrue(client.requests[0]['complete'])
+
+
+@unittest.skipUnless(shutil.which('ogr2ogr') and shutil.which('node'),'Node decoding and GDAL topology fixtures')
+class CanadianTileIntegrationTests(TemporaryTest):
+    def source(self,dry_only=False,missing=False):
+        native=[(13,1449,2725)] if dry_only else [(13,1449,2725),(13,1450,2725)]
+        index=[0,0,0,0]
+        for z,x,y in native:
+            branch=index
+            for level in range(z):
+                scale=2**(z-level-1);quadrant=(y//scale%2)*2+x//scale%2
+                if level==z-1:branch[quadrant]=1
+                else:
+                    if not isinstance(branch[quadrant],list):branch[quadrant]=[0,0,0,0]
+                    branch=branch[quadrant]
+        lat=lambda row:math.atan(math.sinh(math.pi*(1-2*row/2**13)))*180/math.pi
+        bounds=[1449/2**13*360-180,lat(2726),(1450 if dry_only else 1451)/2**13*360-180,lat(2725)]
+        bounds=[bounds[0]+1e-9,bounds[1]+1e-9,bounds[2]-1e-9,bounds[3]-1e-9]
+        calls=[]
+        def serve(request,**kwargs):
+            url=urllib.parse.urlparse(request.full_url);calls.append(url.path)
+            if url.path.endswith('/tilemap'):return Response({'index':index})
+            if missing and url.path.endswith('/1450.pbf'):raise OSError('missing boundary tile')
+            suffix='divide-dry' if url.path.endswith('/1449.pbf') else 'divide'
+            raw=(Path(__file__).parent/'fixtures'/f'canada-{suffix}-z13.pbf').read_bytes()
+            response=Response(raw)
+            if raw[:2]==b'\x1f\x8b':response.headers['Content-Encoding']='gzip'
+            return response
+        return bounds,serve,calls
+
+    def test_complete_adjacent_tiles_preserve_island_and_reuse_checksums(self):
+        bounds,serve,calls=self.source();self.case['bounds']=bounds
+        with patch.object(water.urllib.request,'urlopen',side_effect=serve):
+            updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        self.assertEqual(len(calls),3)
+        proof=updated['water']['tileCoverage'];self.assertEqual(len(proof['tiles']),2)
+        self.assertTrue(water.checked_canadian_water(updated['water'],bounds))
+        collection=json.loads((self.output/'water.geojson').read_text())
+        holes=sum(len(rings)-1 for f in collection['features'] for rings in
+            ([f['geometry']['coordinates']] if f['geometry']['type']=='Polygon' else f['geometry']['coordinates']))
+        self.assertEqual(holes,1)
+        with patch.object(water.urllib.request,'urlopen') as network:
+            again=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        network.assert_not_called();self.assertEqual(again['files'],updated['files'])
+        directory=next(self.cache.glob('query-*/metadata.json')).parent
+        tile=directory/proof['plan']['tiles'][0]['file'];tile.write_bytes(b'changed')
+        with self.assertRaisesRegex(water.WaterError,'checksum'):
+            water.cache_metadata(directory,bounds,water.CBMT_PROVIDER)
+
+    def test_missing_boundary_tile_never_publishes_partial_or_empty_water(self):
+        bounds,serve,_=self.source(missing=True);self.case['bounds']=bounds
+        with patch.object(water.urllib.request,'urlopen',side_effect=serve),patch.object(water.time,'sleep'),\
+                self.assertRaisesRegex(water.WaterError,'3 bounded attempts'):
+            water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        self.assertFalse((self.output/'water.geojson').exists());self.assertFalse(list(self.cache.glob('query-*/metadata.json')))
+
+    def test_decoded_empty_published_tile_has_complete_proof_and_remains_reusable(self):
+        bounds,serve,_=self.source(dry_only=True);self.case['bounds']=bounds
+        with patch.object(water.urllib.request,'urlopen',side_effect=serve):
+            updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        self.assertEqual(updated['water']['featureCount'],0);self.assertTrue(water.checked_canadian_water(updated['water'],bounds))
+        with patch.object(water.urllib.request,'urlopen') as network:
+            self.assertEqual(water.ensure_water(updated,self.output,self.cache,guard=lambda n=0:None),updated)
+        network.assert_not_called()
+        broken=copy.deepcopy(updated);broken['water']['tileCoverage']['tiles']=[]
+        self.assertFalse(water.checked_canadian_water(broken['water'],bounds))
+
 
 @unittest.skipUnless(shutil.which('ogr2ogr'),'GDAL CLI topology and clipping fixtures')
 class IntegrationTests(TemporaryTest):
+    def test_remote_self_intersection_can_be_cropped_without_repairing_inside_water_or_island(self):
+        ring=[[-1,-1],[3,-1],[3,3],[2,2],[3,2],[2,3],[-1,3],[-1,-1]]
+        island=[[.2,.2],[.2,.4],[.4,.4],[.4,.2],[.2,.2]]
+        feature={**FEATURE,'geometry':{'type':'Polygon','coordinates':[ring,island]}}
+        source=self.root/'remote.geojson';source.write_text(json.dumps({'type':'FeatureCollection','features':[feature]}))
+        output=self.root/'clipped.geojson';count,vertices=water.clip_collection(source,output,[0,0,1,1])
+        result=json.loads(output.read_text())['features'][0]['geometry']['coordinates'][0]
+        self.assertEqual(count,1);self.assertEqual(vertices,10)
+        self.assertEqual(set(map(tuple,result[0])),{(0,0),(1,0),(1,1),(0,1)})
+        self.assertEqual(set(map(tuple,result[1])),set(map(tuple,island)),'original island edges stay unchanged')
+        # The same invalid source is never accepted where the crossing itself
+        # is inside the requested area, even though a clipping operation exists.
+        with self.assertRaisesRegex(water.WaterError,'within the study'):
+            water.clip_collection(source,self.root/'bad.geojson',[0,0,4,4])
+
     def service(self,features=None):
         features=[FEATURE] if features is None else features
         def serve(request,**kwargs):

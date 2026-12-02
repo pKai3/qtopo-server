@@ -34,6 +34,23 @@ async function server(t, dependencies = {}, env = {}) {
 }
 const actionHeaders = { 'Content-Type': 'application/json', 'X-QTopo-Action': 'status-page' };
 
+test('Mapterhorn tiles are same-origin, byte-preserving and return missing coverage as 404',async t=>{
+  const bytes=Buffer.from('5249464612000000574542505650384c050000002fffc17f0000','hex');
+  let calls=0;
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{
+    calls++;return url.endsWith('/1.webp')?new Response(null,{status:404}):new Response(bytes);
+  }});
+  const s=await server(t,{cache,renderer:{stats:{},close(){}}},{RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0'});
+  const tile='/terrain/mapterhorn/16/1/2.webp';
+  let response=await fetch(s.url+tile);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/image\/webp/);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes);assert.match(response.headers.get('cache-control'),/604800/);
+  response=await fetch(s.url+tile,{method:'HEAD'});assert.equal(response.status,200);assert.equal((await response.arrayBuffer()).byteLength,0);
+  assert.equal(calls,1);
+  assert.equal((await fetch(s.url+'/terrain/mapterhorn/16/1/1.webp')).status,404);
+  assert.equal((await fetch(s.url+'/terrain/mapterhorn/16/1/1.webp')).status,404);assert.equal(calls,2);
+  assert.equal((await fetch(s.url+'/terrain/mapterhorn/17/1/2.webp')).status,400);assert.equal(calls,2);
+});
+
 test('computed Default copy URLs wait, bake70% once, preserve World borders and stay out of selectable profiles',async t=>{
   let available=false,resolve,releases=0;const gate=new Promise(r=>resolve=r),jobs=[],waits=[];
   const automaticRelief={
@@ -832,7 +849,7 @@ test('discovery and prefetch stop at 18 while explicit legacy raster requests re
   }, { PREFETCH_RADIUS: '1', PREFETCH_ZOOM: '1' });
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.automatic.maxzoom, 18);
-  assert.deepEqual(Object.fromEntries(catalog.providers.map(p => [p.id, p.maxzoom])), { qld: 18, nsw: 18, 'nsw-topo': 16, vic: 18, 'tas-topo': 18, 'sa-topo': 18, world: 18 });
+  assert.deepEqual(Object.fromEntries(catalog.providers.map(p => [p.id, p.maxzoom])), { qld: 18, nsw: 18, 'nsw-topo': 16, vic: 18, 'tas-topo': 18, 'sa-topo': 18, canada: 18, world: 18 });
   assert.equal(s.providers.qld.maxzoom, 19, 'upstream capabilities are independent of the advertised map range');
   assert.equal(s.providers.nsw.maxzoom, 22);
   for (const route of ['/raster/qld/19/484992/303744.png', '/raster/19/484992/303744.png',
@@ -1263,7 +1280,7 @@ test('Default and Mobile aliases preserve live styles and cache identity', async
   } } }, { DEFAULT_PROFILE: undefined });
   let catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'default');
-  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['default', 'Default'], ['default-vector-hillshade', 'Default + vector hillshade'], ['hillshade', 'Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['mobile', 'Mobile'], ['mobile-light', 'Hiking Light · mobile 3×'], ['readable-light', 'Readable Light · desktop']]);
+  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['default', 'Default'], ['default-vector-hillshade', 'Default + vector hillshade'], ['hillshade', 'Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['mobile', 'Mobile']]);
   assert.equal((await fetch(s.url + '/classic')).status, 200);
   const tile = QLD_INTERIOR_TILE;
   for (const prefix of ['', '/readable', '/raster']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);

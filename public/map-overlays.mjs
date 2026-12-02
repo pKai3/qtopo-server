@@ -1,6 +1,7 @@
 import {reliefTileURL,refreshReliefTiles} from './relief-refresh.mjs';
 import {heatmapURL,overlaySettings,LIGHT_HILLSHADE_TILE} from './heatmap-options.mjs';
 import {RASTER_LABEL_LAYER} from './raster-preview.mjs';
+import {MAPTERHORN_DEM} from './map-terrain.mjs';
 import vectorHillshade from './vector-hillshade.json' with {type:'json'};
 export const isBasemap=profile=>!profile?.rasterReady&&!profile?.overlay&&!profile?.id?.startsWith('hillshade');
 export const hillshadeProfile=mode=>mode==='compute'?'hillshade-overlay':null;
@@ -59,6 +60,22 @@ export function createMapOverlays(map) {
           map.addLayer(structuredClone(vectorHillshade.layers[0]),before);
         }
         map.setPaintProperty(vectorId,'fill-opacity',['*',settings.hillshadeOpacity,structuredClone(vectorHillshade.layers[0].paint['fill-opacity'])]);
+      }
+      const terrainShade='mapterhorn-hillshade';
+      if(settings.hillshade!=='mapterhorn')remove(terrainShade);
+      else {
+        if(!map.getSource(terrainShade)) {
+          // Keep the hillshade's cached shaded tiles separate from 3D terrain.
+          // Above the DEM maxzoom MapLibre scales those tiles, adding no detail.
+          map.addSource(terrainShade,structuredClone(MAPTERHORN_DEM));
+          map.addLayer({id:terrainShade,type:'hillshade',source:terrainShade,
+            paint:{'hillshade-illumination-anchor':'map','hillshade-exaggeration':0.5}},before);
+        }
+        // Match the Raster control: Mapterhorn's former 40% is now 70%.
+        const alpha=Number((settings.hillshadeOpacity*(0.4/0.7)).toFixed(6));
+        map.setPaintProperty(terrainShade,'hillshade-shadow-color',`rgba(0,0,0,${alpha})`);
+        map.setPaintProperty(terrainShade,'hillshade-highlight-color',`rgba(255,255,255,${alpha})`);
+        map.setPaintProperty(terrainShade,'hillshade-accent-color',`rgba(0,0,0,${alpha})`);
       }
       const heatURL=heatmapURL(settings.heatmapActivity,settings.heatmapColor,settings.heatmapSource,settings.heatmapRevision);
       const heatSource=heatmapSources.find(source=>source.id===settings.heatmapSource);

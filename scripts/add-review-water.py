@@ -6,6 +6,7 @@ must cover its full DEM extent. Old cases, selections and reviews are preserved.
 No download, source simplification or elevation changes are performed here.
 """
 import argparse
+import copy
 import hashlib
 import importlib.util
 import json
@@ -45,6 +46,20 @@ def add_water(case, source, destination):
     raw = source / 'water.geojson'
     meta = json.loads((source / 'metadata.json').read_text())
     validate_source(meta, case['bounds'], raw)
+    # Load the acquisition verifier only when importing its proof. The fetcher
+    # also uses validate_source, so avoid a module-initialization dependency.
+    if 'tileCoverage' in meta or 'jurisdiction' in meta:
+        verifier_spec=importlib.util.spec_from_file_location('import_water_proof',Path(__file__).with_name('fetch-route-water.py'))
+        verifier=importlib.util.module_from_spec(verifier_spec);verifier_spec.loader.exec_module(verifier)
+        if not verifier.checked_canadian_water(meta,meta['coverageBounds']):
+            raise ValueError('Invalid source water coverage proof')
+    layers=meta.get('queryLayers',meta.get('layers'))
+    if meta.get('completeQuery') is True and 'tileCoverage' not in meta:
+        if (not isinstance(layers,list) or not layers or any(not isinstance(layer,dict) or layer.get('complete') is not True
+                or type(layer.get('count')) is not int or layer['count']<0 or not isinstance(layer.get('objectIds'),list)
+                or any(type(i) is not int or i<0 for i in layer['objectIds'])
+                or len(set(layer['objectIds']))!=layer['count'] or len(layer['objectIds'])!=layer['count'] for layer in layers)):
+            raise ValueError('Invalid source water query proof')
     output = destination / 'water.geojson'
     # Keep source topology and island holes, clipping only at the DEM boundary.
     with tempfile.TemporaryDirectory(prefix='review-water-') as tmp:
@@ -55,11 +70,14 @@ def add_water(case, source, destination):
         if query['features'][0]['properties']['bad']:
             raise ValueError('Invalid source water topology; repair the source explicitly before routing')
         common.run('ogr2ogr', '-f', 'GeoJSON', '-nln', 'water', '-nlt', 'PROMOTE_TO_MULTI',
-            '-clipsrc', *case['bounds'], '-lco', 'COORDINATE_PRECISION=8', output, normalized)
+            '-clipsrc', *case['bounds'], '-lco', 'COORDINATE_PRECISION=15', output, normalized)
     collection = json.loads(output.read_text())
     if collection.get('type') != 'FeatureCollection':
         raise ValueError('Water preparation failed')
     water = {key: meta[key] for key in ('title','url','metadataUrl','licence','copyright','retrievedAt')}
+    for key in ('completeQuery','queryBounds','tileCoverage','jurisdiction','limitations'):
+        if key in meta:water[key]=copy.deepcopy(meta[key])
+    if layers is not None:water['queryLayers']=copy.deepcopy(layers)
     water.update({'file': 'water.geojson', 'coverageBounds': case['bounds'], 'sourceSha256': meta['sha256'],
                   'featureCount': len(collection['features']),
                   'processing': 'Source polygons clipped to the DEM extent; island holes retained; no simplification or rasterization. All boundaries are excluded from routing.'})

@@ -288,7 +288,8 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   }
   await fs.writeFile(path.join(dir,'manifest.json'),JSON.stringify(pack));
   const vendor=path.join(dir,'vendor');await fs.mkdir(vendor);for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendor,name),'fixture');
-  const server=createReviewServer({dataDir:dir,vendorDir:vendor});
+  let terrainRequests=0;
+  const server=createReviewServer({dataDir:dir,vendorDir:vendor,terrainFetch:async()=>{terrainRequests++;return new Response(null,{status:404});}});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   const request=(route,headers={},method='GET')=>new Promise((resolve,reject)=>{
@@ -298,12 +299,18 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.match(home.headers['content-security-policy'],/connect-src 'self'/);
   assert.equal(home.headers['cross-origin-opener-policy'],'same-origin');
   assert.equal(home.headers['cross-origin-embedder-policy'],'require-corp');
+  assert.equal((await request('/map-terrain.mjs')).status,200);
+  assert.equal((await request('/terrain/mapterhorn/16/1/1.webp')).status,404);
+  assert.equal((await request('/terrain/mapterhorn/16/1/1.webp')).status,404);assert.equal(terrainRequests,1);
+  assert.equal((await request('/terrain/mapterhorn/17/1/1.webp')).status,400);assert.equal(terrainRequests,1);
   assert.equal((await request('/data/one/elevation.f32')).status,200);
   assert.equal((await request('/data/endpoints/elevation.f32')).status,200);
   assert.equal((await request('/data/endpoints/hillshade.png')).status,200);
   assert.equal((await request('/data/endpoints/full-route.json')).status,404);
   assert.equal((await request('/data/endpoints/recorded.geojson')).status,404);
   assert.equal((await request('/vendor/maplibre-gl-worker.mjs?v=6.19.0')).status,200);
+  const coordinates=await request('/map-coordinates.mjs');assert.equal(coordinates.status,200);
+  assert.match(coordinates.body,/export function attachMapCoordinates/);
   const worker=await request('/routing-worker.mjs');assert.equal(worker.status,200);
   assert.equal(worker.headers['cross-origin-embedder-policy'],'require-corp');
   for(const name of ['recorded-score.mjs','recorded-score-worker.mjs']) {
@@ -316,6 +323,12 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   const reorder=await request('/waypoint-reorder.mjs');assert.equal(reorder.status,200);
   assert.match(reorder.headers['content-type'],/javascript/);assert.match(reorder.body,/export function createWaypointReorder/);
   assert.equal((await request('/sidebar.mjs')).status,200);
+  const attribution=await request('/map-attribution.mjs');assert.equal(attribution.status,200);
+  assert.match(attribution.body.toString(),/export function collapsedAttributionControl/);
+  const toolbar=await request('/map-toolbar.mjs');assert.equal(toolbar.status,200);
+  assert.match(toolbar.body,/export function attachMapToolbar/);
+  const navigation=await request('/navigation.css');assert.equal(navigation.status,200);
+  assert.match(navigation.body,/\.app-navigation/);
   assert.equal((await request('/data/one/water.geojson')).status,200);
   assert.equal((await request('/data/two/water.geojson')).status,404);
   const tile=await request('/data/one/contours/12/1/2.pbf');assert.equal(tile.status,200);assert.equal(tile.headers['content-encoding'],'gzip');

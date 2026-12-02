@@ -7,7 +7,7 @@ const radians = value => value * Math.PI / 180;
 export const MAX_POINTS = 2000;
 export const MAX_ROUTE_METRES = 500000;
 export const isEndpointCase = c => c.kind === 'endpoints';
-export const sourceResolution = c => `${c.source.nativeSpacingMetres} m DEM`;
+export const sourceResolution = c => c.source.resolutionKind==='tile-grid'?`Mapterhorn DEM (${Number(c.source.nativeSpacingMetres.toFixed(1))} m grid)`:`${c.source.nativeSpacingMetres} m DEM`;
 export const contourIntervals = c => [1, 5, 10].map(n => n * (c.contourIntervalMetres ?? 1));
 export function visibleContourInterval(c, zoom, requested) {
   const levels=c.contourLevels??[{minZoom:12,intervalMetres:50},{minZoom:14,intervalMetres:10},{minZoom:15,intervalMetres:1}];
