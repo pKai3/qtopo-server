@@ -191,6 +191,49 @@ class DownloadTests(unittest.TestCase):
 
 
 class SchedulingTests(unittest.TestCase):
+    def test_upgrade_uses_only_current_catalogue_and_preserves_unselected_retained_data(self):
+        catalog_path = Path(__file__).resolve().parents[1] / 'assets/nsw-contours-catalog.json'
+        selected = mod.load_catalog(catalog_path)['sheets']
+        self.assertEqual([sheet['id'] for sheet in selected], ['MountLindesay-CONT-AHD_56_2m'])
+        with tempfile.TemporaryDirectory() as directory:
+            importer = mod.Importer(directory, catalog_path, 0, download_workers=2)
+            previous = {'revision': 'a' * 64, 'sheets': 343, 'sourceBytes': 29237033320}
+            mod.atomic_json(importer.root / 'current.json', previous)
+            mod.atomic_json(importer.root / 'status.json', {
+                'phase': 'downloading', 'totalSheets': 343, 'totalBytes': 29237033320,
+                'currentSheet': 'Unselected', 'activeSheets': [{'id': 'Unselected', 'phase': 'downloading'}]})
+            retained = [importer.root / name for name in ('archives/unselected.zip', 'archives/unselected.zip.part',
+                        'prepared/unselected.mbtiles', 'published/old.mbtiles', 'published/old.json')]
+            for item in retained:
+                item.write_bytes(b'retained original data')
+            fetched, converted = [], []
+            def archive(sheet):
+                fetched.append(sheet['id'])
+                return importer.archive_path(sheet), {'sha256': sheet['id'], 'expandedBytes': 100}
+            def prepare(sheet, *_args):
+                converted.append(sheet['id'])
+                return {'id': sheet['id'], 'archiveSha256': sheet['id']}
+            def publish(catalog, revision, prepared):
+                self.assertEqual(mod.read_json(importer.root / 'current.json'), previous,
+                                 'the previous complete publication stays available during preparation')
+                self.assertEqual(catalog['sheets'], selected)
+                self.assertEqual([item['id'] for item in prepared], fetched)
+                return {'revision': revision, 'sheets': len(prepared), 'file': 'fixture'}
+            with mock.patch.object(mod.shutil, 'which', side_effect=lambda name: name), \
+                    mock.patch.object(importer, '_ensure_archive', side_effect=archive), \
+                    mock.patch.object(importer, '_prepare_sheet', side_effect=prepare), \
+                    mock.patch.object(importer, 'publish', side_effect=publish):
+                result = importer.run()
+            self.assertEqual(fetched, [selected[0]['id']])
+            self.assertEqual(converted, fetched)
+            self.assertEqual(result['sheets'], 1)
+            status = mod.read_json(importer.root / 'status.json')
+            self.assertEqual(status['totalSheets'], 1)
+            self.assertEqual(status['totalBytes'], selected[0]['bytes'])
+            self.assertEqual(status['activeSheets'], [])
+            for item in retained:
+                self.assertEqual(item.read_bytes(), b'retained original data')
+
     def test_downloads_overlap_one_preparer_with_bounded_lookahead_and_ordered_publication(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);catalog=root/'catalog.json'

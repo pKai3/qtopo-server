@@ -1,5 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { loadConfig } = require('../lib/config');
 
 test('storage and request limits use the chosen defaults and are independently configurable', () => {
@@ -22,12 +24,14 @@ test('NSW contour preparation starts at boot with retained storage outside dispo
   const defaults = loadConfig({ DATA_DIR: '/data' });
   assert.equal(defaults.nswContoursEnabled, true);
   assert.equal(defaults.nswContoursDir, '/data/contours/nsw');
+  assert.equal(defaults.nswContoursCatalog,path.join(defaults.root,'assets/nsw-contours-catalog.json'));
   assert.equal(defaults.nswContoursThreads, 8);
   assert.equal(defaults.nswContoursDownloadWorkers, 2);
   assert.equal(defaults.nswContoursRetryMs, 60000);
-  const custom = loadConfig({ DATA_DIR: '/data', NSW_CONTOURS_ENABLED: '0', NSW_CONTOURS_DIR: '/retained/nsw', NSW_CONTOURS_THREADS: '4', NSW_CONTOURS_DOWNLOAD_WORKERS: '3', NSW_CONTOURS_RETRY_SECONDS: '120' });
+  const custom = loadConfig({ DATA_DIR: '/data', NSW_CONTOURS_ENABLED: '0', NSW_CONTOURS_DIR: '/retained/nsw', NSW_CONTOURS_CATALOG:'/retained/selected-contours.json', NSW_CONTOURS_THREADS: '4', NSW_CONTOURS_DOWNLOAD_WORKERS: '3', NSW_CONTOURS_RETRY_SECONDS: '120' });
   assert.equal(custom.nswContoursEnabled, false);
   assert.equal(custom.nswContoursDir, '/retained/nsw');
+  assert.equal(custom.nswContoursCatalog,'/retained/selected-contours.json');
   assert.equal(custom.nswContoursThreads, 4);
   assert.equal(custom.nswContoursDownloadWorkers, 3);
   assert.equal(custom.nswContoursRetryMs, 120000);
@@ -37,6 +41,18 @@ test('NSW contour preparation starts at boot with retained storage outside dispo
   for (const [key, value] of [['NSW_CONTOURS_ENABLED', 'yes'], ['NSW_CONTOURS_THREADS', '0'], ['NSW_CONTOURS_THREADS', '9'], ['NSW_CONTOURS_DOWNLOAD_WORKERS', '0'], ['NSW_CONTOURS_DOWNLOAD_WORKERS', '5'], ['NSW_CONTOURS_DOWNLOAD_WORKERS', '1.5'], ['NSW_CONTOURS_RETRY_SECONDS', '0']]) {
     assert.throws(() => loadConfig({ [key]: value }), new RegExp(key));
   }
+});
+
+test('the shipped contour selection is bounded and statewide preparation requires an explicit catalogue',()=>{
+  const defaults=loadConfig({}),selected=JSON.parse(fs.readFileSync(defaults.nswContoursCatalog,'utf8'));
+  const statewidePath=path.join(defaults.root,'assets/nsw-contours-statewide-catalog.json');
+  const statewide=JSON.parse(fs.readFileSync(statewidePath,'utf8'));
+  assert.deepEqual(selected.sheets.map(sheet=>sheet.id),['MountLindesay-CONT-AHD_56_2m']);
+  assert.equal(selected.sheets[0].bytes,167601779);
+  assert.equal(statewide.sheets.length,343);
+  assert.deepEqual(selected,{...statewide,sheets:statewide.sheets.filter(sheet=>sheet.id===selected.sheets[0].id)},'source version, attribution and bounds are unchanged');
+  assert.equal(loadConfig({NSW_CONTOURS_CATALOG:statewidePath}).nswContoursCatalog,statewidePath);
+  assert.equal(loadConfig({NSW_CONTOURS_CATALOG:''}).nswContoursCatalog,defaults.nswContoursCatalog);
 });
 
 test('retired Mosaic source configuration fails clearly without silently selecting Compute',()=>{

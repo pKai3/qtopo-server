@@ -100,7 +100,15 @@ async function main() {
   const blankPixels = blankContext.getImageData(0, 0, size, size).data;
   for (let i = 3; i < blankPixels.length; i += 4) assert.equal(blankPixels[i], 0);
   const catalog = await (await fetch(origin + '/api/providers')).json();
-  assert.deepEqual(catalog.providers.map(p=>p.id).sort(),['nsw','nsw-topo','qld','world']);
+  assert.deepEqual(catalog.providers.map(p=>p.id).sort(),['nsw','nsw-topo','qld','sa-topo','tas-topo','vic','world']);
+  assert.deepEqual(catalog.providers.filter(p=>p.previewOnly).map(p=>p.id).sort(),['sa-topo','tas-topo','vic']);
+  for(const [id,type,bakedHillshade]of [['vic','vector',false],['tas-topo','raster',true],['sa-topo','raster',true]]) {
+    const provider=catalog.providers.find(p=>p.id===id);
+    assert.equal(provider.type,type,`${id}: preview has the correct rendering mode`);
+    assert.equal(provider.tileSize,type==='raster'?256:size,`${id}: preview retains its native output dimensions`);
+    assert.equal(provider.bakedHillshade,bakedHillshade,`${id}: existing shade is exposed to overlay controls`);
+    assert.equal(decodeURI(new URL(provider.raster).pathname),`/raster/${id}/{z}/{x}/{y}.png`);
+  }
   assert.equal(catalog.defaultProfile,'default');
   const normal=catalog.profiles.find(p=>p.id==='default'),vector=catalog.profiles.find(p=>p.id==='default-vector-hillshade');
   assert.equal(normal.name,'Default');assert.ok(normal.aliases.includes('readable'));
@@ -117,6 +125,7 @@ async function main() {
   assert.equal(combined.layers.filter(layer=>layer.type==='background').length,1);
   assert.ok(!combined.layers.some(layer=>layer.id==='qtopo-default-global-hillshade'),'interactive vectors keep shading independent');
   for(const [id,source]of Object.entries(combined.sources))if(source.type==='vector') {
+    assert.ok(['qld','nsw','world'].includes(id.split(':')[0]),'state previews do not replace automatic regional coverage');
     for(const url of source.tiles)assert.equal(new URL(url).searchParams.get('region'),id.split(':')[0]);
   }
   const status = await (await fetch(origin + '/readyz')).json();

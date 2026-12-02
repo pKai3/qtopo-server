@@ -460,6 +460,23 @@ test('a broad faint trace can incur a departure cost but cannot grant a slope ex
   const steep=scene(97,97,(x,y)=>100+.8*y);
   assert.equal(createTerrainRouter(steep.grid,steep.buffer,{heatmap,useHeatmap:true,useTrails:false,maxSlopeDegrees:15,maxRouteSlopeDegrees:10}).route({start:steep.coordinate(40,20),end:steep.coordinate(40,80)}).status,'blocked-slope');
 });
+test('long branching heat routes keep distinct following histories and report an explicit small-cap failure',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(129,801),p=s.coordinate;
+  const heatmap=patternedHeat(s,(x,y)=>Math.max(
+    Math.exp(-(((x-40-12*Math.sin(y/80))/8)**2)),
+    .8*Math.exp(-(((x-88)/7)**2)),
+    ...[140,300,460,620].map(row=>.75*Math.exp(-(((y-row)/6)**2))))**3);
+  const options={heatmap,useHeatmap:true,useTrails:false,smoothing:false};
+  const request={start:p(40,8),end:p(88,790),waypoints:[p(40,400)]};
+  const capped=createTerrainRouter(s.grid,s.buffer,{...options,maxHeatStates:32}).route(request);
+  assert.equal(capped.status,'budget-exceeded');assert.equal(capped.extraStateCount,32);assert.equal(capped.points,undefined);
+  const router=createTerrainRouter(s.grid,s.buffer,options),result=router.route(request);
+  assert.equal(result.status,'ok',result.message);assert.ok(result.extraStateCount>32);
+  assert.equal(result.extraStateLimit,router.assumptions.lattice.nodes*48,'small graphs need no oversized state index');
+  assert.deepEqual(result.waypointIndices.map(i=>result.points[i]),[request.start,...request.waypoints,request.end]);
+  assert.deepEqual(router.route(request),result,'reusing storage for later legs or requests cannot retain old arrivals');
+});
+
 test('starting on a trace is uncommitted, so a short departure or crossing has no inherited exit penalty',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(81,141),start=s.coordinate(25,20),end=s.coordinate(55,20);
   const heatmap=patternedHeat(s,(x,y)=>y>=16&&y<=124&&((Math.abs(x-25)<=4)||(Math.abs(x-55)<=4)||(y>=116&&x>=25&&x<=55))?1:0);

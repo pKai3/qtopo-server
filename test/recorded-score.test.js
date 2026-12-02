@@ -43,6 +43,25 @@ test('scoring the exact returned polyline reproduces all terrain costs without A
   assert.equal(scorer.route({start:p(7,9),end:p(86,77)}).status,'error');
 });
 
+test('scoring with a large mapped network never allocates search-history arrays',async()=>{
+  const {createTerrainRouter}=await engine,s=scene(129,129),p=s.coordinate;
+  const trails={type:'FeatureCollection',features:Array.from({length:30},(_,row)=>({type:'Feature',geometry:{type:'LineString',coordinates:Array.from({length:61},(_,i)=>p(3+i*2,3+row*4))}}))};
+  const heatmap=heat(s,(x,y)=>Math.abs(x-40)<10&&y<100?200:0),Original=global.Uint32Array;
+  // Heat-analysis tables are small; any graph-sized uint32 allocation here
+  // would be search state that a supplied-polyline scorer must not retain.
+  global.Uint32Array=new Proxy(Original,{construct(target,args){
+    if(typeof args[0]==='number')assert.ok(args[0]<=65536,'recorded scoring allocated a search-history index');
+    return Reflect.construct(target,args);
+  }});
+  try{
+    const scorer=createTerrainRouter(s.grid,s.buffer,{trails,heatmap,useTrails:true,useHeatmap:true,scoringOnly:true,maxHeatStates:4194304});
+    assert.ok(scorer.assumptions.trails.nodes>1500);
+    assert.equal(scorer.assumptions.lattice.nodes,scorer.assumptions.trails.nodes,'the scorer retains mapped geometry but no search lattice');
+    const result=scorer.scorePolyline({points:[p(40,10),p(40,115)]});
+    assert.equal(result.status,'ok');assert.equal(result.expandedNodes,0);
+  }finally{global.Uint32Array=Original;}
+});
+
 test('plotted detours retain their distance and gain instead of being rerouted',async()=>{
   const {createTerrainRouter}=await engine,s=scene(),p=s.coordinate;
   const scorer=createTerrainRouter(s.grid,s.buffer,{scoringOnly:true,useTrails:false}),direct=scorer.scorePolyline({points:[p(8,8),p(80,8)]});
