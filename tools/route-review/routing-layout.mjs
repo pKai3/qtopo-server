@@ -36,7 +36,7 @@ export function routingFitPadding(mapElement) {
 }
 
 export function attachRoutingLayout({shell,panel,profile,profileToggle,media,root=panel.ownerDocument.body,onResize=()=>{},ResizeObserver=globalThis.ResizeObserver}) {
-  let compact=false,profileOpen=profileToggle.getAttribute('aria-expanded')!=='false',desktopProfileOpen=profileOpen;
+  let compact=media.matches,profileOpen=profileToggle.getAttribute('aria-expanded')!=='false',desktopProfileOpen=profileOpen;
   let fullscreen=false,windowedProfileOpen=profileOpen,windowedCompact=compact;
   // The profile floats beside the desktop drawer and below it on phones.
   // Measure its height for phone clearance and map readouts, never the canvas.
@@ -88,6 +88,8 @@ export function attachRoutingLayout({shell,panel,profile,profileToggle,media,roo
     if(draftMapActions.has(button.id)||button.classList.contains('study-point'))beginMapInteraction();
   }
   media.addEventListener('change',sync);panel.addEventListener('click',click);sync();
+  // Each visit starts with the controls and profile visible, including phones.
+  shell.open({persist:false});
   return {beginMapInteraction,syncFullscreen,openControls:()=>shell.open({persist:false}),
     destroy(){media.removeEventListener('change',sync);panel.removeEventListener('click',click);
       profileObserver.disconnect();root.style.removeProperty('--routing-profile-height');

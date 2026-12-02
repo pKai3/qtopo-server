@@ -67,11 +67,12 @@ test('floating profile clearance follows open, collapsed, resized and hidden pro
   layout.destroy();assert.equal(f.disconnected,true);assert.equal(value(),undefined);
 });
 
-test('phone elevation starts collapsed without overwriting the desktop profile preference',async()=>{
+test('routing opens both drawers on entry and retains separate responsive profile choices afterward',async()=>{
   const {attachRoutingLayout}=await import('../tools/route-review/routing-layout.mjs');
   for(const profileOpen of [false,true]) {
     const f=fixture({compact:true,profileOpen}),layout=attachRoutingLayout(f);
-    assert.equal(f.profileToggle.getAttribute('aria-expanded'),'false');
+    assert.deepEqual(f.calls,[['open',{persist:false}]],'opening Routing overrides a previously closed side drawer');
+    assert.equal(f.profileToggle.getAttribute('aria-expanded'),String(profileOpen));
     f.profileToggle.emit('click');f.change(false);assert.equal(f.profileToggle.getAttribute('aria-expanded'),String(profileOpen));
     f.profileToggle.emit('click');f.change(true);assert.equal(f.profileToggle.getAttribute('aria-expanded'),'false');
     f.change(false);assert.equal(f.profileToggle.getAttribute('aria-expanded'),String(!profileOpen),'returning to desktop restores its latest state');layout.destroy();
@@ -81,6 +82,7 @@ test('phone elevation starts collapsed without overwriting the desktop profile p
 test('picking actions reveal the compact map while form edits, disabled buttons and desktop controls stay open',async()=>{
   const {attachRoutingLayout}=await import('../tools/route-review/routing-layout.mjs');
   const f=fixture({compact:true}),layout=attachRoutingLayout(f);
+  f.calls.length=0;
   for(const id of ['study-kind-endpoints','study-append','study-fit-bounds','study-reset-bounds','study-use-search'])f.button(id).click();
   f.button('',{point:true}).click();
   assert.equal(f.calls.length,6);
