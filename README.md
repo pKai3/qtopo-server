@@ -40,7 +40,7 @@ Keep the existing container port **8080**, host port (for example 9878), and hos
 | Optional ownership | `PUID=99`, `PGID=100` (Unraid nobody:users) |
 | Maximum cache size | `CACHE_MAX_GIB=10` |
 | Minimum free disk space | `CACHE_MIN_FREE_GIB=5` |
-| Prepare the Mount Lindesay 2 m preview at boot | `NSW_CONTOURS_ENABLED=1` |
+| Prepare statewide NSW 2 m contours at boot | `NSW_CONTOURS_ENABLED=1` |
 | Retained NSW contour packages | `NSW_CONTOURS_DIR=/data/contours/nsw` |
 
 Existing `/data/styles/style.json` edits are retained. NSW's style is seeded into `/data/styles/nsw.style.json` on first boot. New caches live in `vector/v2`, `raster/v2`, and `resources/v2`; older cache files are left in place for rollback.
@@ -422,9 +422,9 @@ start the server with `NSW_CONTOURS_ENABLED=0 PREFETCH_RADIUS=0`, then run
 
 ### Retained NSW 2 m contours
 
-Startup prepares only the **Mount Lindesay** preview sheet by default: **167.6 MB (159.8 MiB)** of compressed source data, plus prepared tiles and temporary processing space. The selected catalogue is `assets/nsw-contours-catalog.json`. Updating the image with the default settings does not queue the statewide download. The normal map remains usable during preparation, with native NSW contours outside the prepared area. Set `NSW_CONTOURS_ENABLED=0` to disable this feature, including its download.
+Release images prepare the **complete statewide NSW 2 m contour catalogue** by default: **343 sheets and 29.2 GB (27.2 GiB)** of compressed source archives, plus prepared tiles and temporary processing space. The default catalogue is `assets/nsw-contours-catalog.json`. The normal map remains usable during preparation, with native NSW contours outside the prepared area. Set `NSW_CONTOURS_ENABLED=0` to disable this feature, including its download.
 
-Statewide preparation requires explicitly setting `NSW_CONTOURS_CATALOG=/usr/src/app/assets/nsw-contours-statewide-catalog.json` in the container environment and restarting. That catalogue contains **343 sheets and 29.2 GB (27.2 GiB)** of compressed source archives, plus prepared tiles and working space. `NSW_CONTOURS_CATALOG` can also point to an operator-selected local catalogue. Remove the override to return to the bounded default. Each start queues only the selected catalogue; old progress records do not requeue other sheets. Previously downloaded archives, prepared sheets and publication revisions remain retained when the selection changes.
+The local development preview is deliberately limited to **Mount Lindesay** (**167.6 MB / 159.8 MiB** of source data) using a read-only mounted one-sheet catalogue that overrides the image catalogue. This local restriction does not change the release default. For another limited preview, mount a selected catalogue and set `NSW_CONTOURS_CATALOG` to its container path, or mount it over the default catalogue path. Removing the override restores statewide selection. `assets/nsw-contours-statewide-catalog.json` remains an equivalent full-catalogue alias for existing configurations. Each start queues only the selected catalogue; old progress records do not requeue other sheets. Previously downloaded archives, prepared sheets and publication revisions remain retained when the selection changes.
 
 All source packages and prepared tiles remain under `NSW_CONTOURS_DIR`, normally `/data/contours/nsw` on the persistent data mount. This is retained map data, separate from the disposable **10 GiB cache**. It is never removed by cache expiry, the cache-clearing command or a container restart. Keep this directory outside `vector`, `raster` and `resources`; a separate disk can be mounted here if desired. The importer respects `CACHE_MIN_FREE_GIB` (5 GiB by default) on its own filesystem, reserves working space before preparing a sheet, and waits when space is insufficient. It does not delete source packages to free space.
 
@@ -440,7 +440,7 @@ The profile follows the current Readable base, including live edits, and replace
 
 The updated interval recipe rebuilds prepared tiles from retained source archives at startup without downloading those archives again. Until the replacement is completely published, the previous dataset keeps its original 50/10/2 m display rules. The new publication switches styles and rendered cache revisions together; saved GPS/offline tiles need refreshing to show the change.
 
-These are the official **2 m vertical-interval contours**, derived from a 5 m elevation grid with mixed LiDAR and photogrammetric inputs; the interval does not imply a 2 m terrain grid or uniform vertical accuracy. Pinned bounds, sizes, source versions and attribution are retained in the default and statewide catalogue files. The importer CLI requires an explicit `--catalog` path and does not discover or expand the selection; use `--catalog assets/nsw-contours-catalog.json` for the bounded default. Retained publication manifests record source checksums and the preparation recipe. The Docker image includes GDAL and the checksum-pinned Tippecanoe 2.78.0 toolchain; native development needs `python3`, `ogr2ogr`, `tippecanoe` and `tile-join` on PATH. Changes to the preparation algorithm or pinned tiler must also advance the importer's recipe version.
+These are the official **2 m vertical-interval contours**, derived from a 5 m elevation grid with mixed LiDAR and photogrammetric inputs; the interval does not imply a 2 m terrain grid or uniform vertical accuracy. Pinned bounds, sizes, source versions and attribution are retained in the default and statewide catalogue files. The importer CLI requires an explicit `--catalog` path and does not discover or expand the selection; use `--catalog assets/nsw-contours-catalog.json` for statewide preparation or pass a selected preview catalogue explicitly. Retained publication manifests record source checksums and the preparation recipe. The Docker image includes GDAL and the checksum-pinned Tippecanoe 2.78.0 toolchain; native development needs `python3`, `ogr2ogr`, `tippecanoe` and `tile-join` on PATH. Changes to the preparation algorithm or pinned tiler must also advance the importer's recipe version.
 
 ### Live profile updates
 
@@ -515,8 +515,8 @@ Additional endpoints:
 | STYLE_PATH | /data/styles/style.json | Editable QLD style |
 | PROFILE_DIR | STYLE_DIR (/data/styles) | Validated live profile JSON files; persistent overrides of bundled profiles |
 | FONT_DIR | Bundled fonts | Local QLD glyph directory |
-| NSW_CONTOURS_ENABLED | 1 | Prepare the selected NSW 2 m catalogue at boot (one Mount Lindesay sheet by default); 0 disables it and its profile |
-| NSW_CONTOURS_CATALOG | /usr/src/app/assets/nsw-contours-catalog.json | Trusted local catalogue path. Explicitly choose `/usr/src/app/assets/nsw-contours-statewide-catalog.json` to opt into all 343 sheets / 29.2 GB of source downloads |
+| NSW_CONTOURS_ENABLED | 1 | Prepare the statewide NSW 2 m catalogue at boot (343 sheets / 29.2 GB of source archives); 0 disables it and its profile |
+| NSW_CONTOURS_CATALOG | /usr/src/app/assets/nsw-contours-catalog.json | Optional trusted local catalogue path; the default is statewide. Point to a mounted subset catalogue for a limited local preview |
 | NSW_CONTOURS_DIR | /data/contours/nsw | Persistent source archives and prepared contour tiles, outside the disposable cache directories |
 | NSW_CONTOURS_THREADS | 8 | Background processing threads, 1–8; map sheets are prepared sequentially |
 | NSW_CONTOURS_RETRY_SECONDS | 60 | Retry interval after preparation failure or insufficient free disk space, 5–3600 seconds |

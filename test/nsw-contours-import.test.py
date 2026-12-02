@@ -191,12 +191,16 @@ class DownloadTests(unittest.TestCase):
 
 
 class SchedulingTests(unittest.TestCase):
-    def test_upgrade_uses_only_current_catalogue_and_preserves_unselected_retained_data(self):
-        catalog_path = Path(__file__).resolve().parents[1] / 'assets/nsw-contours-catalog.json'
-        selected = mod.load_catalog(catalog_path)['sheets']
+    def test_custom_preview_uses_only_selected_catalogue_and_preserves_unselected_retained_data(self):
+        release_path = Path(__file__).resolve().parents[1] / 'assets/nsw-contours-catalog.json'
+        release_catalog = mod.load_catalog(release_path)
+        self.assertEqual(len(release_catalog['sheets']), 343)
+        selected = [sheet for sheet in release_catalog['sheets'] if sheet['id'] == 'MountLindesay-CONT-AHD_56_2m']
         self.assertEqual([sheet['id'] for sheet in selected], ['MountLindesay-CONT-AHD_56_2m'])
         with tempfile.TemporaryDirectory() as directory:
-            importer = mod.Importer(directory, catalog_path, 0, download_workers=2)
+            catalog_path = Path(directory) / 'preview-catalog.json'
+            mod.atomic_json(catalog_path, {**release_catalog, 'sheets': selected})
+            importer = mod.Importer(Path(directory) / 'store', catalog_path, 0, download_workers=2)
             previous = {'revision': 'a' * 64, 'sheets': 343, 'sourceBytes': 29237033320}
             mod.atomic_json(importer.root / 'current.json', previous)
             mod.atomic_json(importer.root / 'status.json', {

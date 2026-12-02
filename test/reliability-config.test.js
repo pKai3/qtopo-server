@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { loadConfig } = require('../lib/config');
 
@@ -43,16 +44,22 @@ test('NSW contour preparation starts at boot with retained storage outside dispo
   }
 });
 
-test('the shipped contour selection is bounded and statewide preparation requires an explicit catalogue',()=>{
+test('the release catalogue is statewide while a local preview can explicitly select one sheet',t=>{
   const defaults=loadConfig({}),selected=JSON.parse(fs.readFileSync(defaults.nswContoursCatalog,'utf8'));
   const statewidePath=path.join(defaults.root,'assets/nsw-contours-statewide-catalog.json');
   const statewide=JSON.parse(fs.readFileSync(statewidePath,'utf8'));
-  assert.deepEqual(selected.sheets.map(sheet=>sheet.id),['MountLindesay-CONT-AHD_56_2m']);
-  assert.equal(selected.sheets[0].bytes,167601779);
-  assert.equal(statewide.sheets.length,343);
-  assert.deepEqual(selected,{...statewide,sheets:statewide.sheets.filter(sheet=>sheet.id===selected.sheets[0].id)},'source version, attribution and bounds are unchanged');
+  assert.equal(selected.sheets.length,343);
+  assert.equal(selected.sheets.reduce((total,sheet)=>total+sheet.bytes,0),29237033320);
+  assert.deepEqual(selected,statewide,'the retained statewide alias matches the release default');
   assert.equal(loadConfig({NSW_CONTOURS_CATALOG:statewidePath}).nswContoursCatalog,statewidePath);
   assert.equal(loadConfig({NSW_CONTOURS_CATALOG:''}).nswContoursCatalog,defaults.nswContoursCatalog);
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qtopo-preview-catalog-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const previewPath=path.join(directory,'preview.json');
+  fs.writeFileSync(previewPath,JSON.stringify({...statewide,sheets:statewide.sheets.filter(sheet=>sheet.id==='MountLindesay-CONT-AHD_56_2m')}));
+  const preview=JSON.parse(fs.readFileSync(loadConfig({NSW_CONTOURS_CATALOG:previewPath}).nswContoursCatalog,'utf8'));
+  assert.deepEqual(preview.sheets.map(sheet=>sheet.id),['MountLindesay-CONT-AHD_56_2m']);
+  assert.equal(preview.sheets[0].bytes,167601779);
 });
 
 test('retired Mosaic source configuration fails clearly without silently selecting Compute',()=>{
