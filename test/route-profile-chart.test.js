@@ -28,7 +28,7 @@ async function chart(run) {
   const component=createElevationChart({svg,legend,note,readout,onHover:points=>located.push(points)});
   const stats={length:1000,profile:[{distance:0,elevation:100,coordinate:[0,0]},{distance:1000,elevation:200,coordinate:[1,1]}]};
   component.update([{id:'route',label:'Route',color:'#7550b3',stats}],'Ready');
-  try{await run({svg,note,readout,located,component,stats,resize:()=>resize(),screen:next=>{screen=next;},cursor:()=>svg.querySelector('.profile-cursor')?.children[0]});}
+  try{await run({svg,legend,note,readout,located,component,stats,resize:()=>resize(),screen:next=>{screen=next;},cursor:()=>svg.querySelector('.profile-cursor')?.children[0]});}
   finally{for(const [key,value]of Object.entries(original)){if(value===undefined)delete global[key];else global[key]=value;}}
 }
 
@@ -117,5 +117,27 @@ test('one profile footer switches between hover help, recalculation state and in
     component.update([{id:'route',label:'Route',color:'#7550b3',stats}],'Heights from the shared DEM.');
     assert.match(readout.textContent,/Hover or use/);assert.equal(note.textContent,'Heights from the shared DEM.');
     assert.equal(svg.attributes['aria-busy'],undefined);
+  });
+});
+
+test('live chart draws search paths dashed, keeps gaps blank and replaces them with the finished profile',async()=>{
+  await chart(({svg,legend,readout,located,component,stats})=>{
+    const live={...stats,partial:true,profile:[stats.profile[0],{distance:400,elevation:140,coordinate:[.4,.4]},
+      {distance:400,elevation:null,gap:true},{distance:1000,elevation:null,gap:true}],
+      travelSegments:[{startDistance:0,endDistance:400,mode:'bushbash',provisional:true}]};
+    component.update([{id:'attempt',label:'Proposed Route',color:'#7550b3',stats:live}],
+      'Live route',[],{provisional:true},'Calculating route…');
+    let line=svg.children.find(child=>child.attributes?.['data-profile']==='attempt');
+    assert.equal(line.attributes['data-provisional'],'true');assert.equal(line.attributes['stroke-dasharray'],'4 4');
+    assert.equal(svg.attributes['aria-busy'],'true');assert.match(svg.attributes['aria-label'],/partial route/);
+    assert.match(legend.children[0].children[1],/forming/);assert.doesNotMatch(legend.children[0].children[1],/km/);
+    assert.equal(readout.textContent,'Calculating route…');assert.doesNotMatch(readout.textContent,/Previous profile/);
+    svg.events.keydown({key:'Home',preventDefault(){}});assert.equal(located.at(-1)[0].point.elevation,100);
+    svg.events.keydown({key:'End',preventDefault(){}});assert.deepEqual(located.at(-1),[]);
+    component.update([{id:'attempt',label:'Proposed Route',color:'#7550b3',stats}],'Finished route');
+    line=svg.children.find(child=>child.attributes?.['data-profile']==='attempt');
+    assert.equal(line.attributes['data-provisional'],undefined);assert.equal(line.attributes['stroke-dasharray'],undefined);
+    assert.equal(svg.attributes['aria-busy'],undefined);assert.match(legend.children[0].children[1],/1.00 km/);
+    svg.events.keydown({key:'End',preventDefault(){}});assert.equal(located.at(-1)[0].point.elevation,200);
   });
 });

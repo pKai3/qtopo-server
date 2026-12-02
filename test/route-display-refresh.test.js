@@ -248,22 +248,31 @@ test('route GPX export is visible in the status header and refuses incomplete or
   result={status:'ok',points:[[1,2],[2,3],[3,4]]};control.onclick();assert.equal(exports.length,1);assert.deepEqual(exports[0][1],result.points);
 });
 
-test('the previous profile stays during partial routing and is replaced immediately by the completed route',()=>{
+test('the elevation view publishes live legs, skips numeric-only progress and replaces previews on completion',async()=>{
+  const {routeAttemptProfile,profileTravelParts}=await import('../tools/route-review/profile.mjs');
+  const {routeStats,recordingDistances}=await import('../tools/route-review/core.mjs');
   const s={id:'s',waypoints:[]},state={ready:true,c:{id:'study'},data:{recording:null,sample:()=>100}},updates=[],pending=[];
   const first={length:100,profile:[]},second={length:140,profile:[]};
   let result={status:'ok',points:[[0,0],[1,1]],stats:first};
   const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{checked:true});return controls.get(id);};
   const {renderProfile}=functions(['renderProfile'],{state,section:()=>s,alternative:()=>null,attempts:{result:()=>result},
-    attemptBeingEdited:()=>false,preferenceMessage:()=>null,preparationStatus:()=>null,profileKey:undefined,$,
-    sourceResolution:()=> '1 m DEM',calculatedStats:value=>value.stats,recordingDistances:()=>[0,1],profileWithAnchors:value=>value,
-    elevationChart:{pending:message=>pending.push(message),update:(series,note,guides,axis)=>updates.push({series,note,guides,axis})}});
+    attemptBeingEdited:()=>false,preferenceMessage:()=>null,preparationStatus:()=>null,profileKey:undefined,profileSnapshot:undefined,$,
+    sourceResolution:()=> '1 m DEM',calculatedStats:value=>value.stats||routeStats(value.points,state.data.sample),recordingDistances,profileWithAnchors:value=>value,
+    sectionEndpoints:()=>({start:[0,0],end:[.001,0]}),routeAttemptProfile,
+    elevationChart:{pending:message=>pending.push(message),update:(series,note,guides,axis,status)=>updates.push({series,note,guides,axis,status})}});
   renderProfile();assert.equal(updates[0].series[0].stats,first);
-  result={status:'running',completedLegs:[{status:'ok',points:[[0,0],[.5,.5]]}]};
-  renderProfile();renderProfile();assert.equal(updates.length,1,'partial results retain the previous profile instead of redrawing incomplete totals');
-  assert.deepEqual(pending,['Recalculating…','Recalculating…']);
+  result={status:'running',completedLegs:[],provisionalLegs:[{points:[[0,0],[.0005,0]]}]};
+  renderProfile();assert.equal(updates.length,2);assert.equal(updates[1].series[0].stats.partial,true);
+  assert.equal(profileTravelParts(updates[1].series[0].stats,'purple')[0].provisional,true);
+  assert.equal(updates[1].status,'Calculating route…');
+  result={...result,progress:{expanded:1000}};renderProfile();assert.equal(updates.length,2,'numeric progress does not resample/redraw unchanged geometry');
+  result={...result,provisionalLegs:[]};renderProfile();assert.deepEqual(updates[2].series,[],'disabling removes the live profile immediately');
+  result={...result,completedLegs:[{status:'ok',points:[[0,0],[.001,0]]}]};renderProfile();
+  assert.equal(profileTravelParts(updates[3].series[0].stats,'purple')[0].provisional,false);
+  assert.deepEqual(pending,[],'live curves never use the dimmed previous-profile state');
   result={status:'ok',points:[[0,0],[1,1]],stats:second};renderProfile();
-  assert.equal(updates.length,2);assert.equal(updates[1].series[0].stats,second);
-  assert.equal(updates[1].guides.at(-1).distance,140,'completion replaces both the plotted series and its endpoint guide');
+  assert.equal(updates.length,5);assert.equal(updates[4].series[0].stats,second);
+  assert.equal(updates[4].status,'');assert.equal(updates[4].guides.at(-1).distance,140,'completion replaces both the plotted series and its endpoint guide');
 });
 
 test('metadata-only area revisions retain numeric buffers and route results; real grid/water changes do not',()=>{

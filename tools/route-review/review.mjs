@@ -20,7 +20,7 @@ import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings } from './routing-config.mj
 import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData } from './routing-mode.mjs';
 import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
-import { recordedProfile, createElevationChart } from './profile.mjs';
+import { recordedProfile, routeAttemptProfile, createElevationChart } from './profile.mjs';
 import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
 import { createStudyEditor, parseStudyCoordinate, studyProgress } from './studies.mjs';
 import { studyAreaDraft } from './study-draft.mjs';
@@ -1055,13 +1055,20 @@ function renderStats() {
   $('stat-up').textContent = stats.ascent === null ? '—' : `${Math.round(stats.ascent)} m`;
   $('stat-down').textContent = stats.descent === null ? '—' : `${Math.round(stats.descent)} m`;
 }
-let profileKey;
+let profileKey,profileSnapshot;
 function renderProfile() {
   if(!state.ready)return;
   const series=[],s=section(),route=alternative();
   const result=s&&attempts.result(s.id),key=`${state.c.id}:${s?.id||'recording'}:${route?.id||''}`;
-  const pending=s&&!route&&(attemptBeingEdited(s.id)||preferenceMessage()||preparationStatus()||!result||['queued','running'].includes(result.status));
-  if(pending&&profileKey===key){elevationChart.pending(attemptBeingEdited(s.id)?'Editing route…':'Recalculating…');return;}
+  const editing=s&&attemptBeingEdited(s.id),preparing=preparationStatus(),waiting=preferenceMessage();
+  // Progress counters reuse their geometry arrays. Resample and align only
+  // when a leg/preview changes, or the selected route/terrain/controls change.
+  const snapshot=route?null:[state.data,state.data.sample,key,JSON.stringify(s),result?.status,
+    result?.status==='ok'?result:null,result?.completedLegs,result?.status==='running'?result.provisionalLegs:null,
+    !!editing,waiting,JSON.stringify(preparing),$('align-profile').checked,$('scale-profile').checked];
+  if(snapshot&&profileSnapshot&&snapshot.every((value,i)=>value===profileSnapshot[i]))return;
+  profileSnapshot=snapshot;
+  if(editing&&profileKey===key){elevationChart.pending('Editing route…');return;}
   profileKey=key;
   let guides=[],axis={},note=`Heights use the ${sourceResolution(state.c)}. Missing terrain and GPX gaps stay blank.`;
   $('profile-align-control').hidden=!s||!state.data.recording||!!route;
@@ -1073,11 +1080,14 @@ function renderProfile() {
     if(state.data.recording) {
       const [start,end]=selectedRange();recorded=recordingStats(start,end);
     }
-    const result=s&&!attemptBeingEdited(s.id)&&attempts.result(s.id);
-    if(result?.status==='ok') {
-      let calculated=calculatedStats(result);
+    const current=s&&!editing&&!preparing&&!waiting?result:null;
+    const endpoints=current&&sectionEndpoints(state.c,s,state.data.recording);
+    const live=current&&routeAttemptProfile(current,[endpoints.start,...s.waypoints.map(w=>w.point),endpoints.end],calculatedStats);
+    const profileResult=current?.status==='ok'?current:live?.result;
+    if(profileResult) {
+      let calculated=live?.stats||calculatedStats(profileResult);
       if(recorded) {
-        const comparison=alignProfiles({recorded,calculated,recording:state.data.recording,section:s,result,sample:state.data.sample,distances:state.data.distances,scaleByLength:$('scale-profile').checked});
+        const comparison=alignProfiles({recorded,calculated,recording:state.data.recording,section:s,result:profileResult,sample:state.data.sample,distances:state.data.distances,scaleByLength:$('scale-profile').checked});
         if($('align-profile').checked&&comparison.aligned) {
           recorded=comparison.recorded;calculated=comparison.calculated;guides=comparison.guides;
           axis={aligned:true,anchors:comparison.anchors};
@@ -1086,13 +1096,16 @@ function renderProfile() {
         } else {recorded=comparison.rawRecorded;calculated=comparison.rawCalculated;guides=comparison.rawGuides;note+=' Horizontal distance is measured separately along each path.';}
         if(comparison.unmatchedNumbers.length)note+=` Stops ${comparison.unmatchedNumbers.join(', ')} are not matched as shared GPX anchors.`;
       } else {
-        const distances=recordingDistances(result.points);
-        guides=s.waypoints.map((w,i)=>({number:i+1,name:w.name,distance:distances[result.waypointIndices[i+1]]}));
-        calculated=profileWithAnchors(calculated,s.waypoints.map((w,i)=>({distance:guides[i].distance,coordinate:w.point,elevation:state.data.sample(w.point)})));
+        const distances=recordingDistances(profileResult.points);
+        guides=s.waypoints.map((w,i)=>({number:i+1,name:w.name,distance:distances[profileResult.waypointIndices[i+1]]}));
+        if(!live)calculated=profileWithAnchors(calculated,s.waypoints.map((w,i)=>({distance:guides[i].distance,coordinate:w.point,elevation:state.data.sample(w.point)})));
       }
       if(recorded)series.push({id:'gpx',label:'GPX section',color:GPX_SECTION_COLOR,stats:recorded});
       series.push({id:'attempt',label:'Proposed Route',color:'#7550b3',stats:calculated});
-      if(result.overrides?.length)note+=' Includes your straight-line overrides.';
+      if(live) {
+        axis.provisional=true;
+        note='Completed legs and live search paths use the same DEM. Dashed previews may change; uncalculated stretches stay blank. Distances and section widths are provisional until the route finishes.';
+      } else if(current.overrides?.length)note+=' Includes your straight-line overrides.';
     } else {
       if(recorded)series.push({id:'gpx',label:s?'GPX section':'Full GPX',color:s?GPX_SECTION_COLOR:'#77857d',stats:recorded});
       note+=preparationStatus()?` ${coverageMessage(preparationStatus())}`:s?` ${attemptBeingEdited(s.id)?'Release the marker to recalculate.':result?.status==='queued'||result?.status==='running'?'Calculating route…':'No proposed route available.'}`:' Select a section to compare with its proposed route.';
@@ -1101,7 +1114,9 @@ function renderProfile() {
   const guideRoute=series.find(item=>item.id==='attempt')||series[0];
   if(guideRoute)guides=[{number:'A',name:'Start',distance:0,travelDistance:0},...guides,
     {number:'B',name:'End',distance:guideRoute.stats.length,travelDistance:guideRoute.stats.actualLength??guideRoute.stats.length}];
-  elevationChart.update(series,note,guides,axis);
+  if(guideRoute?.stats.partial)guides=guides.map(guide=>({...guide,partial:true}));
+  const status=s&&!route&&!editing&&(waiting||preparing||!result||['queued','running'].includes(result.status))?'Calculating route…':'';
+  elevationChart.update(series,note,guides,axis,status);
 }
 $('align-profile').onchange=renderProfile;
 $('scale-profile').onchange=renderProfile;
