@@ -106,3 +106,23 @@ test('study contours replace only the crop and restore full basemap lines at low
   changes.length=0;syncStudyContours(map,false);
   assert.deepEqual(changes,[['study-base-contours','visibility','visible'],['study-base-contours-outside-study','visibility','none'],['study-base-height-labels','visibility','none'],['study-base-height-labels-outside-study','visibility','none']]);
 });
+
+test('loading-to-ready style diffs hide original contours even when MapLibre retains loading metadata',async()=>{
+  const {composeReviewStyle,syncStudyContours}=await import('../tools/route-review/study-map.mjs');
+  const base={sources:{qld:{type:'vector',tiles:['http://localhost/vector/qld/{z}/{x}/{y}.pbf?values=2']}},layers:[
+    {id:'contours',type:'line',source:'qld','source-layer':'Contour (Medium Scale)'},
+    {id:'labels',type:'symbol',source:'qld','source-layer':'Contour (Medium Scale)/label'},
+  ]};
+  const loading=composeReviewStyle(base),ready=composeReviewStyle(base,undefined,{contourBounds:[152,-28.1,152.1,-28]});
+  // MapLibre's style diff changes layout/paint/sources but not existing metadata.
+  for(const layer of ready.layers){const previous=loading.layers.find(l=>l.id===layer.id);if(previous)layer.metadata=previous.metadata;}
+  const map={getStyle:()=>ready,setLayoutProperty:(id,key,value)=>{const layer=ready.layers.find(l=>l.id===id);layer.layout={...layer.layout,[key]:value};}};
+  syncStudyContours(map,true);
+  for(const id of ['contours','labels']) {
+    assert.equal(ready.layers.find(l=>l.id==='study-base-'+id).layout.visibility,'none');
+    assert.equal(ready.layers.find(l=>l.id==='study-base-'+id+'-outside-study').layout.visibility,'visible');
+  }
+  syncStudyContours(map,false);
+  assert.equal(ready.layers.find(l=>l.id==='study-base-contours').layout.visibility,'visible');
+  assert.equal(ready.layers.find(l=>l.id==='study-base-contours-outside-study').layout.visibility,'none');
+});

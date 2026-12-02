@@ -53,8 +53,13 @@ export function composeReviewStyle(base,review={version:8,sources:{},layers:[]},
 // Replace contours only inside the prepared crop. Boundary-crossing lines are
 // clipped by the tile proxy, so their outside portions and labels remain visible.
 export function syncStudyContours(map, localVisible) {
-  for(const layer of map.getStyle().layers)if(layer.metadata?.['qtopo:study-contour']) {
-    const m=layer.metadata,visible=m['qtopo:outside-contour']?localVisible:!localVisible||!m['qtopo:has-outside-contours'];
+  const layers=map.getStyle().layers;
+  const outsideIds=new Set(layers.filter(l=>l.metadata?.['qtopo:outside-contour']).map(l=>l.id));
+  for(const layer of layers)if(layer.metadata?.['qtopo:study-contour']) {
+    // MapLibre retains an existing layer's metadata during a style diff. The
+    // loading basemap predates the clipped copy, so test the actual paired
+    // layer instead of the old has-outside-contours metadata flag.
+    const m=layer.metadata,visible=m['qtopo:outside-contour']?localVisible:!localVisible||!outsideIds.has(layer.id+'-outside-study');
     map.setLayoutProperty(layer.id,'visibility',visible?m['qtopo:base-visibility']:'none');
   }
 }

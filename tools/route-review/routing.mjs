@@ -7,8 +7,7 @@ import { createWaterBarrier } from './water.mjs';
 
 const MERCATOR = 6378137;
 const EARTH = 6371008.8;
-const MAX_EXPANDED = 2000000;
-const EXPANDED_PER_LEG = 500000;
+const MAX_EXPANDED = 10000000;
 const EPSILON = 1e-7;
 const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 const EXTRA_DIRECTIONS=[];
@@ -75,7 +74,7 @@ function lowerCell(values, value) {
  * No recorded GPX geometry is read, and failure never produces a straight line.
  *
  * Options: latticeSpacingMetres (default 4), maxExpandedNodes (explicit shared
- * cap up to 2M; otherwise 500k per terrain-routed leg, capped at 2M per request).
+ * cap up to 10M; otherwise 10M shared across all terrain-routed legs).
  * route() is synchronous; use routing-worker.mjs to keep the UI responsive.
  */
 export function createTerrainRouter(grid, buffer, options = {}) {
@@ -151,7 +150,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       approximateGroundMetres: [strideX * dx * centreScale, strideY * -dy * centreScale], nodes: count,
       adjustedForSize:strideX!==initialStride[0]||strideY!==initialStride[1],maxNodes:maxLatticeNodes }),
     maxExpandedNodes: configuredMaxExpanded??MAX_EXPANDED,
-    budget: configuredMaxExpanded===undefined?'Shared request cap: 500,000 node expansions per terrain-routed leg, up to 2,000,000 total; straight overrides do not add search budget; no partial route on exhaustion':'Explicit shared node-expansion cap across all legs of one request; no partial route on exhaustion',
+    budget: configuredMaxExpanded===undefined?'Shared request cap: 10,000,000 node expansions across all terrain-routed legs; straight overrides need no search budget; no partial route on exhaustion':'Explicit shared node-expansion cap across all legs of one request; no partial route on exhaustion',
     weights,
     costFormula: 'Leaving a mapped trail adds leaveTrail once per departure. Leaving a Strava trace across the 10% strength boundary adds leaveHeatmap once per departure, sampled along every off-trail edge. Strava centre preference adds heatmapCenter times the integral of local transverse distance from the heat centre, measured in trace widths. Mapped trail edges pay trailCost times distance, ascent and descent; hillside, gully, spur and steep-grade penalties apply only off trail. Heat elsewhere multiplies terrain components by 1-(1-heatmapCost)*strength. Components: distance*ground metres + ascent*cumulative rise + descent*cumulative fall + steepGrade*integral(max(0,abs(along-grade)-0.35)^2 ds) + crossSlope*integral(abs(cross-slope grade) ds) + gully*integral(local gully strength ds) + spur*integral(flank penalty ds)',
     grade: 'Rise/run in ground metres; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade',
@@ -493,7 +492,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   }
 
   function route(request, onProgress) {
-    const state = { expanded: 0, maxExpanded:configuredMaxExpanded??EXPANDED_PER_LEG };
+    const state = { expanded: 0, maxExpanded:configuredMaxExpanded??MAX_EXPANDED };
     let requestAssumptions=assumptions;
     const result = (status, extra = {}) => ({ status, ...extra, assumptions:requestAssumptions, expandedNodes: state.expanded });
     try {
@@ -503,7 +502,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       const straightLegs=request.straightLegs===undefined?Array(waypoints.length+1).fill(false):request.straightLegs;
       if(!Array.isArray(straightLegs)||straightLegs.length!==waypoints.length+1||!Array.from(straightLegs).every(v=>typeof v==='boolean'))return result('error',{message:'Provide one explicit true/false straight-line choice for every ordered leg.'});
       const overriddenLegs=straightLegs.flatMap((enabled,index)=>enabled?[index]:[]);
-      state.maxExpanded=configuredMaxExpanded??Math.min(MAX_EXPANDED,EXPANDED_PER_LEG*(straightLegs.length-overriddenLegs.length));
+      state.maxExpanded=configuredMaxExpanded??(straightLegs.every(Boolean)?0:MAX_EXPANDED);
       requestAssumptions={...assumptions,maxExpandedNodes:state.maxExpanded,
         ...(overriddenLegs.length?{straightOverrides:{...assumptions.straightOverrides,legIndices:overriddenLegs}}:{})};
       const anchors = [start, ...waypoints, end].map(anchor);

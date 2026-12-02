@@ -95,26 +95,27 @@ test('search budget exhaustion returns no partial line and the cap is shared bet
   assert.equal(result.assumptions.maxExpandedNodes,cap);
   assert.ok(progress.every(value=>value.maxExpandedNodes===cap));
   assert.ok(result.message.includes(cap.toLocaleString('en-US')));
-  assert.throws(() => createTerrainRouter(s.grid, s.buffer, { maxExpandedNodes: 2000001 }), /budget/);
+  assert.throws(() => createTerrainRouter(s.grid, s.buffer, { maxExpandedNodes: 10000001 }), /budget/);
 });
 
-test('default search budget scales with terrain legs only and stays capped per request',async()=>{
+test('ten-million search budget is shared across all terrain legs, including a single long leg',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(65,65),router=createTerrainRouter(s.grid,s.buffer);
   const request={start:s.coordinate(2,2),end:s.coordinate(61,61)};
-  assert.equal(router.route(request).assumptions.maxExpandedNodes,500000);
+  assert.equal(router.route(request).assumptions.maxExpandedNodes,10000000);
   const waypoints=[s.coordinate(20,20),s.coordinate(40,40)],progress=[];
   const partlyDirect=router.route({...request,waypoints,straightLegs:[false,true,false]},value=>progress.push(value));
-  assert.equal(partlyDirect.status,'ok');assert.equal(partlyDirect.assumptions.maxExpandedNodes,1000000);
-  assert.ok(progress.every(value=>value.maxExpandedNodes===1000000));
-  assert.equal(router.route({...request,waypoints}).assumptions.maxExpandedNodes,1500000);
+  assert.equal(partlyDirect.status,'ok');assert.equal(partlyDirect.assumptions.maxExpandedNodes,10000000);
+  assert.ok(progress.every(value=>value.maxExpandedNodes===10000000));
+  assert.equal(router.route({...request,waypoints}).assumptions.maxExpandedNodes,10000000);
   const fourLegs=router.route({...request,waypoints:[...waypoints,s.coordinate(50,50)]});
   assert.equal(fourLegs.status,'ok');
-  assert.equal(fourLegs.assumptions.maxExpandedNodes,2000000,'four terrain legs can share the full bounded allowance');
+  assert.equal(fourLegs.assumptions.maxExpandedNodes,10000000,'four terrain legs share the same allowance');
   const many=router.route({...request,waypoints:Array.from({length:6},(_,i)=>s.coordinate(5+i*8,5+i*8))});
-  assert.equal(many.status,'ok');assert.equal(many.assumptions.maxExpandedNodes,2000000);
+  assert.equal(many.status,'ok');assert.equal(many.assumptions.maxExpandedNodes,10000000);
   const direct=router.route({...request,waypoints,straightLegs:[true,true,true]});
   assert.equal(direct.status,'ok');assert.equal(direct.assumptions.maxExpandedNodes,0);assert.equal(direct.expandedNodes,0);
-  assert.equal(router.route(request).assumptions.maxExpandedNodes,500000,'previous larger requests cannot raise the next request cap');
+  assert.equal(router.route(request).assumptions.maxExpandedNodes,10000000,'each request gets a fresh shared allowance');
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{maxExpandedNodes:10000000}).route(request).assumptions.maxExpandedNodes,10000000);
   const explicit=createTerrainRouter(s.grid,s.buffer,{maxExpandedNodes:400001});
   assert.equal(explicit.route({...request,waypoints}).assumptions.maxExpandedNodes,400001,'explicit cap remains a shared total');
 });
