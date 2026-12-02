@@ -55,7 +55,7 @@ const mapShell=attachMapShell({panel:'#map-panel',toggle:'#map-panel-toggle',ful
   storageKey:'qtopo-routing-panel',onResize:()=>map?.resize()});
 const mapToolbar=attachMapToolbar($('map-toolbar'));
 const routingLayout=attachRoutingLayout({shell:mapShell,panel:$('map-panel'),
-  profile:$('elevation-panel'),media:matchMedia(COMPACT_MAP_QUERY),onResize:()=>map?.resize()});
+  profile:$('elevation-panel'),profileToggle:$('elevation-panel-toggle'),media:matchMedia(COMPACT_MAP_QUERY),onResize:()=>map?.resize()});
 const coverage=createCoverageCoordinator({
   prepare:request=>studyEditor.prepareCoverage(request),retry:id=>studyEditor.retryCoverage(id),
   onReady:job=>refreshManifest(job),

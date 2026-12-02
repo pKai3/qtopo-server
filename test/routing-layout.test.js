@@ -2,7 +2,8 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 
 function fixture({compact=false,profileOpen=true}={}) {
-  const element=(id='')=>({id,children:[],events:new Map(),classList:{contains:()=>false},
+  const element=(id='')=>({id,children:[],events:new Map(),attributes:new Map(),classList:{values:new Set(),contains(name){return this.values.has(name);},toggle(name,on){if(on)this.values.add(name);else this.values.delete(name);},remove(name){this.values.delete(name);}},
+    setAttribute(name,value){this.attributes.set(name,value);},removeAttribute(name){this.attributes.delete(name);},
     addEventListener(name,fn){this.events.set(name,fn);},removeEventListener(name){this.events.delete(name);},
     emit(name,event){this.events.get(name)?.(event);},
     append(node){this.insertBefore(node,null);},prepend(node){this.insertBefore(node,this.children[0]||null);},
@@ -14,7 +15,8 @@ function fixture({compact=false,profileOpen=true}={}) {
     get nextSibling(){const siblings=this.parentNode?.children||[];return siblings[siblings.indexOf(this)+1]||null;},
     contains(node){return this===node||this.children.some(child=>child.contains(node));},
   });
-  const body=element(),header=element('header'),main=element(),panel=element(),home=element(),tools=element(),afterTools=element(),drawer=element(),profile={open:profileOpen};
+  const body=element(),header=element('header'),main=element(),panel=element(),home=element(),tools=element(),afterTools=element(),drawer=element(),profile=element(),profileToggle=element();
+  profile.open=profileOpen;body.ownerDocument={activeElement:null};profileToggle.focus=()=>{body.ownerDocument.activeElement=profileToggle;};
   body.style={values:new Map(),setProperty(key,value){this.values.set(key,value);},removeProperty(key){this.values.delete(key);}};
   profile.height=180;profile.getBoundingClientRect=()=>({height:profile.height});
   let observed,measure,disconnected=false;
@@ -28,7 +30,7 @@ function fixture({compact=false,profileOpen=true}={}) {
     if(!outside)panel.append(node);
     return {node,click:()=>panel.emit('click',{target:{closest:()=>node}})};
   };
-  return {body,root:body,header,main,panel,home,tools,afterTools,drawer,profile,media,shell,calls,button,ResizeObserver,
+  return {body,root:body,header,main,panel,home,tools,afterTools,drawer,profile,profileToggle,media,shell,calls,button,ResizeObserver,
     profileResize(height){profile.height=height;measure();},get observed(){return observed;},get disconnected(){return disconnected;},
     onResize:()=>resizeCalls.push(true),resizeCalls,
     change(value){media.matches=shell.isPhone=value;media.emit('change');},
@@ -93,4 +95,25 @@ test('picking actions reveal the compact map while form edits, disabled buttons 
   f.shell.isFullscreen=true;layout.beginMapInteraction();assert.deepEqual(f.calls.at(-1),['close',{persist:false}]);
   layout.openControls();assert.deepEqual(f.calls.at(-1),['open',{persist:false}]);
   layout.destroy();
+});
+
+
+test('elevation handle fully closes the profile, releases clearance and keeps a keyboard-accessible reopen control',async()=>{
+  const {attachRoutingLayout}=await import('../tools/route-review/routing-layout.mjs');
+  const f=fixture(),layout=attachRoutingLayout(f),value=()=>f.body.style.values.get('--routing-profile-height');
+  assert.equal(f.profileToggle.attributes.get('aria-expanded'),'true');
+  f.body.ownerDocument.activeElement=f.profile;
+  f.profileToggle.emit('click');
+  assert.equal(f.profile.open,false);assert.equal(f.profile.inert,true);assert.equal(value(),'0px');
+  assert.equal(f.body.classList.contains('elevation-panel-closed'),true);
+  assert.equal(f.profileToggle.attributes.get('aria-label'),'Show elevation profile');
+  assert.equal(f.body.ownerDocument.activeElement,f.profileToggle);
+  f.profileToggle.emit('click');
+  assert.equal(f.profile.open,true);assert.equal(f.profile.inert,false);assert.equal(value(),'180px');
+  f.profile.open=false;f.profile.emit('toggle');
+  assert.equal(value(),'0px','the summary closes the same drawer as the handle');
+  assert.equal(f.profileToggle.hidden,false,'the handle remains reachable while the drawer is closed');
+  f.profileResize(0);assert.equal(f.profileToggle.hidden,true,'no orphaned handle when the study or fullscreen hides the profile');
+  f.profileResize(37);assert.equal(f.profileToggle.hidden,false);
+  layout.destroy();assert.equal(f.profileToggle.events.size,0);assert.equal(f.profile.events.size,0);assert.equal(f.profile.inert,false);
 });
