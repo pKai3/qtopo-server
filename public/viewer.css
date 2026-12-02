@@ -6,10 +6,10 @@
 .map-search-panel{padding:12px;flex:none}#map-search>label{margin:0 0 6px}
 .panel{position:relative;min-height:82px;overflow:auto;flex:0 1 auto}
 summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary:focus-visible{outline:2px solid #285b45;outline-offset:-4px;border-radius:10px}
-.panel>summary{padding:16px}.panel>summary strong{display:block;font-size:23px;letter-spacing:-1px}.panel>summary span{display:block;color:#647168;font-size:12px;margin-top:3px}.panel>summary:after{content:'−';position:absolute;right:17px;top:20px;font-size:20px}.panel:not([open])>summary:after{content:'+'}
+.panel>summary{padding:12px 16px 8px}.panel>summary strong{display:block;font-size:23px;letter-spacing:-1px}.panel>summary span{display:block;color:#647168;font-size:12px;margin-top:3px}.panel>summary:after{content:'−';position:absolute;right:17px;top:20px;font-size:20px}.panel:not([open])>summary:after{content:'+'}
 .controls{padding:0 16px 16px}label:not(.check){display:block;font-weight:600;font-size:12px;margin:12px 0 5px}select,button{width:100%;font:inherit;border:1px solid #cbd5cb;border-radius:7px;padding:9px;background:white;color:inherit}button{background:#285b45;color:white;border-color:#285b45;cursor:pointer;margin-top:12px}button:hover{background:#1d4835}
 fieldset{border:0;padding:0;margin:15px 0 8px;display:grid;grid-template-columns:1fr 1fr;gap:8px}legend{font-size:12px;font-weight:600;margin-bottom:8px}.check{font-size:13px;display:flex;align-items:center;gap:5px}input{accent-color:#285b45}
-.hint,#status{font-size:12px;line-height:1.45;margin:9px 0 0;color:#5f6d63}#status.error{color:#a63020}#coordinates{position:absolute;left:14px;bottom:28px;background:#fffefbe8;padding:6px 9px;border-radius:5px;font-size:11px;font-variant-numeric:tabular-nums;pointer-events:none}
+.hint,#status{font-size:12px;line-height:1.45;margin:9px 0 0;color:#5f6d63}#status.error{color:#a63020}#coordinates{position:absolute;left:14px;bottom:40px;background:#fffefbe8;padding:6px 9px;border-radius:5px;font-size:11px;font-variant-numeric:tabular-nums;pointer-events:none}
 .contour-status{font-size:11px;line-height:1.4;margin:6px 0 0;color:#5f6d63;font-variant-numeric:tabular-nums}.contour-status[data-state="paused"]{color:#806019}
 .controls details{margin-top:12px}.controls details summary{padding:8px 0;font-size:12px;font-weight:600}.controls details summary:after{display:none}
 .map-search-fields{display:flex;gap:6px}.map-search-fields input{min-width:0;flex:1;font:inherit;font-size:13px;border:1px solid #cbd5cb;border-radius:7px;padding:9px;background:white;color:inherit}.map-search-fields button{width:auto;flex:none;margin:0;padding:9px 12px;font-size:13px}
@@ -23,7 +23,7 @@ fieldset{border:0;padding:0;margin:15px 0 8px;display:grid;grid-template-columns
 .map-activity .requested{background:#306cb1}.map-activity .neighbours{background:#36856b}.map-activity .zoom{background:#bd821a}
 .map-queue-legend{display:flex;flex-wrap:wrap;gap:5px 12px;list-style:none;padding:0;margin:10px 0 0;font-size:10px;color:#5f6d63}.map-queue-legend li{display:flex;align-items:center;gap:4px}.map-queue-legend i{width:7px;height:7px;border-radius:2px}
 #map-activity-message{font-size:11px;line-height:1.4;margin:8px 0 0;color:#5f6d63}
-@media(max-width:600px){.map-ui{top:8px;left:8px;max-width:calc(100vw - 60px)}.map-panels{width:250px}.panel{min-height:66px}.controls{padding:0 12px 12px}.panel>summary{padding:12px}.panel>summary strong{font-size:19px}#coordinates{bottom:32px;left:8px}}
+@media(max-width:600px){.map-ui{top:8px;left:8px;max-width:calc(100vw - 60px)}.map-panels{width:250px}.panel{min-height:66px}.controls{padding:0 12px 12px}.panel>summary{padding:12px}.panel>summary strong{font-size:19px}#coordinates{bottom:40px;left:8px}}
 @media(prefers-reduced-motion:reduce){.map-queue-bar>span{transition:none}}
 
 .relief-status { font-variant-numeric:tabular-nums; }.relief-summary { font-size:12px; }.relief-status details { margin-top:4px;font-size:11px; }.relief-status summary { cursor:pointer; }.relief-status dl { display:grid;grid-template-columns:1fr auto;gap:3px 12px;margin:8px 0; }.relief-status dt,.relief-status dd { margin:0; }.relief-status dd { text-align:right; }
@@ -44,5 +44,9 @@ fieldset{border:0;padding:0;margin:15px 0 8px;display:grid;grid-template-columns
   .viewer-page .controls{padding:0 12px 12px}
   .viewer-page .map-ui button,.viewer-page .map-ui summary,.viewer-page .app-navigation a{min-height:40px}
   .viewer-page .overlay-segments button{min-height:42px}
-  .viewer-page #coordinates{left:max(8px,env(safe-area-inset-left));bottom:max(34px,env(safe-area-inset-bottom));max-width:calc(100vw - 110px);font-size:10px}
+  .viewer-page #coordinates{left:max(8px,env(safe-area-inset-left));bottom:calc(40px + env(safe-area-inset-bottom));max-width:calc(100vw - 110px);font-size:10px}
 }
+
+.viewer-page .maplibregl-ctrl-bottom-left{left:env(safe-area-inset-left);bottom:env(safe-area-inset-bottom)}
+.viewer-page .maplibregl-ctrl-attrib{font-size:10px}
+#status:empty{display:none}
