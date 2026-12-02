@@ -217,10 +217,9 @@
       <div id="notice" class="notice" role="status">Loading your saved terrain…</div>
 
       <div id="readout" class="readout">Move over the map for elevation</div>
-      <div id="coverage-label" class="coverage-label">Prepared terrain extent</div>
       </div>
-      <details id="elevation-panel" class="elevation-panel" open>
-        <summary>Elevation profile <span id="profile-legend" class="profile-legend"></span></summary>
+      <section id="elevation-panel" class="elevation-panel" aria-labelledby="elevation-title">
+        <div class="profile-heading"><h2 id="elevation-title">Elevation profile</h2><span id="profile-legend" class="profile-legend"></span></div>
         <div class="profile-body">
           <div id="profile-align-control" class="profile-controls" hidden>
             <label class="profile-align"><input id="align-profile" type="checkbox" checked> Align shared waypoints</label>
@@ -232,7 +231,7 @@
             <details class="profile-info"><summary>Details</summary><p id="profile-note" class="profile-note">Select a section to compare its GPX and proposed route.</p></details>
           </div>
         </div>
-      </details>
+      </section>
     </div>
   </main>
   <button id="elevation-panel-toggle" type="button" aria-controls="elevation-panel" aria-expanded="true" aria-label="Hide elevation profile" title="Hide elevation profile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg></button>

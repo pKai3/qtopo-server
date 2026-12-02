@@ -1,26 +1,25 @@
 // Navigation/search stay in the persistent toolbar and study controls stay in
 // the drawer. Only the profile preference changes with the compact layout.
 export function attachRoutingLayout({shell,panel,profile,profileToggle,media,root=panel.ownerDocument.body,onResize=()=>{},ResizeObserver=globalThis.ResizeObserver}) {
-  let compact=false,desktopProfileOpen=profile.open;
+  let compact=false,profileOpen=profileToggle.getAttribute('aria-expanded')!=='false',desktopProfileOpen=profileOpen;
   // The profile floats beside the desktop drawer and below it on phones.
   // Measure its height for phone clearance and map readouts, never the canvas.
   function profileHeight() {
     const height=profile.getBoundingClientRect().height;
-    root.style.setProperty('--routing-profile-height',`${profile.open?height:0}px`);
+    root.style.setProperty('--routing-profile-height',`${profileOpen?height:0}px`);
     profileToggle.hidden=height===0;
   }
   function profileState() {
-    root.classList.toggle('elevation-panel-closed',!profile.open);
-    profile.inert=!profile.open;profile.setAttribute('aria-hidden',String(!profile.open));
-    profileToggle.setAttribute('aria-expanded',String(profile.open));
-    const label=profile.open?'Hide elevation profile':'Show elevation profile';
+    root.classList.toggle('elevation-panel-closed',!profileOpen);
+    profile.inert=!profileOpen;profile.setAttribute('aria-hidden',String(!profileOpen));
+    profileToggle.setAttribute('aria-expanded',String(profileOpen));
+    const label=profileOpen?'Hide elevation profile':'Show elevation profile';
     profileToggle.setAttribute('aria-label',label);profileToggle.title=label;
-    if(!profile.open&&profile.contains(root.ownerDocument.activeElement))profileToggle.focus();
+    if(!profileOpen&&profile.contains(root.ownerDocument.activeElement))profileToggle.focus();
     profileHeight();
   }
-  function toggleProfile() {profile.open=!profile.open;profileState();}
+  function toggleProfile() {profileOpen=!profileOpen;profileState();}
   profileToggle.addEventListener('click',toggleProfile);
-  profile.addEventListener('toggle',profileState);
   const profileObserver=new ResizeObserver(profileHeight);
   profileObserver.observe(profile);
   function beginMapInteraction() {
@@ -28,9 +27,9 @@ export function attachRoutingLayout({shell,panel,profile,profileToggle,media,roo
   }
   function sync() {
     if(media.matches) {
-      if(!compact){desktopProfileOpen=profile.open;profile.open=false;}
+      if(!compact){desktopProfileOpen=profileOpen;profileOpen=false;}
     } else {
-      if(compact)profile.open=desktopProfileOpen;
+      if(compact)profileOpen=desktopProfileOpen;
     }
     compact=media.matches;profileState();onResize();
   }
@@ -46,8 +45,8 @@ export function attachRoutingLayout({shell,panel,profile,profileToggle,media,roo
   return {beginMapInteraction,openControls:()=>shell.open({persist:false}),
     destroy(){media.removeEventListener('change',sync);panel.removeEventListener('click',click);
       profileObserver.disconnect();root.style.removeProperty('--routing-profile-height');
-      profileToggle.removeEventListener('click',toggleProfile);profile.removeEventListener('toggle',profileState);
+      profileToggle.removeEventListener('click',toggleProfile);
       root.classList.remove('elevation-panel-closed');profile.inert=false;profile.removeAttribute('aria-hidden');
-      if(compact)profile.open=desktopProfileOpen;},
+      profileToggle.setAttribute('aria-expanded','true');},
   };
 }
