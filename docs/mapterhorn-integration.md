@@ -1,8 +1,10 @@
 # Mapterhorn terrain — 3 December 2026
 
-Map and Routing have an opt-in 3D button backed by Mapterhorn elevation. The
-preference survives style changes and is shareable as `terrain=mapterhorn`.
-Disabling it returns the camera to a flat map. Hillshade is a separate option:
+Map and Routing automatically use Mapterhorn elevation when the camera tilts,
+including a tilted view restored from a URL. The 3D button is a shortcut for
+tilting or returning to flat; the surface remains during that animation and is
+released at zero pitch. The preference survives style changes and is shareable
+as `terrain=mapterhorn`. Hillshade is a separate option:
 MapLibre shades the numeric elevation on the client. Both display sources load
 through zoom 16 and overzoom those tiles above that. The hillshade slider is
 calibrated so 70% applies the previous 40% strength (`opacity * 4/7`).
