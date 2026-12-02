@@ -39,7 +39,8 @@ async function main(args = process.argv.slice(2), config = loadConfig(), stdin =
     for (const id of ['qld', 'nsw']) {
       const style=structuredClone((await cache.get(providers[id], appearance)).style);
       for (const source of [RELIEF_SOURCE, OVERVIEW_SOURCE]) delete style.sources[source];
-      style.layers=style.layers.filter(layer=>![RELIEF_SOURCE, OVERVIEW_SOURCE].includes(layer.source));
+      style.layers=style.layers.filter(layer=>![RELIEF_SOURCE, OVERVIEW_SOURCE].includes(layer.source)
+        && !layer.metadata?.['qtopo:place-marker']);
       styles[id]=style;
     }
     const document = validateProfile({ format: 1, id: profile.id, name: profile.name, styles });

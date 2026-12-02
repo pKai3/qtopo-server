@@ -16,19 +16,20 @@ async function setup(t) {
   await seedStyles(config, providers);
   return { config, providers, cache: createStyleCache(config) };
 }
-function assertHidden(style, prefix = '') {
-  for (const id of parcelIds) assert.equal(style.layers.find(layer => layer.id === prefix + id)?.layout?.visibility, 'none', id);
+function assertVisible(style, prefix = '') {
+  for (const id of parcelIds) assert.equal(style.layers.find(layer => layer.id === prefix + id)?.layout?.visibility, 'visible', id);
 }
 
-test('fresh NSW styles hide only cadastral lines and retain every other layer; QLD is unchanged', async t => {
+test('fresh NSW styles restore cadastral lines and retain their original appearance; QLD is unchanged', async t => {
   const { config, providers } = await setup(t);
   const rawNSW = JSON.parse(await fs.readFile(providers.nsw.stylePath));
   const nsw = await getStyle(config, providers.nsw);
-  assertHidden(nsw);
+  assertVisible(nsw);
   for (const original of rawNSW.layers) {
+    if (['Contours', 'Contours/label'].includes(original['source-layer'])) continue; // Separately tested zero-elevation filter.
     const actual = nsw.layers.find(layer => layer.id === original.id);
     assert.deepEqual(actual, parcelIds.includes(original.id)
-      ? { ...original, layout: { ...original.layout, visibility: 'none' } } : original, original.id);
+      ? { ...original, layout: { ...original.layout, visibility: 'visible' } } : original, original.id);
   }
   for (const id of ['Border', 'NPWSReserve/NationalPark', 'StateForest']) {
     assert.ok(nsw.layers.some(layer => layer.id === id && layer.layout?.visibility !== 'none'), id);
@@ -37,15 +38,16 @@ test('fresh NSW styles hide only cadastral lines and retain every other layer; Q
   assert.deepEqual((await getStyle(config, providers.qld)).layers, rawQLD.layers);
 });
 
-test('saved Default and mobile NSW profiles hide parcels in vector, combined and raster styles', async t => {
+test('saved Default and mobile NSW profiles restore previously hidden parcels in vector, combined and raster styles', async t => {
   const { config, providers, cache } = await setup(t);
   for (const id of ['readable', 'mobile-2x', 'mobile-3x']) {
     const saved = JSON.parse(await fs.readFile(path.join(config.root, 'styles', `${id}.json`)));
+    for (const layer of saved.styles.nsw.layers) if (parcelIds.includes(layer.id)) layer.layout.visibility = 'none';
     const before = structuredClone(saved), profile = { ...getProfile(id), styles: saved.styles };
     for (const rasterLayers of [undefined, 'all', 'base']) {
       const variant = { ...profile, rasterLayers };
-      assertHidden((await cache.get(providers.nsw, variant)).style);
-      for (const browser of [false, true]) assertHidden((await cache.getAuto(providers, variant, { browser })).style, 'nsw:');
+      assertVisible((await cache.get(providers.nsw, variant)).style);
+      for (const browser of [false, true]) assertVisible((await cache.getAuto(providers, variant, { browser })).style, 'nsw:');
     }
     assert.deepEqual(saved, before, 'saved styles are not mutated');
   }

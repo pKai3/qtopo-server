@@ -404,7 +404,23 @@ test('browser vector tiles repair empty values while native rendering retains ra
   assert.equal((await fetch(url+'?excludeContours=bad')).status,400);
   assert.equal((await fetch(url+'?'+Array(9).fill('excludeContours=152,-28.1,152.1,-28').join('&'))).status,400);
   const browserStyle = await (await fetch(s.url + '/styles/qld.json')).json();
-  assert.ok(Object.values(browserStyle.sources).every(src => src.tiles.every(url => url.endsWith('?values=2'))));
+  for(const source of Object.values(browserStyle.sources))for(const template of source.tiles||[]) {
+    const resource=new URL(template);
+    assert.equal(resource.searchParams.get('values'),resource.pathname.startsWith('/vector/qld/')?'2':null,
+      'only QLD source tiles need the QLD value repair');
+    assert.ok(!resource.searchParams.get('region')?.includes('?'),'overview region queries remain valid');
+  }
+});
+test('explicit QLD Default browser styles preserve queried world overview sources',async t=>{
+  const s=await server(t,{}, {NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const saved=require('../styles/readable.json');await require('../lib/profile-files').syncProfile(s.config,saved);
+  const response=await fetch(s.url+'/styles/default-no-hillshade/qld.json');assert.equal(response.status,200);
+  const style=await response.json(),world=Object.values(style.sources).flatMap(source=>source.tiles||[]).filter(url=>url.includes('/vector/world/'));
+  assert.ok(world.length,'Default includes the low-zoom World context');
+  for(const template of world) {
+    const url=new URL(template);assert.equal(url.searchParams.get('region'),'qld');assert.equal(url.searchParams.has('values'),false);
+    assert.equal((template.match(/\?/g)||[]).length,1);
+  }
 });
 test('reported QLD tile URL repairs omitted geometry types without replacing or redownloading the source cache', async t => {
   const { qldUntypedTile, features } = require('./fixtures/qld-untyped-tile');
