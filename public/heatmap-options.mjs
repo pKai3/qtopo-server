@@ -1,5 +1,5 @@
 // Activity and palette names documented at https://tjasz.github.io/heatmap/.
-// Keep this shared with the server's fixed-host proxy allowlist.
+// Keep activity/palette validation shared with the configured server proxy.
 export const HEATMAP_GROUPS = [
   {id:'all',label:'All',sports:[]},
   {id:'run',label:'Foot',sports:[['Run','Run'],['TrailRun','Trail run'],['Walk','Walk'],['Hike','Hike']]},
@@ -23,22 +23,31 @@ export const HEATMAP_COLORS=[
 ];
 export const isHeatmapActivity=id=>HEATMAP_ACTIVITIES.some(a=>a.id===id);
 export const isHeatmapColor=id=>HEATMAP_COLORS.some(c=>c.id===id);
-export function heatmapURL(activity='all',color='bluered') {
+export const isHeatmapSource=id=>typeof id==='string'&&/^[a-z][a-z0-9-]{0,47}$/.test(id);
+export const isHeatmapRevision=value=>value===''||typeof value==='string'&&/^[a-f0-9]{24}$/.test(value);
+export function heatmapInputKey(value={}) {
+  const s=overlaySettings(value);
+  return JSON.stringify([s.heatmapSource,s.heatmapRevision,s.heatmapActivity]);
+}
+export function heatmapURL(activity='all',color='bluered',source='global',revision='') {
   if(!isHeatmapActivity(activity)||!isHeatmapColor(color))throw new Error('Unknown Strava activity or colour');
-  return `/overlays/strava/${activity}/${color}/{z}/{x}/{y}.png`;
+  if(!isHeatmapSource(source)||!isHeatmapRevision(revision))throw new Error('Invalid Strava source or revision');
+  const prefix=source==='global'?'/overlays/strava':`/overlays/strava/sources/${source}`;
+  return `${prefix}/${activity}/${color}/{z}/{x}/{y}.png${revision?'?rev='+revision:''}`;
 }
 export const LIGHT_HILLSHADE_TILE='/overlays/hillshade/light-v3/{z}/{x}/{y}.png';
 export function overlayTileURL(kind,value,origin=globalThis.location?.origin||'') {
   const s=overlaySettings(value);
-  const tile=kind==='strava'?(s.heatmap?heatmapURL(s.heatmapActivity,s.heatmapColor):null)
+  const tile=kind==='strava'?(s.heatmap?heatmapURL(s.heatmapActivity,s.heatmapColor,s.heatmapSource,s.heatmapRevision):null)
     :kind==='hillshade'?({light:LIGHT_HILLSHADE_TILE,'global-vector':'/overlays/hillshade/global-vector-v3/{z}/{x}/{y}.png',compute:'/ready/hillshade-overlay/{z}/{x}/{y}.png'}[s.hillshade]||null):null;
   return tile?origin.replace(/\/$/,'')+tile:null;
 }
-export const DEFAULT_OVERLAYS=Object.freeze({hillshade:'off',hillshadeOpacity:0.6,heatmap:true,heatmapOpacity:0.7,heatmapActivity:'all',heatmapColor:'orange',heatmapView:'original'});
+export const DEFAULT_OVERLAYS=Object.freeze({hillshade:'off',hillshadeOpacity:0.6,heatmap:true,heatmapOpacity:0.7,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapView:'original'});
 export function overlaySettings(value={}) {
   const opacity=(key)=>Number.isFinite(value[key])?Math.max(0,Math.min(1,value[key])):DEFAULT_OVERLAYS[key];
   return {hillshade:['light','global-vector','compute'].includes(value.hillshade)?value.hillshade:'off',hillshadeOpacity:opacity('hillshadeOpacity'),
     heatmap:typeof value.heatmap==='boolean'?value.heatmap:DEFAULT_OVERLAYS.heatmap,heatmapOpacity:opacity('heatmapOpacity'),
+    heatmapSource:isHeatmapSource(value.heatmapSource)?value.heatmapSource:'global',heatmapRevision:isHeatmapRevision(value.heatmapRevision)?value.heatmapRevision:'',
     heatmapActivity:isHeatmapActivity(value.heatmapActivity)?value.heatmapActivity:'all',heatmapColor:isHeatmapColor(value.heatmapColor)?value.heatmapColor:DEFAULT_OVERLAYS.heatmapColor,
     heatmapView:value.heatmapView==='processed'?'processed':'original'};
 }
@@ -46,12 +55,13 @@ export function overlaysFromParams(params) {
   return overlaySettings({hillshade:params.get('hillshade'),heatmap:params.has('strava')?params.get('strava')==='1':undefined,
     hillshadeOpacity:params.has('shadeOpacity')?Number(params.get('shadeOpacity'))/100:undefined,
     heatmapOpacity:params.has('stravaOpacity')?Number(params.get('stravaOpacity'))/100:undefined,
-    heatmapActivity:params.get('stravaActivity'),heatmapColor:params.get('stravaColor'),heatmapView:params.get('stravaView')});
+    heatmapSource:params.get('stravaSource'),heatmapRevision:params.get('stravaRevision'),heatmapActivity:params.get('stravaActivity'),heatmapColor:params.get('stravaColor'),heatmapView:params.get('stravaView')});
 }
 export function overlaysToParams(params,value) {
   const s=overlaySettings(value),values={hillshade:s.hillshade,strava:s.heatmap?'1':'0',
     shadeOpacity:s.hillshadeOpacity===DEFAULT_OVERLAYS.hillshadeOpacity?null:Math.round(s.hillshadeOpacity*100),
     stravaOpacity:s.heatmapOpacity===DEFAULT_OVERLAYS.heatmapOpacity?null:Math.round(s.heatmapOpacity*100),
+    stravaSource:s.heatmapSource==='global'?null:s.heatmapSource,stravaRevision:s.heatmapRevision||null,
     stravaActivity:s.heatmapActivity==='all'?null:s.heatmapActivity,stravaColor:s.heatmapColor===DEFAULT_OVERLAYS.heatmapColor?null:s.heatmapColor,
     stravaView:s.heatmapView==='original'?null:s.heatmapView};
   for(const [key,val]of Object.entries(values))if(val===null)params.delete(key);else params.set(key,String(val));

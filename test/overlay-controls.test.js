@@ -45,3 +45,40 @@ test('baked basemap shade hides additional shade controls without changing saved
   assert.equal(shade.hidden,false);assert.ok(shade.children.every(button=>!button.disabled));assert.equal(input.disabled,false);
   assert.equal(Number(input.value),34);assert.equal(note.textContent,'Esri vector hillshade');
 });
+
+test('map source choices retain display settings, follow source revisions and expose unavailable saved selections',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const f=documentFixture(),changes=[],personal={id:'my-hikes',name:'My hikes',revision:'a'.repeat(24)},global={id:'global',name:'Global heatmap',revision:''};
+  const control=attachOverlayControls(f.root,{value:{heatmapActivity:'sport_Hike',heatmapColor:'purple',heatmapOpacity:.4},onChange:value=>changes.push(value)});
+  const label=f.find(node=>node.className==='heatmap-source'),select=f.find(node=>node.attributes['aria-label']==='Map Strava source');
+  assert.equal(label.hidden,true,'global-only installations keep the existing simple controls');
+  control.setHeatmapSources([global,personal]);assert.equal(label.hidden,false);
+  select.value=personal.id;select.onchange();
+  assert.equal(control.value.heatmapSource,'my-hikes');assert.equal(control.value.heatmapRevision,personal.revision);
+  assert.equal(control.value.heatmapActivity,'sport_Hike');assert.equal(control.value.heatmapColor,'purple');assert.equal(control.value.heatmapOpacity,.4);
+  assert.equal(changes.at(-1).heatmapSource,'my-hikes');
+  control.setHeatmapSources([global,{...personal,revision:'b'.repeat(24)}]);
+  assert.equal(control.value.heatmapRevision,'b'.repeat(24),'new source data cannot reuse the old tile revision');
+  control.setHeatmapSources([global]);
+  assert.equal(control.value.heatmapSource,'my-hikes','an unavailable personal source is never replaced silently with global');
+  assert.equal(label.hidden,false);assert.match(select.children.at(-1).textContent,/Unavailable source/);
+  select.value='global';select.onchange();assert.equal(control.value.heatmapRevision,'');assert.equal(label.hidden,true);
+});
+
+test('the combined source uses the existing selector and survives saved links and membership revisions',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const {overlaysToParams,overlaysFromParams,overlayTileURL,heatmapInputKey}=await import('../public/heatmap-options.mjs');
+  const sources=[{id:'global',name:'Global heatmap',revision:''},{id:'combined',name:'Global + personal heatmaps',revision:'a'.repeat(24)},
+    {id:'mine',name:'My heatmap',revision:'b'.repeat(24)},{id:'friend',name:'Friend heatmap',revision:'c'.repeat(24)}];
+  const f=documentFixture(),control=attachOverlayControls(f.root,{heatmapSources:sources,value:{heatmapActivity:'sport_Hike',heatmapColor:'purple'}});
+  const select=f.find(node=>node.attributes['aria-label']==='Map Strava source');
+  assert.deepEqual(select.children.map(option=>[option.value,option.textContent]),sources.map(source=>[source.id,source.name]));
+  select.value='combined';select.onchange();
+  const saved=overlaysFromParams(overlaysToParams(new URLSearchParams(),control.value));
+  assert.deepEqual(saved,control.value);assert.equal(saved.heatmapSource,'combined');
+  assert.equal(overlayTileURL('strava',saved,'https://map.example'),`https://map.example/overlays/strava/sources/combined/sport_Hike/purple/{z}/{x}/{y}.png?rev=${sources[1].revision}`);
+  const before=heatmapInputKey(saved);
+  control.setHeatmapSources(sources.map(source=>source.id==='combined'?{...source,revision:'d'.repeat(24)}:source));
+  assert.equal(control.value.heatmapSource,'combined');assert.notEqual(heatmapInputKey(control.value),before,'adding a personal member cannot reuse the old combined input');
+  assert.equal(control.value.heatmapActivity,'sport_Hike');assert.equal(control.value.heatmapColor,'purple');
+});

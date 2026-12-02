@@ -53,6 +53,28 @@ test('temporary upstream failures never poison the cache', async t => {
   await assert.rejects(fs.stat(opts.file), { code: 'ENOENT' });
   assert.equal((await cache.get(opts)).empty, false); assert.equal(calls, 2);
 });
+test('personal proxy missing routes fail without caching while explicit empty responses stay cacheable', async t => {
+  const dir = await setup(t); let status = 404, calls = 0;
+  const cache = createCache({fetchImpl:async()=>{calls++;return new Response(null,{status});}});
+  t.after(()=>cache.close());
+  const opts = {file:path.join(dir,'personal.png'),url:'http://fixture/personal',kind:'image',emptyStatuses:[204]};
+  await assert.rejects(cache.get(opts), /Upstream HTTP 404/);
+  await assert.rejects(fs.stat(opts.file), {code:'ENOENT'});
+  status = 204;
+  assert.equal((await cache.get(opts)).empty,true);
+  assert.equal((await cache.get(opts)).empty,true);
+  assert.equal(calls,2);
+});
+test('image normalization runs once before caching and can publish a transparent empty result', async t => {
+  const dir = await setup(t); let calls = 0, transforms = 0;
+  const png = Buffer.from('89504e470d0a1a0a','hex');
+  const cache = createCache({fetchImpl:async()=>{calls++;return new Response(png);}});
+  t.after(()=>cache.close());
+  const opts = {file:path.join(dir,'personal.png'),url:'http://fixture/personal',kind:'image',transform:bytes=>{transforms++;assert.deepEqual(bytes,png);return Buffer.alloc(0);}};
+  assert.equal((await cache.get(opts)).empty,true);
+  assert.equal((await cache.get(opts)).empty,true);
+  assert.equal(calls,1);assert.equal(transforms,1);assert.equal((await fs.stat(opts.file)).size,0);
+});
 test('reject error documents and decompress raw gzip without caching partial responses', async t => {
   const dir = await setup(t);
   const opts = { file: path.join(dir, 'tile.pbf'), url: 'https://example.test/tile' };

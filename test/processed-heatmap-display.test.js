@@ -63,6 +63,20 @@ test('processed display reuses routing input, transfers only the neighbouring ti
   result.value.data.close();
 });
 
+test('combined processed heat loans and tile work are invalidated when personal membership changes',async t=>{
+  const f=await fixture(t),h=heat(),first=Promise.resolve(h),context={key:'study',bounds:bounds(h)},revision='a'.repeat(24);
+  f.display.update(settings({heatmapSource:'combined',heatmapRevision:revision}),{...context,heat:first});await tick();
+  assert.strictEqual(f.display.heatmapFor('study','all','combined',revision),first);
+  for(const source of ['global','personal'])assert.equal(f.display.heatmapFor('study','all',source,revision),null);
+  const old=f.request(15,100,100),oldCall=f.calls[0],next=Promise.resolve({...h,data:h.data.slice()}),updated='b'.repeat(24);
+  f.display.update(settings({heatmapSource:'combined',heatmapRevision:updated}),{...context,heat:next});await tick();
+  assert.equal((await old.result).error?.name,'AbortError');assert.equal(oldCall.worker.terminated,true);
+  assert.equal(f.display.heatmapFor('study','all','combined',revision),null);
+  assert.strictEqual(f.display.heatmapFor('study','all','combined',updated),next);
+  const current=f.request(15,100,100),call=f.calls.at(-1);assert.notStrictEqual(call,oldCall);
+  call.worker.finish(call);assert.equal((await current.result).error,undefined);
+});
+
 test('duplicate tiles share work, palette changes preserve heat input and a replacement map style reinstalls the selected view',async t=>{
   const f=await fixture(t),h=heat(),input=Promise.resolve(h),context={key:'study@one',bounds:bounds(h),heat:input};
   f.display.update(settings(),context);await tick();
@@ -146,6 +160,28 @@ test('display-owned heat downloads are aborted on activity and case changes, off
   assert.equal(loads[2].options.signal.aborted,true);assert.equal(f.map.getSource('strava-processed'),undefined);
   f.display.update(settings(),context);await tick();assert.equal(loads.length,4);
   f.display.dispose();assert.equal(loads[3].options.signal.aborted,true);
+});
+
+test('processed heat and routing loans are isolated by selected owner and source revision',async t=>{
+  const loads=[],loadHeatmap=(bounds,options)=>{
+    const load={...deferred(),bounds,options};loads.push(load);
+    options.signal.addEventListener('abort',()=>load.reject(options.signal.reason),{once:true});return load.promise;
+  };
+  const f=await fixture(t,{loadHeatmap}),h=heat(),context={key:'one',bounds:bounds(h)},revision='a'.repeat(24);
+  f.display.update(settings({heatmapSource:'mine',heatmapRevision:revision}),context);await tick();
+  assert.equal(loads[0].options.source,'mine');assert.equal(loads[0].options.revision,revision);
+  assert.equal(f.display.heatmapFor('one','all'),null,'global routing cannot borrow personal input');
+  assert.equal(f.display.heatmapFor('one','all','mine','b'.repeat(24)),null);
+  f.display.update(settings({heatmapSource:'friend',heatmapRevision:revision}),context);await tick();
+  assert.equal(loads[0].options.signal.aborted,true);assert.equal(loads[1].options.source,'friend');
+  loads[1].resolve(h);await tick();
+  assert.equal(f.display.heatmapFor('one','all','mine',revision),null);
+  assert.strictEqual(f.display.heatmapFor('one','all','friend',revision),loads[1].promise);
+  const pending=f.request(15,100,100);
+  f.display.update(settings({heatmapSource:'friend',heatmapRevision:'b'.repeat(24)}),context);await tick();
+  assert.equal((await pending.result).error?.name,'AbortError');
+  assert.equal(f.display.heatmapFor('one','all','friend',revision),null);
+  assert.equal(loads[2].options.revision,'b'.repeat(24));
 });
 
 test('a heat input borrowed by routing survives a display-only switch off and resolves for its route consumer',async t=>{

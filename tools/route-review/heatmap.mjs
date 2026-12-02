@@ -1,5 +1,5 @@
 import {trailTiles} from './trails.mjs';
-import {heatmapURL} from './heatmap-options.mjs';
+import {heatmapURL,isHeatmapRevision} from './heatmap-options.mjs';
 // Blue–red removes low-intensity traces before we receive the image. Purple,
 // orange, hot and gray retain the same faint pixels/alpha; use one stable
 // palette for routing, independently of the user's display colour.
@@ -11,41 +11,59 @@ export const HEATMAP_ZOOM=15;
 export const HEATMAP_TRACE_THRESHOLD=Math.cbrt(.1);
 export const HEATMAP_STRONG_THRESHOLD=Math.cbrt(.85);
 export const HEATMAP_REFERENCE_WIDTH_PIXELS=4;
-// Eight native-pixel search steps are about 17 m in QLD; even including
-// integer-pixel rounding the connection stays below 24 m on the ground.
+// Sixteen native-pixel search steps are about 34 m in QLD. Both raw ends
+// must have aligned outward continuation and no continued line into the gap.
 // Inferred pixels never become anchors, so repeated sampling cannot grow gaps.
-export const HEATMAP_MAX_GAP_PIXELS=8;
+export const HEATMAP_MAX_GAP_PIXELS=16;
 // The supplied purple tiles encode increasing visual strength in alpha.
 // This is relative displayed intensity, not an activity count or ground truth.
 export function heatStrength(alpha){return alpha/255;}
 // Sharpen only the transverse centre estimate; faint traces still receive the
 // full linear travel discount, independently of whether a core is inferred.
 export function heatCenterStrength(alpha){return (alpha/255)**3;}
-export async function fetchHeatmap(bounds,{signal,onProgress=()=>{},activity='all'}={}) {
-  const template=heatmapURL(activity,HEATMAP_INPUT_COLOR);
+export async function fetchHeatmap(bounds,{signal,onProgress=()=>{},activity='all',source='global',revision=''}={}) {
+  const template=heatmapURL(activity,HEATMAP_INPUT_COLOR,source,revision);
   const tiles=trailTiles(bounds,HEATMAP_ZOOM),tileSize=512;
   if(tiles.length>512)throw new Error('Heatmap routing is limited to 512 tiles per study.');
   const minX=Math.min(...tiles.map(t=>t.x)),minY=Math.min(...tiles.map(t=>t.y));
   const columns=Math.max(...tiles.map(t=>t.x))-minX+1,rows=Math.max(...tiles.map(t=>t.y))-minY+1;
   const width=columns*tileSize,data=new Uint8Array(width*rows*tileSize);
-  let next=0,done=0,missing=0;
+  let next=0,done=0,missing=0,loadedRevision;
   await Promise.all(Array.from({length:Math.min(8,tiles.length)},async()=>{
     while(next<tiles.length){
       const t=tiles[next++],url=template.replace('{z}',t.z).replace('{x}',t.x).replace('{y}',t.y);
       const response=await fetch(url,{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000)});
+      if(response.status===404&&source!=='global')throw new Error('Selected Strava heatmap source is unavailable. Reload the map or choose another source.');
+      if(!response.ok&&response.status!==404)throw new Error('Strava heatmap could not load. Retry or disable heatmap routing.');
+      const returnedSource=response.headers.get('X-QTopo-Heatmap-Source'),returnedRevision=response.headers.get('X-QTopo-Heatmap-Revision');
+      // Pin every tile, including empty tiles, to one actual source revision.
+      // Unversioned global URLs remain compatible with older public servers.
+      if(returnedSource||returnedRevision) {
+        if(returnedSource!==source||!returnedRevision||!isHeatmapRevision(returnedRevision)||(revision&&returnedRevision!==revision))throw new Error('Strava heatmap source changed while loading. Reload the map and retry.');
+      } else if(source!=='global'||revision)throw new Error('Strava heatmap source identity is unavailable. Reload the map and retry.');
+      const tileRevision=returnedRevision||'';
+      if(loadedRevision!==undefined&&loadedRevision!==tileRevision)throw new Error('Strava heatmap source changed while loading. Reload the map and retry.');
+      loadedRevision=tileRevision;
       if(response.status===404||response.status===204||response.headers.get('X-QTopo-Empty')==='1'){missing++;onProgress(++done,tiles.length);continue;}
-      if(!response.ok)throw new Error('Strava heatmap could not load. Retry or disable heatmap routing.');
       const bitmap=await createImageBitmap(await response.blob());
       try{
-        if(bitmap.width!==tileSize||bitmap.height!==tileSize)throw new Error('Unexpected heatmap tile dimensions');
-        const canvas=new OffscreenCanvas(tileSize,tileSize),ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(bitmap,0,0);
+        if(![256,512].includes(bitmap.width)||bitmap.height!==bitmap.width)throw new Error('Unexpected heatmap tile dimensions');
+        const canvas=new OffscreenCanvas(tileSize,tileSize),ctx=canvas.getContext('2d',{willReadFrequently:true});
+        ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,0,0,tileSize,tileSize);
         const pixels=ctx.getImageData(0,0,tileSize,tileSize).data;
+        if(source!=='global') {
+          let opaque=true,black=true;
+          for(let i=0;i<pixels.length;i+=4){if(pixels[i+3]!==255)opaque=false;if(pixels[i]||pixels[i+1]||pixels[i+2])black=false;}
+          // Personal proxies use an opaque black PNG for missing=empty. Its
+          // alpha is not a maximum-strength track across the entire tile.
+          if(opaque&&black){missing++;onProgress(++done,tiles.length);continue;}
+        }
         for(let y=0;y<tileSize;y++)for(let x=0;x<tileSize;x++)data[((t.y-minY)*tileSize+y)*width+(t.x-minX)*tileSize+x]=pixels[(y*tileSize+x)*4+3];
       }finally{bitmap.close();}
       onProgress(++done,tiles.length);
     }
   }));
-  return {z:HEATMAP_ZOOM,minX,minY,columns,rows,tileSize,data,missing,total:tiles.length,activity};
+  return {z:HEATMAP_ZOOM,minX,minY,columns,rows,tileSize,data,missing,total:tiles.length,activity,source,revision:loadedRevision??revision};
 }
 export function heatmapSampler(heat) {
   if(!heat)return ()=>0;
@@ -63,6 +81,8 @@ export function heatmapSampler(heat) {
 // estimates trace strength; relative height above the local background keeps
 // the halo weaker than its core. Uniform blobs receive no width boost. Cubed
 // opacity is used only to locate the existing centre and choose the cross-axis.
+// Thin coherent traces gain a one-pixel shoulder so a raster line between
+// routing samples remains usable. Its centre stays cheaper than the shoulder.
 // Short gaps/dips are joined only between raw-supported, direction-aligned
 // trace ends. Raw input remains unchanged, including for slope exceptions.
 // Results share a lazy two-byte/pixel cache and reusable scratch arrays.
@@ -81,9 +101,10 @@ export function heatmapTraceSamplers(heat,{directions=false}={}) {
   const axes=[[1,0],[0,1],[Math.SQRT1_2,Math.SQRT1_2],[Math.SQRT1_2,-Math.SQRT1_2]],radius=12;
   const values=new Float64Array(radius*2+3),centreValues=new Float64Array(values.length);
   const smooth=new Float64Array(radius*2+1),linear=new Float64Array(smooth.length);
-  // Small direct-mapped raw-analysis cache: 32 KiB, independent of study area.
+  const localSeen=new Uint8Array(81),localQueue=new Uint8Array(81);
+  // Fixed direct-mapped raw-analysis cache: 256 KiB, independent of study area.
   // It avoids recalculating anchor geometry without another byte per pixel.
-  const baseKeys=new Uint32Array(4096),baseValues=new Uint32Array(4096);
+  const baseKeys=new Uint32Array(32768),baseValues=new Uint32Array(32768);
   // Skip the continuity scan over empty terrain and unchanged plateaus. One
   // byte per 32×32 block adds at most 128 KiB for the largest supported study.
   const blockSize=32,blockColumns=Math.ceil(width/blockSize),blockMax=new Uint8Array(blockColumns*Math.ceil(height/blockSize));
@@ -94,7 +115,9 @@ export function heatmapTraceSamplers(heat,{directions=false}={}) {
   const inside=(x,y)=>x>=0&&y>=0&&x<width&&y<height;
   function baseScore(x,y) {
     if(!inside(x,y))return (5<<16)|1;
-    const index=y*width+x,slot=index&4095;
+    // Mix the row bits: power-of-two tile widths otherwise evict the same
+    // columns every few rows while examining opposite ends of a thin gap.
+    const index=y*width+x,slot=(index^(index>>>15))&32767;
     if(baseKeys[slot]===index+1)return baseValues[slot];
     if(!data[index])return (5<<16)|1;
     let bestRank=Infinity,bestCenter=0,bestTravel=0,bestDirection=5,validAxes=0,minSpread=Infinity,maxSpread=0;
@@ -147,79 +170,173 @@ export function heatmapTraceSamplers(heat,{directions=false}={}) {
       }
     }
     const travel=Math.max(data[index],Math.round(255*bestTravel));
-    const centre=travel/255>=HEATMAP_TRACE_THRESHOLD?bestCenter:0;
     // An isolated roughly round patch has no preferred tangent. It may keep
     // its raw/width utility, but cannot serve as evidence for a new connector.
-    const traceAxis=(bestDirection&7)!==5&&(validAxes<4||maxSpread>minSpread*1.25);
-    const result=(traceAxis?1<<24:0)|(bestDirection<<16)|(travel<<8)|(1+Math.round(127*centre));
+    let traceAxis=(bestDirection&7)!==5&&(validAxes<4||maxSpread>minSpread*1.25),fineTangent=0;
+    const thin=traceAxis&&minSpread<=1.25;
+    if(thin) {
+      // A one-pixel diagonal cuts every transverse axis in one pixel. Width
+      // ties therefore cannot identify its tangent. Use the local raw trace's
+      // principal direction, without letting an inferred shoulder vote.
+      // Follow only this connected raw ridge. An adjacent parallel arm inside
+      // the four-pixel window must not rotate the endpoint's measured tangent.
+      let mass=0,mx=0,my=0,xx=0,xy=0,yy=0,next=0,count=1;
+      localSeen.fill(0);localSeen[40]=1;localQueue[0]=40;
+      while(next<count) {
+        const local=localQueue[next++],dx=local%9-4,dy=Math.floor(local/9)-4;
+        const w=centreStrengths[data[(y+dy)*width+x+dx]];
+        mass+=w;mx+=w*dx;my+=w*dy;xx+=w*dx*dx;xy+=w*dx*dy;yy+=w*dy*dy;
+        for(let sy=-1;sy<=1;sy++)for(let sx=-1;sx<=1;sx++) {
+          const ax=dx+sx,ay=dy+sy;if(ax*ax+ay*ay>16||!inside(x+ax,y+ay))continue;
+          const key=(ay+4)*9+ax+4;if(localSeen[key])continue;localSeen[key]=1;
+          if(data[(y+ay)*width+x+ax]>=data[index]*.5)localQueue[count++]=key;
+        }
+      }
+      xx-=mx*mx/mass;xy-=mx*my/mass;yy-=my*my/mass;
+      const anisotropy=Math.hypot(xx-yy,2*xy),total=xx+yy;
+      traceAxis=total>0&&anisotropy>total*.5;
+      if(traceAxis) {
+        const angle=.5*Math.atan2(2*xy,xx-yy),vx=Math.cos(angle),vy=Math.sin(angle);
+        fineTangent=(Math.round(angle*32/Math.PI)+32)%32;
+        let normal=0,alignment=Infinity;
+        for(let i=0;i<axes.length;i++){const dot=Math.abs(vx*axes[i][0]+vy*axes[i][1]);if(dot<alignment){alignment=dot;normal=i;}}
+        bestDirection=(bestDirection&248)|(normal+1);
+      }
+    }
+    // Below a few pixels wide, the transverse centre is under-resolved. The
+    // shoulder's travel taper supplies centre preference; an extra distance
+    // penalty would make a one-pixel sampling offset costlier than bare bush.
+    const centre=!thin&&travel/255>=HEATMAP_TRACE_THRESHOLD?bestCenter:0;
+    const result=(fineTangent<<26)|(traceAxis?1<<24:0)|(traceAxis&&thin?1<<25:0)|(bestDirection<<16)|(travel<<8)|(1+Math.round(127*centre));
     baseKeys[slot]=index+1;baseValues[slot]=result;return result;
   }
-  const tangents=Array.from({length:8},(_,i)=>[Math.cos(i*Math.PI/8),Math.sin(i*Math.PI/8)]);
+  const tangents=Array.from({length:16},(_,i)=>[Math.cos(i*Math.PI/16),Math.sin(i*Math.PI/16)]);
+  const fineTangents=Array.from({length:32},(_,i)=>[Math.cos(i*Math.PI/32),Math.sin(i*Math.PI/32)]);
   const maxSide=HEATMAP_MAX_GAP_PIXELS-1;
+  const rays=tangents.map(([vx,vy])=>[-1,1].map(sign=>{
+    const points=[],seen=new Set();
+    for(let d=1;d<=maxSide;d++)for(const offset of [0,-.5,.5,-1,1]) {
+      const dx=Math.round(sign*d*vx-offset*vy),dy=Math.round(sign*d*vy+offset*vx),key=dy*width+dx;
+      if(seen.has(key))continue;seen.add(key);points.push({dx,dy,index:key,d});
+    }
+    return {vx,vy,sign,points};
+  }));
   function aligned(value,vx,vy) {
     const axis=((value>>>16)&7)-1;
-    return !!(value&(1<<24))&&axis>=0&&axis<axes.length&&Math.abs(vx*axes[axis][0]+vy*axes[axis][1])<=.500001;
+    if(!(value&(1<<24))||axis<0||axis>=axes.length)return false;
+    const [tx,ty]=tangent(value);
+    return Math.abs(vx*tx+vy*ty)>=Math.cos(Math.PI/6)-1e-6;
   }
-  function anchor(x,y,vx,vy,sign,current) {
-    let best=null,bestAlpha=current;
-    for(let d=1;d<=maxSide;d++) {
-      const px=Math.round(x+sign*d*vx),py=Math.round(y+sign*d*vy);
-      if(!inside(px,py))return null;
-      const alpha=data[py*width+px];
-      if(alpha>bestAlpha){bestAlpha=alpha;best={x:px,y:py,d};}
+  function tangent(value) {
+    if(value&(1<<25))return fineTangents[value>>>26];
+    const [nx,ny]=axes[((value>>>16)&7)-1];return [-ny,nx];
+  }
+  function continuation(x,y,vx,vy,sign,alpha,steps=3) {
+    let supported=0,far=null;
+    for(let d=1;d<=steps;d++) {
+      let bestPoint=null,strongest=0;
+      for(let offset=-1;offset<=1;offset++) {
+        const px=Math.round(x+sign*d*vx-offset*vy),py=Math.round(y+sign*d*vy+offset*vx);
+        if(!inside(px,py))continue;
+        const a=data[py*width+px];
+        if(a>strongest){strongest=a;bestPoint={x:px,y:py};}
+      }
+      if(strongest>=alpha*.5){supported++;far=bestPoint;}
     }
-    if(!best)return null;
+    return supported>=2&&far&&aligned(baseScore(far.x,far.y),vx,vy);
+  }
+  function rawMaximum(x,y,index,points,interior) {
+    let maximum=0;
+    for(const point of points)if(interior||inside(x+point.dx,y+point.dy))maximum=Math.max(maximum,data[index+point.index]);
+    return maximum;
+  }
+  function betweenArms(x,y,value,alpha) {
+    const [vx,vy]=tangent(value);let left=0,right=0;
+    // Widening must leave a cold separator between close parallel arms. In
+    // the raster a diagonal one-pixel shoulder can otherwise touch the other
+    // arm's shoulder, despite neither individual gap connector crossing it.
+    for(let dy=-3;dy<=3;dy++)for(let dx=-3;dx<=3;dx++) {
+      const across=dx*-vy+dy*vx,along=dx*vx+dy*vy;
+      if(Math.abs(across)<.75||Math.abs(along)>1.5||dx*dx+dy*dy>10||!inside(x+dx,y+dy))continue;
+      if(data[(y+dy)*width+x+dx]<alpha*.5||!aligned(baseScore(x+dx,y+dy),vx,vy))continue;
+      const side=along<-.25?1:along>.25?2:0;
+      if(across<0)left|=side;else right|=side;
+      if(left===3&&right===3)return true;
+    }
+    return false;
+  }
+  function anchor(x,y,ray,current,bestAlpha) {
+    const {vx,vy,sign,points}=ray;
     // Raster stair-steps can make a farther pixel one alpha unit stronger;
     // at the very end of a diagonal trace they can also skew its normal.
     // Prefer the nearest comparable support with a reliable aligned tangent.
-    let value=0;best=null;
-    for(let d=1;d<=maxSide;d++) {
-      const px=Math.round(x+sign*d*vx),py=Math.round(y+sign*d*vy),alpha=data[py*width+px];
+    let value=0,best=null;
+    for(const point of points) {
+      const px=x+point.dx,py=y+point.dy;if(!inside(px,py))continue;
+      const alpha=data[py*width+px];
       if(alpha<=current||alpha<bestAlpha*.8)continue;
       value=baseScore(px,py);
-      if(aligned(value,vx,vy)){best={x:px,y:py,d};bestAlpha=alpha;break;}
+      if(aligned(value,vx,vy)){best={x:px,y:py,d:point.d};bestAlpha=alpha;break;}
     }
     if(!best)return null;
-    // Require continuation beyond both ends, allowing one pixel of bend.
-    // A transverse jump between parallel arms fails the tangent check.
-    let supported=0,far=null;
-    for(let d=1;d<=3;d++) {
-      let bestPoint=null,alpha=0;
-      for(let offset=-1;offset<=1;offset++) {
-        const px=Math.round(best.x+sign*d*vx-offset*vy),py=Math.round(best.y+sign*d*vy+offset*vx);
-        if(!inside(px,py))continue;
-        const a=data[py*width+px];
-        if(a>alpha){alpha=a;bestPoint={x:px,y:py};}
-      }
-      if(alpha>=bestAlpha*.5){supported++;far=bestPoint;}
-    }
-    if(supported<2||!far||!aligned(baseScore(far.x,far.y),vx,vy))return null;
+    // Check continuation along the endpoint's measured tangent. A proposed
+    // connector can cut away from an intact slanted rail in just a few pixels;
+    // probing along that connector would mistake the rail for a dead end.
+    const [tx,ty]=tangent(value),outward=(tx*vx+ty*vy>=0?1:-1)*sign;
+    if(!continuation(best.x,best.y,tx,ty,outward,bestAlpha))return null;
+    // A long oblique ray may hit two intact parallel arms. Those are not
+    // endpoints: their raw continuation towards the candidate vetoes a join.
+    if(continuation(best.x,best.y,tx,ty,-outward,bestAlpha,Math.min(3,best.d-1)))return null;
     return {...best,value};
+  }
+  function shoulder(x,y,current) {
+    let result=0,travel=current;
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++) {
+      if(!dx&&!dy||!inside(x+dx,y+dy))continue;
+      const alpha=data[(y+dy)*width+x+dx];if(alpha<=current)continue;
+      const value=baseScore(x+dx,y+dy);if(!(value&(1<<25)))continue;
+      const axis=((value>>>16)&7)-1,[vx,vy]=tangent(value);
+      if(Math.abs(dx*vx+dy*vy)>.75)continue;
+      if(!continuation(x+dx,y+dy,vx,vy,-1,alpha)||!continuation(x+dx,y+dy,vx,vy,1,alpha))continue;
+      const distance=Math.hypot(dx,dy),candidate=Math.round(((value>>>8)&255)*(1-.12*distance));
+      if(candidate<=travel)continue;
+      if(betweenArms(x,y,value,alpha))continue;
+      travel=candidate;
+      const centre=1;
+      const offset=Math.min(31,(value>>>19&31)+Math.round(2*distance));
+      result=(((offset<<3)|(axis+1))<<16)|(travel<<8)|centre;
+    }
+    return result;
   }
   function score(x,y) {
     if(!inside(x,y))return 1;
     const index=y*width+x;if(cache[index])return cache[index];
     let result=baseScore(x,y),travel=(result>>>8)&255;
     const current=data[index];
+    const widened=shoulder(x,y,travel);
+    if(widened){result=widened;travel=(widened>>>8)&255;}
     let nearbyMaximum=current;
     for(let by=Math.max(0,(y-maxSide)>>5);by<=Math.min((height-1)>>5,(y+maxSide)>>5);by++)
       for(let bx=Math.max(0,(x-maxSide)>>5);bx<=Math.min((width-1)>>5,(x+maxSide)>>5);bx++)nearbyMaximum=Math.max(nearbyMaximum,blockMax[by*blockColumns+bx]);
-    if(travel<255&&nearbyMaximum>current)for(const [vx,vy] of tangents) {
+    const interior=x>maxSide&&y>maxSide&&x<width-maxSide-1&&y<height-maxSide-1;
+    if(travel<255&&nearbyMaximum>current)for(const [leftRay,rightRay] of rays) {
       // Cheap raw evidence before computing either anchor's cross-section.
-      let a=0,b=0;
-      for(let d=1;d<=maxSide;d++) {
-        const ax=Math.round(x-d*vx),ay=Math.round(y-d*vy),bx=Math.round(x+d*vx),by=Math.round(y+d*vy);
-        if(inside(ax,ay))a=Math.max(a,data[ay*width+ax]);
-        if(inside(bx,by))b=Math.max(b,data[by*width+bx]);
-      }
+      const a=rawMaximum(x,y,index,leftRay.points,interior);if(a<=current)continue;
+      const b=rawMaximum(x,y,index,rightRay.points,interior);
       if(Math.min(a,b)<=current)continue;
-      const left=anchor(x,y,vx,vy,-1,current),right=anchor(x,y,vx,vy,1,current);
+      const left=anchor(x,y,leftRay,current,a),right=anchor(x,y,rightRay,current,b);
       if(!left||!right||left.d+right.d>HEATMAP_MAX_GAP_PIXELS)continue;
-      const candidate=Math.min((left.value>>>8)&255,(right.value>>>8)&255);
+      const dx=right.x-left.x,dy=right.y-left.y,length=Math.hypot(dx,dy);
+      if(!length||length>HEATMAP_MAX_GAP_PIXELS+1||!aligned(left.value,dx/length,dy/length)||!aligned(right.value,dx/length,dy/length))continue;
+      const distance=Math.abs((x-left.x)*dy-(y-left.y)*dx)/length;
+      const candidate=Math.round(Math.min((left.value>>>8)&255,(right.value>>>8)&255)*(1-.12*distance));
       if(candidate<=travel)continue;
+      if(betweenArms(x,y,left.value,Math.min(data[left.y*width+left.x],data[right.y*width+right.x])))continue;
       travel=candidate;
-      const centre=travel/255>=HEATMAP_TRACE_THRESHOLD?Math.round(((left.value&255)*right.d+(right.value&255)*left.d)/(left.d+right.d)):1;
-      const direction=(left.d<=right.d?left.value:right.value)>>>16;
+      const thin=(left.value&(1<<25))&&(right.value&(1<<25));
+      const centre=!thin&&travel/255>=HEATMAP_TRACE_THRESHOLD?Math.min(255,Math.round(((left.value&255)*right.d+(right.value&255)*left.d)/(left.d+right.d)+127*.65*distance)):1;
+      const nearest=left.d<=right.d?left.value:right.value;
+      const direction=(nearest>>>16&7)|(Math.min(31,(nearest>>>19&31)+Math.round(2*distance))<<3);
       result=(direction<<16)|(travel<<8)|centre;
     }
     if(directionCache)directionCache[index]=result>>>16;

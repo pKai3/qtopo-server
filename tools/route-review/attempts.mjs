@@ -3,12 +3,13 @@ import {MAX_EXPANDED, createSharedRouteBudget, mergeRouteLegResults} from './rou
 import {heatStateLimit,heatStateMemoryBytes} from './heat-state-index.mjs';
 
 const MiB = 1024 * 1024;
+const LEG_CACHE_BYTES = 32 * MiB;
 const isShared = buffer => typeof SharedArrayBuffer !== 'undefined' && buffer instanceof SharedArrayBuffer;
 
 // The DEM and native-cell slope memo are shared; search arrays and heaps are
 // private to each router. This is a conservative admission estimate, not a
 // claim about browser memory availability. Never copy a large DEM per leg.
-export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, heatmapBytes = 0, reservedBytes = 0,
+export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, heatmapBytes = 0, reservedBytes = 0, retainedBytes = 0,
   sharedMemory = typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true,
   maxWorkers = Math.min(4, globalThis.navigator?.hardwareConcurrency || 2),
   memoryBudgetBytes = Math.min(2048 * MiB, (globalThis.navigator?.deviceMemory || 8) * 1024 * MiB * 0.3)} = {}) {
@@ -32,25 +33,26 @@ export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCo
   const heatCommitment=settings.useHeatmap&&(settings.weights?.leaveHeatmap??100)>0;
   const baseWorkerBytes = nodes() * 192 + 32 * MiB + heatmapBytes * (heatCommitment?4:3);
   reservedBytes=Number.isFinite(reservedBytes)?Math.max(0,reservedBytes):0;
+  retainedBytes=Number.isFinite(retainedBytes)?Math.max(0,retainedBytes):0;
   let maxHeatStates=heatCommitment?heatStateLimit(nodes(),settings.maxHeatStates):0;
   // First let the scorer finish if that frees enough space for the full state
   // allowance. Otherwise fit one exact-history search to available memory;
   // never multiply a newly enlarged sparse-state budget by four blindly.
-  if(maxHeatStates&&!reservedBytes&&sharedBytes+baseWorkerBytes+heatStateMemoryBytes(maxHeatStates)>memoryBudgetBytes) {
+  if(maxHeatStates&&!reservedBytes&&sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(maxHeatStates)>memoryBudgetBytes) {
     let low=1,high=maxHeatStates;
-    while(low<high){const middle=Math.ceil((low+high)/2);if(sharedBytes+baseWorkerBytes+heatStateMemoryBytes(middle)<=memoryBudgetBytes)low=middle;else high=middle-1;}
+    while(low<high){const middle=Math.ceil((low+high)/2);if(sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(middle)<=memoryBudgetBytes)low=middle;else high=middle-1;}
     maxHeatStates=low;
   }
   const heatStateBytes=maxHeatStates?heatStateMemoryBytes(maxHeatStates):0;
   const perWorkerBytes=baseWorkerBytes+heatStateBytes;
   const limit = sharedMemory?Math.max(1, Math.min(4, Math.floor(maxWorkers) || 1, taskCount)):1;
-  const capacity=Math.floor((memoryBudgetBytes-sharedBytes-reservedBytes)/perWorkerBytes);
+  const capacity=Math.floor((memoryBudgetBytes-sharedBytes-retainedBytes-reservedBytes)/perWorkerBytes);
   // If the scorer and even one search worker cannot coexist, let the small
   // scoring job finish first. A lone router retains the previous fallback.
   const waitingForMemory=reservedBytes>0&&capacity<1;
   const workers=waitingForMemory?0:Math.max(1,Math.min(limit,capacity));
-  return {workers, shared:workers > 1, sharedBytes, perWorkerBytes, reservedBytes, waitingForMemory,maxHeatStates,heatStateBytes,
-    estimatedBytes:sharedBytes + reservedBytes + workers * perWorkerBytes,
+  return {workers, shared:workers > 1, sharedBytes, perWorkerBytes, reservedBytes, retainedBytes, waitingForMemory,maxHeatStates,heatStateBytes,
+    estimatedBytes:sharedBytes + retainedBytes + reservedBytes + workers * perWorkerBytes,
     memoryBudgetBytes, reason:waitingForMemory?'Waiting for recorded scoring memory':workers > 1 ? 'Shared DEM and slope cache; bounded private search arrays' : 'Single-worker fallback under the parallel memory/concurrency bound'};
 }
 
@@ -67,11 +69,39 @@ export function routeSearchProgress(result) {
 // but a complete/exportable result requires every leg and one shared budget.
 export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorkers, memoryBudgetBytes, liveSearchPreview = false,
   sharedMemory = typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true}) {
-  const cache = new Map();
+  const cache = new Map(), legCache = new Map(), inputIds = new WeakMap();
+  let legCacheBytes = 0, nextInputId = 0;
   let plan = null, signature = '', worker = null, timer, epoch = 0, active = null;
   let jobs = [], pending = new Map(), slots = [], sections = [], tasks = [];
   let sharedData = null;
-  const keyFor = (caseId, s, settings, dataKey) => JSON.stringify([caseId, dataKey, s.start, s.end, s.waypoints, s.straightLegs, settings]);
+  const inputId = value => {
+    if (!value || typeof value !== 'object') return null;
+    if (!inputIds.has(value)) inputIds.set(value, ++nextInputId);
+    return inputIds.get(value);
+  };
+  const anchorsFor = job => [job.start, ...(job.waypoints || []), job.end];
+  const legKey = (job, index) => {
+    const anchors = anchorsFor(job);
+    return JSON.stringify([job.scope, anchors[index], anchors[index + 1], job.straightLegs?.[index] === true]);
+  };
+  function cachedLegs(job) {
+    return anchorsFor(job).slice(1).map((_, index) => legCache.get(legKey(job, index))?.result);
+  }
+  function rememberLeg(job, index, result) {
+    if (!validLeg(job, index, result) || !Number.isSafeInteger(result.expandedNodes) || result.expandedNodes < 0) return;
+    const anchors = anchorsFor(job), straight = job.straightLegs?.[index] === true;
+    // A streamed preview has geometry but no verified totals. Never promote
+    // it (or a failed/partial leg) into an answer that can be reused/exported.
+    if (Boolean(result.overrides?.length) !== straight || mergeRouteLegResults({start:anchors[index], end:anchors[index + 1]}, [result]).status !== 'ok') return;
+    const key = legKey(job, index), bytes = key.length * 2 + result.points.length * 128
+      + (result.travelSegments?.length || 0) * 128 + JSON.stringify(result.assumptions ?? null).length * 2 + 4096;
+    if (bytes > LEG_CACHE_BYTES) return;
+    if (legCache.has(key)) { legCacheBytes -= legCache.get(key).bytes; legCache.delete(key); }
+    legCache.set(key, {result:structuredClone(result), bytes}); legCacheBytes += bytes;
+    while (legCacheBytes > LEG_CACHE_BYTES || legCache.size > 256) {
+      const first = legCache.keys().next().value; legCacheBytes -= legCache.get(first).bytes; legCache.delete(first);
+    }
+  }
   function stop() {
     clearTimeout(timer); epoch++;
     for (const section of sections) Atomics.store(section.budgetView, 2, 1);
@@ -136,6 +166,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
         if(!validLeg(active,data.legIndex,data.result))return fail('A completed route leg did not match its required stops.');
         if(active.completedLegs[data.legIndex])return;
         active.completedLegs=active.completedLegs.slice();active.completedLegs[data.legIndex]=data.result;
+        rememberLeg(active, data.legIndex, data.result);
         if(active.provisionalLegs[data.legIndex]){active.provisionalLegs=active.provisionalLegs.slice();active.provisionalLegs[data.legIndex]=undefined;}
         const previous=pending.get(active.key);
         pending.set(active.key,{...previous,status:'running',completedLegs:active.completedLegs,provisionalLegs:active.provisionalLegs,progress:{...previous?.progress,
@@ -144,7 +175,11 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       if (data.type === 'progress') {
         pending.set(active.key, {status:'running',completedLegs:active.completedLegs,provisionalLegs:active.provisionalLegs, progress:{...data.progress, activeWorkers:1, workerLimit:1, completedLegs:active.completedLegs.filter(Boolean).length}}); onUpdate();
       }
-      if (data.type === 'result') { store(active.key, finishStream(active,data)); active = null; onUpdate(); next(); }
+      if (data.type === 'result') {
+        const result = finishStream(active,data);
+        if (anchorsFor(active).length === 2) rememberLeg(active, 0, result);
+        store(active.key, result); active = null; onUpdate(); next();
+      }
     };
     worker.onerror = event => { if (generation === epoch) fail(event.message || 'Terrain routing worker failed'); };
     const slopeKey = JSON.stringify([plan.grid, plan.settings?.maxSlopeDegrees ?? 45]);
@@ -158,8 +193,9 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     if (section.done) return;
     const activeSlots = slots.filter(slot => slot.task?.section === section);
     pending.set(section.job.key, {status:activeSlots.length || section.completed ? 'running' : 'queued',completedLegs:section.completedLegs,provisionalLegs:section.provisionalLegs, progress:{
-      expandedNodes:Atomics.load(section.budgetView, 0), maxExpandedNodes:Atomics.load(section.budgetView, 1),
+      expandedNodes:Atomics.load(section.budgetView, 0) + (section.shared ? 0 : activeSlots.reduce((sum, slot) => sum + (slot.progress?.expandedNodes || 0), 0)), maxExpandedNodes:Atomics.load(section.budgetView, 1),
       activeWorkers:activeSlots.length, workerLimit:slots.length, completedLegs:section.completed, legs:section.results.length,
+      reusedLegs:section.reused,
       frontierNodes:activeSlots.reduce((sum, slot) => sum + (slot.progress?.frontierNodes || 0), 0)}});
   }
   function finishSection(section) {
@@ -183,28 +219,45 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       const {section, index} = task;
       section.assumptions ||= slot.assumptions;
       slot.worker.postMessage({type:'route', requestId:task.id, start:section.anchors[index], end:section.anchors[index + 1],
-        waypoints:[], straightLegs:[section.straightLegs[index]], sharedBudget:section.budget,streamSearch:task.streamSearch});
+        waypoints:[], straightLegs:[section.straightLegs[index]],
+        ...(section.shared ? {sharedBudget:section.budget} : {remainingExpandedNodes:section.budgetView[1] - section.budgetView[0]}),streamSearch:task.streamSearch});
     }
     for (const section of sections) publishProgress(section);
     onUpdate();
   }
-  function startParallel(generation, admission) {
-    const slopeKey = JSON.stringify([plan.grid, plan.settings?.maxSlopeDegrees ?? 45]);
-    if (!sharedData || sharedData.original !== plan.buffer || sharedData.slopeKey !== slopeKey) {
-      const sameDem = sharedData?.original === plan.buffer;
-      const buffer = isShared(plan.buffer) ? plan.buffer : sameDem ? sharedData.buffer : new SharedArrayBuffer(plan.buffer.byteLength);
-      if (!isShared(plan.buffer) && !sameDem) new Uint8Array(buffer).set(new Uint8Array(plan.buffer));
-      sharedData = {original:plan.buffer, buffer, slopeKey, slopeCellsBuffer:new SharedArrayBuffer(plan.grid.width * plan.grid.height)};
-    }
+  function startLegs(generation, admission) {
     sections = jobs.filter(job => !cache.has(job.key)).map(job => {
-      const anchors = [job.start, ...(job.waypoints || []), job.end];
+      const anchors = anchorsFor(job);
       const straightLegs = job.straightLegs ?? Array(anchors.length - 1).fill(false);
       if (anchors.length > 102 || straightLegs.length !== anchors.length - 1 || !straightLegs.every(v => typeof v === 'boolean')) throw new Error('Invalid ordered route legs');
-      const budget = createSharedRouteBudget(plan.settings?.maxExpandedNodes ?? (straightLegs.every(Boolean) ? 0 : MAX_EXPANDED));
-      return {job, anchors, straightLegs, budget, budgetView:new Int32Array(budget), results:Array(anchors.length - 1), completedLegs:Array(anchors.length-1),provisionalLegs:Array(anchors.length-1),completed:0, done:false};
+      const cap = plan.settings?.maxExpandedNodes ?? (straightLegs.every(Boolean) ? 0 : MAX_EXPANDED);
+      if (!Number.isInteger(cap) || cap < 0 || cap > MAX_EXPANDED) throw new Error('Invalid route-search budget');
+      const budget = admission.shared ? createSharedRouteBudget(cap) : new ArrayBuffer(12), budgetView = new Int32Array(budget);
+      budgetView[1] = cap;
+      // Published previews and merged geometry may be edited by consumers. Keep retained legs private.
+      const results = cachedLegs(job).map(result => result && structuredClone(result)), completed = results.filter(Boolean).length;
+      const expanded = results.reduce((sum, result) => sum + (result?.expandedNodes || 0), 0);
+      budgetView[0] = Math.min(cap, expanded);
+      return {job, anchors, straightLegs, budget, budgetView, shared:admission.shared, results, completedLegs:results.slice(),
+        provisionalLegs:Array(anchors.length - 1),completed,reused:completed,overBudget:expanded > cap,done:false};
     });
-    tasks = sections.flatMap((section, sectionIndex) => Array.from({length:section.results.length}, (_, index) => ({section, index, id:`${generation}:${sectionIndex}:${index}`, started:false})));
-    const init = {type:'init', grid:plan.grid, buffer:sharedData.buffer, slopeCellsBuffer:sharedData.slopeCellsBuffer,
+    for (const section of sections) {
+      if (section.overBudget) {
+        section.done = true;
+        store(section.job.key, {status:'budget-exceeded', message:'The retained route legs exceed the route-search budget.', completedLegs:section.completedLegs});
+      } else if (section.completed === section.results.length) finishSection(section);
+    }
+    tasks = sections.flatMap((section, sectionIndex) => section.results.flatMap((result, index) => result || section.done ? [] : [{section, index, id:`${generation}:${sectionIndex}:${index}`, started:false}]));
+    if (!tasks.length) { stop(); onUpdate(); return; }
+    const slopeKey = JSON.stringify([plan.grid, plan.settings?.maxSlopeDegrees ?? 45]);
+    if (sharedData && sharedData.original !== plan.buffer) sharedData = null;
+    if ((admission.shared || sharedData) && (!sharedData || sharedData.slopeKey !== slopeKey)) {
+      const buffer = sharedData?.buffer || (isShared(plan.buffer) ? plan.buffer : new SharedArrayBuffer(plan.buffer.byteLength));
+      if (!sharedData && !isShared(plan.buffer)) new Uint8Array(buffer).set(new Uint8Array(plan.buffer));
+      sharedData = {original:plan.buffer, buffer, slopeKey, slopeCellsBuffer:new SharedArrayBuffer(plan.grid.width * plan.grid.height)};
+    }
+    const buffer = sharedData?.buffer || (isShared(plan.buffer) ? plan.buffer : plan.buffer.slice(0));
+    const init = {type:'init', grid:plan.grid, buffer, ...(sharedData ? {slopeCellsBuffer:sharedData.slopeCellsBuffer} : {}),
       settings:plan.settings, water:plan.water,maxHeatStates:admission.maxHeatStates||undefined, ...routingPreferenceData(plan, plan.settings)};
     for (let i = 0; i < admission.workers; i++) {
       const slot = {worker:makeWorker(), ready:false, task:null}; slots.push(slot);
@@ -226,33 +279,42 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
           if (!section.done) {
             if(section.provisionalLegs[task.index]){section.provisionalLegs=section.provisionalLegs.slice();section.provisionalLegs[task.index]=undefined;}
             if(data.status==='ok'&&!validLeg(section.job,task.index,data))return fail('A completed route leg did not match its required stops.');
+            if (!section.shared) section.budgetView[0] += data.expandedNodes || 0;
             section.results[task.index] = data;
-            if (data.status === 'ok') {section.completed++;section.completedLegs=section.completedLegs.slice();section.completedLegs[task.index]=data;}
+            if (data.status === 'ok') {
+              section.completed++;section.completedLegs=section.completedLegs.slice();section.completedLegs[task.index]=data;
+              rememberLeg(section.job, task.index, data);
+            }
             if (data.status !== 'ok' || section.completed === section.results.length) finishSection(section);
           }
           dispatch();
         }
       };
       slot.worker.onerror = event => { if (generation === epoch) fail(event.message || 'Terrain routing worker failed'); };
-      slot.worker.postMessage(init);
+      slot.worker.postMessage(init, isShared(buffer) ? undefined : [buffer]);
     }
   }
   function start(ignoreReservation=false) {
     if (!jobs.some(j => !cache.has(j.key))) return;
     const generation = epoch;
     try {
+      const missing = jobs.filter(job => !cache.has(job.key)).map(job => cachedLegs(job));
+      const taskCount = missing.reduce((sum, legs) => sum + legs.filter(leg => !leg).length, 0);
+      if (!taskCount) return startLegs(generation, {workers:0, shared:false});
       const reservation=plan.memoryReservation;
       const reservedBytes=!ignoreReservation&&reservation?.active!==false&&typeof reservation?.until?.then==='function'?reservation.bytes:0;
       const admission = routeWorkerPlan({grid:plan.grid, bufferBytes:plan.buffer.byteLength, sharedBuffer:isShared(plan.buffer),
-        taskCount:jobs.filter(j => !cache.has(j.key)).reduce((sum, job) => sum + (job.waypoints?.length || 0) + 1, 0), settings:plan.settings,
-        heatmapBytes:routingPreferenceData(plan, plan.settings).heatmap?.data?.byteLength || 0, reservedBytes, sharedMemory, maxWorkers, memoryBudgetBytes});
+        taskCount, settings:plan.settings,
+        // Reserve the bounded cache's possible growth while workers run, not
+        // just the legs retained before this generation started.
+        heatmapBytes:routingPreferenceData(plan, plan.settings).heatmap?.data?.byteLength || 0, reservedBytes, retainedBytes:LEG_CACHE_BYTES, sharedMemory, maxWorkers, memoryBudgetBytes});
       if(admission.waitingForMemory) {
         for(const job of jobs)if(!cache.has(job.key))pending.set(job.key,{status:'queued',message:'Scoring the recording before route calculation…'});
         onUpdate();
         const resume=()=>{if(generation===epoch)start(true);};
         reservation.until.then(resume,resume);return;
       }
-      if (admission.shared) startParallel(generation, admission); else startSequential(generation,admission);
+      if (admission.shared || missing.some(legs => legs.some(Boolean))) startLegs(generation, admission); else startSequential(generation,admission);
     } catch (error) { fail(error.message); }
   }
   return {
@@ -272,14 +334,23 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     },
     update(value, retry = false) {
       const dataKey = value.dataKey ?? JSON.stringify([value.grid, value.water ?? null]);
+      const inputs = routingPreferenceData(value, value.settings);
+      const scope = JSON.stringify([value.caseId, dataKey, value.grid, value.settings, inputId(value.buffer), inputId(value.water), inputId(inputs.trails),
+        inputId(inputs.heatmap), inputId(inputs.heatmap?.data), inputs.heatmap && [inputs.heatmap.source, inputs.heatmap.revision, inputs.heatmap.activity]]);
       // Resource changes restart only unfinished work; completed route cache
       // keys stay independent of scheduling. A new scorer must not start next
       // to a pool admitted after an earlier scorer had already finished.
-      const nextSignature = JSON.stringify([value.caseId, dataKey, value.sections.map(s => [s.id, s.start, s.end, s.waypoints, s.straightLegs]), value.settings, value.memoryReservation?.id]);
+      const nextSignature = JSON.stringify([scope, value.sections.map(s => [s.id, s.start, s.end, s.waypoints, s.straightLegs]), value.memoryReservation?.id]);
       if (!retry && nextSignature === signature) return;
       stop(); plan = {...value, settings:structuredClone(value.settings)}; signature = nextSignature;
-      jobs = value.sections.map(s => ({...structuredClone(s), key:keyFor(value.caseId, s, value.settings, dataKey)})); pending = new Map();
-      if (retry) for (const job of jobs) cache.delete(job.key);
+      jobs = value.sections.map(s => ({...structuredClone(s), scope, key:JSON.stringify([scope, s.start, s.end, s.waypoints, s.straightLegs])})); pending = new Map();
+      if (retry) for (const job of jobs) {
+        cache.delete(job.key);
+        for (let index = 0; index < anchorsFor(job).length - 1; index++) {
+          const key = legKey(job, index), entry = legCache.get(key);
+          if (entry) { legCacheBytes -= entry.bytes; legCache.delete(key); }
+        }
+      }
       for (const job of jobs) if (!cache.has(job.key)) pending.set(job.key, {status:'queued'});
       onUpdate(); timer = setTimeout(start, delay);
     },

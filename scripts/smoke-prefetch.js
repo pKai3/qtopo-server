@@ -6,6 +6,8 @@ const { createProviders } = require('../lib/providers');
 const { createStyleCache } = require('../lib/styles');
 const { createProfileCatalog } = require('../lib/profile-files');
 const { neighbours, zoomNeighbours } = require('../lib/prefetch');
+const { metatileLayout } = require('../lib/metatile');
+const { regionCoverage } = require('../lib/vector-regions');
 const origin = 'http://127.0.0.1:' + (process.env.PORT || 8080);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function main() {
@@ -18,12 +20,12 @@ async function main() {
   const url = t => `${origin}/raster/${t.z}/${t.x}/${t.y}.png`;
   const response = await fetch(url(tile));
   assert.equal(response.status, 200); await response.arrayBuffer();
-  const config = loadConfig(), provider = createProviders(config).qld;
+  const config = loadConfig(), providers = createProviders(config), styles=createStyleCache(config);
   const profiles = createProfileCatalog(config);
   await profiles.refresh(true);
-  // Match serveRaster's actual native style, including the Default Light
-  // layer; the browser/vector style intentionally has a different revision.
-  const { revision } = await createStyleCache(config).get(provider, {...profiles.get(config.defaultProfile),rasterLayers:'all'});
+  // Match automatic native cartography, including its Default Light layer,
+  // display-zoom masks and absent NSW source for this Brisbane neighbourhood.
+  const profile={...profiles.get(config.defaultProfile),rasterLayers:'all'};
   let status;
   for (let i = 0; i < 180; i++) {
     status = await (await fetch(origin + '/readyz')).json();
@@ -38,14 +40,17 @@ async function main() {
   const expected = [...neighbours(tile, 1), ...zoomNeighbours(tile)];
   const cachedTiles = [];
   for (const t of expected) {
-    const file = path.join(config.rasterDir, 'v2', 'qld', revision, `${t.z}`, `${t.x}`, `${t.y}.png`);
+    const layout=metatileLayout(t,config);
+    assert.ok(layout.tiles.every(tile=>!regionCoverage(tile,{buffer:config.renderBufferPx/512}).regions.includes('nsw')),'fixture must not require an indexed NSW source');
+    const {revision}=await styles.getAuto(providers,profile,{nswZoom:null,regionDetail:t.z});
+    const file = path.join(config.rasterDir, 'v2', 'auto', revision, `${t.z}`, `${t.x}`, `${t.y}.png`);
     const data = await fs.readFile(file);
     assert.equal(data.readUInt32BE(16), 1024); assert.equal(data.readUInt32BE(20), 1024);
     cachedTiles.push(data);
   }
   const started = performance.now(), result = await fetch(url(expected.at(-1)));
   assert.equal(result.status, 200);
-  assert.deepEqual(Buffer.from(await result.arrayBuffer()), cachedTiles.at(-1));
+  assert.ok(Buffer.from(await result.arrayBuffer()).equals(cachedTiles.at(-1)),'request reuses the prefetched PNG bytes');
   const cachedMs = Math.round(performance.now() - started);
   console.log('Eight neighbours and five zoom tiles already cached:', cachedMs, 'ms;', JSON.stringify(status));
   await fs.mkdir('/tmp/smoke', { recursive: true });

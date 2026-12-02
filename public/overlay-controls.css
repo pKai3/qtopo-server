@@ -12,6 +12,7 @@
 .overlay-opacity input[type=range] {min-width:0;flex:1;width:100%;padding:0;margin:0;accent-color:#285b45}
 .overlay-opacity output {width:4ch;flex:none;text-align:right;font-variant-numeric:tabular-nums}
 .heatmap-options {display:grid;gap:7px;min-width:0}.heatmap-options select {font-size:12px;padding:7px;min-width:0}
+.heatmap-source {display:grid;gap:4px;font-size:11px}.heatmap-source select {width:100%;margin:0}
 .overlay-subtitle {font-size:10px;color:#6c7e6c;margin-top:3px}
 .palette-options {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 .palette-options button {display:flex;align-items:center;justify-content:center;gap:5px;padding:7px 3px}

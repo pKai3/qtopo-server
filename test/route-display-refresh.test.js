@@ -19,6 +19,39 @@ const makeCase=()=>({id:'study',kind:'endpoints',assetRevision:'old',bounds:[152
   grid:{crs:'EPSG:3857',encoding:'float32-le',width:2,height:2,transform:[0,1,0,2,0,-1],nodata:-9999},
   files:{'elevation.f32':{sha256:'dem',bytes:16},'water.geojson':{sha256:'water',bytes:80}}});
 
+test('routing source and activity handlers recalculate without changing independent map display choices',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{replaceChildren(...children){this.children=children;}});return controls.get(id);};
+  const state={review:{routing:routingSettings({...routingSettings(),useHeatmap:true})}},revision='a'.repeat(24);
+  const display={heatmap:false,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'run',heatmapColor:'orange',heatmapOpacity:.4};
+  const overlayControls={value:{...display},set(value){this.value=value;}};
+  let saves=0,recalculations=0,paints=0;
+  const overlayCatalog={heatmapSources:[{id:'global',name:'Global heatmap',revision:''},{id:'combined',name:'Global + personal heatmaps',revision:'b'.repeat(24)},{id:'personal',name:'Personal heatmap',revision}]};
+  const {applyRoutingSettings,renderRoutingHeatmapSources}=functions(['applyRoutingSettings','showRoutingHeatmap','renderRoutingHeatmapSources'],{
+    $,state,routingSettings,routingOverlaySettings,overlayControls,overlayCatalog,Option:function(text,value){this.textContent=text;this.value=value;},
+    document:{addEventListener(){}},localStorage:{setItem(){}},renderWeightControls(){},renderAttempts(){},
+    save(){saves++;},updateAttempts(){recalculations++;},applyMapOverlays(){paints++;},
+  });
+  renderRoutingHeatmapSources();
+  assert.deepEqual($('routing-heatmap-source').children.map(option=>[option.value,option.textContent]),overlayCatalog.heatmapSources.map(source=>[source.id,source.name]));
+  assert.equal($('routing-heatmap-source-label').hidden,false);
+  $('routing-heatmap-source').onchange({target:{value:'personal'}});
+  assert.equal(state.review.routing.heatmapSource,'personal');assert.equal(state.review.routing.heatmapRevision,revision);
+  $('routing-heatmap-source').onchange({target:{value:'combined'}});
+  assert.equal(state.review.routing.heatmapSource,'combined');assert.equal(state.review.routing.heatmapRevision,'b'.repeat(24));
+  $('routing-heatmap-activity').onchange({target:{value:'sport_Hike'}});
+  assert.equal(state.review.routing.heatmapActivity,'sport_Hike');
+  assert.equal(saves,3);assert.equal(recalculations,3);assert.equal(paints,0);
+  assert.deepEqual(overlayControls.value,display,'routing edits preserve source, activity, visibility and styling');
+  applyRoutingSettings({...state.review.routing,useHeatmap:false});
+  applyRoutingSettings({...state.review.routing,useHeatmap:true});
+  assert.deepEqual(overlayControls.value,{...display,heatmap:true},'mode and profile changes may show heat without replacing display choices');
+  assert.equal(state.review.routing.heatmapSource,'combined');
+  overlayCatalog.heatmapSources[1].revision='c'.repeat(24);renderRoutingHeatmapSources();
+  assert.equal(state.review.routing.heatmapRevision,'c'.repeat(24),'a restored combined selection adopts the current member revision');
+});
+
 test('Show GPX controls the full recording, selected sections and gaps independently of the proposed route',()=>{
   const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{checked:true});return controls.get(id);};
   const layouts=new Map(),opacities=new Map(),state={ready:true,c:{bounds:[152,-29,153,-28]},interval:5};
@@ -113,7 +146,7 @@ test('Study DEM slider scales to 70% without changing stored ratios, image sourc
     removeLayer(id){style.layers=style.layers.filter(l=>l.id!==id);},
     setLayoutProperty(id,key,value){this.getLayer(id).layout[key]=value;},setPaintProperty(id,key,value){this.getLayer(id).paint[key]=value;}};
   const overlayControls={value:{hillshade:'compute',hillshadeOpacity:1,heatmap:false,heatmapActivity:'all'}},overlays=createMapOverlays(map);
-  const {applyMapOverlays}=functions(['applyMapOverlays'],{map,overlays,overlayControls,state:{data:null,ready:false},processedHeatmap:undefined,notice:message=>assert.fail(message)});
+  const {applyMapOverlays}=functions(['applyMapOverlays'],{map,overlays,overlayControls,overlayCatalog:null,state:{data:null,ready:false},processedHeatmap:undefined,notice:message=>assert.fail(message)});
   for(const [ratio,effective]of [[0,0],[.25,.175],[.5,.35],[1,.7]]) {
     overlayControls.value.hillshadeOpacity=ratio;await applyMapOverlays();
     assert.equal(relief.paint['raster-opacity'],effective);

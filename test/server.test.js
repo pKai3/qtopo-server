@@ -59,7 +59,7 @@ test('computed Default copy URLs wait, bake70% once, preserve World borders and 
   available=true;resolve();const response=await pending;await response.arrayBuffer();assert.equal(response.status,200);assert.equal(response.headers.get('x-qtopo-terrain'),'complete');
   assert.equal(jobs[0].style.layers.find(l=>l.id==='qtopo-relief').paint['raster-opacity'],.7);
   const qldSource=new URL(jobs[0].style.sources['qtopo-relief'].tiles[0]);
-  assert.match(qldSource.pathname,/^\/overlays\/hillshade\/compute-v1\/qld\//);
+  assert.match(qldSource.pathname,/^\/overlays\/hillshade\/compute-v1\/auto\//);
   assert.equal(qldSource.searchParams.get('qld'),'a'.repeat(32)+'-2');
   assert.equal(qldSource.searchParams.has('shade'),false,'the shared compositor applies prepared shadow scaling once');
   assert.equal(jobs[0].style.sources['qtopo-default-global-hillshade'],undefined);
@@ -147,6 +147,56 @@ test('routing trails reuse basemap tile files and Strava variants use bounded, d
   const length=calls.length;
   for(const bad of ['unknown/purple/12/3789/2373','run/bad/12/3789/2373','run/purple/16/3789/2373','run/purple/12/99999/2373'])assert.equal((await fetch(s.url+`/overlays/strava/${bad}.png`)).status,400);
   assert.equal(calls.length,length,'invalid paths never reach an upstream');
+});
+
+test('configured personal Strava sources retain query filters and isolate owner/revision caches without exposing upstream URLs',async t=>{
+  const calls=[];
+  const cache={stats:{},async get(job){calls.push(job);await atomicWrite(job.file,PNG);return {path:job.file};}};
+  const urlTemplate='http://private-proxy:8080/tiles/owner/{color}/{z}/{x}/{y}@2x.png?filter_type={activity}&include_only_me=true&respect_privacy_zones=true&token=secret';
+  const s=await server(t,{cache,renderer:{stats:{},close(){},render(){throw new Error('No raster rendering expected');}}},
+    {NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0',STRAVA_HEATMAP_SOURCES:JSON.stringify([
+      {id:'mine',name:'My tracks',urlTemplate},{id:'friend',name:'Friend tracks',urlTemplate},{id:'disabled',enabled:false}])});
+  const catalog=await(await fetch(s.url+'/api/providers')).json();
+  assert.deepEqual(catalog.heatmapSources.map(source=>source.id),['global','combined','mine','friend']);
+  assert.ok(!JSON.stringify(catalog).includes('private-proxy')&&!JSON.stringify(catalog).includes('secret'));
+  const mine=catalog.heatmapSources.find(source=>source.id==='mine');
+  const route='/overlays/strava/sources/mine/sport_Hike/purple/12/3789/2373.png';
+  const first=await fetch(s.url+route+'?rev='+mine.revision);assert.equal(first.status,200);await first.arrayBuffer();
+  const job=calls.at(-1),url=new URL(job.url);
+  assert.equal(url.pathname,'/tiles/owner/purple/12/3789/2373@2x.png');
+  assert.equal(url.searchParams.get('filter_type'),'sport_Hike');assert.equal(url.searchParams.get('respect_privacy_zones'),'true');
+  assert.equal(url.searchParams.get('include_only_me'),'true');assert.equal(url.searchParams.get('token'),'secret');
+  assert.equal(job.ttl,3600000);assert.equal(job.logTag,undefined,'configured upstream paths and credentials are not logged');
+  assert.deepEqual(job.emptyStatuses,[204],'an invalid personal upstream route cannot be cached as blank');
+  assert.equal(job.transform,require('../lib/heatmap-sources').normalizePersonalHeatmap);
+  assert.equal(first.headers.get('x-qtopo-heatmap-revision'),mine.revision);
+  await(await fetch(s.url+route)).arrayBuffer();assert.equal(calls.at(-1).file,job.file);
+  await(await fetch(s.url+route.replace('/mine/','/friend/'))).arrayBuffer();assert.notEqual(calls.at(-1).file,job.file,'owners remain isolated even if their templates match');
+  const count=calls.length;
+  assert.equal((await fetch(s.url+route+'?rev='+'0'.repeat(24))).status,409);
+  assert.equal((await fetch(s.url+route.replace('/mine/','/disabled/'))).status,404);
+  assert.equal((await fetch(s.url+route.replace('/mine/','/missing/'))).status,404);
+  assert.equal(calls.length,count);
+});
+
+test('combined Strava endpoint reinforces global and multiple personals with correct provenance, freshness and failure semantics',async t=>{
+  let createCanvas,loadImage;try{({createCanvas,loadImage}=require('canvas'));}catch{t.skip('Native canvas is unavailable');return;}
+  const tile=(size)=>{const canvas=createCanvas(size,size),ctx=canvas.getContext('2d'),pixels=ctx.createImageData(size,size);pixels.data.set([120,60,180,156],0);ctx.putImageData(pixels,0,0);return canvas.toBuffer('image/png');};
+  const calls=[],written=new Set();
+  const cache={stats:{},async get(job){calls.push(job);if(job.url.includes('/2374.png')&&job.provider==='strava:friend')throw new Error('private-upstream?token=secret');
+    if(!written.has(job.file)){written.add(job.file);await atomicWrite(job.file,tile(job.provider==='strava:mine'?256:512));const old=new Date(Date.now()-59*60000);await fs.utimes(job.file,old,old);}return {path:job.file};}};
+  const s=await server(t,{cache,renderer:{stats:{},close(){}}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0',STRAVA_HEATMAP_SOURCES:JSON.stringify(
+    ['mine','friend'].map(id=>({id,name:id,urlTemplate:`http://${id}-private/{activity}/{color}/{z}/{x}/{y}.png?token=secret`})))});
+  const catalog=await(await fetch(s.url+'/api/providers')).json(),combined=catalog.heatmapSources.find(source=>source.id==='combined');
+  assert.equal(combined.tileSize,512);assert.equal(combined.maxzoom,15);
+  const route='/overlays/strava/sources/combined/all/purple/12/3789/2373.png?rev='+combined.revision;
+  const response=await fetch(s.url+route);assert.equal(response.status,200);assert.equal(response.headers.get('x-qtopo-heatmap-source'),'combined');
+  assert.equal(response.headers.get('x-qtopo-heatmap-revision'),combined.revision);assert.match(response.headers.get('cache-control'),/max-age=(?:[0-5]?\d)\b/,'combined HTTP retention cannot reset old personal cache age');
+  const canvas=createCanvas(512,512),ctx=canvas.getContext('2d');ctx.drawImage(await loadImage(Buffer.from(await response.arrayBuffer())),0,0);
+  assert.equal(ctx.getImageData(0,0,1,1).data[3],240,'three156alpha traces accumulate once in the shared PNG');assert.equal(ctx.getImageData(1,1,1,1).data[3],156,'a256px personal trace uses nearest-neighbour scaling');
+  assert.equal(calls.length,3);assert.equal((await fetch(s.url+route)).status,200);assert.equal(calls.length,3,'finished composite is reused');
+  assert.equal((await fetch(s.url+route.replace(combined.revision,'0'.repeat(24)))).status,409);
+  const failure=await fetch(s.url+route.replace('2373.png','2374.png'));assert.equal(failure.status,502);assert.doesNotMatch(await failure.text(),/secret|private-upstream/);
 });
 
 test('finished Hillshade URLs wait before rendering, capture the new revision and leave live URLs immediate',async t=>{
@@ -709,7 +759,7 @@ test('render failure is retryable, uncached and cannot become a long-lived blank
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(status.requests.errors, 1); assert.equal(status.requests.completed, 2);
   assert.equal(status.requests.hits, 1); assert.equal(status.requests.misses, 1);
-  assert.equal(status.requests.active, 0); assert.equal(status.styles.loads, 1);
+  assert.equal(status.requests.active, 0); assert.equal(status.styles.loads, 3);
   assert.equal((await fetch(s.url + '/status')).status, 200);
 });
 test('editing a style invalidates raster cache without touching the existing user file', async t => {
@@ -992,7 +1042,7 @@ test('the existing Gaia URL selects QLD and NSW vector rendering and combines of
   assert.equal((await fetch(s.url + '/raster' + QLD_INTERIOR_TILE)).status, 200);
   assert.equal(jobs.at(-1).kind, 'vector'); assert.equal(calls.length, 0);
   assert.equal((await fetch(s.url + '/raster/qld' + QLD_INTERIOR_TILE)).status, 200);
-  assert.equal(jobs.length, 1, 'QLD keeps using its existing rendered cache');
+  assert.equal(jobs.length, 2, 'automatic cartography has a separate cache from standalone QLD');
   // The native Seas footprint owns coastal water; exercise its actual outer edge.
   const coast = '/13/7662/4560.png';
   assert.deepEqual(regionCoverage({z:13,x:7662,y:4560},{buffer:4}),{region:'border',regions:['qld','world']});
@@ -1008,12 +1058,12 @@ test('the existing Gaia URL selects QLD and NSW vector rendering and combines of
   assert.equal(jobs.length, coastalRenders, 'the complete coastal composite keeps its own reusable cache');
   assert.equal((await fetch(s.url + '/raster/13/7516/4911.png')).status, 200);
   assert.equal(jobs.at(-1).kind, 'vector'); assert.equal(jobs.at(-1).size, 1024);
-  assert.match(jobs.at(-1).style.glyphs, /resources\/nsw\/fonts/);
-  assert.ok(Object.values(jobs.at(-1).style.sources).filter(src=>src.type==='vector').every(src => src.tiles[0].includes('/vector/nsw/')));
+  assert.match(jobs.at(-1).style.glyphs, /resources\/auto\/fonts/);
+  assert.ok(jobs.at(-1).style.sources['nsw:esri'].tiles[0].includes('/vector/nsw/'));
   assert.equal(calls.length, 0, 'automatic maps must never download pre-rendered map sheets');
   assert.equal((await fetch(s.url + '/raster/18/240524/157180.png')).status, 200);
   assert.equal(jobs.at(-1).z, 18, 'keep requested camera zoom');
-  assert.ok(Object.values(jobs.at(-1).style.sources).filter(src=>src.type==='vector').every(src => src.maxzoom === 16), 'use the indexed vector parent');
+  assert.equal(jobs.at(-1).style.sources['nsw:esri'].maxzoom, 16, 'use the indexed NSW vector parent without reducing other providers');
   const count = jobs.length;
   await fetch(s.url + '/raster/13/7516/4911.png'); assert.equal(jobs.length, count, 'automatic tiles are cached');
   assert.equal((await fetch(s.url + '/raster/14/15179/9528.png')).status, 200);
@@ -1023,6 +1073,23 @@ test('the existing Gaia URL selects QLD and NSW vector rendering and combines of
   assert.equal(calls.length, 0);
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.automatic.raster, s.url + '/raster/{z}/{x}/{y}.png');
+});
+
+test('automatic raster keeps vector cartography and an opaque ground across every regional footprint',async t=>{
+  const jobs=[];
+  const s=await server(t,{nativeZoom:async(_provider,tile)=>tile.z,renderer:{stats:{},close(){},async render(job){
+    jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);
+  }}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const browser=await(await fetch(s.url+'/styles/default/auto.json')).json();
+  for(const path of ['/4/13/8.png','/3/7/4.png',QLD_INTERIOR_TILE,'/13/7516/4911.png','/4/8/5.png']) {
+    assert.equal((await fetch(s.url+'/default-no-hillshade'+path)).status,200);
+    const job=jobs.at(-1),ids=new Set(job.style.layers.map(layer=>layer.id));
+    assert.equal(job.style.metadata['qtopo:combined-version'],2);
+    assert.deepEqual(job.style.layers,browser.layers.filter(layer=>ids.has(layer.id)),'raster preserves the browser paint, zoom gates and ordering');
+    const background=job.style.layers.find(layer=>layer.type==='background');
+    assert.equal(background.paint['background-color'],'#f2eadb');assert.equal(background.paint['background-opacity']??1,1);
+    for(const id of ['qld:qld','world:esri'])assert.deepEqual(job.style.sources[id].bounds,browser.sources[id].bounds,'regional source bounds still limit unrelated tile requests');
+  }
 });
 
 test('automatic raster padding uses logical512px tiles and retains NSW reached only by the render buffer', async t => {
@@ -1089,6 +1156,30 @@ test('raster base and labels remain separately cached through border composition
   assert.equal((await fetch(s.url+'/raster/nsw-topo/13/7516/4911.png?layers=labels')).status,400);
 });
 
+test('automatic and standalone QLD prefetch occupy separate groups while each admits its own siblings',async t=>{
+  const jobs=[];let release;const gate=new Promise(resolve=>release=resolve);
+  const s=await server(t,{renderer:{stats:{},close(){release();},async render(job){
+    if(job.priority===1){jobs.push(job);await gate;}
+    for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);
+  }}},{PREFETCH_RADIUS:'1',PREFETCH_ZOOM:'0',PREFETCH_CONCURRENCY:'1',NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  try {
+    for(const prefix of ['/raster','/raster/qld'])assert.equal((await fetch(s.url+prefix+QLD_INTERIOR_TILE)).status,200);
+    for(let i=0;i<150&&jobs.length<2;i++)await sleep(10);
+    assert.ok(jobs.length>=2,'multiple sibling tiles may share the admitted provider grid');
+    await sleep(20);
+    const provider=job=>job.style.metadata?.['qtopo:combined']?'auto':'qld';
+    assert.equal(new Set(jobs.map(provider)).size,1,'a different provider render cannot borrow the active grid slot');
+    const state=await(await fetch(s.url+'/readyz')).json();
+    assert.equal(state.prefetch.activeGroups,1);assert.ok(state.prefetch.queued>0,'the other provider waits for capacity');
+    release();
+    for(let i=0;i<150&&new Set(jobs.map(provider)).size<2;i++)await sleep(10);
+    assert.equal(new Set(jobs.map(provider)).size,2,'both providers eventually receive their own admission');
+  } finally {
+    release();
+    for(let i=0;i<150;i++){const state=await(await fetch(s.url+'/readyz')).json();if(!state.prefetch.active&&!state.prefetch.queued)break;await sleep(10);}
+  }
+});
+
 test('prefetch retains base-versus-label selection without mixing metatile jobs', async t => {
   const jobs=[];
   const s=await server(t,{renderer:{stats:{},close(){},async render(job){
@@ -1126,7 +1217,7 @@ test('named profile URLs isolate renders and aliases follow the configured defau
   for (const prefix of ['', '/raster', '/raster/qld', '/raster/readable/qld', '/readable', '/classic']) {
     assert.equal((await fetch(s.url + prefix + tile)).status, 200);
   }
-  assert.equal(jobs.length, catalog.profiles.length, 'default aliases must reuse Readable, not render another copy');
+  assert.equal(jobs.length, catalog.profiles.length+1, 'default aliases reuse Readable within their automatic or standalone provider cache');
   const original = await (await fetch(s.url + '/styles/classic/qld.json')).json();
   const mobile = await (await fetch(s.url + '/styles/mobile-3x/qld.json')).json();
   assert.deepEqual(await (await fetch(s.url + '/style.json')).json(), await (await fetch(s.url + '/styles/readable/qld.json')).json());
@@ -1141,11 +1232,11 @@ test('named profile URLs isolate renders and aliases follow the configured defau
       assert.equal((await fetch(s.url + '/' + profile + tile)).status, 200);
     }
   }
-  const nswJobs = jobs.filter(j => j.kind === 'vector' && j.outPath.includes('/nsw/'));
+  const nswJobs = jobs.filter(j => j.kind === 'vector' && j.style.sources['nsw:esri']);
   assert.ok(nswJobs.length >= 2);
-  assert.ok(nswJobs.every(j => Object.values(j.style.sources).filter(src=>src.type==='vector').every(source => source.maxzoom === 12)), 'profile retains NSW indexed parent zoom');
+  assert.ok(nswJobs.every(j => j.style.sources['nsw:esri'].maxzoom === 12), 'profile retains NSW indexed parent zoom');
   const expectedSizes=await Promise.all(['readable','mobile'].map(async id=>(await (await fetch(s.url+`/styles/${id}/nsw.json`)).json()).layers.find(l=>l.layout?.['icon-image']).layout['icon-size']??1));
-  assert.deepEqual(new Set(nswJobs.map(j=>j.style.layers.find(l=>l.layout?.['icon-image']).layout['icon-size']??1)),new Set(expectedSizes));
+  assert.deepEqual(new Set(nswJobs.map(j=>j.style.layers.find(l=>l.id.startsWith('nsw:')&&l.layout?.['icon-image']).layout['icon-size']??1)),new Set(expectedSizes));
   assert.ok(jobs.some(j => j.style?.metadata?.['qtopo:combined']), 'exercise unified border composition');
 });
 
@@ -1162,7 +1253,7 @@ test('Default and Mobile aliases preserve live styles and cache identity', async
   for (const prefix of ['', '/readable', '/raster']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);
   assert.equal(jobs.length, 1, 'default requests reuse Readable');
   for (const prefix of ['/mobile', '/mobile-3x', '/raster/mobile/qld']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);
-  assert.equal(jobs.length, 2, 'both Mobile names share one render');
+  assert.equal(jobs.length, 3, 'both Mobile names share an automatic render; standalone QLD retains its separate cache');
   assert.deepEqual(await (await fetch(s.url + '/styles/mobile/qld.json')).json(), await (await fetch(s.url + '/styles/mobile-3x/qld.json')).json());
   const { syncProfile } = require('../lib/profile-files');
   const doc = { format: 1, id: 'mobile-3x', name: 'Mobile · 3×', styles: {
@@ -1173,8 +1264,8 @@ test('Default and Mobile aliases preserve live styles and cache identity', async
   catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.profiles.find(p => p.id === 'mobile').name, 'Mobile', 'live display names cannot undo the rename');
   for (const prefix of ['/mobile', '/mobile-3x']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);
-  assert.equal(jobs.length, 3, 'live updates through either alias share the new cache');
-  assert.equal(jobs.at(-1).style.layers.find(l => l.id === 'roads-high').paint['line-color'], '#123456');
+  assert.equal(jobs.length, 4, 'live updates through either alias share the new cache');
+  assert.equal(jobs.at(-1).style.layers.find(l => l.id === 'qld:roads-high').paint['line-color'], '#123456');
 });
 
 test('Default raster shades once at 70 percent below labels; vector and unshaded exports remain independent',async t=>{
@@ -1228,8 +1319,7 @@ test('Default vector hillshade exposes one-pass baked URLs with isolated caches 
     assert.ok(!unshaded.style.layers.some(l=>l.id===shadeId));assert.equal(new Set([vector.outPath,light.outPath,unshaded.outPath]).size,3);
     const count=jobs.length;await request('/default-vector-hillshade'+tile);assert.equal(jobs.length,count,'a repeated preset request reuses its own rendered PNG');
   }
-  assert.ok(jobs.some(job=>job.outPath.includes('/qld/')));assert.ok(jobs.some(job=>job.outPath.includes('/nsw/')));
-  assert.ok(jobs.some(job=>job.outPath.includes('/world/')));assert.ok(jobs.some(job=>job.style.metadata?.['qtopo:combined']));
+  assert.ok(jobs.every(job=>job.outPath.includes('/auto/')&&job.style.metadata?.['qtopo:combined']), 'every automatic footprint uses the combined visual recipe');
 });
 
 test('prefetch keeps the requested profile for neighbouring tiles', async t => {
@@ -1247,7 +1337,7 @@ test('prefetch keeps the requested profile for neighbouring tiles', async t => {
   }
   const background = jobs.filter(j => j.priority === 1);
   assert.ok(background.length > 0);
-  const labelSize=style=>JSON.stringify(style.layers.find(l=>l.layout?.['text-field']).layout['text-size']);
+  const labelSize=style=>JSON.stringify(style.layers.find(l=>l.layout?.['text-field']&&(!style.metadata?.['qtopo:combined']||l.id.startsWith('qld:'))).layout['text-size']);
   const expected=await Promise.all(['readable','mobile-2x'].map(async id=>labelSize(await (await fetch(s.url+`/styles/${id}/qld.json`)).json())));
   assert.deepEqual(new Set(background.map(j=>labelSize(j.style))),new Set(expected));
   const vector=background.filter(job=>job.profile==='default-vector-hillshade');assert.ok(vector.length,'the baked vector preset gets its own neighbourhood work');
@@ -1276,7 +1366,7 @@ test('profile files create and update public URLs without restart while unrelate
   await fs.writeFile(upload, JSON.stringify(document)); await syncProfile(s.config, upload); await sleep(270);
   assert.equal((await fetch(s.url + '/live-test' + tile)).status, 200);
   assert.notEqual(jobs.at(-1).outPath, firstPath);
-  assert.equal(jobs.at(-1).style.layers.find(l => l.id === 'roads-high').paint['line-color'], '#123456');
+  assert.equal(jobs.at(-1).style.layers.find(l => l.id === 'qld:roads-high').paint['line-color'], '#123456');
   const count = jobs.length;
   await fs.writeFile(path.join(s.config.profileDir, 'live-test.json'), '{invalid'); await sleep(270);
   assert.equal((await fetch(s.url + '/live-test' + tile)).status, 200);

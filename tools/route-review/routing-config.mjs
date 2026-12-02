@@ -15,7 +15,7 @@ export const WEIGHT_FIELDS = Object.freeze([
 export const DEFAULT_WEIGHTS = Object.freeze(Object.fromEntries(WEIGHT_FIELDS.map(f=>[f.key,f.value])));
 export const SLOPE_LIMIT = Object.freeze({min:1,max:89,step:1,value:45});
 export function routingSettings(value) {
-  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,maxSlopeDegrees:SLOPE_LIMIT.value,maxRouteSlopeDegrees:30,useTrails:true,useHeatmap:false,heatmapActivity:'all'};
+  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,maxSlopeDegrees:SLOPE_LIMIT.value,maxRouteSlopeDegrees:30,useTrails:true,useHeatmap:false,heatmapActivity:'all',heatmapSource:'global',heatmapRevision:''};
   if(!value||typeof value!=='object'||Array.isArray(value)||!value.weights||typeof value.weights!=='object'
     ||Array.isArray(value.weights)||typeof value.smoothing!=='boolean')throw new Error('Invalid routing settings');
   if(Object.keys(value.weights).some(k=>!WEIGHT_FIELDS.some(f=>f.key===k)))throw new Error('Unknown routing weight');
@@ -34,6 +34,8 @@ export function routingSettings(value) {
   if(!Number.isFinite(maxRouteSlopeDegrees)||maxRouteSlopeDegrees<1||maxRouteSlopeDegrees>89)throw new Error('Maximum route slope must be between 1° and 89°');
   for(const key of ['useTrails','useHeatmap'])if(value[key]!==undefined&&typeof value[key]!=='boolean')throw new Error('Invalid trail usage setting');
   const heatmapActivity=value.heatmapActivity??'all';if(!isHeatmapActivity(heatmapActivity))throw new Error('Unknown heatmap routing activity');
-  return {weights,smoothing:value.smoothing,maxSlopeDegrees,maxRouteSlopeDegrees,useTrails:value.useTrails??true,useHeatmap:value.useHeatmap??false,heatmapActivity};
+  const heatmapSource=value.heatmapSource??'global',heatmapRevision=value.heatmapRevision??'';
+  if(!isHeatmapSource(heatmapSource)||!isHeatmapRevision(heatmapRevision))throw new Error('Invalid heatmap routing source or revision');
+  return {weights,smoothing:value.smoothing,maxSlopeDegrees,maxRouteSlopeDegrees,useTrails:value.useTrails??true,useHeatmap:value.useHeatmap??false,heatmapActivity,heatmapSource,heatmapRevision};
 }
-import {isHeatmapActivity} from './heatmap-options.mjs';
+import {isHeatmapActivity,isHeatmapSource,isHeatmapRevision} from './heatmap-options.mjs';

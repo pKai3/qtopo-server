@@ -11,8 +11,11 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
 import { updateNavigation } from './navigation.mjs';
 import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
 import {copyIcon} from './copy-icon.mjs';
+import {attachMapShell} from './map-shell.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
+  let activeMap;
+  const shell=attachMapShell({panel:'#map-panel',toggle:'#map-panel-toggle',fullscreen:'#map-fullscreen-toggle',storageKey:'qtopo-viewer-panel',onResize:()=>activeMap?.resize()});
   const params = new URLSearchParams(location.search);
   for(const [id,label]of [['copy-basemap-menu','Copy basemap URL'],['copy-live-url','Copy live hillshade URL']])copyIcon($(id),label);
   const groups = {
@@ -35,7 +38,7 @@ import {copyIcon} from './copy-icon.mjs';
     $('profile').value = profile.id;
     let overlays;
     const initialOverlays=basemapOverlaySettings(profile,overlaysFromParams(params),{initial:true,mode:params.get('mode'),params});
-    const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,onChange:()=>{if(selection)void switchStyle();}});
+    const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,heatmapSources:catalog.heatmapSources,onChange:()=>{if(selection)void switchStyle();}});
     let selection, currentStyle, currentBase, shownRelief, reliefChanged=false, revision = 0, stateSelector;
     const requestedRasterTiles=new Map();
     $('mode').value = params.get('mode') === 'raster' ? 'raster' : 'vector';
@@ -59,7 +62,7 @@ import {copyIcon} from './copy-icon.mjs';
     }
     // Resolve the actual camera after MapLibre restores the shared URL hash.
     // Start empty so automatic vector mode never briefly requests PNG tiles.
-    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, hash: true, maxZoom: catalog.automatic.maxzoom,
+    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, hash: true, maxZoom: catalog.automatic.maxzoom, attributionControl:{compact:true},
       transformRequest(url,type) {
         if(type!=='Tile')return {url};
         const regional=regionalTileURL(url,map.getZoom());
@@ -80,12 +83,13 @@ import {copyIcon} from './copy-icon.mjs';
         }
         return {url};
       } });
+    activeMap=map;
     attachRegionalTileRefresh(map);
     overlays=createMapOverlays(map);
     const applyOverlays=async()=>{if(!selection)return;const selected=selection,value=basemapDisplayOverlays(selected.provider,overlayControls.value);try{
       const providerId=selected.provider.id==='auto'&&value.hillshade!=='compute'?(await loadStateSelector())(map.getCenter()):selected.provider.id;
       if(selection!==selected)return;
-      return await overlays.update({provider:providerId,...value,profiles:catalog.profiles});
+      return await overlays.update({provider:providerId,...value,profiles:catalog.profiles,heatmapSources:catalog.heatmapSources});
     }catch(error){$('status').textContent=error.message;$('status').className='error';}};
     function loadStateSelector(){return stateSelector ||= fetch('/assets/basemap-regions.geojson').then(async response=>{
       if(!response.ok)throw new Error('Could not load the state boundary.');return createStateSelector(await response.json());
@@ -93,7 +97,7 @@ import {copyIcon} from './copy-icon.mjs';
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');
-    attachMapSearch({ map, Marker: maplibregl.Marker });
+    attachMapSearch({ map, Marker: maplibregl.Marker,onChoose:()=>{if(shell.isPhone)shell.close();} });
     const visibility = Object.fromEntries(Object.keys(groups).map(k => [k, true]));
     for (const name of Object.keys(groups)) {
       const label = document.createElement('label'); label.className = 'check';

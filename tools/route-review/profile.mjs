@@ -77,26 +77,37 @@ export function profileBounds(series) {
 
 export function createElevationChart({svg,legend,note,readout,onHover}) {
   const ns='http://www.w3.org/2000/svg';
-  let series=[],guides=[],axis={},bounds=null,cursor=null,width=640;
-  const top=43,bottom=145,left=48,right=18,height=173;
+  let series=[],guides=[],axis={},bounds=null,cursor=null,width=640,status='';
+  let top=12,bottom=114,height=136;
+  const left=48,right=18;
   const el=(tag,attrs,text)=>{const n=document.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))n.setAttribute(k,v);if(text!==undefined)n.textContent=text;return n;};
   const x=d=>left+d/bounds.length*(width-left-right),y=z=>bottom-(z-bounds.min)/(bounds.max-bounds.min)*(bottom-top);
   function hover(distance) {
     cursor=distance;
     svg.querySelector('.profile-cursor')?.remove();
-    if(!bounds||distance===null){readout.textContent='Hover over the profile to locate heights on the map.';onHover([]);return;}
+    if(!bounds||distance===null){readout.textContent=status||(bounds?'Hover or use ←/→ to inspect heights.':'No elevation profile available.');onHover([]);return;}
     const group=el('g',{class:'profile-cursor','pointer-events':'none'});
     group.append(el('line',{x1:x(distance),x2:x(distance),y1:top,y2:bottom,stroke:'#8a9584','stroke-dasharray':'3 3'}));
     const located=series.map(s=>{const point=profileAt(s.stats.profile,distance);return {...s,point,color:point?profileTravelColor(s.stats,point.travelDistance??point.distance,s.color):s.color};});
     for(const s of located)if(s.point)group.append(el('circle',{cx:x(distance),cy:y(s.point.elevation),r:3.5,fill:s.color,stroke:'white','stroke-width':1.5}));
     svg.append(group);
-    readout.textContent=(axis.aligned?'':`${(distance/1000).toFixed(2)} km · `)+located.map(s=>`${s.label}: ${s.point?Math.round(s.point.elevation)+' m'+(axis.aligned?` · ${((s.point.travelDistance??s.point.distance)/1000).toFixed(2)} km`:''):'—'}`).join(' / ');
+    readout.textContent=(status?`${status} · `:'')+(axis.aligned?'':`${(distance/1000).toFixed(2)} km · `)+located.map(s=>`${s.label}: ${s.point?Math.round(s.point.elevation)+' m'+(axis.aligned?` · ${((s.point.travelDistance??s.point.distance)/1000).toFixed(2)} km`:''):'—'}`).join(' / ');
     onHover(located.filter(s=>s.point?.coordinate));
   }
   function draw() {
     width=Math.max(260,svg.clientWidth||640);
-    svg.setAttribute('viewBox',`0 0 ${width} ${height}`);svg.replaceChildren();
     bounds=profileBounds(series);
+    const lastLabel=[-Infinity,-Infinity],positionedGuides=[];
+    if(bounds)for(const guide of guides) {
+      if(!Number.isFinite(guide.distance)||guide.distance<0||guide.distance>bounds.length)continue;
+      const row=x(guide.distance)-lastLabel[0]>=21?0:1;
+      lastLabel[row]=x(guide.distance);positionedGuides.push({...guide,row});
+    }
+    // Reserve only the guide rows actually used. Keep the plotted elevation
+    // range at 102 px, rather than reducing the chart to reclaim empty space.
+    top=positionedGuides.length?(positionedGuides.some(g=>g.row===1)?37:19):12;
+    bottom=top+102;height=bottom+22;
+    svg.setAttribute('height',height);svg.setAttribute('viewBox',`0 0 ${width} ${height}`);svg.replaceChildren();
     svg.removeAttribute('hidden');
     if(!bounds){svg.setAttribute('aria-label','Elevation profile unavailable');hover(null);return;}
     for(let z=bounds.min;z<=bounds.max+1e-6;z+=bounds.step) {
@@ -116,11 +127,8 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
       if(s.id==='gpx'||part.color===OVERRIDE_COLOR)path.setAttribute('stroke-dasharray','5 2');
       svg.append(path);
     }
-    const lastLabel=[-Infinity,-Infinity];
-    for(const guide of guides) {
-      if(!Number.isFinite(guide.distance)||guide.distance<0||guide.distance>bounds.length)continue;
-      const row=x(guide.distance)-lastLabel[0]>=21?0:1,cy=10+row*18;
-      lastLabel[row]=x(guide.distance);
+    for(const guide of positionedGuides) {
+      const cy=10+guide.row*18;
       const group=el('g',{'data-waypoint':guide.number});
       const color=guide.number==='A'||guide.number==='B'?ENDPOINT_COLOR:ROUTE_COLORS.bushbash;
       group.append(el('title',{},`${guide.number} · ${guide.name} · ${((guide.travelDistance??guide.distance)/1000).toFixed(2)} km along proposed route${guide.shared===false?' · not matched as a shared GPX anchor':''}`),
@@ -152,11 +160,13 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
   new ResizeObserver(draw).observe(svg.parentElement);
   return {pending(message='Recalculating…') {
     svg.setAttribute('aria-busy','true');svg.classList.add('recalculating');
+    status=message+(series.length?' Previous profile shown.':'');
     note.textContent=message+(series.length?' Previous profile shown until the new route is ready.':'');
+    hover(cursor);
   },update(next,message,nextGuides=[],nextAxis={}) {
     svg.removeAttribute('aria-busy');svg.classList.remove('recalculating');
     if(series.length===next.length&&series.every((s,i)=>s.stats===next[i].stats&&s.label===next[i].label)&&note.textContent===message&&JSON.stringify(guides)===JSON.stringify(nextGuides)&&JSON.stringify(axis)===JSON.stringify(nextAxis))return;
-    series=next;guides=nextGuides;axis=nextAxis;cursor=null;note.textContent=message;
+    series=next;guides=nextGuides;axis=nextAxis;cursor=null;status='';note.textContent=message;
     legend.replaceChildren(...series.map(s=>{const label=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=s.stats.travelSegments?`linear-gradient(to right,${ROUTE_COLORS.trail} 33%,${ROUTE_COLORS.heatmap} 33% 67%,${ROUTE_COLORS.bushbash} 67%)`:s.color;swatch.className='swatch';label.append(swatch,`${s.label} · ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} km`);return label;}));
     draw();
   }};

@@ -7,7 +7,7 @@ const core = import('../tools/route-review/core.mjs');
 test('named routing profiles snapshot all preferences and can be updated without mutating the source', async () => {
   const {saveRoutingProfile} = await profiles, {routingSettings} = await config;
   const settings = routingSettings();
-  Object.assign(settings, {useTrails:false, useHeatmap:true, heatmapActivity:'run', maxRouteSlopeDegrees:22, maxSlopeDegrees:35, smoothing:false});
+  Object.assign(settings, {useTrails:false, useHeatmap:true, heatmapActivity:'run',heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24), maxRouteSlopeDegrees:22, maxSlopeDegrees:35, smoothing:false});
   settings.weights.leaveTrail = 175;settings.weights.spur = 21;
   const saved = saveRoutingProfile([], {id:'qld', name:' QLD rainforest ', settings});
   assert.equal(saved[0].name, 'QLD rainforest');
@@ -57,9 +57,12 @@ test('invalid profiles cannot import impossible weights or slope limits and old 
   const profile = {id:'one', name:'Test', settings:routingSettings()};
   delete profile.settings.weights.leaveTrail;
   delete profile.settings.weights.leaveHeatmap;delete profile.settings.weights.heatmapCenter;
+  delete profile.settings.heatmapSource;delete profile.settings.heatmapRevision;
   assert.equal(validateRoutingProfiles([profile])[0].settings.weights.leaveTrail,100);
   assert.equal(validateRoutingProfiles([profile])[0].settings.weights.leaveHeatmap,100);
   assert.equal(validateRoutingProfiles([profile])[0].settings.weights.heatmapCenter,6);
+  assert.equal(validateRoutingProfiles([profile])[0].settings.heatmapSource,'global');
+  assert.equal(validateRoutingProfiles([profile])[0].settings.heatmapRevision,'');
   assert.throws(()=>validateRoutingProfiles([profile,profile]),/Invalid saved/);
   assert.throws(()=>validateRoutingProfiles([{...profile,name:' '}]),/Invalid saved/);
   assert.throws(()=>validateRoutingProfiles(Array.from({length:MAX_PROFILES+1},(_,i)=>({...profile,id:String(i)}))),/at most/);
@@ -67,4 +70,18 @@ test('invalid profiles cannot import impossible weights or slope limits and old 
   assert.throws(()=>validateRoutingProfiles([profile]),/Maximum ground slope/);
   profile.settings.maxSlopeDegrees=45;profile.settings.weights.trailCost=-1;
   assert.throws(()=>validateRoutingProfiles([profile]),/Trail cost multiplier/);
+});
+
+test('personal routing source identity survives review/profile export and rejects unsafe identifiers',async()=>{
+  const {routingProfileExport,readRoutingProfileExport}=await profiles,{routingSettings}=await config;
+  const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapSource:'personal-hikes',heatmapRevision:'c'.repeat(24)});
+  const saved={id:'personal',name:'Personal hikes',settings};
+  assert.deepEqual(readRoutingProfileExport(routingProfileExport([saved])),[saved]);
+  const {emptyReview,validateReview}=await core,manifest={datasetId:'personal-pack',cases:[]},review=emptyReview(manifest);review.routing=settings;
+  assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest).routing,settings);
+  assert.throws(()=>routingSettings({...settings,heatmapSource:'../personal'}),/source or revision/);
+  assert.throws(()=>routingSettings({...settings,heatmapRevision:'old'}),/source or revision/);
+  const combined={id:'combined-route',name:'Global and personal',settings:routingSettings({...settings,heatmapSource:'combined',heatmapRevision:'d'.repeat(24)})};
+  assert.deepEqual(readRoutingProfileExport(routingProfileExport([combined])),[combined]);
+  review.routing=combined.settings;assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest).routing,combined.settings);
 });

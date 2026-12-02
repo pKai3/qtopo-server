@@ -86,7 +86,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const spacing = options.latticeSpacingMetres ?? 4;
   const configuredMaxExpanded = options.maxExpandedNodes;
   const maxLatticeNodes=options.maxLatticeNodes??2000000;
-  const settings=routingSettings({weights:{...DEFAULT_WEIGHTS,...options.weights},smoothing:options.smoothing??true,maxSlopeDegrees:options.maxSlopeDegrees,maxRouteSlopeDegrees:options.maxRouteSlopeDegrees,useTrails:options.useTrails,useHeatmap:options.useHeatmap,heatmapActivity:options.heatmapActivity});
+  const settings=routingSettings({weights:{...DEFAULT_WEIGHTS,...options.weights},smoothing:options.smoothing??true,maxSlopeDegrees:options.maxSlopeDegrees,maxRouteSlopeDegrees:options.maxRouteSlopeDegrees,useTrails:options.useTrails,useHeatmap:options.useHeatmap,heatmapActivity:options.heatmapActivity,heatmapSource:options.heatmapSource,heatmapRevision:options.heatmapRevision});
   const weights=Object.freeze(settings.weights);
   const maxGroundGrade=Math.tan(radians(settings.maxSlopeDegrees));
   const maxRouteGrade=Math.tan(radians(settings.maxRouteSlopeDegrees));
@@ -204,7 +204,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     maxSlopeDegrees: settings.maxSlopeDegrees,
     maxRouteSlopeDegrees:settings.maxRouteSlopeDegrees,
     trails: {enabled:settings.useTrails,nodes:trails.nodes.length,costMultiplier:weights.trailCost,departureCost:weights.leaveTrail,gradientOverride:true},
-    heatmap: {enabled:settings.useHeatmap,costMultiplier:weights.heatmapCost,departureCost:weights.leaveHeatmap,centrePreference:weights.heatmapCenter,traceThreshold:HEATMAP_TRACE_THRESHOLD,strongThreshold:HEATMAP_STRONG_THRESHOLD,following:{enabled:!!following,...HEAT_FOLLOWING,maxExtraStates:maxHeatStates,reset:'Each required anchor and mapped-trail edge starts uncommitted; pending short aligned gaps at an endpoint are not charged',approximation:'Fixed 4 m progress boundaries along one of four undirected local tangent axes, accumulated within a 4 m centre corridor. Near-parallel crossings can count as following. Only gaps aligned within 30 degrees receive the full 8 m tolerance. Uniform or ambiguous heat cannot establish new commitment.'},thresholdSource:'Effective width-aware strength for following and centre eligibility. Raw displayed alpha/255 only for slope exceptions; width never grants a slope exception.',referenceWidthPixels:HEATMAP_REFERENCE_WIDTH_PIXELS,widthMethod:'Linear opacity mass above local valley background across one transverse peak, divided by4 heat pixels; attenuated by relative peak height at the pixel; capped at1 and never below raw alpha/255. Four axes within12 pixels, sharing the centre cache. Uniform heat has no width boost.',centreMethod:'Local alpha-cubed-weighted transverse peak, bounded by valleys so adjacent switchback arms are not averaged together; no centre inferred in uniform heat. Centre contrast is separate from travel strength.',source:`Strava ${settings.heatmapActivity}/${HEATMAP_INPUT_COLOR}; linear source alpha/255 plus local trace width and supported short-gap continuity for travel; relative visual strength, not activity counts`},
+    heatmap: {enabled:settings.useHeatmap,sourceId:settings.heatmapSource,revision:settings.heatmapRevision,costMultiplier:weights.heatmapCost,departureCost:weights.leaveHeatmap,centrePreference:weights.heatmapCenter,traceThreshold:HEATMAP_TRACE_THRESHOLD,strongThreshold:HEATMAP_STRONG_THRESHOLD,following:{enabled:!!following,...HEAT_FOLLOWING,maxExtraStates:maxHeatStates,reset:'Each required anchor and mapped-trail edge starts uncommitted; pending short aligned gaps at an endpoint are not charged',approximation:'Fixed 4 m progress boundaries along one of four undirected local tangent axes, accumulated within a 4 m centre corridor. Near-parallel crossings can count as following. Only gaps aligned within 30 degrees receive the full 8 m tolerance. Uniform or ambiguous heat cannot establish new commitment.'},thresholdSource:'Effective width-aware strength for following and centre eligibility. Raw displayed alpha/255 only for slope exceptions; width never grants a slope exception.',referenceWidthPixels:HEATMAP_REFERENCE_WIDTH_PIXELS,widthMethod:'Linear opacity mass above local valley background across one transverse peak, divided by4 heat pixels; attenuated by relative peak height at the pixel; capped at1 and never below raw alpha/255. Four axes within12 pixels, sharing the centre cache. Uniform heat has no width boost.',centreMethod:'Local alpha-cubed-weighted transverse peak, bounded by valleys so adjacent switchback arms are not averaged together; no centre inferred in uniform heat. Centre contrast is separate from travel strength.',source:`Strava ${settings.heatmapSource}/${settings.heatmapActivity}/${HEATMAP_INPUT_COLOR}; linear source alpha/255 plus local trace width and supported short-gap continuity for travel; relative visual strength, not activity counts`},
+    heatmapContinuity: 'Coherent thin traces allow one-pixel shoulders with travel strength tapering away from the measured centre; under-resolved traces receive no additional centre-distance penalty. Aligned gaps up to 16 native heat pixels (roughly 34 m in Queensland) require raw support and continuing trace at both ends; inferred pixels cannot anchor another gap. Strong-heat slope exceptions use raw pixels only. This sampling support is separate from the 8 m committed-following exit tolerance.',
     slopeLimit: 'Hard maximum ground slope in degrees, independent of travel direction. Every touched native bilinear interpolation cell must have its maximum gradient at or below the limit. Cell-corner maxima and conservative ground scale prevent narrow cliffs or diagonal travel being averaged away. Applies to anchors, connectors, search and smoothing; mapped trail edges, strong heat (at least 94.73% displayed opacity) and explicit straight-line overrides bypass it.',
     crossSlope: 'Gradient perpendicular to travel from native neighbouring cells; centred differences where available, otherwise one-sided differences within coverage',
     gully: 'Maximum positive min(opposing bank elevations)-centre elevation, divided by an 8 m radius, over four axes; only valid opposing samples count; a local concavity proxy, not mapped hydrology',
@@ -650,6 +651,11 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       if(!Array.isArray(straightLegs)||straightLegs.length!==waypoints.length+1||!Array.from(straightLegs).every(v=>typeof v==='boolean'))return result('error',{message:'Provide one explicit true/false straight-line choice for every ordered leg.'});
       const overriddenLegs=straightLegs.flatMap((enabled,index)=>enabled?[index]:[]);
       state.maxExpanded=configuredMaxExpanded??(straightLegs.every(Boolean)?0:MAX_EXPANDED);
+      if (request.remainingExpandedNodes !== undefined) {
+        const remaining = request.remainingExpandedNodes;
+        if (request.sharedBudget !== undefined || !Number.isInteger(remaining) || remaining < 0 || remaining > (configuredMaxExpanded ?? MAX_EXPANDED)) return result('error', {message:'Invalid remaining route-search budget.'});
+        state.maxExpanded = remaining;
+      }
       if (request.sharedBudget !== undefined) {
         if (typeof SharedArrayBuffer === 'undefined' || !(request.sharedBudget instanceof SharedArrayBuffer) || request.sharedBudget.byteLength !== 12) return result('error', { message: 'Invalid shared route-search budget.' });
         state.sharedBudget = new Int32Array(request.sharedBudget);
@@ -682,6 +688,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       };
       let directLength=0;
       for (let i = 1; i < anchors.length; i++) {
+        const before = onLeg ? {...metrics, breakdown:{...metrics.breakdown}} : null;
+        const beforeExpanded = state.expanded, beforeDirect = directLength;
         const progress = value => onProgress?.({ leg: i, legs: anchors.length - 1, maxExpandedNodes: state.maxExpanded, ...value });
         progress({ expandedNodes: state.expanded, frontierNodes: 0 });
         const straight=straightLegs[i-1];
@@ -720,7 +728,14 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         waypointIndices.push(vertices.length-1);
         const legOverrides=straight?[{legIndex:0,startPointIndex:0,endPointIndex:legVertices.length-1,lengthMetres:distance(anchors[i-1].coordinate,anchors[i].coordinate)}]:[];
         if(straight)overrides.push({...legOverrides[0],legIndex:i-1,startPointIndex,endPointIndex:vertices.length-1});
-        onLeg?.(i-1,{status:'ok',points:legVertices.map(v=>[...v.coordinate]),travelSegments:legTravel,overrides:legOverrides});
+        if (onLeg) {
+          const legMetrics = Object.fromEntries(Object.keys(metrics).filter(key => key !== 'breakdown').map(key => [key, metrics[key] - before[key]]));
+          legMetrics.breakdown = Object.fromEntries(Object.entries(metrics.breakdown).map(([key, value]) => [key, value - before.breakdown[key]]));
+          onLeg(i-1,{status:'ok',points:legVertices.map(v=>[...v.coordinate]),travelSegments:legTravel,overrides:legOverrides,
+            expandedNodes:state.expanded-beforeExpanded, assumptions:requestAssumptions,
+            metrics:straight?{length:directLength-beforeDirect,ascent:null,descent:null,cost:null}:legMetrics,
+            ...(straight?{verifiedTerrainMetrics:legMetrics}:{})});
+        }
       }
       if(metrics.length+directLength>MAX_ROUTE_METRES)return result('error',{message:'Review routes are limited to 500 km; no partial route is returned.'});
       return result('ok', { points: vertices.map(v => [...v.coordinate]), waypointIndices, overrides, travelSegments,
@@ -841,7 +856,7 @@ export function mergeRouteLegResults(request, legs, { expandedNodes, workers = 1
   const base = assumptions || legs[0].assumptions, totalExpanded = expandedNodes ?? legs.reduce((sum, leg) => sum + (leg.expandedNodes || 0), 0);
   return { status: 'ok', points, waypointIndices, overrides, travelSegments, expandedNodes: totalExpanded,
     assumptions: { ...base, straightOverrides: { ...base?.straightOverrides, legIndices: overrides.map(leg => leg.legIndex) },
-      execution: { mode: 'parallel-waypoint-legs', workers, sharedSearchBudget: true } },
+      execution: { mode: workers > 1 ? 'parallel-waypoint-legs' : workers ? 'sequential-waypoint-legs' : 'cached-waypoint-legs', workers, sharedSearchBudget: workers > 1 } },
     metrics: overrides.length ? { length, ascent: null, descent: null, cost: null } : metrics,
     ...(overrides.length ? { verifiedTerrainMetrics: metrics } : {}) };
 }

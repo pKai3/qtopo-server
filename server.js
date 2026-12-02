@@ -5,6 +5,8 @@ const path = require('node:path');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const L = require('./lib/logger');
 const { loadConfig } = require('./lib/config');
+const { heatmapCatalog, heatmapSources } = require('./lib/heatmap-sources');
+const { createHeatmapTiles } = require('./lib/heatmap-tiles');
 const { createProfileCatalog } = require('./lib/profile-files');
 const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay } = require('./lib/profiles');
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
@@ -44,6 +46,7 @@ const { createReliefAuto, createReliefPool } = require('./lib/relief-auto');
 
 async function createApp(config = loadConfig(), dependencies = {}) {
   const {isHeatmapActivity,isHeatmapColor}=await import('./public/heatmap-options.mjs');
+  const stravaSources = config.heatmapSources || heatmapSources();
   const admin = createAdminAccess(config);
   process.umask(0o002);
   const providers = dependencies.providers || createProviders(config);
@@ -84,6 +87,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   if (config.clearRaster) await fs.rm(path.join(config.rasterDir, 'v2'), { recursive: true, force: true });
   const files = createCacheFiles(), fileScopes = new AsyncLocalStorage();
   const cache = dependencies.cache || createCache({ timeoutMs: config.upstreamTimeoutMs, emptyTTL: config.emptyTTL, concurrency: config.upstreamConcurrency, logger: L, files });
+  const heatmapTiles = createHeatmapTiles(config, cache, files);
   const lightHillshade = createLightHillshade(config, cache, files, dependencies.lightHillshadeTransform);
   const computedFallback=createComputedFallback({regionRevision,rasterMask:regionRasterMask,
     ...(dependencies.computedFallbackTransform?{transform:dependencies.computedFallbackTransform}:{}),
@@ -136,11 +140,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     },
     groupKey: (source, tile) => {
       const [profile, id, layers = 'all'] = source.split(':');
-      // Only QLD has one vector style variant across the whole metatile.
+      // Group QLD siblings within each endpoint. Automatic and standalone QLD
+      // have different styles and render jobs, so neither can borrow the other's slot.
       // NSW variants, border composites and image tiles retain per-tile slots.
       if (id !== 'qld' && !(id === 'auto' && coverage(tile).region === 'qld')) return;
       const layout = metatileLayout(tile, config);
-      return `${profile}/${layers}/qld/${tile.z}/${layout.x}/${layout.y}`;
+      return `${profile}/${layers}/${id}/${tile.z}/${layout.x}/${layout.y}`;
     },
     render: async (source, tile, priority, rank, interest) => {
       const [key, id, layers = 'all'] = source.split(':');
@@ -421,9 +426,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     } finally { lifetime.close(); for(const release of terrainLeases)release(); }
   }
   async function automaticRasterFile(tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
-    const footprint=rasterFootprint(tile);
-    if(footprint.region==='world'&&providers.world)return rasterFile(providers.world,tile,priority,rank,interest,profile);
-    if(footprint.region==='border'&&providers.world)return rasterFile(automaticProvider,tile,priority,rank,interest,profile);
+    // Automatic cartography has its own background, ocean palette, boundary
+    // strokes and layer order. Switching to a standalone regional style inside
+    // a metatile makes those choices jump at region edges and between zooms.
+    if(providers.world)return rasterFile(automaticProvider,tile,priority,rank,interest,profile);
     const area = coverage(tile);
     if (priority === PRIORITY.REQUEST) L.log('AUTO', `${tile.z}/${tile.x}/${tile.y}: ${area.region === 'border' ? 'QLD + NSW border' : area.region.toUpperCase()} vectors`);
     if (area.region === 'qld') return rasterFile(providers.qld, tile, priority, rank, interest, profile);
@@ -450,6 +456,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const available = profileCatalog.list().map(p => currentProfile(p.id)).filter(Boolean);
     const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x']);
     res.set('Cache-Control', 'no-cache').json({
+      heatmapSources: heatmapCatalog(stravaSources),
       routing: routeReview?{href:'/routing/'}:null,
       defaultProvider: config.defaultProvider, defaultProfile: ['readable','classic','default-no-hillshade'].includes(config.defaultProfile)||(config.defaultProfile === 'nsw-2m' && !contours.dataset) ? 'default' : config.defaultProfile,
       profiles: available.filter(p => !p.copyOnly && (p.id !== 'mobile-3x' || !available.some(other => other.id === 'mobile'))).map(p => {
@@ -595,14 +602,16 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const tile=parseTile(req.params,15);if(!tile)throw httpError('Invalid heatmap tile',400);
     const {activity='all',color='bluered'}=req.params;
     if(!isHeatmapActivity(activity)||!isHeatmapColor(color))throw httpError('Unknown Strava activity or colour',400);
-    const template=`https://strava.csinger.com/${activity}/${color}/{z}/{x}/{y}.png`;
-    const file=path.join(config.resourceDir,'v2','strava',hash(template),String(tile.z),String(tile.x),`${tile.y}.png`);
-    await holdFile(file);
-    const result=await cache.get({file,provider:'strava',url:tileURL({upstream:template},tile.z,tile.x,tile.y),ttl:604800000,kind:'image',logTag:'HEAT',priority:PRIORITY.REQUEST});
-    signal.throwIfAborted();headers(res,result.empty?Math.floor(config.emptyTTL/1000):604800);
+    const source = stravaSources.find(item => item.id === (req.params.source || 'global'));
+    if (!source) throw httpError('Unknown Strava heatmap source',404);
+    if (req.query.rev !== undefined && req.query.rev !== source.revision) throw httpError('Heatmap source changed; reload the map',409);
+    const result=await heatmapTiles.readTile(source,activity,color,tile,holdFile);
+    signal.throwIfAborted();headers(res,Math.floor((result.maxAgeMs ?? (result.empty?config.emptyTTL:source.ttlHours*3600000))/1000));
+    res.set('X-QTopo-Heatmap-Source',source.id).set('X-QTopo-Heatmap-Revision',source.revision);
     if(result.empty)return res.set('X-QTopo-Empty','1').type('image/png').send(EMPTY_RASTER);
     await sendFile(res,result.path,'image/png');
   });
+  app.get('/overlays/strava/sources/:source/:activity/:color/:z/:x/:y.png',stravaTile);
   app.get('/overlays/strava/:activity/:color/:z/:x/:y.png',stravaTile);
   app.get('/overlays/strava/:z/:x/:y.png',stravaTile);
   if(routeReview)app.get('/api/routing/trails/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
@@ -762,7 +771,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queuedByPriority?.requested > 0 || renderer.stats?.activeByPriority?.requested > 0);
     return contours.start();
   }, async close() {
-    stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); cache.close?.();routeReview?.close();
+    stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); heatmapTiles.close(); cache.close?.();routeReview?.close();
     await storage.close(); // Finish structured-cache eviction before closing its index.
     return Promise.all([vectorTransforms.close(),contours.close(), relief.close(), automaticRelief.close()]);
   } };

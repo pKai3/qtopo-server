@@ -7,7 +7,7 @@ export const hillshadeProfile=mode=>mode==='compute'?'hillshade-overlay':null;
 export const LIGHT_HILLSHADE={type:'raster',tiles:[LIGHT_HILLSHADE_TILE],tileSize:256,maxzoom:15,
   attribution:'Hillshade: Esri, Vantor, Airbus DS, USGS, NGA, NASA, CGIAR, N Robinson, NCEAS, NLS, OS, NMA, Geodatastyrelsen, Rijkswaterstaat, GSA, Geoland, FEMA, Intermap and the GIS user community'};
 export function createMapOverlays(map) {
-  let active=null,provider=null,revision=0,dataset=null,profiles=[],settings=overlaySettings(),dirty=false;
+  let active=null,provider=null,revision=0,dataset=null,profiles=[],heatmapSources=[],settings=overlaySettings(),dirty=false;
   const requested=new Map();
   function remove(id){if(id==='qtopo-relief')requested.clear();if(map.getLayer(id))map.removeLayer(id);if(map.getSource(id))map.removeSource(id);}
   return {
@@ -22,10 +22,15 @@ export function createMapOverlays(map) {
     moved(){if(dirty&&map.getSource('qtopo-relief')){map.refreshTiles('qtopo-relief');dirty=false;}},
     async update(value={}) {
       settings={...settings,...value,...overlaySettings({...settings,...value})};profiles=value.profiles||profiles;
+      heatmapSources=value.heatmapSources||heatmapSources;
       const id=hillshadeProfile(settings.hillshade),next=profiles.find(p=>p.id===id),selected=settings.provider==='nsw-topo'?'nsw':settings.provider;
       const nextDataset=next?.computed?.[selected]||next?.relief?.[selected],request=++revision;
+      // A full style replacement has no public style until its JSON is
+      // installed. Camera events and background polls can arrive in that gap;
+      // retain their preferences for the caller's next style.load update.
+      const style=map.getStyle();if(!style)return;
       const rasterLabels=map.getLayer(RASTER_LABEL_LAYER)?.id;
-      const style=map.getStyle(),combined=style?.metadata?.['qtopo:combined']||style?.layers.some(l=>l.id.endsWith('auto-background'));
+      const combined=style.metadata?.['qtopo:combined']||style.layers.some(l=>l.id.endsWith('auto-background'));
       const before=settings.beforeId||rasterLabels||style?.layers.find(l=>combined?l.type==='symbol':!['background','fill','raster'].includes(l.type))?.id;
       if(!id||!nextDataset){remove('qtopo-relief');active=null;dataset=null;provider=null;dirty=false;}
       else if(!map.getSource('qtopo-relief')||active?.id!==id||provider!==selected) {
@@ -39,7 +44,7 @@ export function createMapOverlays(map) {
         // poll overtakes this one, its change range must include these tiles.
         if(request===revision)dataset=nextDataset;
       }
-      if(request!==revision)return;
+      if(request!==revision||!map.getStyle())return;
       if(map.getLayer('qtopo-relief'))map.setPaintProperty('qtopo-relief','raster-opacity',settings.hillshadeOpacity);
       if(settings.hillshade!=='light')remove('world-hillshade');
       else {
@@ -55,13 +60,14 @@ export function createMapOverlays(map) {
         }
         map.setPaintProperty(vectorId,'fill-opacity',['*',settings.hillshadeOpacity,structuredClone(vectorHillshade.layers[0].paint['fill-opacity'])]);
       }
-      const heatURL=heatmapURL(settings.heatmapActivity,settings.heatmapColor);
+      const heatURL=heatmapURL(settings.heatmapActivity,settings.heatmapColor,settings.heatmapSource,settings.heatmapRevision);
+      const heatSource=heatmapSources.find(source=>source.id===settings.heatmapSource);
       const layers=map.getStyle()?.layers||[];
       const heatBefore=layers.find(l=>l.type==='symbol'||l.id===settings.heatmapBeforeId||l.id===rasterLabels)?.id;
       if(!settings.heatmap)remove('strava-heatmap');
       else if(map.getSource('strava-heatmap')&&map.getStyle().sources['strava-heatmap']?.tiles?.[0]!==heatURL)remove('strava-heatmap');
       if(settings.heatmap&&!map.getSource('strava-heatmap')) {
-        map.addSource('strava-heatmap',{type:'raster',tiles:[heatURL],tileSize:512,maxzoom:15,attribution:'Strava Global Heatmap'});
+        map.addSource('strava-heatmap',{type:'raster',tiles:[heatURL],tileSize:heatSource?.tileSize||512,maxzoom:heatSource?.maxzoom??15,attribution:heatSource?.attribution||(settings.heatmapSource==='global'?'Strava Global Heatmap':'Strava personal heatmap')});
         map.addLayer({id:'strava-heatmap',type:'raster',source:'strava-heatmap',paint:{'raster-opacity':settings.heatmapOpacity,'raster-fade-duration':0}},heatBefore);
       }
       if(map.getLayer('strava-heatmap')){map.setPaintProperty('strava-heatmap','raster-opacity',settings.heatmapOpacity);map.moveLayer?.('strava-heatmap',heatBefore);}

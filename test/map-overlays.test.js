@@ -8,6 +8,40 @@ function fakeMap(){
     addLayer(l,before){const i=style.layers.findIndex(l=>l.id===before);if(i<0)style.layers.push(l);else style.layers.splice(i,0,l);},
     removeLayer(id){style.layers=style.layers.filter(l=>l.id!==id);},setPaintProperty(id,k,v){this.getLayer(id).paint[k]=v;}};
 }
+test('overlay updates during a draft style reload retain settings until the new style is available',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const map=fakeMap(),controller=createMapOverlays(map),addSource=map.addSource;
+  let loaded=false;
+  map.getStyle=()=>loaded?map.style:undefined;
+  map.addSource=function(...args){if(!loaded)throw Error('Style is not done loading.');return addSource.apply(this,args);};
+  await controller.update({hillshade:'global-vector',hillshadeOpacity:.35,heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'purple'});
+  await controller.update({heatmapOpacity:.25});
+  assert.deepEqual(map.added,[],'camera events cannot add overlay sources to an uninitialized style');
+  loaded=true;await controller.update();
+  assert.ok(map.getLayer('global-vector-hillshade'));
+  assert.equal(map.getLayer('strava-heatmap').paint['raster-opacity'],.25);
+  assert.match(map.getSource('strava-heatmap').tiles[0],/sport_Hike\/purple/);
+});
+test('personal heatmaps use their tile metadata and replace a previous source or revision without stacking',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const map=fakeMap(),controller=createMapOverlays(map),source={id:'my-hikes',name:'My hikes',revision:'a'.repeat(24),tileSize:256,maxzoom:15,attribution:'My Strava activities'};
+  await controller.update({heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'purple'});
+  assert.match(map.getSource('strava-heatmap').tiles[0],/^\/overlays\/strava\/sport_Hike/);
+  await controller.update({heatmapSources:[source],heatmapSource:source.id,heatmapRevision:source.revision});
+  let heat=map.getSource('strava-heatmap');
+  assert.match(heat.tiles[0],/^\/overlays\/strava\/sources\/my-hikes\/sport_Hike\/purple/);
+  assert.ok(heat.tiles[0].endsWith(`?rev=${source.revision}`));assert.equal(heat.tileSize,256);assert.equal(heat.attribution,source.attribution);
+  await controller.update({heatmapRevision:'b'.repeat(24)});
+  assert.notEqual(map.getSource('strava-heatmap'),heat);assert.ok(map.getSource('strava-heatmap').tiles[0].endsWith(`?rev=${'b'.repeat(24)}`));
+  assert.equal(map.style.layers.filter(layer=>layer.id==='strava-heatmap').length,1);
+  const combined={id:'combined',name:'Global + personal heatmaps',revision:'c'.repeat(24),tileSize:512,maxzoom:15,attribution:'Strava global and personal heatmaps'};
+  await controller.update({heatmapSources:[source,combined],heatmapSource:'combined',heatmapRevision:combined.revision});
+  heat=map.getSource('strava-heatmap');assert.match(heat.tiles[0],/\/sources\/combined\/sport_Hike\/purple/);
+  assert.equal(heat.tileSize,512);assert.equal(heat.attribution,combined.attribution);
+  assert.equal(map.style.layers.filter(layer=>layer.id==='strava-heatmap').length,1,'the server-combined density is drawn once, without accumulating it again in the browser');
+  await controller.update({heatmapSource:'global',heatmapRevision:''});
+  heat=map.getSource('strava-heatmap');assert.equal(heat.tileSize,512);assert.equal(heat.attribution,'Strava Global Heatmap');
+});
 test('overlapping overlay publications keep unapplied changes and clear only relief cache after panning',async t=>{
   const {createMapOverlays}=await import('../public/map-overlays.mjs');
   const map=fakeMap(),calls=[],pending=[],controller=createMapOverlays(map),oldFetch=globalThis.fetch;

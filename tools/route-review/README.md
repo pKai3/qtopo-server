@@ -59,7 +59,9 @@ With Docker running, from a routing checkout containing the currently published 
 bash scripts/run-route-review.sh /absolute/path/to/qld-review-v2
 ```
 
-Open **http://127.0.0.1:8789/routing/**, or use **Routing** above the main map controls at **http://127.0.0.1:8789/**. **Map / Routing / Status** navigation stays available when the map controls are collapsed. Keeping the existing host and port preserves browser reviews when moving from the standalone root page. The **`qtopo-route-review`** container binds only to loopback, mounts the pack read-only and restarts with Docker. Re-running the script replaces only this labelled container. Stop with `docker stop qtopo-route-review`.
+Open **http://127.0.0.1:8789/routing/**, or use **Routing** above the main map controls at **http://127.0.0.1:8789/**. Reopen collapsed controls with the edge tab to reach page navigation. The routing page also keeps navigation in its desktop header. Keeping the existing host and port preserves browser reviews when moving from the standalone root page. The **`qtopo-route-review`** container binds only to loopback, mounts the pack read-only and restarts with Docker. Re-running the script replaces only this labelled container. Stop with `docker stop qtopo-route-review`.
+
+On phones in portrait or landscape, the map fills the viewport and the controls slide completely offscreen. Use the small edge tab to open the drawer for **New study**, search, page navigation and route controls. Picking a point or drawing a route closes the drawer so the map is accessible; reopen it to continue editing. The elevation profile starts collapsed. **Enter fullscreen** hides the header, status and profile, while keeping the edge tab, exit button and attribution available. **Exit fullscreen** restores the previous drawer state. Desktop controls can also collapse to give the map more space.
 
 The runner pulls `:latest`, pins its digest and checks that its source revision has been merged into this checkout before overlaying integration files. It never copies or mounts another checkout's in-progress DEM fetchers: `dem_arcgis.py`, `fetch-relief.py` and the relief handlers come from the released base image. Set `REVIEW_BASE_IMAGE` to a specific released digest for a repeatable build. `REVIEW_BUILD_ONLY=1` leaves the running viewer alone. The local image keeps QTopo's standard entrypoint and DEM handlers; it disables the bulk NSW contour importer for this local test instance.
 
@@ -168,6 +170,18 @@ sources, and **Off** uses terrain alone. Routing always samples the Purple
 palette from the configured proxy: Blue–red can omit faint traces before the
 tile reaches the app. Display colour and opacity cannot alter the cost surface.
 The selected routing activity filter does affect it.
+
+When personal heatmaps are configured, **Map source** chooses the displayed
+heatmap and **Routing source** chooses the heat used for route calculation.
+Source and activity choices are independent: changing either routing selection
+leaves the displayed heatmap unchanged. Each route uses one heatmap source.
+Saved routing profiles retain this choice; older profiles use the global heatmap.
+Choose **Global + personal heatmaps** in either picker to include global heat
+and every enabled personal heatmap, including accounts added later. The combined
+source accumulates overlapping heat with `1 − ∏(1 − source opacity)`, capped at
+full strength: repeated traces become stronger while disjoint traces retain
+their original strength. **Processed** display and saved routing profiles
+support the same combined choice.
 
 Travel strength starts at linear `alpha / 255`. A broad, faint trace can receive
 additional strength from its width: a bounded transverse section sums linear
@@ -286,4 +300,4 @@ Completed routing legs appear as soon as each worker finishes. Unfinished legs r
 
 The Waypoints panel groups **Start A** and **End B** together above **Required waypoints**, for both endpoint and GPX studies. Route visit order remains **A → required stops → B**. Drag a stop's three-bar handle to reorder it, or press Space/Enter and use the arrow keys; Escape cancels. Automatic `Stop N` names appear as grey placeholders and follow their current positions after inserting, removing or reordering. Entered names appear in black and remain unchanged; clearing a name restores the automatic label. New studies use a **Map points / GPX recording** toggle.
 
-The study picker and **Proposed Route** controls stay above the Map layers / Waypoints / Routing settings tabs. Only the selected tab scrolls at ordinary desktop heights. Recording studies also have a **Show GPX** checkbox beside the proposed route's visibility control. Search sits on the map below the legend. Single-route endpoint studies open directly to their route points; the section picker remains available for studies with multiple sections.
+The study picker and **Proposed Route** controls stay above the Map layers / Waypoints / Routing settings tabs. Only the selected tab scrolls at ordinary desktop heights. Recording studies also have a **Show GPX** checkbox beside the proposed route's visibility control. On desktop, search sits on the map below the legend; on phones, both move into **Search and map key** in the drawer. Single-route endpoint studies open directly to their route points; the section picker remains available for studies with multiple sections.
