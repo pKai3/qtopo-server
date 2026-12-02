@@ -32,6 +32,7 @@ import {createWaypointReorder,reorderWaypoints} from './waypoint-reorder.mjs';
 import {attachMapShell,COMPACT_MAP_QUERY} from './map-shell.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
+import {attachMapCoordinates} from '../map-coordinates.mjs';
 import {attachRoutingLayout,routingFitPadding} from './routing-layout.mjs';
 
 const $ = id => document.getElementById(id);
@@ -1363,10 +1364,10 @@ $('merge-import').onclick = () => {
   } catch(error){$('import-status').textContent=`Import failed: ${error.message}`;}
 };
 
-function readout(coordinate) {
+function readout(coordinate,layer='') {
   if(!state.ready&&!studyEditor.active)return;
   const z=state.data?.sample([coordinate.lng,coordinate.lat])??null;
-  $('readout').textContent=`${coordinate.lat.toFixed(5)}, ${coordinate.lng.toFixed(5)} · ${z===null?'outside terrain':`${z.toFixed(1)} m`} · z${map.getZoom().toFixed(1)}`;
+  $('readout').textContent=`${coordinate.lat.toFixed(5)}, ${coordinate.lng.toFixed(5)} · ${z===null?'outside terrain':`${z.toFixed(1)} m`} · z${map.getZoom().toFixed(1)}${layer?` · ${layer}`:''}`;
 }
 
 function nearestRecordingIndex(coordinate, pixel) {
@@ -1578,9 +1579,9 @@ async function start() {
     const stop=()=>{if(!drag)return;drag=null;map.off('mousemove',move);map.off('mouseup',stop);window.removeEventListener('mouseup',stop);map.dragPan.enable();changed();setTimeout(()=>{suppressClick=false;},0);};
     map.on('mousemove',move);map.once('mouseup',stop);window.addEventListener('mouseup',stop,{once:true});
   });
-  map.on('mousemove',e=>readout(e.lngLat));
-  map.on('zoom',()=>{readout(map.getCenter());contourDetail();});
-  map.on('moveend',()=>readout(map.getCenter()));
+  const stopCoordinates=attachMapCoordinates({map,render:readout});
+  map.on('remove',stopCoordinates);
+  map.on('zoom',contourDetail);
   await new Promise(resolve=>map.once('load',resolve));
   let preferred;try{preferred=localStorage.getItem('qtopo-review-last-case');}catch{}
   const cases=visibleCases(),first=cases.find(c=>c.id===preferred)||cases[0];

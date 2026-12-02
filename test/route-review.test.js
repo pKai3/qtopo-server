@@ -304,6 +304,8 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.equal((await request('/data/endpoints/full-route.json')).status,404);
   assert.equal((await request('/data/endpoints/recorded.geojson')).status,404);
   assert.equal((await request('/vendor/maplibre-gl-worker.mjs?v=6.19.0')).status,200);
+  const coordinates=await request('/map-coordinates.mjs');assert.equal(coordinates.status,200);
+  assert.match(coordinates.body,/export function attachMapCoordinates/);
   const worker=await request('/routing-worker.mjs');assert.equal(worker.status,200);
   assert.equal(worker.headers['cross-origin-embedder-policy'],'require-corp');
   for(const name of ['recorded-score.mjs','recorded-score-worker.mjs']) {
