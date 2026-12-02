@@ -20,18 +20,19 @@ export function recordedProfile(recording, sample, start=0, end=recording.points
 // Assemble only geometry already published by the routing queue. Straight
 // joins reserve horizontal space for unfinished legs, but are never sampled
 // or drawn. This also lets independently completed legs appear out of order.
+// Even before geometry arrives, reserve the stops and their guide positions.
 // The synthetic result is for profile alignment only, never routing/export.
 export function routeAttemptProfile(attempt, anchors, statsForLeg) {
-  if(!attempt||attempt.status==='ok'||anchors.length<2)return null;
+  if(attempt?.status==='ok'||anchors.length<2)return null;
+  attempt=attempt||{};
   const points=[anchors[0]],waypointIndices=[0],profile=[],travelSegments=[];
-  let length=0,hasGeometry=false;
+  let length=0;
   for(let i=0;i<anchors.length-1;i++) {
     const completed=attempt.completedLegs?.[i]?.status==='ok'?attempt.completedLegs[i]:null;
     const leg=completed||(attempt.status==='running'?attempt.provisionalLegs?.[i]:null);
     let end=anchors[i];
     if(leg?.points?.length>=2) {
       const stats=statsForLeg(leg),offset=length;
-      hasGeometry=true;
       for(const point of leg.points.slice(1))points.push(point);
       for(const p of stats.profile)profile.push({...p,distance:offset+p.distance,travelDistance:offset+p.distance});
       for(const range of stats.travelSegments||[{startDistance:0,endDistance:stats.length,mode:'bushbash'}]) {
@@ -48,7 +49,7 @@ export function routeAttemptProfile(attempt, anchors, statsForLeg) {
     }
     waypointIndices.push(points.length-1);
   }
-  return hasGeometry?{stats:{length,profile,travelSegments,partial:true,complete:false,ascent:null,descent:null},result:{points,waypointIndices}}:null;
+  return {stats:{length,profile,travelSegments,partial:true,complete:false,ascent:null,descent:null},result:{points,waypointIndices}};
 }
 
 export function profileSegments(profile) {
@@ -131,7 +132,9 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
   }
   function draw() {
     width=Math.max(260,svg.clientWidth||640);
-    bounds=profileBounds(series);
+    const elevationBounds=profileBounds(series);
+    const guideLength=Math.max(0,...guides.map(guide=>Number.isFinite(guide.distance)?guide.distance:0));
+    bounds=elevationBounds||(guideLength>0?{length:guideLength}:null);
     const lastLabel=[-Infinity,-Infinity],positionedGuides=[];
     if(bounds)for(const guide of guides) {
       if(!Number.isFinite(guide.distance)||guide.distance<0||guide.distance>bounds.length)continue;
@@ -145,10 +148,10 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
     svg.setAttribute('height',height);svg.setAttribute('viewBox',`0 0 ${width} ${height}`);svg.replaceChildren();
     svg.removeAttribute('hidden');
     if(!bounds){svg.setAttribute('aria-label','Elevation profile unavailable');hover(null);return;}
-    for(let z=bounds.min;z<=bounds.max+1e-6;z+=bounds.step) {
+    if(elevationBounds)for(let z=bounds.min;z<=bounds.max+1e-6;z+=bounds.step) {
       svg.append(el('line',{x1:left,x2:width-right,y1:y(z),y2:y(z),stroke:'#e0e5da'}),el('text',{x:left-7,y:y(z)+3,'text-anchor':'end',class:'profile-axis'},Math.round(z)));
     }
-    svg.append(el('text',{x:2,y:12,class:'profile-axis'},'m'));
+    if(elevationBounds)svg.append(el('text',{x:2,y:12,class:'profile-axis'},'m'));
     const ticks=axis.aligned?axis.anchors.map(a=>({distance:a.position,label:a.label})):Array.from({length:5},(_,i)=>({distance:bounds.length*i/4,label:`${(bounds.length*i/4000).toFixed(1)}${i===4?axis.provisional?' est. km':' km':''}`}));
     let lastTick=-Infinity;
     for(let i=0;i<ticks.length;i++) {
@@ -173,7 +176,8 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
         el('text',{x:x(guide.distance),y:cy+3.5,'text-anchor':'middle',fill:guide.shared===false?color:'white','font-size':10},guide.number));
       svg.append(group);
     }
-    svg.setAttribute('aria-label',`${series.map(s=>s.stats.partial?`${s.label}, partial route`:`${s.label}, ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} kilometres`).join('; ')}. ${axis.aligned?'Aligned at shared waypoints. ':''}Elevation ${Math.round(bounds.min)} to ${Math.round(bounds.max)} metres. Use left and right arrows to inspect.`);
+    const description=series.map(s=>s.stats.partial?`${s.label}, partial route`:`${s.label}, ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} kilometres`).join('; ');
+    svg.setAttribute('aria-label',`${description?`${description}. `:''}${axis.aligned?'Aligned at shared waypoints. ':''}${elevationBounds?`Elevation ${Math.round(bounds.min)} to ${Math.round(bounds.max)} metres. Use left and right arrows to inspect.`:'Waypoint guides shown; waiting for route elevations.'}`);
     hover(cursor===null?null:Math.min(cursor,bounds.length));
   }
   svg.addEventListener('pointermove',event=>{

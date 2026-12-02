@@ -22,16 +22,18 @@ test('study context shows edited endpoints and stops without any DEM or GPX',asy
 });
 
 test('switching studies displays anchors immediately and ignores late map and recording completions',async()=>{
-  const {createStudyContext}=await modulePromise,map=new MapStub(),visible=new Set();
-  const view=createStudyContext({map,makeMarker:marker=>{visible.add(marker);return {remove:()=>visible.delete(marker)};}});
+  const {createStudyContext}=await modulePromise,map=new MapStub(),visible=new Set(),published=[];
+  const view=createStudyContext({map,makeMarker:marker=>{visible.add(marker);return {remove:()=>visible.delete(marker)};},onGeometry:value=>published.push(value)});
   const first=view.start(c,entry);
   assert.equal(visible.size,3);
+  assert.deepEqual(published[0].markers.map(m=>m.label),['A','1','B'],'the profile receives anchors before terrain loads');
   const second=view.start({...c,id:'two',endpoints:{start:[153,-27],end:[153.1,-27.1]}},{segments:[{waypoints:[]}]});
   assert.deepEqual([...visible].map(m=>m.point),[[153,-27],[153.1,-27.1]]);
   const current=map.getStyle();
   first.basemap({version:8,sources:{},layers:[{id:'stale-map',type:'background'}]});
   first.recording({points:[[0,0],[1,1]],gaps:[]});first.end();
   assert.equal(map.getStyle(),current);assert.equal(visible.size,2);
+  assert.equal(published.length,2,'late recording callbacks cannot replace the current profile guides');
   second.end();assert.equal(visible.size,0);
 });
 

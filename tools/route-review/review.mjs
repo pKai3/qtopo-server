@@ -1058,6 +1058,14 @@ function renderStats() {
   $('stat-down').textContent = stats.descent === null ? '—' : `${Math.round(stats.descent)} m`;
 }
 let profileKey,profileSnapshot;
+function renderLoadingProfile({markers}) {
+  if(state.ready)return;
+  const distances=recordingDistances(markers.map(marker=>marker.point));
+  const guides=markers.map((marker,i)=>({number:marker.label,
+    name:marker.label==='A'?'Start':marker.label==='B'?'End':`Waypoint ${marker.label}`,
+    distance:distances[i],partial:true}));
+  elevationChart.update([],'Route elevations appear as legs are calculated.',guides,{provisional:true},'Loading elevation data…');
+}
 function renderProfile() {
   if(!state.ready)return;
   const series=[],s=section(),route=alternative();
@@ -1083,8 +1091,8 @@ function renderProfile() {
       const [start,end]=selectedRange();recorded=recordingStats(start,end);
     }
     const current=s&&!editing&&!preparing&&!waiting?result:null;
-    const endpoints=current&&sectionEndpoints(state.c,s,state.data.recording);
-    const live=current&&routeAttemptProfile(current,[endpoints.start,...s.waypoints.map(w=>w.point),endpoints.end],calculatedStats);
+    const endpoints=s&&sectionEndpoints(state.c,s,state.data.recording);
+    const live=s&&routeAttemptProfile(current,[endpoints.start,...s.waypoints.map(w=>w.point),endpoints.end],calculatedStats);
     const profileResult=current?.status==='ok'?current:live?.result;
     if(profileResult) {
       let calculated=live?.stats||calculatedStats(profileResult);
@@ -1426,7 +1434,7 @@ async function start() {
   const response=await fetch(reviewPath('/data/manifest.json'));if(!response.ok)throw new Error('Could not load terrain manifest');
   state.manifest=applyStudyDeletions(await response.json());
   $('qtopo-navigation').hidden=!state.manifest.application?.qtopo;
-  try{setLiveSearchPreview(localStorage.getItem('qtopo-review-live-search-preview')==='true',false);}catch{setLiveSearchPreview(false,false);}
+  try{setLiveSearchPreview(localStorage.getItem('qtopo-review-live-search-preview')!=='false',false);}catch{setLiveSearchPreview(true,false);}
   let savedOverlays;try{savedOverlays=JSON.parse(localStorage.getItem('qtopo-review-overlays'))||{};}catch{savedOverlays={};}
   savedOverlays={hillshade:'light',hillshadeOpacity:0.7,...savedOverlays};
   overlayControls=attachOverlayControls($('routing-map-overlays'),{value:savedOverlays,study:true,hillshadeModes:[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Study DEM'}],onChange:value=>{try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(value));}catch{}void applyMapOverlays();}});
@@ -1508,6 +1516,7 @@ async function start() {
     return new maplibregl.Marker({element}).setLngLat(point).addTo(map);
   },readPreview:id=>{try{return JSON.parse(localStorage.getItem(`qtopo-study-context:${id}`));}catch{return null;}},
     savePreview:(id,value)=>{try{localStorage.setItem(`qtopo-study-context:${id}`,JSON.stringify(value));}catch{/* The context preview is optional. */}},
+    onGeometry:renderLoadingProfile,
   });
   attachMapSearch({map,Marker:maplibregl.Marker,lookup:createPlaceSearch({countryCode:null}),onChoose:result=>{
     studyEditor.chooseSearch(result);

@@ -107,9 +107,14 @@ test('completed legs replace live prefixes and disabling, failure or a fresh att
   const stats=leg=>routeStats(leg.points,()=>100),preview={points:[anchors[0],point(40)]};
   const running={status:'running',completedLegs:[],provisionalLegs:[preview]};
   assert.equal(profileTravelParts(routeAttemptProfile(running,anchors,stats).stats,'purple')[0].provisional,true);
-  assert.equal(routeAttemptProfile({...running,provisionalLegs:[]},anchors,stats),null);
-  assert.equal(routeAttemptProfile({...running,status:'error'},anchors,stats),null);
-  assert.equal(routeAttemptProfile({status:'queued'},anchors,stats),null);
+  for(const attempt of [null,{...running,provisionalLegs:[]},{...running,status:'error'},{status:'queued'}]) {
+    const waiting=routeAttemptProfile(attempt,anchors,()=>assert.fail('Unsolved legs must not be sampled'));
+    assert.deepEqual(waiting.result.points,anchors);
+    assert.deepEqual(waiting.result.waypointIndices,[0,1,2]);
+    assert.ok(Math.abs(waiting.stats.length-200)<.01);
+    assert.deepEqual(profileTravelParts(waiting.stats,'purple'),[]);
+    assert.equal(profileAt(waiting.stats.profile,75),null);
+  }
   const completed={...running,completedLegs:[finished]},live=routeAttemptProfile(completed,anchors,stats);
   assert.ok(profileAt(live.stats.profile,75));assert.equal(profileAt(live.stats.profile,150),null);
   assert.equal(profileTravelParts(live.stats,'purple')[0].provisional,false,'completed geometry wins even if an older prefix is present');

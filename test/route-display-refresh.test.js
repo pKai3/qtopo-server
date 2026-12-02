@@ -207,15 +207,22 @@ test('completed-leg geometry updates only on leg, anchor, selection or map-sourc
   for(const item of sources.values())assert.equal(item.data.features.length,0,'leaving a study immediately clears all route geometry');
 });
 
-test('live preview is an optional browser display preference, separate from route costs and recalculation',()=>{
+test('live preview defaults on and remembers an explicit off preference separately from route costs',()=>{
   const html=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/index.html'),'utf8');
   const input=html.match(/<input id="live-search-preview"[^>]*>/)?.[0];
-  assert.ok(input);assert.doesNotMatch(input,/checked/);assert.ok(html.indexOf(input)>html.indexOf('id="routing-settings"'));
+  assert.ok(input);assert.match(input,/checked/);assert.ok(html.indexOf(input)>html.indexOf('id="routing-settings"'));
   const control={},calls=[],writes=[];
   const {setLiveSearchPreview}=functions(['setLiveSearchPreview'],{$:()=>control,attempts:{setSearchPreview:value=>calls.push(value)},
     localStorage:{setItem:(...value)=>writes.push(value)}});
   setLiveSearchPreview(true,false);assert.equal(control.checked,true);assert.deepEqual(calls,[true]);assert.deepEqual(writes,[]);
   setLiveSearchPreview(false);assert.equal(control.checked,false);assert.deepEqual(writes,[['qtopo-review-live-search-preview','false']]);
+  const restore=source.match(/^  try\{setLiveSearchPreview\(localStorage\.getItem\('qtopo-review-live-search-preview'\).*$/m)[0];
+  for(const saved of [null,'true','false','unavailable']) {
+    const localStorage={getItem(){if(saved==='unavailable')throw new Error('Storage unavailable');return saved;}};
+    new Function('localStorage','setLiveSearchPreview',restore)(localStorage,setLiveSearchPreview);
+    assert.equal(control.checked,saved!=='false');
+  }
+  assert.equal(writes.length,1,'restoring the default does not overwrite the saved choice');
 });
 
 test('map A and B retain orange identity for endpoint, GPX and drawn routes',()=>{
@@ -266,13 +273,50 @@ test('the elevation view publishes live legs, skips numeric-only progress and re
   assert.equal(profileTravelParts(updates[1].series[0].stats,'purple')[0].provisional,true);
   assert.equal(updates[1].status,'Calculating route…');
   result={...result,progress:{expanded:1000}};renderProfile();assert.equal(updates.length,2,'numeric progress does not resample/redraw unchanged geometry');
-  result={...result,provisionalLegs:[]};renderProfile();assert.deepEqual(updates[2].series,[],'disabling removes the live profile immediately');
+  result={...result,provisionalLegs:[]};renderProfile();
+  assert.deepEqual(profileTravelParts(updates[2].series[0].stats,'purple'),[],'disabling removes the live curve immediately');
+  assert.deepEqual(updates[2].guides.map(g=>g.number),['A','B'],'guides remain with previews off');
   result={...result,completedLegs:[{status:'ok',points:[[0,0],[.001,0]]}]};renderProfile();
   assert.equal(profileTravelParts(updates[3].series[0].stats,'purple')[0].provisional,false);
   assert.deepEqual(pending,[],'live curves never use the dimmed previous-profile state');
   result={status:'ok',points:[[0,0],[1,1]],stats:second};renderProfile();
   assert.equal(updates.length,5);assert.equal(updates[4].series[0].stats,second);
   assert.equal(updates[4].status,'');assert.equal(updates[4].guides.at(-1).distance,140,'completion replaces both the plotted series and its endpoint guide');
+});
+
+test('elevation guides use lightweight context while the DEM itself is still loading',async()=>{
+  const {recordingDistances}=await import('../tools/route-review/core.mjs');
+  const state={ready:false},updates=[];
+  const {renderLoadingProfile}=functions(['renderLoadingProfile'],{state,recordingDistances,
+    elevationChart:{update:(series,note,guides,axis,status)=>updates.push({series,guides,axis,status})}});
+  const markers=['A','1','2','B'].map((label,i)=>({label,point:[i*.001,0]}));
+  renderLoadingProfile({markers});
+  assert.deepEqual(updates[0].guides.map(g=>g.number),['A','1','2','B']);
+  assert.deepEqual(updates[0].series,[]);assert.equal(updates[0].status,'Loading elevation data…');
+  state.ready=true;renderLoadingProfile({markers});assert.equal(updates.length,1,'ready route curves are left intact');
+});
+
+test('elevation guides are ready while routing inputs load and before any leg starts',async()=>{
+  const {routeAttemptProfile,profileTravelParts}=await import('../tools/route-review/profile.mjs');
+  const {recordingDistances}=await import('../tools/route-review/core.mjs');
+  const s={id:'s',waypoints:[{name:'Saddle',point:[.001,0]},{name:'Summit',point:[.002,0]}]};
+  const state={ready:true,c:{id:'study'},data:{recording:null}},updates=[];
+  let result=null,waiting='Loading Strava heatmap',preparing=null;
+  const {renderProfile}=functions(['renderProfile'],{state,section:()=>s,alternative:()=>null,attempts:{result:()=>result},
+    attemptBeingEdited:()=>false,preferenceMessage:()=>waiting,preparationStatus:()=>preparing,profileKey:undefined,profileSnapshot:undefined,
+    $:()=>({checked:true}),sourceResolution:()=> '1 m DEM',calculatedStats:()=>assert.fail('No route exists to sample'),recordingDistances,
+    sectionEndpoints:()=>({start:[0,0],end:[.003,0]}),routeAttemptProfile,
+    elevationChart:{update:(series,note,guides,axis,status)=>updates.push({series,guides,axis,status})}});
+  for(const phase of ['inputs','terrain','queued','running']) {
+    waiting=phase==='inputs'?'Loading Strava heatmap':null;preparing=phase==='terrain'?{phase:'download'}:null;
+    result=['queued','running'].includes(phase)?{status:phase}:null;
+    renderProfile();const view=updates.at(-1);
+    assert.deepEqual(view.guides.map(g=>g.number),['A',1,2,'B'],phase);
+    assert.ok(view.guides.every((g,i)=>i===0||g.distance>view.guides[i-1].distance));
+    assert.ok(view.guides.every(g=>g.partial));assert.equal(view.axis.provisional,true);
+    assert.deepEqual(profileTravelParts(view.series[0].stats,'purple'),[]);
+    assert.equal(view.status,'Calculating route…');
+  }
 });
 
 test('metadata-only area revisions retain numeric buffers and route results; real grid/water changes do not',()=>{

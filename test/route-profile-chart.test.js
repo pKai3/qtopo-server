@@ -141,3 +141,29 @@ test('live chart draws search paths dashed, keeps gaps blank and replaces them w
     svg.events.keydown({key:'End',preventDefault(){}});assert.equal(located.at(-1)[0].point.elevation,200);
   });
 });
+
+test('waypoint guides appear before the first route elevation without inventing a curve or height axis',async()=>{
+  await chart(({svg,readout,located,component,resize,stats})=>{
+    const guides=[{number:'A',name:'Start',distance:0},{number:1,name:'Saddle',distance:300},
+      {number:2,name:'Summit',distance:700},{number:'B',name:'End',distance:1000}].map(g=>({...g,partial:true}));
+    const waiting={length:1000,partial:true,profile:[{distance:0,elevation:null},{distance:1000,elevation:null}],travelSegments:[]};
+    component.update([{id:'attempt',label:'Proposed Route',color:'#7550b3',stats:waiting}],'Waiting',guides,{provisional:true},'Calculating route…');
+    for(const width of [1000,300]) {
+      svg.clientWidth=width;resize();
+      const markers=svg.children.filter(n=>n.attributes?.['data-waypoint']);
+      assert.deepEqual(markers.map(n=>n.attributes['data-waypoint']),['A','1','2','B']);
+      for(const marker of markers) {
+        const line=marker.children[1].attributes;
+        assert.ok(Number(line.y2)>Number(line.y1));assert.ok(Number(line.x1)>=48&&Number(line.x1)<=width-18);
+      }
+      assert.ok(!svg.children.some(n=>n.attributes?.['data-profile']));
+      assert.ok(!svg.children.some(n=>n.textContent==='m'),'height scale waits for sampled elevations');
+      assert.match(svg.attributes['aria-label'],/Waypoint guides shown/);assert.doesNotMatch(svg.attributes['aria-label'],/NaN/);
+      svg.events.keydown({key:'End',preventDefault(){}});assert.deepEqual(located.at(-1),[]);
+    }
+    assert.match(readout.textContent,/Calculating route/);
+    component.update([{id:'attempt',label:'Proposed Route',color:'#7550b3',stats}],'Ready',guides);
+    assert.ok(svg.children.some(n=>n.attributes?.['data-profile']==='attempt'));
+    assert.equal(svg.children.filter(n=>n.attributes?.['data-waypoint']).length,4);
+  });
+});

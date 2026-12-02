@@ -167,8 +167,8 @@
         <div id="sidebar-panel-routing" class="sidebar-panel" role="tabpanel" data-sidebar-panel="routing" aria-labelledby="sidebar-tab-routing" tabindex="0" hidden>
           <section class="routing-tab-content">
         <details id="routing-settings" class="compact-panel sidebar-section" open><summary>Routing settings</summary>
-          <label class="compact-check"><input id="live-search-preview" type="checkbox" aria-describedby="live-search-preview-help"> Live search preview</label>
-          <p id="live-search-preview-help" class="fine">Shows new searches on the map and elevation profile; use Recalculate for the current route. Turning off hides previews immediately. Paths may jump between branches; stats and exports use finished routes.</p>
+          <label class="compact-check" title="Shows new searches on the map and elevation profile. Use Recalculate for the current route. Turning off hides previews; stats and exports use finished routes."><input id="live-search-preview" type="checkbox" checked aria-describedby="live-search-preview-help"> Live search preview</label>
+          <p id="live-search-preview-help" class="sr-only">Shows new searches on the map and elevation profile; use Recalculate for the current route. Turning off hides previews immediately. Paths may jump between branches; stats and exports use finished routes.</p>
           <div class="routing-profiles" role="group" aria-labelledby="routing-profile-label">
             <label id="routing-profile-label" for="routing-profile">Saved routing profiles</label>
             <div class="routing-profile-picker"><select id="routing-profile"><option value="">Choose a profile…</option></select><button id="load-routing-profile" disabled>Load</button></div>
@@ -178,8 +178,8 @@
             <p id="routing-profile-status" class="fine" role="status">Remember settings for a person or region. Saved in this browser across studies; export to share.</p>
           </div><div class="trail-options">
             <div class="overlay-heading">Routing mode</div>
-            <div id="routing-mode" class="overlay-segments" role="group" aria-label="Routing mode"></div>
-            <p class="fine">Strava uses heatmap strength instead of mapped trails. Its exit penalty starts after roughly 24 m following near a trace centre; simply crossing a trace does not incur it. Required stops reset that history. Both enables both sources. Overlay visibility and colour only change the display.</p>
+            <div id="routing-mode" class="overlay-segments" role="group" aria-label="Routing mode" aria-describedby="routing-mode-help" title="Strava follows heatmap traces; Both also uses mapped trails. Its exit penalty starts after roughly 24 m following a trace, resets at required stops, and does not apply to simply crossing a trace. Overlay visibility and colour only change the display."></div>
+            <p id="routing-mode-help" class="sr-only">Strava uses heatmap strength instead of mapped trails. Its exit penalty starts after roughly 24 m following near a trace centre; simply crossing a trace does not incur it. Required stops reset that history. Both enables both sources. Overlay visibility and colour only change the display.</p>
             <div id="routing-heatmap-options" class="heatmap-options" hidden>
               <label id="routing-heatmap-source-label" for="routing-heatmap-source" class="heatmap-source" hidden>Routing source<select id="routing-heatmap-source"><option value="global">Global heatmap</option></select></label>
               <label for="routing-heatmap-activity">Routing activities<select id="routing-heatmap-activity"></select></label>
