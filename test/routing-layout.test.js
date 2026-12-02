@@ -30,24 +30,23 @@ function fixture({compact=false,profileOpen=true}={}) {
   };
 }
 
-test('compact routing moves the original header and search into the drawer and restores their desktop order',async()=>{
+test('routing layout leaves persistent navigation/search and drawer controls in place across sizes',async()=>{
   const {attachRoutingLayout}=await import('../tools/route-review/routing-layout.mjs');
-  const f=fixture(),layout=attachRoutingLayout(f);
-  const input={value:'Mount Barney'},onSubmit=()=>{};
+  const f=fixture();
+  f.panel.prepend(f.header);
+  const layout=attachRoutingLayout(f),input={value:'Mount Barney'},onSubmit=()=>{};
   f.tools.input=input;f.tools.onSubmit=onSubmit;
-  assert.deepEqual(f.body.children,[f.header,f.main]);
-  assert.deepEqual(f.home.children,[f.tools,f.afterTools]);assert.equal(f.drawer.hidden,true);
-  f.change(true);
-  assert.equal(f.panel.children[0],f.header);assert.equal(f.drawer.children[0],f.tools);assert.equal(f.drawer.hidden,false);
-  f.drawer.open=true;input.value='-28.28, 152.69';
-  f.change(false);
-  assert.deepEqual(f.body.children,[f.header,f.main]);assert.deepEqual(f.home.children,[f.tools,f.afterTools]);
-  assert.equal(f.tools.input,input);assert.equal(f.tools.input.value,'-28.28, 152.69');assert.equal(f.tools.onSubmit,onSubmit);
-  f.change(true);assert.equal(f.drawer.open,true,'orientation changes preserve the search disclosure');
+  for(const compact of [true,false,true]) {
+    f.change(compact);
+    assert.deepEqual(f.body.children,[f.main]);
+    assert.equal(f.panel.children[0],f.header);
+    assert.deepEqual(f.home.children,[f.tools,f.afterTools]);
+    assert.equal(f.tools.input,input);assert.equal(f.tools.onSubmit,onSubmit);
+  }
   assert.equal(f.resizeCalls.length,4);
   layout.destroy();
-  assert.deepEqual(f.body.children,[f.header,f.main]);assert.deepEqual(f.home.children,[f.tools,f.afterTools]);
-  assert.equal(f.drawer.hidden,true);assert.equal(f.media.events.size,0);assert.equal(f.panel.events.size,0);
+  assert.equal(f.panel.children[0],f.header);assert.deepEqual(f.home.children,[f.tools,f.afterTools]);
+  assert.equal(f.media.events.size,0);assert.equal(f.panel.events.size,0);
 });
 
 test('phone elevation starts collapsed without overwriting the desktop profile preference',async()=>{

@@ -30,6 +30,8 @@ import {createStudyContext,setStudyStyle} from './study-context.mjs';
 import {attachSidebarTabs} from './sidebar.mjs';
 import {createWaypointReorder,reorderWaypoints} from './waypoint-reorder.mjs';
 import {attachMapShell,COMPACT_MAP_QUERY} from './map-shell.mjs';
+import {collapsedAttributionControl} from './map-attribution.mjs';
+import {attachMapToolbar} from './map-toolbar.mjs';
 import {attachRoutingLayout} from './routing-layout.mjs';
 
 const $ = id => document.getElementById(id);
@@ -51,8 +53,9 @@ let studyMap,studyContextView,draftReturnReady=false,draftReturnId,stateSelector
 let manifestRefresh=Promise.resolve();
 const mapShell=attachMapShell({panel:'#map-panel',toggle:'#map-panel-toggle',fullscreen:'#map-fullscreen-toggle',
   storageKey:'qtopo-routing-panel',onResize:()=>map?.resize()});
-const routingLayout=attachRoutingLayout({shell:mapShell,panel:$('map-panel'),header:document.querySelector('body>header'),tools:document.querySelector('.map-tools'),
-  drawer:$('routing-map-tools-drawer'),profile:$('elevation-panel'),media:matchMedia(COMPACT_MAP_QUERY),onResize:()=>map?.resize()});
+const mapToolbar=attachMapToolbar($('map-toolbar'));
+const routingLayout=attachRoutingLayout({shell:mapShell,panel:$('map-panel'),
+  profile:$('elevation-panel'),media:matchMedia(COMPACT_MAP_QUERY),onResize:()=>map?.resize()});
 const coverage=createCoverageCoordinator({
   prepare:request=>studyEditor.prepareCoverage(request),retry:id=>studyEditor.retryCoverage(id),
   onReady:job=>refreshManifest(job),
@@ -618,7 +621,8 @@ function updateQldContext() {
   }
 }
 async function providerFor(point) {
-  if(!studyMapProvider(point))return null;
+  const region=studyMapProvider(point);
+  if(!region||region==='canada')return region;
   stateSelector ||= fetch('/assets/basemap-regions.geojson',{signal:AbortSignal.timeout(15000)}).then(async response=>{
     if(!response.ok)throw new Error('Could not load the state boundary.');
     return createStateSelector(await response.json());
@@ -627,8 +631,8 @@ async function providerFor(point) {
 }
 async function loadBasemap(point) {
   if(!state.manifest.application?.qtopo)return null;
-  const profile=$('routing-basemap').value||'default',key=`${profile}/auto`;
-  if(!baseStyles.has(key))baseStyles.set(key,fetch(`/styles/${profile}/auto.json`,{signal:AbortSignal.timeout(15000)}).then(async response=>{
+  const profile=$('routing-basemap').value||'default',region=studyMapProvider(point)==='canada'?'canada':'auto',key=`${profile}/${region}`;
+  if(!baseStyles.has(key))baseStyles.set(key,fetch(`/styles/${profile}/${region}.json`,{signal:AbortSignal.timeout(15000)}).then(async response=>{
     if(response.status===404) {
       const provider=await providerFor(point);
       if(provider)response=await fetch(`/styles/${profile==='default'?'readable':profile}/${provider}.json`,{signal:AbortSignal.timeout(15000)});
@@ -1408,6 +1412,7 @@ async function start() {
   $('qtopo-navigation').hidden=!state.manifest.application?.qtopo;
   try{setLiveSearchPreview(localStorage.getItem('qtopo-review-live-search-preview')==='true',false);}catch{setLiveSearchPreview(false,false);}
   let savedOverlays;try{savedOverlays=JSON.parse(localStorage.getItem('qtopo-review-overlays'))||{};}catch{savedOverlays={};}
+  savedOverlays={hillshade:'light',hillshadeOpacity:0.7,...savedOverlays};
   overlayControls=attachOverlayControls($('routing-map-overlays'),{value:savedOverlays,study:true,hillshadeModes:[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'compute',label:'Study DEM'}],onChange:value=>{try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(value));}catch{}void applyMapOverlays();}});
   try{const saved=localStorage.getItem('qtopo-review-grey-outside');if(saved!==null)$('grey-outside').checked=saved==='true';}catch{}
   $('grey-outside').onchange=()=>{try{localStorage.setItem('qtopo-review-grey-outside',String($('grey-outside').checked));}catch{}studyMap?.setOutside(state.c?.bounds,$('grey-outside').checked);};
@@ -1428,7 +1433,7 @@ async function start() {
     renderRoutingHeatmapSources();
     if(state.review&&heatmapKey!==heatmapInputKey(state.review.routing)){save();updateAttempts();}
     void applyMapOverlays();
-    $('routing-basemap').replaceChildren(...catalog.profiles.filter(p=>isBasemap(p)&&!isCopyOnlyBasemap(p)&&!p.hidden).map(p=>new Option(p.name,p.id)));
+    $('routing-basemap').replaceChildren(...catalog.profiles.filter(p=>isBasemap(p)&&!isCopyOnlyBasemap(p)&&(!p.hidden||p.id===previous)).map(p=>new Option(p.name,p.id)));
     $('routing-basemap').value=catalog.profiles.some(p=>p.id===previous)?previous:'default';
     renderBasemapCopyButtons();
   }).catch(()=>{});
@@ -1470,13 +1475,13 @@ async function start() {
   pendingRouteAnimation=createPendingRouteAnimation({map,isVisible:()=>state.ready&&!studyEditor.previewing&&$('show-attempts').checked&&(layerOpacities['show-attempts']?.value??1)>0});
   overlays=createMapOverlays(map);processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{onStatus:text=>overlayControls.setHeatmapStatus(text)});
   map.on('remove',()=>processedHeatmap.dispose());
-  map.on('remove',()=>{routingLayout.destroy();mapShell.destroy();});
+  map.on('remove',()=>{routingLayout.destroy();mapToolbar.destroy();mapShell.destroy();});
   map.on('style.load',()=>{originalOpacities.clear();void applyMapOverlays();if(state.ready&&state.c)void refreshDisplay(state.c);});
   map.on('moveend',()=>{if(overlayControls.value.hillshade!=='off')void applyMapOverlays();});
   new ResizeObserver(()=>map.resize()).observe($('map'));
   map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
   map.addControl(new maplibregl.ScaleControl({maxWidth:110,unit:'metric'}),'bottom-right');
-  map.addControl(new maplibregl.AttributionControl({compact:true}),'bottom-right');
+  map.addControl(collapsedAttributionControl(maplibregl.AttributionControl),'bottom-left');
   map.doubleClickZoom.disable();map.touchZoomRotate.disableRotation();
   studyMap=createStudyMap({map,Marker:maplibregl.Marker,onMove:(index,point)=>studyEditor.move(index,point),onBoundsChange:(bounds,options)=>studyEditor.changeBounds(bounds,options),onError:message=>notice(message,true),
     providerFor,getProfile:()=>$('routing-basemap').value||'readable',

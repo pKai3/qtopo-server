@@ -30,6 +30,12 @@ test('new study requests require one valid source, bounded coordinates and margi
     {title:'x',gpx:22}])assert.throws(()=>validateRequest(bad));
 });
 
+test('Canadian acquisition is available without the optional Australian fetcher',async t=>{
+  const root=await directory(t),jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk});t.after(()=>jobs.close());
+  assert.equal(jobs.list().fetchingConfigured,true);
+  assert.deepEqual(jobs.list().supportedFetchProviders,['canada-mrdem-30']);
+});
+
 test('explicit study bounds ignore automatic margin and failed GPX areas can be revised without replacing recordings',async t=>{
   const bounds=[151.99,-28.01,152.01,-27.99];
   assert.deepEqual(validateRequest({...endpoint,bounds,marginMetres:2000}).bounds,bounds);
@@ -305,6 +311,35 @@ test('coverage planning uses original ranges, validates waypoints and retains wa
   for(const segments of [[{start:0,end:9,waypoints:[]}],[{start:0,end:1,waypoints:[[NaN,4]]}],[{start:0,end:1,waypoints:[],directory:'/private'}]])assert.throws(()=>coverageRequest({...request,segments},snapshot));
   await fs.writeFile(path.join(snapshot.directory,'full-route.json'),'changed');
   assert.throws(()=>coverageRequest(request,snapshot),/checksum/);
+});
+
+test('Canadian terrain cannot reuse legacy BC water proof in Alberta',async t=>{
+  const root=await directory(t),c=await terrainFixture(root,'canada',{kind:'endpoints',water:true}),dir=path.join(root,c.id);
+  const x=6378137*-115.57*Math.PI/180,y=6378137*Math.asinh(Math.tan(51.18*Math.PI/180));
+  c.grid.transform=[x-1500,1000,0,y+1500,0,-1000];c.bounds=[-115.59,51.16,-115.55,51.20];
+  c.endpoints={start:[-115.57,51.18],end:[-115.569,51.181]};c.water=emptyWater(c.bounds);
+  const request={caseId:c.id,segments:[{endpoints:c.endpoints,waypoints:[]}]},snapshot={case:c,directory:dir};
+  assert.equal(coverageRequest(request,snapshot).ready,false);
+  c.water.featureCount=1;
+  assert.equal(coverageRequest(request,snapshot).ready,false,'even nonempty old BC polygons cannot establish Alberta coverage');
+  c.water.jurisdiction={provider:'ab',url:'https://geospatial.alberta.ca/titan/rest/services/boundary/goa_administrative_area/MapServer/0',complete:true,spatialRel:'esriSpatialRelWithin',queryBounds:c.bounds,count:1,objectIds:[1]};
+  assert.equal(coverageRequest(request,snapshot).ready,true);
+  for(const tileCoverage of [null,{complete:true,plan:{}}]) {
+    c.water.tileCoverage=tileCoverage;assert.equal(coverageRequest(request,snapshot).ready,false,'invalid present tiles cannot fall back to valid jurisdiction');
+  }
+  delete c.water.tileCoverage;
+  c.water.jurisdiction.url='https://wrong.example/';assert.equal(coverageRequest(request,snapshot).ready,false);
+  c.water.jurisdiction.url='https://geospatial.alberta.ca/titan/rest/services/boundary/goa_administrative_area/MapServer/0';
+  c.water.coverageBounds=[-115.60,51.15,-115.54,51.21];
+  assert.equal(coverageRequest(request,snapshot).ready,false,'proof must cover the whole retained water asset');
+  c.water.coverageBounds=c.bounds;
+  c.water.jurisdiction.queryBounds=[-115.58,51.17,-115.56,51.19];
+  assert.equal(coverageRequest(request,snapshot).ready,false,'whole terrain extent needs provincial proof');
+  const {planTiles}=require('../scripts/canada-water-tiles'),sha='a'.repeat(64),plan=planTiles(c.bounds,1,sha);
+  c.water.featureCount=0;c.water.tileCoverage={complete:true,plan,index:{bytes:100,sha256:sha},
+    tiles:plan.tiles.map(t=>({id:t.id,complete:true,bytes:100,sha256:sha,featureCount:0,vertexCount:0,sourceExtents:{}}))};
+  assert.equal(coverageRequest(request,snapshot).ready,true,'complete decoded-empty CBMT tiles establish shared coverage');
+  c.water.tileCoverage.tiles=[];assert.equal(coverageRequest(request,snapshot).ready,false);
 });
 
 test('coverage deduplicates failed requests and retries only on explicit request',async t=>{
@@ -607,7 +642,7 @@ test('local API persists and publishes studies without exposing originals or all
     const bytes=body===undefined?'':JSON.stringify(body),origin=`http://127.0.0.1:${server.address().port}`;
     const req=http.request(origin+route,{method,headers:{...(method==='POST'?{'Content-Type':'application/json',Origin:origin}:{}),...headers}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,text,json:()=>JSON.parse(text)}));});req.on('error',reject);req.end(bytes);
   });
-  const config=(await request('/api/studies')).json();assert.equal(config.enabled,true);assert.deepEqual(config.supportedFetchProviders,['qld','nsw']);
+  const config=(await request('/api/studies')).json();assert.equal(config.enabled,true);assert.deepEqual(config.supportedFetchProviders,['qld','nsw','canada-mrdem-30']);
   for(const name of ['pending-route.mjs','processed-heatmap.mjs','processed-heatmap-worker.mjs','processed-heatmap-display.mjs','heatmap-following.mjs'])assert.equal((await request('/'+name)).status,200,`${name} is served to the browser`);
   assert.equal((await request('/api/studies/cleanup',{method:'POST',body:{}})).status,200);
   assert.equal((await request('/api/studies/cleanup',{method:'POST',body:{caseId:'existing'}})).status,400);

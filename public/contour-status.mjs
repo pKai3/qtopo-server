@@ -59,11 +59,12 @@ export function addAvailableProfiles(select, current, incoming) {
 
 export function attachContourStatus({ element, panel, document: doc = globalThis.document, fetchImpl = globalThis.fetch,
   available = false, revision, onProfiles = () => {}, setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout } = {}) {
-  if (!element || !doc) return { destroy() {} };
+  if (!doc) return { destroy() {} };
   let timer, controller, stopped = false, catalogReady = available, catalogRevision = revision;
   // Readable must adopt a publication even with its controls collapsed.
   const visible = () => !stopped && !doc.hidden;
   function draw(value) {
+    if (!element) return;
     if (element.textContent !== value.text) element.textContent = value.text;
     element.hidden = value.hidden; element.dataset.state = value.state;
   }
@@ -78,7 +79,7 @@ export function attachContourStatus({ element, panel, document: doc = globalThis
       if (!response.ok) throw new Error('Preparation status unavailable');
       const data = await response.json(), formatted = formatContourStatus(data);
       if (!visible() || request.signal.aborted) return;
-      element.title=formatted.text;
+      if (element) element.title=formatted.text;
       if(data.available)formatted.text=['error','waiting-space'].includes(data.phase)?'NSW contours ready · update paused (see Status)':data.phase==='ready'?'NSW contours ready':'NSW contours ready · update running (see Status)';
       draw(formatted);
       if (!data.available || !data.enabled) catalogReady = false;

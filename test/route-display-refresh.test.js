@@ -19,6 +19,16 @@ const makeCase=()=>({id:'study',kind:'endpoints',assetRevision:'old',bounds:[152
   grid:{crs:'EPSG:3857',encoding:'float32-le',width:2,height:2,transform:[0,1,0,2,0,-1],nodata:-9999},
   files:{'elevation.f32':{sha256:'dem',bytes:16},'water.geojson':{sha256:'water',bytes:80}}});
 
+test('Canadian studies and Australian studies cache their own basemap styles',async()=>{
+  const {studyMapProvider}=await import('../tools/route-review/study-map.mjs'),requests=[];
+  const {loadBasemap}=functions(['loadBasemap'],{state:{manifest:{application:{qtopo:true}}},$:()=>({value:'default'}),studyMapProvider,
+    baseStyles:new Map(),fetch:async url=>{requests.push(url);return {ok:true,json:async()=>({url})};},providerFor:async()=>null});
+  assert.equal((await loadBasemap([-115.57,51.18])).url,'/styles/default/canada.json');
+  assert.equal((await loadBasemap([152,-28])).url,'/styles/default/auto.json');
+  await loadBasemap([-123,50]);
+  assert.deepEqual(requests,['/styles/default/canada.json','/styles/default/auto.json']);
+});
+
 test('routing source and activity handlers recalculate without changing independent map display choices',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');

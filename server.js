@@ -454,7 +454,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   app.get('/api/providers', async (req, res) => {
     await Promise.all([profileCatalog.refresh(), contours.refresh(), relief.refresh()]);
     const available = profileCatalog.list().map(p => currentProfile(p.id)).filter(Boolean);
-    const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x']);
+    const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x', 'mobile-light', 'readable-light', 'nsw-2m']);
     res.set('Cache-Control', 'no-cache').json({
       heatmapSources: heatmapCatalog(stravaSources),
       routing: routeReview?{href:'/routing/'}:null,
@@ -504,7 +504,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const browserStyle = absoluteStyle((await styles.get(p, await profileFor(req))).style, origin(req));
     // Bypass previously cached raw Esri tiles without invalidating PNG caches.
     if (p.id === 'qld') for (const source of Object.values(browserStyle.sources || {})) {
-      if (source.type === 'vector') source.tiles = source.tiles.map(url => `${url}?values=2`);
+      if (source.type === 'vector') source.tiles = source.tiles.map(url => {
+        const [pathname,query]=url.split('?');
+        if(!pathname.startsWith(`${origin(req)}/vector/qld/`))return url;
+        const params=new URLSearchParams(query||'');params.set('values','2');
+        return `${pathname}?${params}`;
+      });
     }
     if (p.tileMap) for (const source of Object.values(browserStyle.sources || {})) {
       // Only the provider's base tiles are sparse; prepared 2 m contours have
@@ -689,7 +694,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const p = providerFor(req, 'vector');
     const name = req.params.file;
     if (!/^sprite(@2x)?\.(png|json)$/.test(name)) throw httpError('Invalid sprite resource', 400);
-    const url = `${p.spriteBase||p.resourceBase+'/sprites'}/${name}`;
+    const url = p.spriteUrl ? p.spriteUrl + name.slice('sprite'.length) : `${p.spriteBase||p.resourceBase+'/sprites'}/${name}`;
     const kind = name.endsWith('.png') ? 'image' : 'json';
     const file = path.join(config.resourceDir, 'v2', p.id, hash(url), name);
     await holdFile(file);

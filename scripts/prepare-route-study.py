@@ -22,6 +22,7 @@ import tempfile
 import threading
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import route_display
+import dem_canada
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -810,7 +811,52 @@ def footprint_covers(geometry, bounds):
     return True
 
 
+def fetch_canadian_region(spec, directory, progress, guard, points, reuse_dirs=()):
+    """Retain native Canadian windows before the common review reprojection."""
+    bounds=spec['bounds']; directory.mkdir(parents=True,exist_ok=True)
+    metadata_file=directory/'metadata.json'
+    if metadata_file.is_file():
+        meta=json.loads(metadata_file.read_text())
+        if meta.get('request',{}).get('bbox_epsg4326')!=bounds or meta.get('source',{}).get('id')!=dem_canada.SOURCE_ID:
+            raise ValueError('Retained Canadian terrain belongs to another request')
+        raster=directory/'elevation.tif'
+        if not raster.is_symlink() and raster.is_file() and terrain.sha(raster)==meta.get('crop',{}).get('sha256'):
+            info=json.loads(terrain.run('gdalinfo','-json',raster)); dem_canada._checked_info(info)
+            if info['size']==meta['crop']['size'] and info['geoTransform']==meta['crop']['geotransform']:
+                progress('download','Reusing checked 30 m Canadian terrain…',downloadedBytes=meta.get('download',{}).get('body_bytes',0),completed=1,total=1,reused=1,activeDownloads=0,downloadWorkers=1)
+                return 30
+        for name in ('elevation.tif','metadata.json'):
+            path=directory/name
+            if path.exists(): path.rename(directory/(name+'.rejected-'+uuid.uuid4().hex))
+    report_lock=threading.RLock(); last_report=0
+    def report(force=False):
+        nonlocal last_report
+        with report_lock:
+            if not force and time.monotonic()-last_report<.25:return
+            last_report=time.monotonic()
+            progress('download','Downloading bounded 30 m Canadian terrain windows…',downloadedBytes=ledger.downloaded,
+                     completed=0,total=1,reused=0,activeDownloads=1,downloadWorkers=1)
+    ledger=DownloadLedger(directory/'download-budget.json',fingerprint(bounds),on_change=report)
+    remaining=MAX_DOWNLOAD-ledger.charged
+    if remaining<=0:raise ValueError('The study download budget is exhausted; retained Canadian ranges remain available for retry')
+    atomic_json(directory/'selection.json',{'bounds':bounds,'routeAnchorIdentity':fingerprint([p[:2] for p in points]),
+                'selection':{'provider':dem_canada.SOURCE_ID,'rasterId':None,'spacing':30}})
+    report(True)
+    meta=dem_canada.fetch_mrdem_region(bounds,directory,max_download_bytes=remaining,max_pixels=MAX_CELLS,
+                                     reserve=ledger.reserve,on_bytes=ledger.observe,guard=guard,reuse_dirs=reuse_dirs)
+    meta['download'].update(body_bytes=ledger.downloaded,budget_charged_bytes=ledger.charged,maximum_bytes=MAX_DOWNLOAD)
+    atomic_json(metadata_file,meta)
+    progress('download','Checked 30 m Canadian terrain is ready for reprojection',downloadedBytes=ledger.downloaded,
+             completed=1,total=1,reused=0,activeDownloads=0,downloadWorkers=1)
+    return 30
+
+
 def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_dirs=()):
+    if dem_canada.supports(spec['bounds']):
+        # Reject incomplete basemap-water coverage before any large DEM read.
+        # The completed barrier cache also serves the later rounded review grid.
+        water_tools.preflight_canadian_water(dem_canada.review_bounds(spec['bounds']),directory.parent/'water',progress,guard)
+        return fetch_canadian_region(spec,directory,progress,guard,points,reuse_dirs)
     if not fetcher_dir or not (fetcher_dir / 'dem_arcgis.py').is_file():
         raise ValueError('The shared terrain fetcher is not configured for this viewer')
     module_spec = importlib.util.spec_from_file_location('study_dem_acquisition', fetcher_dir/'dem_arcgis.py')
@@ -1133,6 +1179,9 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             verify_asset(output/spec['id'],name,proof)
         if not result.get('water') or not contains(result['water'].get('coverageBounds',[]),result['bounds']):
             raise ValueError('Completed preparation is missing checked water coverage')
+        if (dem_canada.supports(result['bounds']) and
+                not water_tools.checked_canadian_water(result['water'],result['bounds'])):
+            raise ValueError('This completed Canadian study lacks verified water coverage. Create a new study to reuse its terrain and refresh mapped water.')
         result['studyInputFiles']={'request':request_file_sha,**({'gpx':spec['sourceSha256']} if full and not coverage else {})}
         atomic_json(output/'case.json',result)
         return finish_display(result,output,progress)
@@ -1164,7 +1213,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
         target = job_dir/'terrain'; target.mkdir(exist_ok=True)
         reusable=[original_dir.parent.parent/'terrain'] if coverage and original_dir.parent.name=='output' else []
         spacing = fetch_region(spec,target,fetcher_dir,progress,guard,points,reuse_dirs=reusable)
-        spec['contourIntervalMetres'] = 1 if spacing <= 1 else 5
+        spec['contourIntervalMetres'] = 1 if spacing <= 1 else 5 if spacing <= 5 else 20
         progress('preparation','Preparing the numeric routing grid…')
         if coverage:
             result = terrain.prepare_terrain(spec,target,stage,enumerate(points),defer_display=True)

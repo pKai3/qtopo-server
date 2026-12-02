@@ -13,6 +13,9 @@ export function downloadChunkLayers() {
     {id:'study-download-outline',type:'line',source:'study-downloads',paint:{'line-color':color,'line-width':1,'line-opacity':.7}}];
 }
 export function studyMapProvider([lng,lat]) {
+  // Map access only; numerical terrain and water have their own checked
+  // coverage. The explicit Canadian basemap is not part of Australia auto.
+  if(lng>=-141&&lng<=-52&&lat>=41&&lat<=84)return 'canada';
   if(lng>=138&&lng<=155&&lat>=-29.2&&lat<=-9)return 'qld';
   if(lng>=140.9&&lng<=154&&lat>=-37.6&&lat<=-28.15)return 'nsw';
   return null;
@@ -161,7 +164,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     const center=map.getCenter(),selection=++selectionRevision;
     let current;
     try{
-      const next=integrated?'auto':null;
+      const next=integrated?((await providerFor([center.lng,center.lat]))==='canada'?'canada':'auto'):null;
       if(!active||selection!==selectionRevision||(!force&&next===provider))return;
       provider=next;current=++revision;controller?.abort();controller=new AbortController();
       const profile=getProfile(),key=`${profile}/${next}`;let base=styles.get(key);

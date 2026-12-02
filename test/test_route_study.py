@@ -267,6 +267,42 @@ class BudgetTests(TemporaryTest):
                 study.storage_guard(self.root,None)()
 
 
+class CanadianFetchTests(TemporaryTest):
+    def test_water_preflight_blocks_unsupported_coverage_before_dem(self):
+        spec={'bounds':[-115.58,51.16,-115.55,51.19]}
+        with patch.object(study.water_tools,'preflight_canadian_water',side_effect=ValueError('Water tile unavailable')) as water,\
+                patch.object(study.dem_canada,'fetch_mrdem_region') as fetch:
+            with self.assertRaisesRegex(ValueError,'Water tile unavailable'):
+                study.fetch_region(spec,self.root/'terrain',None,lambda *a,**kw:None,lambda *a:None,[])
+        fetch.assert_not_called()
+        self.assertTrue(study.contains(water.call_args.args[0],spec['bounds']))
+
+    def test_builtin_adapter_needs_no_external_fetcher_and_keeps_failed_bytes(self):
+        spec={'bounds':[-115.58,51.16,-115.55,51.19]};target=self.root/'terrain';events=[]
+        def failing(bounds,directory,**options):
+            with options['reserve'](16,'failed fixture range'):
+                options['on_bytes'](3)
+                raise ValueError('Truncated fixture range')
+        with patch.object(study.water_tools,'preflight_canadian_water'),\
+                patch.object(study.dem_canada,'fetch_mrdem_region',side_effect=failing):
+            with self.assertRaisesRegex(ValueError,'Truncated'):
+                study.fetch_region(spec,target,None,lambda *a,**kw:events.append(kw),lambda *a:None,[])
+        budget=json.loads((target/'download-budget.json').read_text())
+        self.assertEqual(budget['attempts'][0]['bodyBytes'],3)
+        self.assertEqual(budget['attempts'][0]['state'],'finished')
+        def complete(bounds,directory,**options):
+            self.assertEqual(options['max_download_bytes'],study.MAX_DOWNLOAD-3)
+            with options['reserve'](16,'complete fixture range'):options['on_bytes'](16)
+            return {'download':{}}
+        with patch.object(study.water_tools,'preflight_canadian_water'),\
+                patch.object(study.dem_canada,'fetch_mrdem_region',side_effect=complete):
+            spacing=study.fetch_region(spec,target,None,lambda *a,**kw:events.append(kw),lambda *a:None,[])
+        self.assertEqual(spacing,30)
+        self.assertEqual(json.loads((target/'metadata.json').read_text())['download']['body_bytes'],19)
+        self.assertEqual(json.loads((target/'selection.json').read_text())['selection']['provider'],'canada-mrdem-30')
+        self.assertEqual(events[-1]['downloadedBytes'],19)
+
+
 class ReuseTests(TemporaryTest):
     def setUp(self):
         super().setUp()
@@ -292,6 +328,10 @@ class ReuseTests(TemporaryTest):
             'contourIntervalMetres':10,'contourMinZoom':10,'contourMaxZoom':16,
             'contourLevels':[{'minZoom':10,'intervalMetres':50},{'minZoom':12,'intervalMetres':10}]}
         self.case['water']['coverageBounds'] = list(self.case['bounds'])
+        self.case['water']['jurisdiction'] = {
+            'provider':'bc','url':study.water_tools.JURISDICTIONS['bc']['url'],
+            'queryBounds':list(self.case['bounds']),'spatialRel':'esriSpatialRelWithin',
+            'objectIds':[1],'count':1,'complete':True}
         self.case['endpoints'] = request()['endpoints']
         for file in self.donor.iterdir():
             self.case['files'][file.name] = {'bytes':file.stat().st_size,'sha256':study.terrain.sha(file)}
@@ -331,6 +371,26 @@ class ReuseTests(TemporaryTest):
         self.assertEqual((self.job/'original.gpx').read_text(),text)
         self.assertNotIn('endpoints',result)
         self.assertNotIn('full-route.json',self.case['files'])
+
+    def test_recovery_does_not_accept_legacy_unproven_canadian_water(self):
+        study.prepare(self.job,self.pack,self.studies)
+        file=self.job/'output/case.json';old=json.loads(file.read_text())
+        old['water'].pop('jurisdiction');write_json(file,old)
+        with self.assertRaisesRegex(ValueError,'Create a new study'):
+            study.prepare(self.job,self.pack,self.studies)
+        self.assertEqual(json.loads(file.read_text()),old)
+
+    @unittest.skipUnless(shutil.which('node'),'Node is required to verify CBMT tile proof')
+    def test_recovery_accepts_complete_shared_cbmt_tiles_without_province_gate(self):
+        study.prepare(self.job,self.pack,self.studies)
+        file=self.job/'output/case.json';case=json.loads(file.read_text())
+        index=self.root/'index.json';index.write_text('{"index":1}')
+        plan=study.water_tools.cbmt_command('plan','--index',index,'--bounds',json.dumps(case['bounds']))
+        case['water'].pop('jurisdiction')
+        case['water']['tileCoverage']={'complete':True,'plan':plan,'index':{'bytes':index.stat().st_size,'sha256':study.terrain.sha(index)},
+            'tiles':[{'id':tile['id'],'complete':True,'bytes':100,'sha256':'b'*64,'featureCount':0,'vertexCount':0,'sourceExtents':{}} for tile in plan['tiles']]}
+        write_json(file,case)
+        self.assertEqual(study.prepare(self.job,self.pack,self.studies)['water'],case['water'])
 
     def test_corrupt_donor_and_nodata_are_not_reused(self):
         with (self.donor/'hillshade.png').open('ab') as stream:
@@ -425,6 +485,7 @@ class ReuseTests(TemporaryTest):
             checked.extend(p for _,p in points)
             prepared=study.reuse_terrain(self.case,self.donor,spec,stage)
             prepared['bounds']=spec['bounds']; prepared['water']['coverageBounds']=spec['bounds']
+            prepared['water']['jurisdiction']['queryBounds']=spec['bounds']
             return prepared
         with patch.object(study,'fetch_region',return_value=1) as fetch,patch.object(study.terrain,'prepare_terrain',side_effect=prepare):
             result=study.prepare(self.job,self.pack,self.studies)

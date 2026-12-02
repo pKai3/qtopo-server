@@ -14,7 +14,7 @@ export function studyProgress(job) {
   const measurable=Number.isFinite(job.completed)&&job.total>0&&['download','water'].includes(job.phase);
   const percent=measurable&&job.state!=='error'?Math.min(100,Math.floor(100*job.completed/job.total)):null;
   const label=job.state==='error'?job.message||'Preparation failed':job.phase==='download'?'Downloading terrain':job.phase==='water'?'Downloading water':job.message||job.state;
-  const detail=[measurable?`${job.completed}/${job.total} ${job.phase==='water'?'layers checked':'chunks checked'}`:null,
+  const detail=[measurable?`${job.completed}/${job.total} ${job.phase==='water'?'sources checked':'chunks checked'}`:null,
     job.activeDownloads?`${job.activeDownloads}${job.downloadWorkers?`/${job.downloadWorkers}`:''} active`:null,job.downloadedBytes?`${(job.downloadedBytes/1024**2).toFixed(1)} MiB transferred`:null,
     job.reused?`${job.reused} reused`:null,job.missingChunks?`${job.missingChunks} without DEM coverage`:null,job.retries?`${job.retries} retries`:null].filter(Boolean).join(' · ');
   return {percent,label:percent===null?label:`${label} · ${percent}%`,detail};
@@ -25,12 +25,27 @@ export function studyNeedsAttention(job) {
     ||Object.values(job.display||{}).some(item=>['queued','running','error'].includes(item?.state));
 }
 
+export function studyFetchHelp({supportedFetchProviders=[],fetchingConfigured}={}) {
+  const connected=[];
+  if(supportedFetchProviders.includes('qld'))connected.push('QLD');
+  if(supportedFetchProviders.includes('nsw'))connected.push('NSW');
+  if(supportedFetchProviders.includes('canada-mrdem-30'))connected.push('BC and Alberta (30 m terrain)');
+  if(connected.length)return `Terrain and mapped water download automatically in ${connected.join(', ')}. Prepared terrain can also be reused.`;
+  return fetchingConfigured?'Terrain and mapped water download automatically where supported. Prepared terrain can also be reused.'
+    :'Prepared terrain can be reused. Automatic terrain downloads are not configured.';
+}
+
+export function estimatedStudySpacing(bounds,knownSpacing) {
+  if(Number.isFinite(knownSpacing)&&knownSpacing>0)return knownSpacing;
+  return bounds&&bounds[0]>=-139&&bounds[1]>=48&&bounds[2]<=-110&&bounds[3]<=60?30:null;
+}
+
 export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
   onPreparation=()=>{},onLibraryChange=async()=>{},onDelete=()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{},onEditArea=async()=>{}}) {
   const $=id=>document.getElementById(id),panel=$('study-editor');
   let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false,active=false,preparing=false,editingId=null;
   let points=[],gpxPoints=[],gpxParts=[],history=[],pickIndex=null,searchResult=null,librarySignature,gpxRevision=0;
-  let boundsMode='auto',customBounds=null,areaContext=null,failedRecording=false,nativeSpacing=1,pendingArea=null,boundsInputError=false,studyKind='endpoints';
+  let boundsMode='auto',customBounds=null,areaContext=null,failedRecording=false,nativeSpacing=null,pendingArea=null,boundsInputError=false,studyKind='endpoints';
   const deletedIds=new Set(),removing=new Map();let pollRevision=0,latestJobs=[],retryingCleanup=false;
   async function api(url,body) {
     const response=await fetch(reviewPath(url),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -53,11 +68,11 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       greyOutside:$('study-grey-outside').checked,fit});
   }
   function renderBounds() {
-    const bounds=selectedBounds(),size=studyBoundsSize(bounds,nativeSpacing);
+    const bounds=selectedBounds(),spacing=estimatedStudySpacing(bounds,nativeSpacing),size=studyBoundsSize(bounds,spacing||1);
     $('study-bounds-mode').value=boundsMode;$('study-bounds-mode').disabled=busy;$('study-margin').disabled=boundsMode==='custom'||busy;
     $('study-reset-bounds').disabled=!bounds||busy;$('study-fit-bounds').disabled=!bounds;
     for(const [i,key]of ['west','south','east','north'].entries()){$(`study-bounds-${key}`).value=bounds?bounds[i].toFixed(6):'';$(`study-bounds-${key}`).disabled=!bounds||busy;}
-    $('study-footprint').textContent=size?`${(size.width/1000).toFixed(2)} × ${(size.height/1000).toFixed(2)} km · ${(size.area/1e6).toFixed(2)} km². Approximately ${(size.rawBytes/1024**2).toFixed(1)} MiB of uncompressed elevation at ${size.spacing} m spacing; download size varies.`:'';
+    $('study-footprint').textContent=size?`${(size.width/1000).toFixed(2)} × ${(size.height/1000).toFixed(2)} km · ${(size.area/1e6).toFixed(2)} km². ${spacing?`Approximately ${(size.rawBytes/1024**2).toFixed(1)} MiB of uncompressed elevation at ${size.spacing} m spacing; download size varies.`:'Terrain spacing and download size will be checked during preparation.'}`:'';
     $('study-area-help').textContent=areaContext?'Resize the area without moving route points. Previously downloaded terrain is retained; this box does not limit the routing search.'
       :'Drag the sides or corners before downloading. The box keeps every route point and stop inside; custom bounds add no extra margin.';
   }
@@ -66,7 +81,15 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     try{customBounds=validateStudyBounds(bounds,requiredPoints());boundsMode='custom';boundsInputError=false;setError('');renderBounds();$('create-study').disabled=busy||!enabled||requiredPoints().length<2;if(!preview)emitDraft();}
     catch(error){boundsInputError=true;$('create-study').disabled=true;setError(error.message);}
   }
-  function renderDraft({fit=false}={}) {
+  function coordinateInputsValid() {
+    try {
+      return ['start','end'].every((which,index)=>{
+        const entered=parseStudyCoordinate($(`study-${which}`).value),point=index?points.at(-1):points[0];
+        return point&&entered.every((value,i)=>Math.abs(value-point[i])<1e-6);
+      });
+    }catch{return false;}
+  }
+  function renderDraft({fit=false,preserveCoordinates=false}={}) {
     const recording=isRecording();
     for(const kind of ['endpoints','recording']) {
       const button=$(`study-kind-${kind}`);button.setAttribute('aria-pressed',String(studyKind===kind));button.disabled=busy||!!editingId||!!areaContext;
@@ -82,8 +105,11 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       :points.length===0?'Click the map for start A.':points.length===1?'Now click an end B.':'Keep clicking to extend B; previous endpoints become required stops. Drag a marker to adjust it.';
     $('study-use-search').hidden=!searchResult;
     $('study-use-search').textContent=pickIndex!==null?'Use search result for this point':'Add search result as next point';
-    $('study-start').value=points.length?`${points[0][1].toFixed(6)}, ${points[0][0].toFixed(6)}`:'';
-    $('study-end').value=points.length>1?`${points.at(-1)[1].toFixed(6)}, ${points.at(-1)[0].toFixed(6)}`:'';
+    if(!preserveCoordinates) {
+      $('study-start').value=points.length?`${points[0][1].toFixed(6)}, ${points[0][0].toFixed(6)}`:'';
+      $('study-end').value=points.length>1?`${points.at(-1)[1].toFixed(6)}, ${points.at(-1)[0].toFixed(6)}`:'';
+    }
+    if(!recording&&!areaContext&&!coordinateInputsValid())$('create-study').disabled=true;
     $('study-points').replaceChildren(...points.map((point,index)=>{
       const row=document.createElement('li'),pick=document.createElement('button'),remove=document.createElement('button');
       pick.type=remove.type='button';pick.className='study-point';remove.className='text-button danger';
@@ -94,12 +120,12 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     }));
     emitDraft({fit});
   }
-  function edit(change) {
+  function edit(change,options={}) {
     if(!active||busy||isRecording()||areaContext)return;
     try{
       const next=editDraft(points,change);history.push(points);if(history.length>30)history.shift();
-      points=next;pickIndex=null;boundsInputError=false;setError('');renderDraft();
-    }catch(e){setError(e.message);}
+      points=next;pickIndex=null;boundsInputError=false;setError('');renderDraft(options);return true;
+    }catch(e){setError(e.message);return false;}
   }
   function pick(point) {if(!active)return false;if(!isRecording()&&!areaContext)edit(pickIndex===null?{type:'append',point}:{type:'move',index:pickIndex,point});return true;}
   async function close({job}={}) {
@@ -191,9 +217,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       $('study-job-count').textContent=running.length?` · ${running.length} preparing`:'';
       $('study-job-error').textContent=cleanup.failed>0?`Study removed; file cleanup needs attention. ${cleanup.message||''}`:cleanup.pending>0?'Study removed; file cleanup will finish after current preparation.':'';
       $('retry-study-cleanup').hidden=!(cleanup.failed>0);$('retry-study-cleanup').disabled=retryingCleanup;
-      $('study-fetch-help').textContent=result.fetchingConfigured
-        ?'Terrain and mapped water download automatically when needed. QLD and NSW are connected; existing prepared terrain can also be reused.'
-        :'Downloaded terrain can be reused. The shared fetcher is not connected to this viewer yet.';
+      $('study-fetch-help').textContent=studyFetchHelp(result);
       const signature=JSON.stringify([[...deletedIds].sort(),jobs.filter(j=>j.routingReady).map(j=>[j.caseId,j.assetRevision,j.displayRevision])]);
       if(signature!==librarySignature){librarySignature=signature;await onLibraryChange();}
       if(revision!==pollRevision)return;
@@ -232,7 +256,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     if(preparing){preparing=false;onPreparation(null);await onDraftEnd({restore:true});}
     active=true;gpxRevision++;points=[];gpxPoints=[];gpxParts=[];history=[];pickIndex=null;editingId=id;setError('');$('study-form').reset();
     areaContext=area;failedRecording=request?.kind==='recording';pendingArea=null;boundsMode='auto';customBounds=null;boundsInputError=false;
-    nativeSpacing=area?.nativeSpacingMetres||request?.nativeSpacingMetres||1;
+    nativeSpacing=area?.nativeSpacingMetres||request?.nativeSpacingMetres||null;
     studyKind=failedRecording?'recording':'endpoints';$('study-margin').value=String(request?.marginMetres||500);$('study-grey-outside').checked=true;
     if(request) {
       $('study-title').value=request.title;
@@ -289,15 +313,31 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   $('undo-study-point').onclick=()=>{if(history.length){points=history.pop();pickIndex=null;setError('');renderDraft();}};
   $('study-append').onclick=()=>{pickIndex=null;renderDraft();};
   $('study-use-search').onclick=()=>{if(searchResult)pick(searchResult.center);};
-  for(const which of ['start','end'])$(`study-${which}`).onchange=e=>{
-    try{
-      const point=parseStudyCoordinate(e.target.value);
-      if(which==='end'&&!points.length)throw new Error('Choose start A first.');
-      edit(points.length<(which==='start'?1:2)?{type:'append',point}:{type:'move',index:which==='start'?0:points.length-1,point});
-    }catch(e){setError(e.message);}
-  };
+  for(const which of ['start','end']) {
+    const input=$(`study-${which}`);let committed;
+    const update=commit=>{
+      if(!active||busy||isRecording()||areaContext)return;
+      try {
+        const point=parseStudyCoordinate(input.value);
+        if(which==='end'&&!points.length)throw new Error('Choose start A first.');
+        const append=points.length<(which==='start'?1:2),index=which==='start'?0:points.length-1;
+        if(commit)input.value=`${point[1].toFixed(6)}, ${point[0].toFixed(6)}`;
+        if(append||point.some((value,i)=>value!==points[index][i])) {
+          if(!edit(append?{type:'append',point}:{type:'move',index,point},{preserveCoordinates:true,fit:commit}))$('create-study').disabled=true;
+        } else {setError('');renderDraft({preserveCoordinates:true,fit:commit});}
+        if(commit)committed=input.value;
+      }catch(error){$('create-study').disabled=true;if(commit)setError(error.message);}
+    };
+    // Input updates also cover paste, autofill and browser-controlled filling.
+    // Keep the user's text/caret while typing; validate and fit on commitment.
+    input.oninput=()=>{committed=undefined;update(false);};
+    input.onchange=()=>update(true);
+    input.onblur=()=>{if(input.value!==committed)update(true);};
+  }
   $('study-form').onsubmit=async event=>{
-    event.preventDefault();if(busy||!enabled||boundsInputError)return;busy=true;setError('');renderDraft();
+    event.preventDefault();if(busy||!enabled||boundsInputError)return;
+    if(!isRecording()&&!areaContext&&!coordinateInputsValid()){setError('Enter valid start and end coordinates before creating the study.');$('create-study').disabled=true;return;}
+    busy=true;setError('');renderDraft();
     try {
       const bounds=validateStudyBounds(selectedBounds(),requiredPoints());
       if(areaContext) {

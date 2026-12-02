@@ -2,6 +2,23 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {gzipSync}=require('node:zlib');
 const {decodeTrails}=require('../lib/routing-trails');
+test('real CBMT trails reach routing without roads, labels or inferred connections',async()=>{
+  const fs=require('node:fs/promises'),path=require('node:path');
+  for(const [area,z,x,y,expected]of [
+    ['garibaldi-z13',13,1296,2780,['Trail/Long/(13-24)']],
+    ['banff-z14',14,2932,5471,['Trail/Bridge/(14-24)','Trail/Long/(13-24)','Trail/Short/(14-24)']],
+  ]) {
+    const bytes=await fs.readFile(path.join(__dirname,`fixtures/canada-${area}.pbf`));
+    const trails=await decodeTrails(bytes,'canada',{z,x,y});
+    assert.deepEqual([...new Set(trails.features.map(f=>f.properties.sourceLayer))].sort(),expected);
+    assert.ok(trails.features.length>0);
+    for(const feature of trails.features) {
+      assert.ok(['LineString','MultiLineString'].includes(feature.geometry.type));
+      assert.ok(feature.geometry.coordinates.flat(Infinity).every(Number.isFinite));
+      assert.match(feature.properties.sourceLayer,/^Trail\//);
+    }
+  }
+});
 test('routing extracts only mapped walking trails from the normal QLD and NSW vector classes',async()=>{
   const {PbfWriter}=await import('pbf'),writer=new PbfWriter();
   for(const [name,symbol]of [['Paths',0],['QPWS Trails',0],['Sports Tracks',0],['RoadAgg_M',8],['RoadSegment Bridge',8],['RoadSegment Tunnel',1]])writer.writeMessage(3,(_,layer)=>{

@@ -271,6 +271,11 @@ def prepare_terrain(spec, terrain, destination, required_points, *, defer_displa
             'source': {'title': source['description'], 'nativeSpacingMetres': spacing, 'url': source['url'],
                        'metadataUrl': source['official_metadata_url'], 'copyright': source['attribution'], 'licence': source['licence'],
                        'demSha256': meta['crop']['sha256'], 'resolutionNote': source.get('resolution_note', ''),
+                       **({'id':source['id'],'product':source['product'],'nativeCRS':source['native_crs'],
+                           'verticalDatum':source['vertical_datum'],'verticalUnits':source['vertical_units'],
+                           'sourceVersion':source['version'],'nativeNoData':meta['crop']['nodata'],
+                           'nativeWindow':meta['request']['native_window'],'licenceUrl':source['licence_metadata_url']}
+                          if source.get('id')=='canada-mrdem-30' else {}),
                        'processing': f'Original {spacing:g} m source crop retained separately. Bilinear reprojection to EPSG:3857 at approximately {spacing:g} ground metres per cell; no added terrain detail. Missing cells remain nodata. ' + source.get('coverage_note', '')}}
 
 

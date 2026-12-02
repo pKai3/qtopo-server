@@ -404,7 +404,23 @@ test('browser vector tiles repair empty values while native rendering retains ra
   assert.equal((await fetch(url+'?excludeContours=bad')).status,400);
   assert.equal((await fetch(url+'?'+Array(9).fill('excludeContours=152,-28.1,152.1,-28').join('&'))).status,400);
   const browserStyle = await (await fetch(s.url + '/styles/qld.json')).json();
-  assert.ok(Object.values(browserStyle.sources).every(src => src.tiles.every(url => url.endsWith('?values=2'))));
+  for(const source of Object.values(browserStyle.sources))for(const template of source.tiles||[]) {
+    const resource=new URL(template);
+    assert.equal(resource.searchParams.get('values'),resource.pathname.startsWith('/vector/qld/')?'2':null,
+      'only QLD source tiles need the QLD value repair');
+    assert.ok(!resource.searchParams.get('region')?.includes('?'),'overview region queries remain valid');
+  }
+});
+test('explicit QLD Default browser styles preserve queried world overview sources',async t=>{
+  const s=await server(t,{}, {NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const saved=require('../styles/readable.json');await require('../lib/profile-files').syncProfile(s.config,saved);
+  const response=await fetch(s.url+'/styles/default-no-hillshade/qld.json');assert.equal(response.status,200);
+  const style=await response.json(),world=Object.values(style.sources).flatMap(source=>source.tiles||[]).filter(url=>url.includes('/vector/world/'));
+  assert.ok(world.length,'Default includes the low-zoom World context');
+  for(const template of world) {
+    const url=new URL(template);assert.equal(url.searchParams.get('region'),'qld');assert.equal(url.searchParams.has('values'),false);
+    assert.equal((template.match(/\?/g)||[]).length,1);
+  }
 });
 test('reported QLD tile URL repairs omitted geometry types without replacing or redownloading the source cache', async t => {
   const { qldUntypedTile, features } = require('./fixtures/qld-untyped-tile');
@@ -816,7 +832,7 @@ test('discovery and prefetch stop at 18 while explicit legacy raster requests re
   }, { PREFETCH_RADIUS: '1', PREFETCH_ZOOM: '1' });
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.automatic.maxzoom, 18);
-  assert.deepEqual(Object.fromEntries(catalog.providers.map(p => [p.id, p.maxzoom])), { qld: 18, nsw: 18, 'nsw-topo': 16, vic: 18, 'tas-topo': 18, 'sa-topo': 18, world: 18 });
+  assert.deepEqual(Object.fromEntries(catalog.providers.map(p => [p.id, p.maxzoom])), { qld: 18, nsw: 18, 'nsw-topo': 16, vic: 18, 'tas-topo': 18, 'sa-topo': 18, canada: 18, world: 18 });
   assert.equal(s.providers.qld.maxzoom, 19, 'upstream capabilities are independent of the advertised map range');
   assert.equal(s.providers.nsw.maxzoom, 22);
   for (const route of ['/raster/qld/19/484992/303744.png', '/raster/19/484992/303744.png',
@@ -1247,7 +1263,7 @@ test('Default and Mobile aliases preserve live styles and cache identity', async
   } } }, { DEFAULT_PROFILE: undefined });
   let catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'default');
-  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['default', 'Default'], ['default-vector-hillshade', 'Default + vector hillshade'], ['hillshade', 'Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['mobile', 'Mobile'], ['mobile-light', 'Hiking Light · mobile 3×'], ['readable-light', 'Readable Light · desktop']]);
+  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['default', 'Default'], ['default-vector-hillshade', 'Default + vector hillshade'], ['hillshade', 'Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['mobile', 'Mobile']]);
   assert.equal((await fetch(s.url + '/classic')).status, 200);
   const tile = QLD_INTERIOR_TILE;
   for (const prefix of ['', '/readable', '/raster']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);

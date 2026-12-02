@@ -9,15 +9,31 @@
   <link rel="stylesheet" href="./review.css">
   <link rel="stylesheet" href="./overlay-controls.css">
   <link rel="stylesheet" href="./map-shell.css">
+  <link rel="stylesheet" href="./navigation.css">
 </head>
 <body class="routing-page">
-  <header>
-    <div class="identity"><span class="mark" aria-hidden="true">⌁</span><div><h1>Bushbash review</h1><p id="source-resolution-label">TERRAIN ROUTE STUDIES</p></div></div>
-    <div class="header-actions"><nav id="qtopo-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/status">Status</a></nav><span class="offline"><i></i> Local terrain</span><button id="export-review" disabled>Export review</button><button id="open-import" disabled>Import</button></div>
-  </header>
+  <div id="map-toolbar" class="map-toolbar">
+    <nav id="qtopo-navigation" class="app-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/routing/" aria-current="page">Routing</a><a href="/status">Status</a></nav>
+        <form id="map-search" class="map-search-panel" role="search">
+          <label for="map-search-input">Find a place or coordinates</label>
+          <div class="map-search-fields"><input id="map-search-input" type="search" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
+          <ol id="map-search-results" aria-label="Place search results" hidden></ol>
+          <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
+          <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
+          <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
+        </form>
+  </div>
   <main>
     <aside id="map-panel" aria-label="Terrain and route controls">
-      <details id="routing-map-tools-drawer" hidden><summary>Search and map key</summary></details>
+      <header>
+    <div class="identity"><span class="mark" aria-hidden="true">⌁</span><div><h1>Bushbash review</h1><p id="source-resolution-label">TERRAIN ROUTE STUDIES</p></div></div>
+    <div class="header-actions"><span class="offline"><i></i> Local terrain</span><button id="export-review" disabled>Export review</button><button id="open-import" disabled>Import</button></div>
+      </header>
+      <details id="routing-map-tools-drawer"><summary>Map key</summary>
+        <div class="map-tools">
+      <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full GPX</span><span data-recording-only><i class="swatch recorded"></i> GPX section</span><span><i class="swatch trail"></i> Trail / road</span><span title="Guided by heat intensity and trace width; not a verified trail"><i class="swatch heatmap"></i> Strava-guided</span><span><i class="swatch attempt"></i> Bushbash</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
+        </div>
+      </details>
       <section id="study-editor" hidden>
         <form id="study-form">
           <div class="section-title"><h2 id="study-editor-title">New route study</h2><button type="button" id="close-study" class="text-button">Cancel</button></div>
@@ -78,7 +94,8 @@
         </div>
         <div id="sidebar-panel-layers" class="sidebar-panel" role="tabpanel" data-sidebar-panel="layers" aria-labelledby="sidebar-tab-layers" tabindex="0" hidden>
       <details class="layers-section compact-panel sidebar-section" open><summary>Map layers</summary>
-        <label class="study-field" for="routing-basemap">Basemap</label><div class="basemap-selection"><select id="routing-basemap"><option value="default">Default</option></select><details class="basemap-copy-menu"><summary id="routing-copy-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="routing-copy-basemap" type="button" disabled>Copy basemap URL</button><button id="routing-copy-vector-shade" type="button" hidden>Copy with vector hillshade</button><button id="routing-copy-computed-shade" type="button" hidden>Copy with computed hillshade</button><button id="routing-copy-unshaded" type="button" hidden>Copy without hillshade</button></div></details></div>
+        <div class="basemap-heading"><label class="study-field" for="routing-basemap">Basemap</label><details class="basemap-copy-menu"><summary id="routing-copy-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="routing-copy-basemap" type="button" disabled>Copy basemap URL</button><button id="routing-copy-vector-shade" type="button" hidden>Copy with vector hillshade</button><button id="routing-copy-computed-shade" type="button" hidden>Copy with computed hillshade</button><button id="routing-copy-unshaded" type="button" hidden>Copy without hillshade</button></div></details></div>
+        <select id="routing-basemap"><option value="default">Default</option></select>
         <label class="compact-check study-grey-control"><input id="grey-outside" type="checkbox" checked>Grey basemap outside terrain area</label>
         <div class="section-title"><h2>Contours</h2><button id="fit" class="text-button" disabled>Fit terrain ↗</button><button id="fit-recording" class="text-button" disabled>Full route ↗</button></div>
         <div id="contour-source" class="overlay-segments" role="group" aria-label="Contours inside study"><button type="button" data-value="base" aria-pressed="true">Basemap contours</button><button type="button" data-value="dem" aria-pressed="false">Study DEM contours</button></div>
@@ -200,17 +217,7 @@
         <div><strong id="preparation-title"></strong><p id="preparation-stage"></p><progress id="preparation-progress" max="100" aria-label="Study download progress"></progress><small id="preparation-detail"></small><div class="chunk-key"><span>□ Queued</span><span>□ Downloading</span><span>□ Ready</span><span>□ No coverage</span></div></div>
       </div>
       <div id="notice" class="notice" role="status">Loading your saved terrain…</div>
-      <div class="map-tools">
-      <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full GPX</span><span data-recording-only><i class="swatch recorded"></i> GPX section</span><span><i class="swatch trail"></i> Trail / road</span><span title="Guided by heat intensity and trace width; not a verified trail"><i class="swatch heatmap"></i> Strava-guided</span><span><i class="swatch attempt"></i> Bushbash</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
-        <form id="map-search" class="map-search-panel" role="search">
-          <label for="map-search-input">Find a place or coordinates</label>
-          <div class="map-search-fields"><input id="map-search-input" type="search" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
-          <ol id="map-search-results" aria-label="Place search results" hidden></ol>
-          <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
-          <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
-          <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
-        </form>
-      </div>
+
       <div id="readout" class="readout">Move over the map for elevation</div>
       <div id="coverage-label" class="coverage-label">Prepared terrain extent</div>
       </div>

@@ -17,7 +17,12 @@
   <main id="map" aria-label="Topographic map"></main>
   <button id="map-panel-toggle" type="button" aria-controls="map-panel" aria-expanded="true" aria-label="Hide map panels" title="Hide map panels"><svg viewBox="0 0 20 24" aria-hidden="true"><path d="m12 6-6 6 6 6"/><path d="M17 5v14"/></svg></button>
   <button id="map-fullscreen-toggle" type="button" aria-label="Enter fullscreen" title="Enter fullscreen" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fullscreen-enter" d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><path class="fullscreen-exit" d="M3 8h5V3m13 5h-5V3M8 21v-5H3m13 5v-5h5"/></svg></button>
-  <div id="map-panel" class="map-ui">
+  <div id="map-toolbar" class="map-toolbar">
+    <nav class="app-navigation" aria-label="QTopo pages">
+      <a href="/" aria-current="page">Map</a>
+      <a id="routing-link" href="/routing/" title="Create and review bushbash routes">Routing</a>
+      <a href="/status">Status</a>
+    </nav>
     <form id="map-search" class="map-search-panel" role="search">
       <label for="map-search-input">Find a place or coordinates</label>
       <div class="map-search-fields">
@@ -29,14 +34,12 @@
       <button id="map-search-clear" type="button" hidden>Clear pin</button>
       <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
     </form>
+  </div>
+  <div id="map-panel" class="map-ui">
   <aside class="map-panels" aria-label="Map controls and activity">
-    <nav class="app-navigation" aria-label="QTopo pages">
-      <a href="/" aria-current="page">Map</a>
-      <a id="routing-link" href="/routing/" title="Create and review bushbash routes">Routing</a>
-      <a href="/status">Status</a>
-    </nav>
+
     <details id="map-controls" class="panel" open>
-      <summary><strong>QTopo</strong><span><span id="map-region-label">Queensland & New South Wales</span> · <b id="mode-label">Vector</b></span></summary>
+      <summary><strong>QTopo</strong></summary>
       <div class="controls">
         <label id="map-view-label">Map view</label>
         <input id="mode" type="hidden" value="vector">
@@ -46,18 +49,16 @@
         </div>
         <label for="provider">Map source</label><select id="provider" aria-label="Map source"></select>
         <p id="provider-note" class="hint" hidden></p>
-        <label for="profile">Basemap</label>
-        <div class="basemap-selection"><select id="profile" aria-label="Basemap"></select><details class="basemap-copy-menu"><summary id="copy-basemap-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="copy-url" type="button">Copy basemap URL</button><button id="copy-vector-shade-url" type="button" hidden>Copy with vector hillshade</button><button id="copy-computed-shade-url" type="button" hidden>Copy with computed hillshade</button><button id="copy-unshaded-url" type="button" hidden>Copy without hillshade</button></div></details></div>
+        <div class="basemap-heading"><label for="profile">Basemap</label><details class="basemap-copy-menu"><summary id="copy-basemap-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="copy-url" type="button">Copy basemap URL</button><button id="copy-vector-shade-url" type="button" hidden>Copy with vector hillshade</button><button id="copy-computed-shade-url" type="button" hidden>Copy with computed hillshade</button><button id="copy-unshaded-url" type="button" hidden>Copy without hillshade</button></div></details></div>
+        <select id="profile" aria-label="Basemap"></select>
         <div id="map-overlays" role="group" aria-label="Overlays"></div>
         <div id="relief-status" class="hint relief-status" hidden></div>
-        <p id="contour-status" class="contour-status" role="status" aria-live="polite" hidden></p>
         <p id="hillshade-delivery" class="hint" hidden>The browser updates as terrain arrives. The Gaia link waits for finished shading; areas without elevation use the normal map.</p>
-        <details><summary>Advanced previews</summary>
+        <details class="advanced-previews"><summary id="show-map-layers">Show on map</summary>
         <button id="copy-live-url" type="button" class="copy-icon" title="Copy live hillshade URL" aria-label="Copy live hillshade URL" hidden></button>
-        <fieldset id="layers"><legend>Show on map</legend></fieldset>
+        <fieldset id="layers" aria-labelledby="show-map-layers"></fieldset>
+        <label class="check"><input id="regions" type="checkbox"> Legacy regions of interest</label>
         </details>
-        <label class="check"><input id="regions" type="checkbox"> Regions of interest</label>
-        <p id="tile-size" class="hint"></p>
         <p id="status" role="status" aria-live="polite">Loading maps…</p>
       </div>
     </details>

@@ -46,6 +46,17 @@ test('water coverage requires the entire DEM and proof for a genuinely empty que
   assert.equal(coveragePlan({...c,water:null},[s],data).missingWater,true);
 });
 
+test('complete decoded-empty Canadian basemap tiles do not trigger repeated water downloads',async()=>{
+  const {hasWaterCoverage}=await helpers,{planTiles}=require('../scripts/canada-water-tiles');
+  const bounds=[-116.3,51.44,-116.29,51.45],sha='a'.repeat(64),plan=planTiles(bounds,1,sha);
+  const proof={complete:true,plan,index:{bytes:100,sha256:sha},tiles:plan.tiles.map(t=>({id:t.id,complete:true,bytes:100,sha256:sha,featureCount:0}))};
+  const study={...c,bounds,water:{coverageBounds:bounds,featureCount:0,completeQuery:true,tileCoverage:proof}};
+  assert.equal(hasWaterCoverage(study),true);
+  for(const change of [p=>p.tiles.pop(),p=>p.tiles[0].complete=false,p=>p.tiles[0].sha256='bad',p=>p.index.sha256='b'.repeat(64)]) {
+    const broken=structuredClone(study);change(broken.water.tileCoverage);assert.equal(hasWaterCoverage(broken),false);
+  }
+});
+
 function clock() {
   let counter=0;const timers=new Map();
   return {setTimer:fn=>{const id=++counter;timers.set(id,fn);return id;},clearTimer:id=>timers.delete(id),

@@ -106,8 +106,8 @@ export function basemapRasterExportURL(profile, provider, origin, { unshaded = f
 export function basemapOverlaySettings(profile, value, {initial=false,mode='vector',params}={}) {
   if(initial&&params?.has('hillshade'))return value;
   // Basemap selection and copying never change live overlay preferences.
-  // Keep the established default for a fresh raster-preview session only.
-  if(!(initial&&mode==='raster'))return value;
+  // Fresh web views use raster hillshade at 70%; saved URLs retain their choice.
+  if(!initial)return value;
   return {...value,hillshade:'light',hillshadeOpacity:params?.has('shadeOpacity')?value.hillshadeOpacity:0.7};
 }
 

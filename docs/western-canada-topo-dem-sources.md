@@ -1,6 +1,8 @@
 # British Columbia and Alberta: vector topography and elevation sources
 
-Research checked **2026-12-02**. Research only: no provider implementation, service changes, tile-body downloads, elevation downloads, or commits. Public metadata/style JSON and lightweight HTTP HEAD checks were used. Dates below distinguish catalogue/item edits from survey acquisition dates.
+Research checked **2026-12-02**. The source comparison below records the initial metadata/style investigation; dates distinguish catalogue/item edits from survey acquisition dates.
+
+Implementation update: the first baseline now includes the explicit Canada Topographic (CBMT) provider, bounded native MRDEM 30 m DTM acquisition, CBMT trail and inland-water polygon extraction. Actual BC and Alberta map tiles and small terrain windows have been validated, including a complete Banff study with contours and hillshade. See [Canadian terrain acquisition](canada-dem-acquisition.md). Water acquisition uses the shared basemap across the BC–Alberta boundary. HRDEM/LidarBC automatic selection remains follow-up work; 30 m terrain is not advertised as LiDAR detail. The research-only statements in the original comparison refer to that initial investigation.
 
 ## Recommendation
 

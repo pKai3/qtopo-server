@@ -3,7 +3,7 @@ import {attachOverlayControls} from './overlay-controls.mjs';
 import {overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from '/vendor/maplibre/maplibre-gl.mjs';
 import { createStateSelector, selectPreview, previewProviders, providerForPreviewMode, regionalTileURL, attachRegionalTileRefresh, basemapRasterPreviewURL, basemapRasterExportURL, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL } from './preview.mjs';
-import { attachMapSearch } from './map-search.mjs';
+import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
 import { attachContourStatus, addAvailableProfiles } from './contour-status.mjs';
 import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-status.mjs';
 import { reliefTileURL, refreshReliefTiles, refreshRasterTiles } from './relief-refresh.mjs';
@@ -12,9 +12,12 @@ import { updateNavigation } from './navigation.mjs';
 import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
 import {copyIcon} from './copy-icon.mjs';
 import {attachMapShell} from './map-shell.mjs';
+import {attachMapToolbar} from './map-toolbar.mjs';
+import {collapsedAttributionControl} from './map-attribution.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
   let activeMap;
+  attachMapToolbar($('map-toolbar'));
   const shell=attachMapShell({panel:'#map-panel',toggle:'#map-panel-toggle',fullscreen:'#map-fullscreen-toggle',storageKey:'qtopo-viewer-panel',onResize:()=>activeMap?.resize()});
   const params = new URLSearchParams(location.search);
   for(const [id,label]of [['copy-basemap-menu','Copy basemap URL'],['copy-live-url','Copy live hillshade URL']])copyIcon($(id),label);
@@ -48,7 +51,6 @@ import {attachMapShell} from './map-shell.mjs';
       $('provider').value = provider.id;
     }
     syncProviderChoices();
-    $('mode-label').textContent = $('mode').value === 'raster' ? 'Raster' : 'Vector';
     function previewStyle({ provider: selected, mode }) {
       if (mode === 'vector') return `/styles/${profile.id}/${selected.id}.json`;
       let rasterURL = basemapRasterPreviewURL(profile,selected,location.origin);
@@ -62,7 +64,7 @@ import {attachMapShell} from './map-shell.mjs';
     }
     // Resolve the actual camera after MapLibre restores the shared URL hash.
     // Start empty so automatic vector mode never briefly requests PNG tiles.
-    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, hash: true, maxZoom: catalog.automatic.maxzoom, attributionControl:{compact:true},
+    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, hash: true, maxZoom: catalog.automatic.maxzoom, attributionControl:false,
       transformRequest(url,type) {
         if(type!=='Tile')return {url};
         const regional=regionalTileURL(url,map.getZoom());
@@ -96,8 +98,9 @@ import {attachMapShell} from './map-shell.mjs';
     }).catch(error=>{stateSelector=null;throw error;});}
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
+    map.addControl(collapsedAttributionControl(maplibregl.AttributionControl), 'bottom-left');
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');
-    attachMapSearch({ map, Marker: maplibregl.Marker,onChoose:()=>{if(shell.isPhone)shell.close();} });
+    attachMapSearch({ map, Marker: maplibregl.Marker,lookup:createPlaceSearch({countryCode:null}),onChoose:()=>{if(shell.isPhone)shell.close();} });
     const visibility = Object.fromEntries(Object.keys(groups).map(k => [k, true]));
     for (const name of Object.keys(groups)) {
       const label = document.createElement('label'); label.className = 'check';
@@ -115,13 +118,11 @@ import {attachMapShell} from './map-shell.mjs';
     function syncUI() {
       const raster = selection.mode === 'raster', selected = selection.provider;
       $('mode').value = selection.mode;
-      $('mode-label').textContent = raster ? 'Raster' : 'Vector';
       $('mode').disabled = false;
       for(const button of $('map-view-modes').children){button.setAttribute('aria-pressed',String(button.dataset.value===selection.mode));button.disabled=false;}
       $('profile').disabled = provider.type === 'raster';
       overlayControls.setHillshadeIncluded(selected.bakedHillshade);
       $('provider-note').hidden=!selected.note;$('provider-note').textContent=selected.note||'';
-      $('map-region-label').textContent=selected.id==='auto'?'Queensland & New South Wales':selected.name;
       $('relief-status').hidden = selected.bakedHillshade || !hillshadeProfile(overlayControls.value.hillshade);
       $('copy-unshaded-url').hidden=provider.type==='raster'||!profile.rasterNoHillshade;
       $('copy-vector-shade-url').hidden=provider.type==='raster'||!vectorHillshadeCopyProfile(catalog.profiles,profile);
@@ -134,9 +135,6 @@ import {attachMapShell} from './map-shell.mjs';
       $('copy-live-url').hidden=provider.type==='raster'||!profile.rasterReady;
       $('layers').disabled = raster || profile.overlay;
       $('layers').style.opacity = raster || profile.overlay ? '0.45' : '1';
-      $('tile-size').textContent = raster ? `${selected.tileSize} × ${selected.tileSize} raster tiles · ${selected.attribution}`
-        : `Interactive vectors · ${selected.name} · ${selected.attribution}`;
-      if(profile.overlay)$('tile-size').textContent=`Transparent hillshade only · ${raster?`${selected.tileSize} × ${selected.tileSize} PNG tiles`:'interactive preview'}`;
       $('status').textContent = ''; $('status').className = '';
       overlaysToParams(params,overlayControls.value);
       params.set('profile', profile.id); params.set('provider', provider.id); params.set('mode', $('mode').value);
@@ -252,7 +250,7 @@ import {attachMapShell} from './map-shell.mjs';
       switchStyle();
     };
     attachReliefUpdates({ onProfiles: updateProfiles, element: $('relief-status'), getView: () => {const value=basemapDisplayOverlays(selection?.provider,overlayControls.value);return {provider:selection?.provider.id,zoom:map.getZoom(),profile:hillshadeProfile(value.hillshade)||profile.id,overlay:value.hillshade!=='off'};} });
-    attachContourStatus({ element: $('contour-status'), panel: $('map-controls'),
+    attachContourStatus({ panel: $('map-controls'),
       available: catalog.profiles.some(p => p.id === 'nsw-2m'),
       revision: catalog.profiles.find(p => p.id === 'nsw-2m')?.contourRevision,
       onProfiles: updateProfiles,

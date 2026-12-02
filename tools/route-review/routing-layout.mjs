@@ -1,25 +1,14 @@
-// Move the existing search form instead of creating a second form or losing its
-// input, results and event handlers when a phone rotates or a window resizes.
-export function attachRoutingLayout({shell,panel,header,tools,drawer,profile,media,onResize=()=>{}}) {
-  const home=tools.parentNode,next=tools.nextSibling;
-  const headerHome=header.parentNode,headerNext=header.nextSibling;
+// Navigation/search stay in the persistent toolbar and study controls stay in
+// the drawer. Only the profile preference changes with the compact layout.
+export function attachRoutingLayout({shell,panel,profile,media,onResize=()=>{}}) {
   let compact=false,desktopProfileOpen=profile.open;
-  function restoreHeader() {
-    headerHome.insertBefore(header,headerNext?.parentNode===headerHome?headerNext:null);
-  }
-  function restoreTools() {
-    home.insertBefore(tools,next?.parentNode===home?next:null);drawer.hidden=true;
-  }
   function beginMapInteraction() {
     if(shell.isPhone||shell.isFullscreen)shell.close({persist:false});
   }
   function sync() {
     if(media.matches) {
       if(!compact){desktopProfileOpen=profile.open;profile.open=false;}
-      panel.prepend(header);
-      drawer.hidden=false;drawer.append(tools);
     } else {
-      restoreHeader();restoreTools();
       if(compact)profile.open=desktopProfileOpen;
     }
     compact=media.matches;onResize();
@@ -35,6 +24,6 @@ export function attachRoutingLayout({shell,panel,header,tools,drawer,profile,med
   media.addEventListener('change',sync);panel.addEventListener('click',click);sync();
   return {beginMapInteraction,openControls:()=>shell.open({persist:false}),
     destroy(){media.removeEventListener('change',sync);panel.removeEventListener('click',click);
-      restoreHeader();restoreTools();if(compact)profile.open=desktopProfileOpen;},
+      if(compact)profile.open=desktopProfileOpen;},
   };
 }

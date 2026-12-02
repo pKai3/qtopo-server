@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {randomUUID,createHash} = require('node:crypto');
 const {spawn,spawnSync} = require('node:child_process');
+const {checkedCoverage:checkedCanadianTileCoverage}=require('./canada-water-tiles');
 
 const MAX_REQUEST_BYTES = 25 * 1024 ** 2;
 const ID = /^study-[a-f0-9-]{36}$/;
@@ -15,6 +16,21 @@ const contains=(outer,inner)=>Array.isArray(outer)&&outer.length===4&&outer.ever
 function checkedWater(c) {
   const water=c.water;
   if(!c.files?.['water.geojson']||water?.file!=='water.geojson'||!contains(water.coverageBounds,c.bounds))return false;
+  if(contains([-139,48,-110,60],c.bounds)) {
+    if(Object.hasOwn(water,'tileCoverage')) {
+      try {
+        checkedCanadianTileCoverage(water.tileCoverage,water.coverageBounds);
+        return water.completeQuery===true&&Number.isInteger(water.featureCount)&&water.featureCount>=0;
+      }catch{return false;}
+    }
+    const proof=water.jurisdiction;
+    const urls={bc:'https://delivery.maps.gov.bc.ca/arcgis/rest/services/whse/bcgw_pub_whse_legal_admin_boundaries/MapServer/25',
+      ab:'https://geospatial.alberta.ca/titan/rest/services/boundary/goa_administrative_area/MapServer/0'};
+    if(proof?.complete!==true||!['bc','ab'].includes(proof.provider)||proof.spatialRel!=='esriSpatialRelWithin'
+      ||proof.url!==urls[proof.provider]||!contains(proof.queryBounds,water.coverageBounds)||!Number.isInteger(proof.count)||proof.count<=0
+      ||!Array.isArray(proof.objectIds)||proof.objectIds.length!==proof.count
+      ||!proof.objectIds.every(Number.isInteger)||new Set(proof.objectIds).size!==proof.count)return false;
+  }
   if(Number.isInteger(water.featureCount)&&water.featureCount>0)return true;
   return water.completeQuery===true&&Array.isArray(water.queryLayers)&&water.queryLayers.length>0
     &&water.queryLayers.every(layer=>layer?.complete===true&&Number.isInteger(layer.count)&&layer.count>=0
@@ -442,7 +458,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   for(const item of deleted.values())if(['pending','error'].includes(item.state))scheduleRemoval(item);
   return {
     list(){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)).map(summary),deletedCaseIds:[...deleted.keys()],deletionCleanup:deletionCleanup(),
-      fetchingConfigured:!!fetcherDir,supportedFetchProviders:fetcherDir?['qld','nsw']:[],reusePreparedTerrain:true,
+      fetchingConfigured:true,supportedFetchProviders:[...(fetcherDir?['qld','nsw']:[]),'canada-mrdem-30'],reusePreparedTerrain:true,
       limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxStudies:Math.max(0,maxStudies-baseCount()),maxRetainedBytes,minFreeBytes}};},
     deletedCaseIds(){return [...deleted.keys()];},
     retryCleanup(value) {

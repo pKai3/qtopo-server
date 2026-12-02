@@ -44,12 +44,26 @@ MAX_SOURCE_VERTICES = 2_000_000
 MAX_OUTPUT_VERTICES = 500_000  # matches the browser's exact vector barrier limit
 RETRIES = 3
 BATCH_SIZE = 25
-CACHE_VERSION = 1
+CACHE_VERSION = 3
 DOWNLOAD_WORKERS = 5
 
 QLD = 'https://spatial-gis.information.qld.gov.au/arcgis/rest/services/InlandWaters/WaterCoursesAndBodies/MapServer'
 NSW = 'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_Hydrography/MapServer'
 BC = 'https://delivery.maps.gov.bc.ca/arcgis/rest/services/whse/bcgw_pub_whse_basemapping/MapServer'
+AB = 'https://geospatial.alberta.ca/titan/rest/services/environment/base_water_feature/MapServer'
+CANADA_BOUNDS = [-139,48,-110,60]
+CBMT_PROVIDER = 'canada-cbmt-water'
+CBMT_RECIPE = 'cbmt-inland-z16-v1'
+CBMT_URL = 'https://tiles.arcgis.com/tiles/HsjBaDykC1mjhXz9/arcgis/rest/services/CBMT_CBCT_3857_V_OSM/VectorTileServer'
+CBMT_INDEX = CBMT_URL+'/tilemap?f=json'
+CBMT_TOOL = Path(__file__).with_name('canada-water-tiles.js')
+AB_WATER_TYPES = ['CANAL-MAJ','DUGOUT','LAKE-PER','OXBOW-PER','RESERVOIR','RIV-MAJ']
+JURISDICTIONS = {
+    'bc': {'url':'https://delivery.maps.gov.bc.ca/arcgis/rest/services/whse/bcgw_pub_whse_legal_admin_boundaries/MapServer/25',
+           'id':25,'name':'Province of British Columbia - Legally Defined Administrative Areas of BC'},
+    'ab': {'url':'https://geospatial.alberta.ca/titan/rest/services/boundary/goa_administrative_area/MapServer/0',
+           'id':0,'name':'ATS v4_1 Alberta Provincial Boundary'},
+}
 PROVIDERS = {
     'qld': {'url':QLD, 'title':'Queensland mapped water areas',
             'layers':[(26,'Pondage area'),(27,'Lake'),(28,'Reservoir'),(31,'Canal area'),(34,'Watercourse area')],
@@ -65,6 +79,13 @@ PROVIDERS = {
            'metadataUrl':'https://catalogue.data.gov.bc.ca/dataset/freshwater-atlas-lakes',
            'licence':'Open Government Licence - British Columbia', 'copyright':'Province of British Columbia — Freshwater Atlas',
            'limitations':'Freshwater Atlas lake, river and manmade-waterbody polygons. Marine waters, glaciers, wetlands and streams represented only as lines are outside these water-area layers.'},
+    'ab': {'url':AB, 'title':'Alberta Base Water Feature — perennial water areas',
+           'layers':[(72,'Lake/River (20K)')],
+           'where':"FEATURE_TYPE IN ("+','.join("'"+value+"'" for value in AB_WATER_TYPES)+")",
+           'featureTypes':AB_WATER_TYPES,
+           'metadataUrl':'https://geospatial.alberta.ca/titan/rest/services/environment/base_water_feature/MapServer/72',
+           'licence':'Open Government Licence - Alberta','copyright':'Copyright Government of Alberta',
+           'limitations':'Published perennial lakes, major rivers/canals, reservoirs, oxbows and dugouts. Icefields, quarries, intermittent water, wetlands, marine waters and streams represented only as lines are excluded. This is the provincial base layer, not a claim that every local hydrography update is incorporated.'},
 }
 LIMITATIONS = 'A complete query verifies the selected published layers, not complete hydrological coverage or present water levels. No mapped polygon does not mean dry terrain. '
 
@@ -101,8 +122,8 @@ def contains(outer,inner):
 def provider_for(case):
     bounds = valid_bounds(case['bounds'])
     source_url = case.get('source',{}).get('url','').lower()
-    if contains([-140,48,-114,60.2],bounds):
-        return 'bc'
+    if contains(CANADA_BOUNDS,bounds):
+        return CBMT_PROVIDER
     if 'nsw.gov.au' in source_url and contains([140.9,-37.6,154,-28.15],bounds):
         return 'nsw'
     if contains([138,-29.5,155,-9],bounds):
@@ -166,6 +187,7 @@ class RegionalClient:
         self.directory,self.guard,self.progress = directory,guard,progress
         self.downloaded,self.requests,self.started = 0,[],time.monotonic()
         self.lock=threading.RLock(); self.reserved=0; self.active=0; self.completed=0; self.total=0; self.last_report=0
+        self.unit='layers'
 
     def _save(self):
         atomic_json(self.directory/'requests.json',{'downloadedBytes':self.downloaded,'requests':self.requests})
@@ -174,11 +196,11 @@ class RegionalClient:
         with self.lock:
             if not force and time.monotonic()-self.last_report<.25: return
             self.last_report=time.monotonic()
-            self.progress('water',f'Downloading water · {self.completed}/{self.total} layers checked',
+            self.progress('water',f'Downloading water · {self.completed}/{self.total} {self.unit} checked',
                           completed=self.completed,total=self.total,activeDownloads=self.active,
                           downloadWorkers=DOWNLOAD_WORKERS,downloadedBytes=self.downloaded)
 
-    def get(self,url,params):
+    def get(self,url,params=None,*,binary=False):
         last=None
         for attempt in range(RETRIES):
             with self.lock:
@@ -188,17 +210,19 @@ class RegionalClient:
                 if remaining<=0:
                     raise WaterError('Water query exceeded its 128 MiB download limit')
                 self.guard(remaining+self.reserved)
-                complete_url=url+'?'+urllib.parse.urlencode({**params,'_qtopoRequest':uuid.uuid4().hex})
+                complete_url=url+('&' if '?' in url else '?')+urllib.parse.urlencode({**(params or {}),'_qtopoRequest':uuid.uuid4().hex})
                 record={'url':complete_url,'retrievedAt':now(),'bytes':0,'complete':False,
-                        'file':f'response-{len(self.requests):04d}.json'}
+                        'file':f'response-{len(self.requests):04d}'+('.bin' if binary else '.json')}
                 self.requests.append(record); self.reserved+=remaining; self.active+=1
             self.report(True)
             path=self.directory/record['file']
             request=urllib.request.Request(complete_url,headers={'Accept-Encoding':'identity','User-Agent':'qtopo-route-water/1','Cache-Control':'no-cache'})
             try:
                 with urllib.request.urlopen(request,timeout=30) as response,path.open('wb') as stream:
-                    if response.status!=200 or response.headers.get('Content-Encoding','identity').lower()!='identity':
+                    encoding=response.headers.get('Content-Encoding','identity').lower()
+                    if response.status!=200 or encoding not in (('identity','gzip') if binary else ('identity',)):
                         raise WaterError('Water service returned an unsupported response')
+                    record.update(encoding=encoding,etag=response.headers.get('ETag'),lastModified=response.headers.get('Last-Modified'))
                     length=response.headers.get('Content-Length')
                     if length is not None:
                         if not re.fullmatch(r'\d+',length) or int(length)>remaining:
@@ -220,8 +244,8 @@ class RegionalClient:
                         with self.lock:
                             record['bytes']+=len(data); self.downloaded+=len(data); self.reserved-=len(data)
                         self.report()
-                value=json.loads(path.read_text())
-                if not isinstance(value,dict) or value.get('error') or value.get('remark') or value.get('exceededTransferLimit'):
+                value=path if binary else json.loads(path.read_text())
+                if not binary and (not isinstance(value,dict) or value.get('error') or value.get('remark') or value.get('exceededTransferLimit')):
                     raise WaterError('Water query returned an error or truncated result: '+str(value.get('error') or value.get('remark') or 'transfer limit'))
                 with self.lock:
                     record.update(complete=True,sha256=common.sha(path)); self._save()
@@ -262,6 +286,76 @@ def id_list(response,field,empty_count=None):
     return sorted(ids)
 
 
+def canadian_provider(client,bounds):
+    """Require the whole envelope within an official province, not its bbox.
+
+    ArcGIS Within relates the input envelope to the returned feature. Live
+    checks distinguish Banff (AB) from Garibaldi (BC); Contains is the inverse.
+    Border-spanning studies fail closed until complete cross-border coverage
+    can be proven. Count and stable IDs also distinguish empty from failure.
+    """
+    order=['ab','bc'] if bounds[0]>=-120 else ['bc','ab']
+    for provider_id in order:
+        boundary=JURISDICTIONS[provider_id]; url=boundary['url']
+        metadata=client.get(url,{'f':'json'})
+        fields=[f['name'] for f in metadata.get('fields',[]) if f.get('type')=='esriFieldTypeOID']
+        if (metadata.get('id')!=boundary['id'] or metadata.get('name')!=boundary['name'] or
+                metadata.get('geometryType')!='esriGeometryPolygon' or len(fields)!=1):
+            raise WaterError('Official water-coverage boundary identity changed')
+        query={**spatial_query(bounds),'spatialRel':'esriSpatialRelWithin'}
+        count=client.get(url+'/query',{'f':'json',**query,'returnCountOnly':'true'}).get('count')
+        ids=id_list(client.get(url+'/query',{'f':'json',**query,'returnIdsOnly':'true'}),fields[0],count)
+        after=id_list(client.get(url+'/query',{'f':'json',**query,'returnIdsOnly':'true'}),fields[0],count)
+        if type(count) is not int or count!=len(ids) or after!=ids:
+            raise WaterError('Official water-coverage boundary query is incomplete or changed')
+        if count:
+            return provider_id,{'provider':provider_id,'url':url,'queryBounds':list(bounds),
+                                'spatialRel':'esriSpatialRelWithin','objectIds':ids,'count':count,'complete':True}
+    raise WaterError('Mapped water coverage must lie wholly within British Columbia or Alberta; cross-border study areas are not supported yet. Reduce the terrain box to one province.')
+
+
+def checked_jurisdiction(proof,bounds):
+    return (isinstance(proof,dict) and proof.get('complete') is True and proof.get('provider') in JURISDICTIONS
+            and proof.get('url')==JURISDICTIONS[proof['provider']]['url']
+            and proof.get('spatialRel')=='esriSpatialRelWithin' and isinstance(proof.get('queryBounds'),list)
+            and len(proof['queryBounds'])==4 and all(type(v) in (int,float) and math.isfinite(v) for v in proof['queryBounds'])
+            and contains(proof['queryBounds'],bounds)
+            and type(proof.get('count')) is int and proof['count']>0 and isinstance(proof.get('objectIds'),list)
+            and len(proof['objectIds'])==len(set(proof['objectIds']))==proof['count']
+            and all(type(i) is int for i in proof['objectIds']))
+
+
+def cbmt_command(*args):
+    result=subprocess.run(['node',str(CBMT_TOOL),*map(str,args)],capture_output=True,text=True,timeout=120)
+    if result.returncode:
+        raise WaterError('Canadian basemap water validation failed: '+result.stderr.strip()[-1500:])
+    return json.loads(result.stdout)
+
+
+def checked_tile_coverage(proof,bounds):
+    if not isinstance(proof,dict):return False
+    try:
+        with tempfile.TemporaryDirectory(prefix='water-proof-') as temporary:
+            path=Path(temporary)/'proof.json';common.write_json(path,proof)
+            cbmt_command('check','--proof',path,'--bounds',json.dumps(bounds))
+        return True
+    except (ValueError,OSError,subprocess.SubprocessError):
+        return False
+
+
+def checked_canadian_water(water,bounds):
+    """Accept complete shared tiles or an existing verified provincial asset."""
+    if not isinstance(water,dict):return False
+    try:
+        extent=valid_bounds(water.get('coverageBounds'))
+        if not contains(extent,bounds):return False
+        if 'tileCoverage' in water:
+            return (water.get('completeQuery') is True and type(water.get('featureCount')) is int and water['featureCount']>=0
+                    and checked_tile_coverage(water['tileCoverage'],extent))
+        return checked_jurisdiction(water.get('jurisdiction'),extent)
+    except (ValueError,TypeError):return False
+
+
 def fetch_layer(client,provider,layer_id,name,bounds):
     url=provider['url']+'/'+str(layer_id)
     metadata=client.get(url,{'f':'json'})
@@ -271,7 +365,7 @@ def fetch_layer(client,provider,layer_id,name,bounds):
             'geojson' not in metadata.get('supportedQueryFormats','').lower() or
             metadata.get('uniqueIdInfo',{}).get('OIDFieldContainsHashValue')):
         raise WaterError('Official water layer identity or polygon-query capabilities changed')
-    oid=fields[0]; query=spatial_query(bounds)
+    oid=fields[0]; query={**spatial_query(bounds),'where':provider.get('where','1=1')}
     count=client.get(url+'/query',{'f':'json',**query,'returnCountOnly':'true'}).get('count')
     ids=id_list(client.get(url+'/query',{'f':'json',**query,'returnIdsOnly':'true'}),oid,count)
     if type(count) is not int or count!=len(ids):
@@ -283,7 +377,7 @@ def fetch_layer(client,provider,layer_id,name,bounds):
     for offset in range(0,len(ids),batch):
         wanted=ids[offset:offset+batch]
         collection=client.get(url+'/query',{'f':'geojson','objectIds':','.join(map(str,wanted)),
-            'outFields':'*','returnGeometry':'true','outSR':4326,'returnZ':'false','returnM':'false'})
+            'where':query['where'],'outFields':'*','returnGeometry':'true','outSR':4326,'returnZ':'false','returnM':'false'})
         validate_collection(collection)
         got=[]
         for feature in collection['features']:
@@ -291,6 +385,8 @@ def fetch_layer(client,provider,layer_id,name,bounds):
             identifier=properties.get(oid)
             if type(identifier) is not int or identifier not in wanted:
                 raise WaterError('Water geometry response contains an unexpected or missing object ID')
+            if provider.get('featureTypes') and properties.get('FEATURE_TYPE') not in provider['featureTypes']:
+                raise WaterError('Water geometry response contains a non-water feature classification')
             got.append(identifier)
             feature=copy.deepcopy(feature)
             feature['id']=f'{layer_id}:{identifier}'
@@ -305,7 +401,47 @@ def fetch_layer(client,provider,layer_id,name,bounds):
     if after!=ids or type(final_count) is not int or final_count!=count:
         raise WaterError('Water features changed during acquisition; retry a fresh complete query')
     return features,{'layer':layer_id,'name':name,'url':url,'count':count,'objectIds':ids,
-                     'complete':True,'copyright':metadata.get('copyrightText',''),'description':metadata.get('description','')}
+                     'where':query['where'],'complete':True,'copyright':metadata.get('copyrightText',''),'description':metadata.get('description','')}
+
+
+def rectangle_ring(ring,bounds):
+    """Clip original straight segments; only new rectangle edges may be added.
+
+    This does not repair a ring. Disconnected results, touching holes and any
+    remaining invalidity must pass the subsequent complete GEOS validation.
+    """
+    points=ring[:-1]
+    for axis,value,greater in ((0,bounds[0],True),(0,bounds[2],False),(1,bounds[1],True),(1,bounds[3],False)):
+        if not points:return []
+        result=[];previous=points[-1]
+        prior_inside=previous[axis]>=value if greater else previous[axis]<=value
+        for current in points:
+            inside=current[axis]>=value if greater else current[axis]<=value
+            if inside!=prior_inside:
+                ratio=(value-previous[axis])/(current[axis]-previous[axis])
+                point=[previous[k]+ratio*(current[k]-previous[k]) for k in range(2)]
+                point[axis]=value;result.append(point)
+            if inside:result.append(current[:])
+            previous,prior_inside=current,inside
+        points=[]
+        for point in result:
+            if not points or point!=points[-1]:points.append(point)
+        if len(points)>1 and points[0]==points[-1]:points.pop()
+    return points+[points[0]] if len(points)>=3 else []
+
+
+def rectangle_collection(collection,bounds):
+    result={'type':'FeatureCollection','features':[]}
+    for feature in collection['features']:
+        geometry=feature['geometry'];polygons=[geometry['coordinates']] if geometry['type']=='Polygon' else geometry['coordinates']
+        clipped=[]
+        for rings in polygons:
+            outer=rectangle_ring(rings[0],bounds)
+            if outer:clipped.append([outer]+[part for ring in rings[1:] if (part:=rectangle_ring(ring,bounds))])
+        if clipped:
+            result['features'].append({**feature,'geometry':{'type':'MultiPolygon','coordinates':clipped}})
+    validate_collection(result)
+    return result
 
 
 def clip_collection(source,output,bounds,max_vertices=MAX_OUTPUT_VERTICES):
@@ -317,10 +453,27 @@ def clip_collection(source,output,bounds,max_vertices=MAX_OUTPUT_VERTICES):
     with tempfile.TemporaryDirectory(prefix='.water-clip-',dir=output.parent) as temporary:
         normalized=Path(temporary)/'water.gpkg'
         common.run('ogr2ogr','-f','GPKG','-nln','water','-t_srs','EPSG:4326',normalized,source)
-        result=json.loads(common.run('ogr2ogr','-f','GeoJSON','/vsistdout/',normalized,'-dialect','SQLite',
-            '-sql','SELECT COUNT(*) AS bad FROM water WHERE ST_IsValid(geom) != 1 OR ST_IsEmpty(geom) = 1'))
-        if result['features'][0]['properties']['bad']:
-            raise WaterError('Invalid official water topology; no automatic geometry repair was applied')
+        def invalid():
+            return json.loads(common.run('ogr2ogr','-f','GeoJSON','/vsistdout/',normalized,'-dialect','SQLite',
+                '-sql','SELECT ST_IsValidReason(geom) AS reason FROM water WHERE ST_IsValid(geom) != 1 OR ST_IsEmpty(geom) = 1'))['features']
+        failures=invalid()
+        if failures:
+            # Some provincial river objects extend hundreds of kilometres.
+            # A remote self-intersection must not be "fixed" inside the study.
+            # Accept only provably external failures, then clip each untouched
+            # ring and validate all resulting polygon topology again.
+            for failure in failures:
+                match=re.search(r'\[([-+\d.eE]+) ([-+\d.eE]+)\]$',failure['properties'].get('reason',''))
+                if not match or (bounds[0]<=float(match[1])<=bounds[2] and bounds[1]<=float(match[2])<=bounds[3]):
+                    raise WaterError('Invalid official water topology within the study; no automatic geometry repair was applied')
+            clipped=rectangle_collection(collection,bounds)
+            if not clipped['features']:
+                raise WaterError('Invalid source topology cannot establish empty mapped water')
+            local=Path(temporary)/'clipped-rings.geojson';common.write_json(local,clipped)
+            normalized.unlink()
+            common.run('ogr2ogr','-f','GPKG','-nln','water','-t_srs','EPSG:4326',normalized,local)
+            if invalid():
+                raise WaterError('Invalid clipped water topology; no automatic geometry repair was applied')
         common.run('ogr2ogr','-f','GeoJSON','-nln','water','-nlt','PROMOTE_TO_MULTI','-clipsrc',*bounds,
                    '-lco','COORDINATE_PRECISION=15',output,normalized)
     clipped=json.loads(output.read_text()); vertices=validate_collection(clipped,max_vertices)
@@ -332,15 +485,32 @@ def cache_metadata(directory,bounds,provider_id):
     if (meta.get('cacheVersion')!=CACHE_VERSION or meta.get('provider')!=provider_id or meta.get('completeQuery') is not True or
             not contains(valid_bounds(meta.get('coverageBounds')),bounds) or meta.get('queryBounds')!=meta['coverageBounds']):
         raise WaterError('Water cache does not prove complete coverage of the required bounds')
-    expected={i for i,_ in PROVIDERS[provider_id]['layers']}
-    layers=meta.get('layers',[])
-    if len(layers)!=len(expected) or {layer.get('layer') for layer in layers}!=expected:
-        raise WaterError('Water cache is missing a required source layer')
-    for layer in layers:
-        ids=layer.get('objectIds')
-        if (layer.get('complete') is not True or not isinstance(ids,list) or len(set(ids))!=len(ids) or
-                layer.get('count')!=len(ids) or any(type(i) is not int for i in ids)):
-            raise WaterError('Incomplete cached water-layer proof')
+    source_provider=provider_id;layers=[]
+    if provider_id==CBMT_PROVIDER:
+        coverage=meta.get('tileCoverage')
+        if not checked_tile_coverage(coverage,meta['coverageBounds']):
+            raise WaterError('Water cache lacks complete Canadian basemap coverage')
+        plan=coverage['plan']
+        if json.loads((directory/'plan.json').read_text())!=plan:
+            raise WaterError('Cached Canadian tile plan changed')
+        checked_retained_file(directory,{**coverage['index'],'file':'index.json'})
+        by_id={tile['id']:tile for tile in coverage['tiles']}
+        for tile in plan['tiles']:
+            checked_retained_file(directory,{**by_id[tile['id']],'file':tile['file']})
+    elif provider_id=='canada':
+        if not checked_jurisdiction(meta.get('jurisdiction'),meta['coverageBounds']):
+            raise WaterError('Water cache lacks verified provincial coverage')
+        source_provider=meta['jurisdiction']['provider']
+    if provider_id!=CBMT_PROVIDER:
+        expected={i for i,_ in PROVIDERS[source_provider]['layers']}
+        layers=meta.get('layers',[])
+        if len(layers)!=len(expected) or {layer.get('layer') for layer in layers}!=expected:
+            raise WaterError('Water cache is missing a required source layer')
+        for layer in layers:
+            ids=layer.get('objectIds')
+            if (layer.get('complete') is not True or not isinstance(ids,list) or len(set(ids))!=len(ids) or
+                    layer.get('count')!=len(ids) or any(type(i) is not int for i in ids)):
+                raise WaterError('Incomplete cached water-layer proof')
     for proof in meta.get('responses',[]):
         name=proof.get('file','')
         path=directory/name
@@ -360,11 +530,102 @@ def cache_metadata(directory,bounds,provider_id):
     return meta
 
 
+def checked_retained_file(directory,proof):
+    name=proof.get('file','');path=directory/name
+    if (Path(name).name!=name or path.is_symlink() or not path.is_file() or
+            path.stat().st_size!=proof.get('bytes') or common.sha(path)!=proof.get('sha256')):
+        raise WaterError('Cached Canadian water input checksum mismatch')
+
+
+def assemble_cbmt(plan,raw,output):
+    """Clip each decoded tile to its exact footprint, then union without repair."""
+    collection=json.loads(raw.read_text());validate_collection(collection)
+    groups={tile['id']:[] for tile in plan['tiles']}
+    for feature in collection['features']:
+        tile_id=feature.get('properties',{}).get('tileId')
+        if tile_id not in groups:raise WaterError('Unexpected Canadian water tile geometry')
+        groups[tile_id].append(feature)
+    with tempfile.TemporaryDirectory(prefix='.tile-water-',dir=output.parent) as temporary:
+        temporary=Path(temporary);features=[]
+        for index,tile in enumerate(plan['tiles']):
+            if not groups[tile['id']]:continue
+            source=temporary/f'{index}-source.geojson';clipped=temporary/f'{index}-clip.geojson'
+            common.write_json(source,{'type':'FeatureCollection','features':groups[tile['id']]})
+            clip_collection(source,clipped,tile['clipBounds'],max_vertices=MAX_SOURCE_VERTICES)
+            features.extend(json.loads(clipped.read_text())['features'])
+            validate_collection({'type':'FeatureCollection','features':features})
+        if not features:
+            common.write_json(output,{'type':'FeatureCollection','features':[]});return 0,0
+        joined=temporary/'joined.geojson';common.write_json(joined,{'type':'FeatureCollection','features':features})
+        normalized=temporary/'joined.gpkg';common.run('ogr2ogr','-f','GPKG','-nln','water',normalized,joined)
+        union=temporary/'union.geojson'
+        common.run('ogr2ogr','-f','GeoJSON','-nlt','PROMOTE_TO_MULTI','-lco','COORDINATE_PRECISION=15',union,normalized,
+            '-dialect','SQLite','-sql','SELECT ST_Union(geom) AS geom FROM water')
+        return clip_collection(union,output,plan['bounds'],max_vertices=MAX_SOURCE_VERTICES)
+
+
+def fetch_cbmt_cache(bounds,cache_dir,progress,guard):
+    directory=cache_dir/('query-'+uuid.uuid4().hex);directory.mkdir()
+    client=RegionalClient(directory,guard,progress)
+    client.unit='tiles'
+    try:
+        index=client.get(CBMT_INDEX,binary=True)
+        guard(index.stat().st_size)
+        shutil.copyfile(index,directory/'index.json')
+        plan=cbmt_command('plan','--index',directory/'index.json','--bounds',json.dumps(bounds))
+        common.write_json(directory/'plan.json',plan)
+        client.total=len(plan['tiles']);client.report(True)
+        def fetch_tile(tile):
+            path=client.get(tile['url'],binary=True)
+            with client.lock:
+                guard(path.stat().st_size+client.reserved)
+                shutil.copyfile(path,directory/tile['file'])
+                client.completed+=1
+            client.report(True)
+        with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+            futures=[pool.submit(fetch_tile,tile) for tile in plan['tiles']]
+            try:
+                for future in as_completed(futures):future.result()
+            except Exception:
+                for future in futures:future.cancel()
+                raise
+        raw=directory/'water-source.geojson'
+        progress('water-processing','Checking Canadian basemap water polygons…',activeDownloads=0,downloadedBytes=client.downloaded)
+        guard(MAX_SOURCE_VERTICES*64+MAX_SOURCE_FEATURES*1024)
+        decoded=cbmt_command('decode','--plan',directory/'plan.json','--tiles-dir',directory,'--output',raw)
+        coverage={'complete':True,'plan':plan,'index':{'bytes':(directory/'index.json').stat().st_size,'sha256':common.sha(directory/'index.json')},
+                  'tiles':[{**tile,'complete':True} for tile in decoded['tiles']]}
+        if not checked_tile_coverage(coverage,bounds):raise WaterError('Incomplete Canadian basemap water proof')
+        guard(raw.stat().st_size*6+MIB)
+        count,vertices=assemble_cbmt(plan,raw,directory/'water.geojson')
+        meta={'cacheVersion':CACHE_VERSION,'provider':CBMT_PROVIDER,'completeQuery':True,'retrievedAt':now(),
+            'title':'Canada Topographic (CBMT) — mapped inland water','url':CBMT_URL,
+            'metadataUrl':'https://open.canada.ca/data/en/dataset/7dd22445-fa7f-49f4-ae9a-2cf70af8f875',
+            'licence':'Open Government Licence - Canada; OpenStreetMap attribution',
+            'copyright':'© His Majesty the King in Right of Canada, Natural Resources Canada; © OpenStreetMap contributors',
+            'coverageBounds':list(bounds),'queryBounds':list(bounds),'featureCount':count,'vertexCount':vertices,
+            'sourceFeatureCount':decoded['featureCount'],'sha256':common.sha(directory/'water.geojson'),
+            'tileCoverage':coverage,'layers':[],'responses':client.requests,'downloadedBytes':client.downloaded,
+            'sourceGeometry':{'file':raw.name,'bytes':raw.stat().st_size,'sha256':common.sha(raw)},
+            'limitations':LIMITATIONS+'The same permanent inland-water polygon classes displayed by CBMT at zoom 16, including liquid-waste areas and water inside island holes. Intermittent water, line-only streams, wetlands, glaciers and background/ocean fills are excluded. A complete published tile with no selected inland-water polygon is not proof of dry land.',
+            'processing':'Every requested zoom-16 cell resolves through the retained official sparse tile index; all native parent tiles are fetched, checksummed and decoded. Original water rings are topology-checked, clipped to their native tile footprint and study extent, and unioned with GEOS. Island holes retained. No simplification, inferred water, rasterization or geometry repair.'}
+        atomic_json(directory/'metadata.json',meta)
+        return directory,meta
+    except Exception as error:
+        atomic_json(directory/'error.json',{'state':'error','message':str(error),'downloadedBytes':client.downloaded,'retrievedAt':now()});raise
+
+
 def fetch_cache(bounds,provider_id,cache_dir,progress,guard):
-    provider=PROVIDERS[provider_id]
+    if provider_id==CBMT_PROVIDER:return fetch_cbmt_cache(bounds,cache_dir,progress,guard)
     directory=cache_dir/('query-'+uuid.uuid4().hex); directory.mkdir()
     client=RegionalClient(directory,guard,progress)
     try:
+        jurisdiction=None
+        if provider_id=='canada':
+            source_provider,jurisdiction=canadian_provider(client,bounds)
+        else:
+            source_provider=provider_id
+        provider=PROVIDERS[source_provider]
         features,layers=[],[]
         client.total=len(provider['layers']); client.report(True)
         with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
@@ -391,12 +652,47 @@ def fetch_cache(bounds,provider_id,cache_dir,progress,guard):
             sha256=common.sha(directory/'water.geojson'),layers=layers,responses=client.requests,
             sourceGeometry={'file':raw.name,'bytes':raw.stat().st_size,'sha256':common.sha(raw)},
             downloadedBytes=client.downloaded,limitations=LIMITATIONS+provider['limitations'],
-            processing='Complete spatial-intersection ID lists checked against independent counts; every requested feature ID fetched and final ID lists rechecked. Full polygon topology validated with GEOS and clipped to query bounds; island holes retained. No simplification, buffering, rasterization or geometry repair.')
+            processing='Complete spatial-intersection ID lists checked against independent counts; every requested feature ID fetched and final ID lists rechecked. Polygon topology validated with GEOS and clipped to query bounds; island holes retained. Strictly external source invalidity may be cropped by original-ring/rectangle clipping only when all resulting topology is valid. No simplification, buffering, rasterization or geometry repair.')
+        if jurisdiction: meta['jurisdiction']=jurisdiction
         atomic_json(directory/'metadata.json',meta)
         return directory,meta
     except Exception as error:
         atomic_json(directory/'error.json',{'state':'error','message':str(error),'downloadedBytes':client.downloaded,'retrievedAt':now()})
         raise
+
+
+def cached_or_fetch(bounds,provider_id,cache_dir,progress,guard):
+    candidates=[]
+    for file in cache_dir.glob('query-*/metadata.json'):
+        try:
+            if file.is_symlink() or file.parent.is_symlink():
+                continue
+            meta=cache_metadata(file.parent,bounds,provider_id)
+            b=meta['coverageBounds']; candidates.append(((b[2]-b[0])*(b[3]-b[1]),file.parent,meta))
+        except (ValueError,OSError,KeyError,TypeError):
+            continue
+    if candidates:
+        _,source,meta=min(candidates,key=lambda item:item[0])
+        progress('water','Reusing complete cached water coverage…',downloadedBytes=0)
+        return source,meta
+    return fetch_cache(bounds,provider_id,cache_dir,progress,guard)
+
+
+def preflight_canadian_water(bounds,cache_dir,progress=None,guard=None):
+    """Cache complete checked barriers before downloading a Canadian DEM.
+
+    Call with outward-rounded terrain bounds. The later ensure_water call can
+    reuse this complete cache for a contained raster extent without a query.
+    No study file is published by this preflight.
+    """
+    bounds=valid_bounds(bounds)
+    if not contains(CANADA_BOUNDS,bounds):
+        raise WaterError('Canadian water preflight is outside the supported study region')
+    cache_dir=Path(cache_dir)
+    if cache_dir.is_symlink():raise WaterError('Unexpected water-cache link')
+    cache_dir.mkdir(parents=True,exist_ok=True)
+    guard=guard or default_guard(cache_dir);guard()
+    return cached_or_fetch(bounds,CBMT_PROVIDER,cache_dir,progress or (lambda *a,**kw:None),guard)[1]
 
 
 def ensure_water(case,case_dir,cache_dir,progress=None,guard=None):
@@ -419,7 +715,9 @@ def ensure_water(case,case_dir,cache_dir,progress=None,guard=None):
         # Older case metadata may not establish a usable coverage extent.
         # Discard only that reuse candidate; acquisition errors still escape.
         existing_bounds=None
-    if existing_bounds and contains(existing_bounds,bounds):
+    canadian=contains(CANADA_BOUNDS,bounds)
+    if (existing_bounds and contains(existing_bounds,bounds) and
+            (not canadian or checked_canadian_water(existing,existing_bounds))):
         path=case_dir/'water.geojson'; proof=case.get('files',{}).get('water.geojson',{})
         layers=existing.get('queryLayers',[])
         complete_empty=(existing.get('completeQuery') is True and isinstance(layers,list) and bool(layers)
@@ -429,7 +727,7 @@ def ensure_water(case,case_dir,cache_dir,progress=None,guard=None):
                                 and all(type(i) is int for i in layer['objectIds'])
                                 and len(set(layer['objectIds']))==layer['count']==len(layer['objectIds']) for layer in layers))
         if (path.is_file() and not path.is_symlink() and path.stat().st_size==proof.get('bytes') and common.sha(path)==proof.get('sha256')
-                and (complete_empty or existing.get('featureCount',0)>0)):
+                and (complete_empty or checked_tile_coverage(existing.get('tileCoverage'),existing_bounds) or existing.get('featureCount',0)>0)):
             collection=json.loads(path.read_text()); validate_collection(collection,MAX_OUTPUT_VERTICES)
             if len(collection['features'])!=existing.get('featureCount'):
                 raise WaterError('Existing mapped water feature count does not match its provenance')
@@ -437,20 +735,7 @@ def ensure_water(case,case_dir,cache_dir,progress=None,guard=None):
                 progress('water','Reusing verified prepared water polygons…',downloadedBytes=0)
                 return copy.deepcopy(case)
     provider_id=provider_for(case)
-    candidates=[]
-    for file in cache_dir.glob('query-*/metadata.json'):
-        try:
-            if file.is_symlink() or file.parent.is_symlink():
-                continue
-            meta=cache_metadata(file.parent,bounds,provider_id)
-            b=meta['coverageBounds']; candidates.append(((b[2]-b[0])*(b[3]-b[1]),file.parent,meta))
-        except (ValueError,OSError,KeyError,TypeError):
-            continue
-    if candidates:
-        _,source,meta=min(candidates,key=lambda item:item[0])
-        progress('water','Reusing complete cached water coverage…',downloadedBytes=0)
-    else:
-        source,meta=fetch_cache(bounds,provider_id,cache_dir,progress,guard)
+    source,meta=cached_or_fetch(bounds,provider_id,cache_dir,progress,guard)
     guard((source/'water.geojson').stat().st_size*4+MIB)
     with tempfile.TemporaryDirectory(prefix='.water-publish-',dir=case_dir) as temporary:
         output=Path(temporary)/'water.geojson'
@@ -459,9 +744,14 @@ def ensure_water(case,case_dir,cache_dir,progress=None,guard=None):
         water={key:meta[key] for key in ('title','url','metadataUrl','licence','copyright','retrievedAt','limitations','processing')}
         water.update(file='water.geojson',coverageBounds=list(bounds),completeQuery=True,featureCount=count,vertexCount=vertices,
                      sourceSha256=meta['sha256'],queryBounds=meta['queryBounds'],queryLayers=meta['layers'])
+        if meta.get('jurisdiction'):
+            water['jurisdiction']=copy.deepcopy(meta['jurisdiction'])
+        if meta.get('tileCoverage'):
+            water['tileCoverage']=copy.deepcopy(meta['tileCoverage'])
         guard(output.stat().st_size)
         output.replace(case_dir/'water.geojson')
-    progress('water',f'Water coverage ready: {count} mapped polygons; island holes preserved.',completed=len(meta['layers']),total=len(meta['layers']))
+    units=len(meta.get('tileCoverage',{}).get('tiles',meta['layers']))
+    progress('water',f'Water coverage ready: {count} mapped polygons; island holes preserved.',completed=units,total=units)
     return {**case,'water':water,'files':{**case.get('files',{}),'water.geojson':proof}}
 
 

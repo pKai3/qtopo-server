@@ -316,6 +316,12 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   const reorder=await request('/waypoint-reorder.mjs');assert.equal(reorder.status,200);
   assert.match(reorder.headers['content-type'],/javascript/);assert.match(reorder.body,/export function createWaypointReorder/);
   assert.equal((await request('/sidebar.mjs')).status,200);
+  const attribution=await request('/map-attribution.mjs');assert.equal(attribution.status,200);
+  assert.match(attribution.body.toString(),/export function collapsedAttributionControl/);
+  const toolbar=await request('/map-toolbar.mjs');assert.equal(toolbar.status,200);
+  assert.match(toolbar.body,/export function attachMapToolbar/);
+  const navigation=await request('/navigation.css');assert.equal(navigation.status,200);
+  assert.match(navigation.body,/\.app-navigation/);
   assert.equal((await request('/data/one/water.geojson')).status,200);
   assert.equal((await request('/data/two/water.geojson')).status,404);
   const tile=await request('/data/one/contours/12/1/2.pbf');assert.equal(tile.status,200);assert.equal(tile.headers['content-encoding'],'gzip');

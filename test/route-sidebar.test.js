@@ -87,8 +87,7 @@ test('compact route controls expose one GPX toggle, with search and detailed pre
     const i=html.indexOf(`id="${id}"`);assert.ok(i>scroll&&i<panel,`${id} shares the lower scroll area and remains reachable from every tab`);
   }
   const search=html.indexOf('id="map-search"');
-  assert.ok(search>html.indexOf('</aside>')&&search>html.indexOf('class="map-key"'));
-  assert.ok(search<html.indexOf('id="readout"'),'search is on the map below the legend');
+  assert.ok(search>html.indexOf('id="map-toolbar"')&&search<html.indexOf('<aside'),'search stays in the persistent toolbar outside the drawer');
   assert.match(html,/<form id="map-search" class="map-search-panel" role="search">/);
   assert.doesNotMatch(html,/Terrain attempt/i);
   assert.doesNotMatch(html,/deleted-stud|restore a deleted study/i,'permanently deleted studies have no restore bin');

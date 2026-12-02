@@ -54,6 +54,36 @@ test('new study coordinates use labelled latitude, longitude order and reject in
   for(const text of ['', '152.69,-28.28','90,0','0,181','1,2,3','hello'])assert.throws(()=>parseStudyCoordinate(text),/latitude/);
 });
 
+test('typed and pasted study coordinates update the draft before change, preserve incomplete text and submit exact endpoints',async()=>{
+  const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
+  const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
+  const elements=new Map(),drafts=[],requests=[];
+  const element=()=>({dataset:{},children:[],value:'',files:[],append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},setAttribute(){},focus(){},reset(){}});
+  const $=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);};
+  global.document={getElementById:$,createElement:element};global.setTimeout=()=>1;global.clearTimeout=()=>{};
+  global.fetch=async(url,options)=>{if(options?.body)requests.push(JSON.parse(options.body));return {ok:true,json:async()=>options?.body?{id:'created',state:'queued'}:{enabled:true,jobs:[]}};};
+  try {
+    const editor=createStudyEditor({onReady(){},onDraftChange:(points,options)=>drafts.push({points:structuredClone(points),...options})});
+    await editor.start();await editor.open();
+    $('study-start').value='51.17, -115.58';$('study-start').oninput();
+    assert.equal($('study-points').children.length,1);assert.equal($('create-study').disabled,true);
+    $('study-end').value='51.18, -115.57';$('study-end').oninput();
+    const points=[[-115.58,51.17],[-115.57,51.18]];
+    assert.deepEqual(drafts.at(-1).points,points);assert.equal(drafts.at(-1).fit,false,'typing does not repeatedly pan the map');
+    assert.equal($('study-points').children.length,2);assert.equal($('create-study').disabled,false);assert.equal($('study-fit-bounds').disabled,false);
+    assert.match($('study-footprint').textContent,/30 m spacing/);assert.doesNotMatch($('study-footprint').textContent,/at 1 m/);
+    assert.equal($('study-start').value,'51.17, -115.58','input preserves the text/caret instead of formatting each key');
+    $('study-end').onblur();assert.equal(drafts.at(-1).fit,true,'committing coordinates shows their map area');
+    $('study-start').value='51.17,';$('study-start').oninput();
+    assert.equal($('create-study').disabled,true);assert.equal($('study-start').value,'51.17,');
+    await $('study-form').onsubmit({preventDefault(){}});assert.deepEqual(requests,[],'invalid text cannot submit an earlier valid point');
+    $('study-end').onchange();assert.equal($('study-start').value,'51.17,','committing one field cannot erase unfinished text in the other');
+    $('study-start').value='51.17, -115.58';$('study-start').oninput();
+    $('study-title').value='Banff coordinates';await $('study-form').onsubmit({preventDefault(){}});
+    assert.deepEqual(requests,[{title:'Banff coordinates',marginMetres:500,endpoints:{start:points[0],end:points[1]}}]);
+  }finally{for(const [key,value]of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}}
+});
+
 test('completed studies stay out of preparation while active or failed display work keeps its actions without disrupting a draft',async()=>{
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
@@ -205,7 +235,7 @@ test('new-route basemap uses QTopo sources while retaining terrain and excluding
   assert.equal(result.layers.some(l=>l.id==='attempts'),false);assert.equal(result.sources.attempts,undefined);
   assert.ok(result.layers.some(l=>l.id==='contours'));assert.ok(result.sources['study-draft']);
   assert.deepEqual(require('@maplibre/maplibre-gl-style-spec').validateStyleMin(result),[]);
-  assert.equal(studyMapProvider([152.7,-28.28]),'qld');assert.equal(studyMapProvider([150.2,-33.7]),'nsw');assert.equal(studyMapProvider([-123,50]),null);
+  assert.equal(studyMapProvider([152.7,-28.28]),'qld');assert.equal(studyMapProvider([150.2,-33.7]),'nsw');assert.equal(studyMapProvider([-123,50]),'canada');
 });
 
 test('panning during basemap loading keeps the pending map, and closing a draft rejects late responses',async()=>{
@@ -227,9 +257,28 @@ test('panning during basemap loading keeps the pending map, and closing a draft 
     requests[0].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'nsw-background',type:'background'}]})});await tick();
     assert.ok(style.layers.some(l=>l.id==='study-base-nsw-background'));
     provider='qld';listeners.get('moveend')();await tick();assert.equal(requests.length,1,'crossing the border does not reload the style');
-    profile='mobile';void editor.refreshBasemap();await tick();assert.equal(requests.length,2);
+    provider='canada';listeners.get('moveend')();await tick();assert.equal(requests.length,2);
+    assert.equal(requests[1].url,'/styles/default/canada.json');
+    requests[1].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'canada-background',type:'background'}]})});await tick();
+    assert.ok(style.layers.some(l=>l.id==='study-base-canada-background'));
+    profile='mobile';void editor.refreshBasemap();await tick();assert.equal(requests.length,3);
     await editor.end();
-    requests[1].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'late-qld-background',type:'background'}]})});await tick();
+    requests[2].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'late-canada-background',type:'background'}]})});await tick();
     assert.deepEqual(style,original);assert.deepEqual(errors,[]);
   }finally{global.fetch=originalFetch;}
+});
+
+test('study availability describes built-in Canadian terrain independently of the Australian fetcher',async()=>{
+  const {studyFetchHelp}=await import('../tools/route-review/studies.mjs');
+  const canada=studyFetchHelp({fetchingConfigured:true,supportedFetchProviders:['canada-mrdem-30']});
+  assert.match(canada,/BC and Alberta \(30 m terrain\)/);assert.doesNotMatch(canada,/one province|QLD|NSW/);
+  assert.match(studyFetchHelp({supportedFetchProviders:['qld','nsw','canada-mrdem-30']}),/QLD, NSW, BC/);
+});
+
+test('study size estimates use known resolution or Canadian30m without inventing resolution elsewhere',async()=>{
+  const {estimatedStudySpacing}=await import('../tools/route-review/studies.mjs');
+  assert.equal(estimatedStudySpacing([-116.35,51.43,-116.26,51.47]),30);
+  assert.equal(estimatedStudySpacing([-123.2,49.5,-123,49.8],1),1);
+  assert.equal(estimatedStudySpacing([152,-28,152.1,-27.9]),null);
+  assert.equal(estimatedStudySpacing([152,-28,152.1,-27.9],5),5);
 });

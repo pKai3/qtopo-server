@@ -52,6 +52,7 @@ jobs:
         run: |
           docker run --rm --entrypoint python3 qtopo:test test/relief-preparation.test.py
           docker run --rm --entrypoint python3 qtopo:test test/dem-arcgis.test.py
+          docker run --rm --entrypoint python3 qtopo:test test/dem-canada.test.py
           docker run --rm --entrypoint python3 qtopo:test test/relief-fetch.test.py
       - name: Verify route preparation, GPX preservation and mapped water without external data
         run: docker run --rm --entrypoint python3 qtopo:test -m unittest discover -s test -p 'test_*.py'
@@ -100,6 +101,8 @@ jobs:
             if [ "$pixels" = 1024 ]; then
               docker exec qtopo-smoke-$pixels node scripts/smoke-metatile.js
               docker exec qtopo-smoke-$pixels node scripts/smoke-raster-layers.js
+              docker exec qtopo-smoke-$pixels node scripts/smoke-nsw-zero-contours.js
+              docker exec qtopo-smoke-$pixels node scripts/smoke-canada.js
               docker exec qtopo-smoke-$pixels node scripts/smoke-profiles.js
               docker exec qtopo-smoke-$pixels node scripts/smoke-flyby.js
               docker exec -u 99:100 qtopo-smoke-$pixels node scripts/smoke-profile-sync.js
