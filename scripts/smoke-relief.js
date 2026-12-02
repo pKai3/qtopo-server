@@ -8,6 +8,7 @@ const { COMPUTED_ALPHA_SCALE, COMPUTED_SHADE_VERSION } = require('../lib/compute
 const origin = 'http://127.0.0.1:' + (process.env.PORT || 8080);
 const size = Number(process.env.TILE_PX || 1024);
 const xyz = (lon, lat, z) => `${z}/${Math.floor((lon+180)/360*2**z)}/${Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*2**z)}`;
+let nativeRenderer;
 async function get(url) {
   const response = await fetch(origin+url, { signal: AbortSignal.timeout(120000) });
   assert.equal(response.status, 200, response.ok ? '' : await response.text());
@@ -29,6 +30,41 @@ function unchanged(a, b, label) {
     maximum = Math.max(maximum, delta);
   }
   assert.ok(changed < a.length/4/10000 && maximum <= 8, `${label}: ${changed} changed pixels, maximum channel delta ${maximum}`);
+}
+async function renderReference(style, tile, outPath, styleKey) {
+  if (!nativeRenderer) {
+    if (!process.env.DISPLAY) {
+      for (const name of await fs.readdir('/tmp')) {
+        if (!/^qtopo-display\.[A-Za-z0-9]{6}$/.test(name)) continue;
+        const display = (await fs.readFile('/tmp/' + name, 'utf8')).trim();
+        if (/^\d+$/.test(display)) { process.env.DISPLAY = ':' + display; break; }
+      }
+    }
+    const { createRenderer } = require('../lib/render');
+    const { loadConfig } = require('../lib/config');
+    nativeRenderer = createRenderer(loadConfig());
+  }
+  const [z,x,y] = tile.split('/').map(Number);
+  await nativeRenderer.render({ kind:'vector', z,x,y, size, outPath, origin, style, styleKey, priority:0 });
+  return pixels(await fs.readFile(outPath));
+}
+async function checkRasterFallback(profile, provider, tile) {
+  const style = await (await fetch(`${origin}/styles/${profile}/${provider}.json`)).json();
+  const shade = style.layers.filter(layer => layer.source === 'qtopo-relief');
+  assert.equal(shade.length, 1, 'Compute applies one shade layer');
+  assert.equal(shade[0].paint['raster-opacity'], 1, 'legacy Compute uses full source opacity');
+  const [z,x,y] = tile.split('/');
+  const compositeURL = style.sources['qtopo-relief'].tiles[0].replace('{z}',z).replace('{x}',x).replace('{y}',y);
+  const composite = await get(new URL(compositeURL).pathname + new URL(compositeURL).search);
+  assert.deepEqual(composite,await get(`/overlays/hillshade/light-v3/${tile}.png`),'missing DEM preserves the exact Raster fallback, without alpha scaling');
+  // Keep identical cartography, interpolation, placement and opacity. Default
+  // itself uses 70% Raster, so it is not a matching reference for this profile.
+  // Render both controls on the same grid: HTTP PNGs use a buffered metatile,
+  // while these independent native renders use a single tile.
+  const actual = await renderReference(style, tile, `/tmp/smoke/relief/compute-${profile}-${provider}.png`, `compute-${profile}-${provider}`);
+  style.sources['qtopo-relief'].tiles = [`${origin}/overlays/hillshade/light-v3/{z}/{x}/{y}.png`];
+  const reference = await renderReference(style, tile, `/tmp/smoke/relief/fallback-${profile}-${provider}.png`, `fallback-${profile}-${provider}`);
+  unchanged(reference.data,actual.data,`uncovered ${profile} uses Raster fallback once`);
 }
 async function main() {
   for (let attempt = 0; ; attempt++) {
@@ -67,7 +103,7 @@ async function main() {
     }
     assert.ok(coloured>10000, `${name}: retains map detail`);
     if (name==='covered') assert.ok(changed>1000,'native output must show shading');
-    else unchanged(a.data,b.data,'uncovered map matches unshaded Default');
+    else await checkRasterFallback('hillshade',provider,tile);
     assert.deepEqual(await get(`/raster/hillshade/${provider}/${tile}.png`),shaded,'cached request is stable');
     const overlay=await get(`/ready/hillshade-overlay/${provider}/${tile}.png`),p=await pixels(overlay);
     assert.equal(p.image.width,size);assert.equal(p.image.height,size);
@@ -76,9 +112,10 @@ async function main() {
       assert.equal(p.data[i]+p.data[i+1]+p.data[i+2],0,'overlay contains only black shadow pixels');
       maximumAlpha=Math.max(maximumAlpha,p.data[i+3]);if(p.data[i+3])shadows++;
     }
-    assert.ok(maximumAlpha<=90*COMPUTED_ALPHA_SCALE && maximumAlpha<255,'prepared alpha90 cap is scaled once and remains translucent');
-    if(name==='covered')assert.ok(shadows>1000,'covered overlay contains visible relief');
-    else assert.equal(shadows,0,'missing coverage is fully transparent');
+    if(name==='covered') {
+      assert.ok(maximumAlpha<=90*COMPUTED_ALPHA_SCALE && maximumAlpha<255,'prepared alpha90 cap is scaled once and remains translucent');
+      assert.ok(shadows>1000,'covered overlay contains visible relief');
+    } else await checkRasterFallback('hillshade-overlay',provider,tile);
     assert.deepEqual(await get(`/raster/hillshade-overlay/${provider}/${tile}.png`),overlay,'live and finished overlay pixels agree');
     await fs.writeFile(`/tmp/smoke/relief/${name}-${provider}-hillshade-overlay.png`,overlay);
     const canvas=createCanvas(size*2,size+40),ctx=canvas.getContext('2d');
@@ -94,31 +131,17 @@ async function main() {
   assert.ok((await pixels(missing)).data.every(value=>value===0),'missing relief decodes to transparent pixels');
   // Load an unprepared revision through the actual Native renderer, not just
   // HTTP. It must complete a nonblank map with no resource error or retry.
-  if (!process.env.DISPLAY) {
-    for (const name of await fs.readdir('/tmp')) {
-      if (!/^qtopo-display\.[A-Za-z0-9]{6}$/.test(name)) continue;
-      const display = (await fs.readFile('/tmp/' + name, 'utf8')).trim();
-      if (/^\d+$/.test(display)) { process.env.DISPLAY = ':' + display; break; }
-    }
-  }
-  const { createRenderer } = require('../lib/render');
-  const { loadConfig } = require('../lib/config');
   const style=await (await fetch(origin+'/styles/hillshade/qld.json')).json();
   style.sources['qtopo-relief'].tiles=[`${origin}/relief/qld/${'e'.repeat(64)}/{z}/{x}/{y}.png?shade=${COMPUTED_SHADE_VERSION}`];
-  const [z,x,y]=covered.split('/').map(Number), outPath='/tmp/smoke/relief/missing-native.png';
-  const renderer=createRenderer(loadConfig());
+  const outPath='/tmp/smoke/relief/missing-native.png';
   const baseStyle = structuredClone(style);
   delete baseStyle.sources['qtopo-relief'];
   baseStyle.layers = baseStyle.layers.filter(layer => layer.source !== 'qtopo-relief');
   const baselinePath = '/tmp/smoke/relief/baseline-native.png';
-  try {
-    await renderer.render({ kind:'vector', z,x,y, size, outPath, origin, style, styleKey:'missing-relief-smoke',priority:0 });
-    await renderer.render({ kind:'vector', z,x,y, size, outPath:baselinePath, origin, style:baseStyle, styleKey:'baseline-relief-smoke',priority:0 });
-  }
-  finally { renderer.close(); }
-  const emptyNative=await pixels(await fs.readFile(outPath));
+  const emptyNative=await renderReference(style,covered,outPath,'missing-relief-smoke');
+  const baseline=await renderReference(baseStyle,covered,baselinePath,'baseline-relief-smoke');
   assert.ok(emptyNative.data.some((value,index)=>index%4===3 && value>0),'a missing relief revision cannot blank the base map');
-  unchanged(emptyNative.data, (await pixels(await fs.readFile(baselinePath))).data, 'missing relief matches the ordinary base map');
+  unchanged(emptyNative.data, baseline.data, 'missing relief matches the ordinary base map');
   console.log('Native hillshade checks passed');
 }
-main().catch(error=>{console.error(error);process.exit(1);});
+main().finally(()=>nativeRenderer?.close()).catch(error=>{console.error(error);process.exit(1);});

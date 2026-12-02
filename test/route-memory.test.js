@@ -21,10 +21,13 @@ test('large shared studies reserve concurrent recorded scoring before admitting 
       sharedBuffer:true,sharedMemory:true,taskCount:6,maxWorkers:4,memoryBudgetBytes:2048*MiB,heatmapBytes:heatMiB*MiB,settings:{useHeatmap:true}};
     const original=routeWorkerPlan(options);
     const reservedBytes=recordedScoreMemoryBytes({...options,recordedPoints:67937});
-    assert.equal(original.workers,2);
-    assert.ok(original.estimatedBytes+reservedBytes>options.memoryBudgetBytes,'formerly omitted scoring memory exceeds the admission cap');
+    assert.equal(original.workers,1);
+    assert.equal(original.maxHeatStates,4194304,'large studies retain the full bounded history allowance');
+    assert.ok(original.estimatedBytes<=options.memoryBudgetBytes);
+    assert.ok(original.estimatedBytes+reservedBytes>options.memoryBudgetBytes,'concurrent scoring and a full history search cannot fit');
     const bounded=routeWorkerPlan({...options,reservedBytes});
-    assert.equal(bounded.workers,1);assert.equal(bounded.reservedBytes,reservedBytes);
+    assert.equal(bounded.workers,0);assert.equal(bounded.waitingForMemory,true);assert.equal(bounded.reservedBytes,reservedBytes);
+    assert.equal(bounded.maxHeatStates,original.maxHeatStates,'early scoring finishes before shrinking the route allowance');
     assert.ok(bounded.estimatedBytes<=options.memoryBudgetBytes);
   }
 });

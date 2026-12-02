@@ -4,6 +4,7 @@ import { smoothTerrainRoute } from './route-smoothing.mjs';
 import {createTrailGraph} from './trails.mjs';
 import {heatmapTraceSamplers,HEATMAP_INPUT_COLOR,HEATMAP_TRACE_THRESHOLD,HEATMAP_STRONG_THRESHOLD,HEATMAP_REFERENCE_WIDTH_PIXELS} from './heatmap.mjs';
 import {createHeatmapFollowing,HEAT_FOLLOWING} from './heatmap-following.mjs';
+import {HeatStateIndex,heatStateLimit} from './heat-state-index.mjs';
 import { createWaterBarrier } from './water.mjs';
 
 const MERCATOR = 6378137;
@@ -107,8 +108,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   if(!scoringOnly)for (let i = 0; i < width * height; i++) if (!validElevation(view.getFloat32(i * 4, true))) missingCells++;
   const centreScale = EARTH / MERCATOR / Math.cosh((y0 + height * dy / 2) / MERCATOR);
   const following=settings.useHeatmap&&weights.leaveHeatmap>0&&heatSamples.hasHeat?createHeatmapFollowing(heatSamples,{originX:x0,originY:y0,groundScale:centreScale}):null;
-  const maxHeatStates=options.maxHeatStates??HEAT_FOLLOWING.maxExtraStates;
-  if(!Number.isInteger(maxHeatStates)||maxHeatStates<1||maxHeatStates>HEAT_FOLLOWING.maxExtraStates)throw new Error('Invalid heat-following state budget');
+  const requestedHeatStates=options.maxHeatStates??HEAT_FOLLOWING.maxExtraStates;
+  if(!Number.isInteger(requestedHeatStates)||requestedHeatStates<1||requestedHeatStates>HEAT_FOLLOWING.maxExtraStates)throw new Error('Invalid heat-following state budget');
   let strideX = Math.max(1, Math.round(spacing / (dx * centreScale)));
   let strideY = Math.max(1, Math.round(spacing / (-dy * centreScale)));
   const axisCount=(size,stride)=>Math.ceil((size-1)/stride)+1;
@@ -120,6 +121,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const nx = columns.length, ny = rows.length, latticeCount = nx * ny;
   const trails=createTrailGraph(settings.useTrails?options.trails:null,{toVertex:anchor,inside:p=>{const v=anchor(p);return sample(v.x,v.y)!==null;}});
   const count=latticeCount+trails.nodes.length;
+  const maxHeatStates=heatStateLimit(count,requestedHeatStates);
   const trailLinks=new Map(),trailToLattice=[];
   if(!scoringOnly)trails.nodes.forEach((v,i)=>{
     const ix=lowerCell(columns,v.x),iy=lowerCell(rows,v.y),links=[];
@@ -169,7 +171,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const scores = new Float64Array(stateCount);
   const parents = new Int32Array(stateCount);
   const seen = new Uint32Array(stateCount), closed = new Uint32Array(stateCount);
-  const heatStates=following?new Map():null,heatStateKeys=following&&!scoringOnly?new Uint32Array(maxHeatStates):null;
+  const heatStates=following&&!scoringOnly?new HeatStateIndex(maxHeatStates):null,heatStateKeys=following&&!scoringOnly?new Uint32Array(maxHeatStates):null;
   const heatProfiles=following?new Map():null;let heatProfileBytes=0;
   // Most lattice edges never establish following. Remember that exact
   // uncommitted transition without retaining a heap object/profile per edge.
@@ -187,7 +189,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   let generation = 0;
 
   const assumptions = Object.freeze({
-    version: 12,
+    version: 13,
     kind: trails.nodes.length||settings.useHeatmap?'provisional-terrain-and-trail-baseline':'provisional-terrain-only-baseline',
     algorithm: 'A* on an 8-neighbour lattice with 24 additional switchback headings near blocked edges, plus explicit mapped-trail edges and separate mapped-trail/Strava-following arrival states; admissible spherical ground-distance plus unavoidable net elevation-cost lower bound scaled by the lowest enabled travel multiplier; independent ordered waypoint legs',
     source: 'Float32 LE review DEM in EPSG:3857; original resolution and processing are recorded in case metadata; no recorded-line attraction or learned weights',
@@ -616,10 +618,12 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         const heat=following&&!onTrail&&(heatState||flagKey===undefined||!heatZero[flagKey])?heatTransition(heatState,vertex(id),vertex(next),false,flagKey):0;
         const score=g+cost+departure(wasOnTrail,onTrail)+weights.leaveHeatmap*Math.floor(heat/HEAT_FOLLOWING.stateCount);
         if(score>=best)continue;
+        const estimate=score+heuristic(next);
+        if(estimate>=best)continue;
         const nextState=searchState(next,onTrail,heat%HEAT_FOLLOWING.stateCount);if(nextState<0)return memoryFailure();
         if(closed[nextState]===generation||(seen[nextState]===generation&&score>=scores[nextState]))continue;
         seen[nextState]=generation;scores[nextState]=score;parents[nextState]=searchId;
-        heap.push({id:nextState,g:score,f:score+heuristic(next)});
+        heap.push({id:nextState,g:score,f:estimate});
       }
       if (state.expanded % 4096 === 0) {recordStates();progress?.({ expandedNodes: state.expanded,extraStateCount:state.extraStateCount,extraStateLimit:following?maxHeatStates:0,
         ...(state.sharedBudget ? { sharedExpandedNodes: Atomics.load(state.sharedBudget, 0) } : {}), frontierNodes: heap.items.length });}

@@ -1,6 +1,7 @@
 import {HEATMAP_TRACE_THRESHOLD} from './heatmap.mjs';
+import {MAX_HEAT_STATES} from './heat-state-index.mjs';
 
-export const HEAT_FOLLOWING = Object.freeze({quantumMetres:4,commitmentMetres:24,gapMetres:8,coreHalfWidthMetres:4,gapAlignmentDegrees:30,stateCount:49,maxExtraStates:262144});
+export const HEAT_FOLLOWING = Object.freeze({quantumMetres:4,commitmentMetres:24,gapMetres:8,coreHalfWidthMetres:4,gapAlignmentDegrees:30,stateCount:49,maxExtraStates:MAX_HEAT_STATES});
 const S=Math.SQRT1_2,TANGENTS=[[0,1],[1,0],[S,S],[-S,S]],ALIGNED=Math.cos(Math.PI/6);
 const PROGRESS=6,GAPS=2,STATES=HEAT_FOLLOWING.stateCount;
 

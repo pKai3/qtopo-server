@@ -1,5 +1,6 @@
 import {routingPreferenceData} from './routing-mode.mjs';
 import {MAX_EXPANDED, createSharedRouteBudget, mergeRouteLegResults} from './routing.mjs';
+import {heatStateLimit,heatStateMemoryBytes} from './heat-state-index.mjs';
 
 const MiB = 1024 * 1024;
 const isShared = buffer => typeof SharedArrayBuffer !== 'undefined' && buffer instanceof SharedArrayBuffer;
@@ -29,15 +30,26 @@ export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCo
   // Sustained trace following adds a bounded sparse search-state/transition
   // reserve and a one-byte direction memo per heat pixel.
   const heatCommitment=settings.useHeatmap&&(settings.weights?.leaveHeatmap??100)>0;
-  const perWorkerBytes = nodes() * 192 + 32 * MiB + (heatCommitment?64*MiB:0) + heatmapBytes * (heatCommitment?4:3);
+  const baseWorkerBytes = nodes() * 192 + 32 * MiB + heatmapBytes * (heatCommitment?4:3);
   reservedBytes=Number.isFinite(reservedBytes)?Math.max(0,reservedBytes):0;
+  let maxHeatStates=heatCommitment?heatStateLimit(nodes(),settings.maxHeatStates):0;
+  // First let the scorer finish if that frees enough space for the full state
+  // allowance. Otherwise fit one exact-history search to available memory;
+  // never multiply a newly enlarged sparse-state budget by four blindly.
+  if(maxHeatStates&&!reservedBytes&&sharedBytes+baseWorkerBytes+heatStateMemoryBytes(maxHeatStates)>memoryBudgetBytes) {
+    let low=1,high=maxHeatStates;
+    while(low<high){const middle=Math.ceil((low+high)/2);if(sharedBytes+baseWorkerBytes+heatStateMemoryBytes(middle)<=memoryBudgetBytes)low=middle;else high=middle-1;}
+    maxHeatStates=low;
+  }
+  const heatStateBytes=maxHeatStates?heatStateMemoryBytes(maxHeatStates):0;
+  const perWorkerBytes=baseWorkerBytes+heatStateBytes;
   const limit = sharedMemory?Math.max(1, Math.min(4, Math.floor(maxWorkers) || 1, taskCount)):1;
   const capacity=Math.floor((memoryBudgetBytes-sharedBytes-reservedBytes)/perWorkerBytes);
   // If the scorer and even one search worker cannot coexist, let the small
   // scoring job finish first. A lone router retains the previous fallback.
   const waitingForMemory=reservedBytes>0&&capacity<1;
   const workers=waitingForMemory?0:Math.max(1,Math.min(limit,capacity));
-  return {workers, shared:workers > 1, sharedBytes, perWorkerBytes, reservedBytes, waitingForMemory,
+  return {workers, shared:workers > 1, sharedBytes, perWorkerBytes, reservedBytes, waitingForMemory,maxHeatStates,heatStateBytes,
     estimatedBytes:sharedBytes + reservedBytes + workers * perWorkerBytes,
     memoryBudgetBytes, reason:waitingForMemory?'Waiting for recorded scoring memory':workers > 1 ? 'Shared DEM and slope cache; bounded private search arrays' : 'Single-worker fallback under the parallel memory/concurrency bound'};
 }
@@ -108,7 +120,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     if(JSON.stringify(indices)!==JSON.stringify(data.waypointIndices))return {status:'error',message:'Route leg joins did not match; the full route is unavailable.',completedLegs:job.completedLegs};
     return {...data,points};
   }
-  function startSequential(generation) {
+  function startSequential(generation,admission) {
     worker = makeWorker();
     worker.onmessage = ({data}) => {
       if (generation !== epoch) return;
@@ -138,7 +150,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     const slopeKey = JSON.stringify([plan.grid, plan.settings?.maxSlopeDegrees ?? 45]);
     if (sharedData && (sharedData.original !== plan.buffer || sharedData.slopeKey !== slopeKey)) sharedData = null;
     const buffer = isShared(plan.buffer) ? plan.buffer : sharedData?.buffer || plan.buffer.slice(0);
-    worker.postMessage({type:'init', grid:plan.grid, buffer, settings:plan.settings, water:plan.water,
+    worker.postMessage({type:'init', grid:plan.grid, buffer, settings:plan.settings, water:plan.water,maxHeatStates:admission?.maxHeatStates||undefined,
       ...(sharedData ? {slopeCellsBuffer:sharedData.slopeCellsBuffer} : {}),
       ...routingPreferenceData(plan, plan.settings)}, isShared(buffer) ? [] : [buffer]);
   }
@@ -193,7 +205,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     });
     tasks = sections.flatMap((section, sectionIndex) => Array.from({length:section.results.length}, (_, index) => ({section, index, id:`${generation}:${sectionIndex}:${index}`, started:false})));
     const init = {type:'init', grid:plan.grid, buffer:sharedData.buffer, slopeCellsBuffer:sharedData.slopeCellsBuffer,
-      settings:plan.settings, water:plan.water, ...routingPreferenceData(plan, plan.settings)};
+      settings:plan.settings, water:plan.water,maxHeatStates:admission.maxHeatStates||undefined, ...routingPreferenceData(plan, plan.settings)};
     for (let i = 0; i < admission.workers; i++) {
       const slot = {worker:makeWorker(), ready:false, task:null}; slots.push(slot);
       slot.worker.onmessage = ({data}) => {
@@ -240,7 +252,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
         const resume=()=>{if(generation===epoch)start(true);};
         reservation.until.then(resume,resume);return;
       }
-      if (admission.shared) startParallel(generation, admission); else startSequential(generation);
+      if (admission.shared) startParallel(generation, admission); else startSequential(generation,admission);
     } catch (error) { fail(error.message); }
   }
   return {

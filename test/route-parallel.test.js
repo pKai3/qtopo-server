@@ -262,8 +262,10 @@ test('memory admission bounds a 250M-cell DEM and retains sequential fallback wi
   assert.equal(routeWorkerPlan({...options, grid:s.grid, bufferBytes:s.buffer.byteLength, taskCount:2}).workers, 2);
   const heatmapBytes=512*512,withoutExit=routeWorkerPlan({...options,heatmapBytes,settings:{useHeatmap:true,weights:{leaveHeatmap:0}}});
   const withExit=routeWorkerPlan({...options,heatmapBytes,settings:{useHeatmap:true,weights:{leaveHeatmap:100}}});
-  assert.equal(withExit.perWorkerBytes-withoutExit.perWorkerBytes,64*1024*1024+heatmapBytes,
+  assert.equal(withExit.perWorkerBytes-withoutExit.perWorkerBytes,withExit.heatStateBytes+heatmapBytes,
     'sustained Strava following reserves bounded sparse states plus a byte per heat pixel for direction');
+  assert.ok(withExit.maxHeatStates>262144&&withExit.maxHeatStates<4194304,'the history allowance fits available memory, rather than multiplying a fixed cap by four');
+  assert.equal(withExit.workers,1);assert.ok(withExit.estimatedBytes<=options.memoryBudgetBytes);
   assert.equal(routeWorkerPlan({...options,heatmapBytes,settings:{useHeatmap:false,weights:{leaveHeatmap:100}}}).perWorkerBytes,withoutExit.perWorkerBytes,
     'disabled heat routing does not reserve commitment state');
 });

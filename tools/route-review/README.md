@@ -206,9 +206,14 @@ trail classifications. Every start, required waypoint and mapped-trail edge
 resets Strava commitment, allowing independent parallel legs. A leg ending within
 a tolerated gap is not charged. `heatmapDepartures` counts charged committed exits,
 and is zero when the exit penalty is disabled. Smoothing reprices this history
-over the whole leg and cannot add departure charges. Additional search states
-are allocated only when visited, capped at 262,144 per leg; exhaustion reports a
-budget failure rather than merging incompatible histories.
+over the whole leg and cannot add departure charges. Additional search histories
+are indexed in bounded typed arrays, with at most 48 per graph vertex and
+4,194,304 per leg. Worker admission includes this storage and reduces concurrent
+workers, or the state allowance when necessary, to fit its memory estimate.
+Recorded scoring finishes first when it cannot fit alongside a search. The actual
+state limit is reported in the result; exhaustion reports a budget failure rather
+than merging incompatible histories. The separate ten-million search-step limit
+still applies across all legs.
 Slope exceptions still require raw pixel opacity of at least **0.9473**
 (alpha 242/255), preserving the numeric strong-heat cutoff. Width and inferred
 gap pixels never grant a slope exception. These are relative visual heuristics,
