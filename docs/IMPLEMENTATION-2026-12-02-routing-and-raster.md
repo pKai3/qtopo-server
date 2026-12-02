@@ -31,7 +31,7 @@ Independent routing review exercised 64 rotated parallel-trace cases and 16 dead
 - All three study jobs and their asset revisions were preserved. The Mount Lindesay one-sheet contour override remains unchanged; statewide release defaults remain unchanged.
 - Preview backup: `/private/tmp/qtopo-preview-before-personal`, with the earlier container retained stopped as `qtopo-local-preview-before-personal`.
 - A separate personal proxy, `qtopo-strava-personal`, runs on the server using the existing cookie-file mount. It has an internal Docker address and server-loopback port 9881, with no public port binding. The local preview reaches it through an SSH forward on local port 18881. That forward must be running for preview personal tiles to load.
-- No friend account/ACL interface or GPX collection service was added. Those were deferred while prioritizing live Strava. Additional owner proxies can be configured as named sources with the same interface.
+- No friend account/ACL interface or GPX collection service was added. Those were deferred while prioritizing live Strava. The current upstream proxy uses one session and target per instance, so additional owners currently need separate proxies configured as named sources. A future multi-account proxy can retain the same tile interface and consolidate those proxies into one container.
 
 ## Remaining source limitations
 

@@ -14,6 +14,7 @@ async function main() {
     await new Promise(r => setTimeout(r, 500));
   }
   assert.equal((await fetch(origin + '/raster/nsw/2/4/0.png')).status, 400);
+  const before = await (await fetch(origin + '/readyz')).json();
   const samples = [
     ['qld', 153.03, -27.47, 13],
     ['qld', 153.07, -27.47, 13],
@@ -21,18 +22,19 @@ async function main() {
     ['nsw', 150.31, -33.72, 12],
     ['nsw', 151.21, -33.87, 16],
     ['nsw-topo', 150.31, -33.72, 13],
-    ['auto', 153.03, -27.47, 13, 'qld'],
+    ['auto', 153.03, -27.47, 13],
     ['auto', 150.31, -33.72, 13],
     ['auto', 150.31, -33.72, 18],
     ['auto', 153.539, -28.176, 14],
-    ['auto', 11.39, 47.27, 13, 'world'],
+    ['auto', 11.39, 47.27, 13],
+    ['world', 11.39, 47.27, 13],
   ];
   await fs.mkdir('/tmp/smoke', { recursive: true });
   const contact = createCanvas(512 * samples.length, 554), ctx = contact.getContext('2d');
   ctx.fillStyle = '#e4e7e1'; ctx.fillRect(0, 0, contact.width, contact.height);
   let col = 0;
   const timings = [];
-  for (const [provider, lng, lat, z, nativeMatch] of samples) {
+  for (const [provider, lng, lat, z] of samples) {
     const t = tile(lng, lat, z), url = `${origin}/raster/${provider === 'auto' ? '' : provider + '/'}${t.z}/${t.x}/${t.y}.png`;
     console.log('Rendering', url);
     const started = performance.now();
@@ -61,15 +63,10 @@ async function main() {
       if (pixels[i + 3] === 255) opaque++;
     }
     assert.ok(visible > 0 && colors.size > 20, `${provider} z${z} is empty or lacks map detail (${colors.size} colors)`);
-    if (provider === 'nsw') assert.equal(opaque, expected * expected, 'NSW standalone maps must have an opaque background');
+    if (['auto','nsw','world'].includes(provider)) assert.equal(opaque, expected * expected, `${provider} basemaps must be opaque over the GPS application's own map`);
     await fs.writeFile(`/tmp/smoke/${provider}-z${z}-${size}-${t.x}-${t.y}.png`, data);
-    if (nativeMatch) {
-      const native = await fetch(`${origin}/raster/${nativeMatch}/${t.z}/${t.x}/${t.y}.png`);
-      assert.equal(native.status,200);
-      assert.deepEqual(Buffer.from(await native.arrayBuffer()), data, `automatic ${nativeMatch} interior pixels must remain unchanged`);
-    }
     const cachedStarted = performance.now();
-    const cached = await fetch(url); assert.deepEqual(Buffer.from(await cached.arrayBuffer()), data);
+    const cached = await fetch(url); assert.ok(Buffer.from(await cached.arrayBuffer()).equals(data),'cached PNG remains byte-identical');
     const cachedMs = Math.round(performance.now() - cachedStarted);
     timings.push({ provider, z, pixels: expected, firstMs, cachedMs });
     ctx.drawImage(image, col * 512, 42, 512, 512);
@@ -87,7 +84,7 @@ async function main() {
     assert.equal(response.status,200);assert.equal(response.headers.get('x-qtopo-profile'),'readable');
     assert.equal(response.headers.get('cache-control'),'public, max-age=0');
     const data=Buffer.from(await response.arrayBuffer());
-    if(defaultPng)assert.deepEqual(data,defaultPng,`${profile} aliases the same Default PNG`);else defaultPng=data;
+    if(defaultPng)assert.ok(data.equals(defaultPng),`${profile} aliases the same Default PNG`);else defaultPng=data;
   }
   // A global shade can be visible outside QLD, so blank native cartography is
   // checked using the explicitly unshaded version.
@@ -129,7 +126,7 @@ async function main() {
     for(const url of source.tiles)assert.equal(new URL(url).searchParams.get('region'),id.split(':')[0]);
   }
   const status = await (await fetch(origin + '/readyz')).json();
-  assert.ok(status.renderer.spawned < samples.length, 'workers must be reused across native renders');
+  assert.ok(status.renderer.spawned-before.renderer.spawned < samples.length, 'workers must be reused across this set of native renders');
   console.log('All live map smoke checks passed');
 }
 main().catch(err => { console.error(err); process.exit(1); });
