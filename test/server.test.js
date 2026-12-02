@@ -16,6 +16,9 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { createRenderFlyby } = require('../lib/render-flyby');
 const { createRenderer } = require('../lib/render');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/YYbL4QAAAAASUVORK5CYII=', 'base64');
+// Toowoomba stays within QLD across metatile padding and the prefetch neighbourhood.
+// Boundary tests below use the native offshore edge or the shared NSW border.
+const QLD_INTERIOR_TILE = '/13/7553/4748.png';
 async function server(t, dependencies = {}, env = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-app-test-'));
   const config = loadConfig({ DATA_DIR: dir, PORT: '0', CLEANUP_INTERVAL_MINUTES: '0', CACHE_MAX_GIB: '0', CACHE_MIN_FREE_GIB: '0', PREFETCH_RADIUS: '0', ADMIN_ALLOWED_NETWORKS: '127.0.0.1/32', DEFAULT_PROFILE: 'readable', ...env });
@@ -30,6 +33,76 @@ async function server(t, dependencies = {}, env = {}) {
   return { ...instance, config, url, socket };
 }
 const actionHeaders = { 'Content-Type': 'application/json', 'X-QTopo-Action': 'status-page' };
+
+test('computed Default copy URLs wait, bake70% once, preserve World borders and stay out of selectable profiles',async t=>{
+  let available=false,resolve,releases=0;const gate=new Promise(r=>resolve=r),jobs=[],waits=[];
+  const automaticRelief={
+    datasets:()=>Object.fromEntries(['qld','nsw'].map(provider=>[provider,{revision:available?'ready':'pending',tiles:`/relief-auto/${provider}/${'a'.repeat(32)}-${available?2:1}/{z}/{x}/{y}.png`,minzoom:12,maxzoom:17,bounds:[138,-38,154,-9],attribution:'Test'}])),
+    requestMap(){},status:()=>({enabled:true}),close(){},
+    async acquireMap(provider,_tile,{signal}){waits.push(provider);await gate;signal.throwIfAborted();return()=>releases++;},
+  };
+  const s=await server(t,{automaticRelief,nativeZoom:async(_p,tile)=>tile.z,
+    renderer:{stats:{},close(){},async render(job){jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);}}},{NSW_CONTOURS_ENABLED:'0'});
+  const catalog=await(await fetch(s.url+'/api/providers')).json(),profile=catalog.profiles.find(p=>p.id==='default');
+  assert.equal(profile.rasterComputeHillshade,s.url+'/ready/default-computed-hillshade/{z}/{x}/{y}.png');
+  assert.equal(profile.rasterComputeHillshadeProvider,s.url+'/ready/default-computed-hillshade/{provider}/{z}/{x}/{y}.png');
+  assert.deepEqual(profile.rasterComputeShade,{mode:'compute',opacity:.7,alphaScale:2});
+  assert.ok(catalog.profiles.every(p=>p.id!=='default-computed-hillshade'));
+  const overlay=catalog.profiles.find(p=>p.id==='hillshade-overlay');
+  assert.ok(overlay.relief.qld.tiles.endsWith('?shade=alpha-2'),'raw prepared relief URLs retain their existing scaling contract');
+  assert.match(overlay.computed.auto.tiles,/^\/overlays\/hillshade\/compute-v1\/auto\//);
+  assert.equal(overlay.computed.auto.minzoom,0);assert.deepEqual(overlay.computed.auto.bounds,[-180,-85.05112878,180,85.05112878]);
+  let delivered=false;const path='/default-computed-hillshade'+QLD_INTERIOR_TILE;
+  const pending=fetch(s.url+path).then(r=>{delivered=true;return r;});
+  for(let i=0;i<100&&!waits.length;i++)await sleep(5);
+  assert.deepEqual(waits,['qld']);assert.equal(delivered,false);assert.equal(jobs.length,0);
+  available=true;resolve();const response=await pending;await response.arrayBuffer();assert.equal(response.status,200);assert.equal(response.headers.get('x-qtopo-terrain'),'complete');
+  assert.equal(jobs[0].style.layers.find(l=>l.id==='qtopo-relief').paint['raster-opacity'],.7);
+  const qldSource=new URL(jobs[0].style.sources['qtopo-relief'].tiles[0]);
+  assert.match(qldSource.pathname,/^\/overlays\/hillshade\/compute-v1\/qld\//);
+  assert.equal(qldSource.searchParams.get('qld'),'a'.repeat(32)+'-2');
+  assert.equal(qldSource.searchParams.has('shade'),false,'the shared compositor applies prepared shadow scaling once');
+  assert.equal(jobs[0].style.sources['qtopo-default-global-hillshade'],undefined);
+  const count=jobs.length;assert.equal((await fetch(s.url+'/ready/default-computed-hillshade'+QLD_INTERIOR_TILE)).status,200);assert.equal(jobs.length,count,'finished alias reuses the same rendered recipe');
+  assert.equal((await fetch(s.url+'/ready/default-computed-hillshade/14/15179/9528.png')).status,200);
+  const combined=jobs.at(-1).style;assert.equal(combined.metadata['qtopo:combined'],true);
+  assert.ok(combined.sources['world:esri']||Object.keys(combined.sources).some(k=>k.startsWith('world:')));
+  const shades=combined.layers.filter(l=>l.id==='qtopo-relief'||l.id.endsWith(':qtopo-relief'));assert.equal(shades.length,1);
+  assert.equal(shades[0].paint['raster-opacity'],.7);
+  const compositeSource=new URL(combined.sources[shades[0].source].tiles[0]);
+  assert.match(compositeSource.pathname,/^\/overlays\/hillshade\/compute-v1\/auto\//);
+  for(const provider of ['qld','nsw'])assert.equal(compositeSource.searchParams.get(provider),'a'.repeat(32)+'-2');
+  assert.equal(compositeSource.searchParams.get('mask'),require('../lib/vector-regions').regionRevision);
+  assert.equal(combined.sources['qtopo-default-global-hillshade'],undefined);
+  const beforeOverlay=jobs.length;
+  assert.equal((await fetch(s.url+'/ready/hillshade-overlay/14/15179/9528.png')).status,200);
+  assert.equal(jobs.length,beforeOverlay+1,'the border overlay uses one render, not two regional images plus a composite');
+  const borderOverlay=jobs.at(-1);
+  assert.equal(borderOverlay.kind,'vector');
+  assert.deepEqual(borderOverlay.style.layers.map(l=>l.source),['qtopo-relief']);
+  assert.equal(borderOverlay.style.layers[0].paint['raster-opacity'],1);
+  assert.match(new URL(borderOverlay.style.sources['qtopo-relief'].tiles[0]).pathname,/^\/overlays\/hillshade\/compute-v1\/auto\//);
+  const waited=waits.length;
+  assert.equal((await fetch(s.url+'/ready/default-computed-hillshade/world/13/4355/2872.png')).status,200);
+  assert.equal(waits.length,waited,'World-only tiles use Raster fallback without acquiring a regional DEM');
+  const worldStyle=jobs.at(-1).style,worldSource=new URL(worldStyle.sources['qtopo-relief'].tiles[0]);
+  assert.match(worldSource.pathname,/^\/overlays\/hillshade\/compute-v1\/world\//);
+  assert.equal(worldSource.searchParams.has('qld'),false);assert.equal(worldSource.searchParams.has('nsw'),false);
+  assert.equal(worldStyle.layers.find(l=>l.id==='qtopo-relief').paint['raster-opacity'],.7);
+  assert.ok(worldStyle.layers.every(l=>!l.id.includes('global-hillshade')));
+  assert.ok(releases>=2);
+  const cors=await fetch(s.url+'/ready/default-computed-hillshade'+QLD_INTERIOR_TILE,{method:'OPTIONS'});assert.equal(cors.status,204);
+});
+
+test('computed source URLs scale once, keep raw PNGs stable and reject malformed recipes before terrain work',async t=>{
+  let reads=0,conversions=0;const automaticRelief={datasets:()=>({}),requestMap(){},status:()=>({}),close(){},async readTile(){reads++;return{data:PNG,immutable:true};}};
+  const s=await server(t,{automaticRelief,computedTransform:async bytes=>{assert.deepEqual(bytes,PNG);conversions++;return bytes;},renderer:{stats:{},close(){}}},{NSW_CONTOURS_ENABLED:'0'});
+  const url=s.url+'/relief-auto/qld/'+('a'.repeat(32))+'-1/15/30258/19054.png';
+  for(const suffix of ['','?shade=alpha-2','?shade=alpha-2']){const r=await fetch(url+suffix);assert.equal(r.status,200);assert.deepEqual(Buffer.from(await r.arrayBuffer()),PNG);assert.match(r.headers.get('cache-control'),/immutable/);}
+  assert.equal(reads,3);assert.equal(conversions,1);
+  for(const suffix of ['?shade=4','?shade=alpha-2&shade=alpha-2','?shade=alpha-2&region=qld&mask=old'])assert.equal((await fetch(url+suffix)).status,400);
+  assert.equal(reads,3);
+});
 
 test('Compute relief publications reuse unchanged PNGs and do not restart neighbourhood prefetch',async t=>{
   let revision=1,localChanged=false;const jobs=[],epoch='a'.repeat(32);
@@ -53,7 +126,7 @@ test('Compute relief publications reuse unchanged PNGs and do not restart neighb
   localChanged=true;revision++;
   assert.equal((await fetch(url)).status,200);
   assert.equal(jobs.length,renders+1);assert.notEqual(jobs.at(-1).outPath,first.outPath);
-  assert.match(JSON.stringify(jobs.at(-1).style),new RegExp(epoch+'-3/'),'a changed footprint renders from the new immutable snapshot');
+  assert.equal(new URL(jobs.at(-1).style.sources['qtopo-relief'].tiles[0]).searchParams.get('qld'),epoch+'-3','a changed footprint renders from the new immutable snapshot');
   assert.ok(await fs.stat(first.outPath),'old cached and in-flight tiles are preserved');
 });
 
@@ -78,9 +151,9 @@ test('routing trails reuse basemap tile files and Strava variants use bounded, d
 
 test('finished Hillshade URLs wait before rendering, capture the new revision and leave live URLs immediate',async t=>{
   let available=false,releaseCount=0,waitCount=0,pressure,resolve;
-  const gate=new Promise(r=>{resolve=r;}),jobs=[];
+  const gate=new Promise(r=>{resolve=r;}),jobs=[],epoch='b'.repeat(32);
   const automaticRelief={
-    datasets:()=>({qld:{revision:available?'ready':'pending',tiles:`/relief-auto/qld/${available?'ready':'pending'}/{z}/{x}/{y}.png`,minzoom:12,maxzoom:17,bounds:[138,-29.5,155,-9],attribution:'Test'}}),
+    datasets:()=>({qld:{revision:available?'ready':'pending',tiles:`/relief-auto/qld/${epoch}-${available?2:1}/{z}/{x}/{y}.png`,minzoom:12,maxzoom:17,bounds:[138,-29.5,155,-9],attribution:'Test'}}),
     requestMap(){},status:()=>({enabled:true}),start(check){pressure=check;},close(){},
     async acquireMap(provider,_tile,{signal}){waitCount++;assert.equal(provider,'qld');await gate;signal.throwIfAborted();return ()=>{releaseCount++;};},
   };
@@ -96,7 +169,7 @@ test('finished Hillshade URLs wait before rendering, capture the new revision an
   stats.activeByPriority.requested=1;assert.equal(pressure(),true);stats.activeByPriority.requested=0;
   available=true;resolve();const ready=await pending;await ready.arrayBuffer();
   assert.equal(ready.status,200);assert.equal(ready.headers.get('x-qtopo-terrain'),'complete');
-  assert.match(JSON.stringify(jobs.at(-1).style),/relief-auto\/qld\/ready/);
+  assert.equal(new URL(jobs.at(-1).style.sources['qtopo-relief'].tiles[0]).searchParams.get('qld'),epoch+'-2');
   for(let i=0;i<100&&!releaseCount;i++)await sleep(5);assert.equal(releaseCount,1);
   const catalog=await (await fetch(s.url+'/api/providers')).json();
   assert.equal(catalog.profiles.find(p=>p.id==='hillshade').rasterReady,s.url+'/ready/hillshade/{z}/{x}/{y}.png');
@@ -310,6 +383,9 @@ test('reported QLD tile URL repairs omitted geometry types without replacing or 
   assert.equal(status.vectorTransforms.completed, 1);
   assert.equal(status.vectorTransforms.cacheHits, 1);
   assert.equal(status.vectorTransforms.failed, 0);
+  const displayDetail = await fetch(url + '&regionDetail=17');
+  assert.equal(displayDetail.status, 200); assert.deepEqual(Buffer.from(await displayDetail.arrayBuffer()), data);
+  for (const detail of ['-1', '23', '3.5', '5&regionDetail=6']) assert.equal((await fetch(url + '&regionDetail=' + detail)).status, 400);
 });
 test('sparse browser requests use NSW coverage without losing native high zooms or fetching missing descendants', async t => {
   const raw = Buffer.from([26, 5, 10, 1, 97, 120, 2]);
@@ -568,6 +644,28 @@ test('World font routes compose official individual fonts and preserve Unicode f
   assert.equal((await fetch(s.url+'/resources/world/fonts/'+Array(9).fill('Primary').join('%2C')+'/0-255.pbf')).status,400);
 });
 
+test('QLD city fonts use NSW resources while other QLD labels retain their original publisher in standalone and automatic maps', async t => {
+  const calls = [], cache = { stats: {}, async get(options) {
+    calls.push(options); await atomicWrite(options.file, Buffer.from('glyph fixture')); return { path: options.file, empty: false };
+  } };
+  const s = await server(t, { cache }, { RELIEF_AUTO_ENABLED: '0', NSW_CONTOURS_ENABLED: '0' });
+  for (const provider of ['qld', 'auto']) {
+    const style = await (await fetch(s.url + `/styles/default/${provider}.json`)).json();
+    const city = style.layers.find(layer => layer['source-layer'] === 'Populated Place' && layer.layout?.['text-field'] === '{_name}');
+    const other = style.layers.find(layer => layer['source-layer'] !== 'Populated Place' && layer.layout?.['text-font']?.[0]?.startsWith('qld__'));
+    assert.ok(city && other); assert.deepEqual(city.layout['text-font'], ['nsw__Public Sans Bold']);
+    for (const [layer, expected] of [[city, 'nsw'], [other, 'qld']]) {
+      const url = style.glyphs.replace('{fontstack}', encodeURIComponent(layer.layout['text-font'].join(','))).replace('{range}', '0-255');
+      const response = await fetch(url.startsWith('http') ? url : s.url + url);
+      assert.equal(response.status, 200); await response.arrayBuffer();
+      const request = calls.at(-1);
+      assert.equal(request.provider, expected);
+      assert.ok(request.url.startsWith(s.providers[expected].resourceBase + '/fonts/'));
+      assert.ok(!request.url.includes('__'), 'namespace is resolved locally, not sent as part of the upstream font name');
+    }
+  }
+});
+
 test('public map endpoints support cross-origin clients without allowing cross-origin status or log reads', async t => {
   const s = await server(t, { renderer: { close() {}, async render(job) { await atomicWrite(job.outPath, PNG); } } });
   const headers = { Origin: 'https://www.gaiagps.com' };
@@ -668,7 +766,7 @@ test('discovery and prefetch stop at 18 while explicit legacy raster requests re
   }, { PREFETCH_RADIUS: '1', PREFETCH_ZOOM: '1' });
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.automatic.maxzoom, 18);
-  assert.deepEqual(Object.fromEntries(catalog.providers.map(p => [p.id, p.maxzoom])), { qld: 18, nsw: 18, 'nsw-topo': 16, world: 18 });
+  assert.deepEqual(Object.fromEntries(catalog.providers.map(p => [p.id, p.maxzoom])), { qld: 18, nsw: 18, 'nsw-topo': 16, vic: 18, 'tas-topo': 18, 'sa-topo': 18, world: 18 });
   assert.equal(s.providers.qld.maxzoom, 19, 'upstream capabilities are independent of the advertised map range');
   assert.equal(s.providers.nsw.maxzoom, 22);
   for (const route of ['/raster/qld/19/484992/303744.png', '/raster/19/484992/303744.png',
@@ -882,17 +980,32 @@ test('startup tuning is validated and reported as the effective running configur
     assert.throws(() => loadConfig({ [name]: value }), new RegExp(name));
   }
 });
-test('the existing Gaia URL selects QLD and NSW vector rendering and combines border tiles', async t => {
+test('the existing Gaia URL selects QLD and NSW vector rendering and combines offshore and border tiles', async t => {
   const calls = [], jobs = [];
   const s = await server(t, {
     nativeZoom: async (_provider, tile) => Math.min(tile.z, 16),
     cache: { stats: {}, async get(opts) { calls.push(opts); return { path: '/example/source.jpeg', empty: false }; } },
     renderer: { close() {}, async render(job) { jobs.push(job); await atomicWrite(job.outPath, PNG); } },
   });
-  assert.equal((await fetch(s.url + '/raster/13/7578/4746.png')).status, 200);
+  const { regionCoverage } = require('../lib/vector-regions');
+  assert.deepEqual(regionCoverage({ z: 13, x: 7553, y: 4748 }, { buffer: 4 }), { region: 'qld', regions: ['qld'] }, 'interior fixture includes padding and neighbouring render footprints');
+  assert.equal((await fetch(s.url + '/raster' + QLD_INTERIOR_TILE)).status, 200);
   assert.equal(jobs.at(-1).kind, 'vector'); assert.equal(calls.length, 0);
-  assert.equal((await fetch(s.url + '/raster/qld/13/7578/4746.png')).status, 200);
+  assert.equal((await fetch(s.url + '/raster/qld' + QLD_INTERIOR_TILE)).status, 200);
   assert.equal(jobs.length, 1, 'QLD keeps using its existing rendered cache');
+  // The native Seas footprint owns coastal water; exercise its actual outer edge.
+  const coast = '/13/7662/4560.png';
+  assert.deepEqual(regionCoverage({z:13,x:7662,y:4560},{buffer:4}),{region:'border',regions:['qld','world']});
+  assert.equal((await fetch(s.url + '/raster' + coast)).status, 200);
+  const coastalJob = jobs.at(-1);
+  assert.equal(coastalJob.style.metadata['qtopo:combined'], true);
+  assert.ok(Object.keys(coastalJob.style.sources).some(id => id.startsWith('qld:')));
+  assert.ok(Object.keys(coastalJob.style.sources).some(id => id.startsWith('world:')));
+  assert.equal((await fetch(s.url + '/raster/qld' + coast)).status, 200);
+  assert.notEqual(jobs.at(-1).outPath, coastalJob.outPath, 'a QLD-only request cannot reuse a coastal composite');
+  const coastalRenders = jobs.length;
+  assert.equal((await fetch(s.url + '/raster' + coast)).status, 200);
+  assert.equal(jobs.length, coastalRenders, 'the complete coastal composite keeps its own reusable cache');
   assert.equal((await fetch(s.url + '/raster/13/7516/4911.png')).status, 200);
   assert.equal(jobs.at(-1).kind, 'vector'); assert.equal(jobs.at(-1).size, 1024);
   assert.match(jobs.at(-1).style.glyphs, /resources\/nsw\/fonts/);
@@ -1002,7 +1115,7 @@ test('named profile URLs isolate renders and aliases follow the configured defau
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'default');
   assert.deepEqual(catalog.profiles.map(p => p.id), ['default', 'default-vector-hillshade', 'hillshade', 'hillshade-overlay', 'size-2x', 'size-3x', 'mobile-2x', 'mobile', 'mobile-light', 'readable-light']);
-  const tile = '/13/7578/4746.png';
+  const tile = QLD_INTERIOR_TILE;
   for (const profile of catalog.profiles) {
     const response = await fetch(s.url + '/' + profile.id + tile);
     assert.equal(response.status, 200); assert.equal(response.headers.get('access-control-allow-origin'), '*');
@@ -1045,7 +1158,7 @@ test('Default and Mobile aliases preserve live styles and cache identity', async
   assert.equal(catalog.defaultProfile, 'default');
   assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['default', 'Default'], ['default-vector-hillshade', 'Default + vector hillshade'], ['hillshade', 'Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['mobile', 'Mobile'], ['mobile-light', 'Hiking Light · mobile 3×'], ['readable-light', 'Readable Light · desktop']]);
   assert.equal((await fetch(s.url + '/classic')).status, 200);
-  const tile = '/13/7578/4746.png';
+  const tile = QLD_INTERIOR_TILE;
   for (const prefix of ['', '/readable', '/raster']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);
   assert.equal(jobs.length, 1, 'default requests reuse Readable');
   for (const prefix of ['/mobile', '/mobile-3x', '/raster/mobile/qld']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);
@@ -1103,7 +1216,7 @@ test('Default vector hillshade exposes one-pass baked URLs with isolated caches 
     assert.deepEqual(actual,expected,'the browser cartography stays identical and has no baked duplicate shading');
   }
   const request=async url=>{const r=await fetch(s.url+url);assert.equal(r.status,200);await r.arrayBuffer();return jobs.at(-1);};
-  for(const tile of ['/13/7578/4746.png','/12/3758/2455.png','/14/15179/9529.png','/12/2048/2048.png']) {
+  for(const tile of [QLD_INTERIOR_TILE,'/13/7578/4746.png','/12/3758/2455.png','/14/15179/9529.png','/12/2048/2048.png']) {
     const vector=await request('/default-vector-hillshade'+tile),shade=vector.style.layers.find(l=>l.id===shadeId);
     assert.equal(vector.kind,'vector');assert.equal(vector.profile,'default-vector-hillshade');
     assert.deepEqual(shade.paint['fill-opacity'],['*',0.7,shared.layers[0].paint['fill-opacity']]);
@@ -1125,7 +1238,7 @@ test('prefetch keeps the requested profile for neighbouring tiles', async t => {
     jobs.push(job); for (const output of job.outputs || [job]) await atomicWrite(output.outPath, PNG);
   } } }, { PREFETCH_RADIUS: '1', PREFETCH_ZOOM: '0', PREFETCH_QUEUE_LIMIT: '8' });
   for (const profile of ['classic', 'mobile-2x', 'default-vector-hillshade']) {
-    assert.equal((await fetch(s.url + '/' + profile + '/13/7578/4746.png')).status, 200);
+    assert.equal((await fetch(s.url + '/' + profile + QLD_INTERIOR_TILE)).status, 200);
     for (let i = 0; i < 100; i++) {
       const state = await (await fetch(s.url + '/readyz')).json();
       if (!state.prefetch.queued && !state.prefetch.active) break;
@@ -1147,7 +1260,7 @@ test('profile files create and update public URLs without restart while unrelate
     jobs.push(job); for (const output of job.outputs || [job]) await atomicWrite(output.outPath, PNG);
   } } });
   const { syncProfile } = require('../lib/profile-files');
-  const tile = '/13/7578/4746.png', upload = path.join(s.config.dataDir, 'upload.json');
+  const tile = QLD_INTERIOR_TILE, upload = path.join(s.config.dataDir, 'upload.json');
   assert.equal((await fetch(s.url + '/live-test' + tile)).status, 404);
   await fetch(s.url + '/classic' + tile);
   const classicPath = jobs.at(-1).outPath;
@@ -1189,12 +1302,14 @@ test('Global vector hillshade exports a transparent independent overlay using th
   const jobs=[];
   const s=await server(t,{renderer:{stats:{},close(){},async render(job,interest){assert.equal(typeof interest.score,'function');assert.equal(interest.score(),2);assert.ok(interest.signal);jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);}}},
     {NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
-  const endpoint=s.url+'/overlays/hillshade/global-vector-v2/12/3789/2373.png';
+  const endpoint=s.url+'/overlays/hillshade/global-vector-v3/12/3789/2373.png';
   let response=await fetch(endpoint);assert.equal(response.status,200);await response.arrayBuffer();
   assert.equal(jobs.length,1);const style=jobs[0].style;
   assert.deepEqual(validateStyleMin(style),[]);assert.equal(style.layers.length,1);assert.equal(style.layers[0].type,'fill');
   assert.match(style.sources['global-vector-hillshade'].tiles[0],/\/vector\/world-hillshade\//);
   assert.equal(style.sources['world-hillshade'],undefined,'Light is not added to the vector hillshade export');
   response=await fetch(endpoint);assert.equal(response.status,200);await response.arrayBuffer();assert.equal(jobs.length,1);
-  assert.equal((await fetch(s.url+'/overlays/hillshade/global-vector-v2/19/1/1.png')).status,400);
+  response=await fetch(endpoint.replace('global-vector-v3','global-vector-v2'));assert.equal(response.status,200);await response.arrayBuffer();assert.equal(jobs.length,1,'old copy links use the corrected shared render');
+  assert.deepEqual(style.layers[0].filter,require('../public/vector-hillshade.json').layers[0].filter);
+  assert.equal((await fetch(s.url+'/overlays/hillshade/global-vector-v3/19/1/1.png')).status,400);
 });

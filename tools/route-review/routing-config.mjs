@@ -2,7 +2,7 @@ export const WEIGHT_FIELDS = Object.freeze([
   {key:'trailCost',label:'Trail cost multiplier',min:0.05,max:1,step:0.05,value:0.2,help:'0.2 charges 20% of normal distance, climb and descent on mapped trails. Off-track terrain penalties do not apply to the trail tread.'},
   {key:'leaveTrail',label:'Leaving a trail',min:0,max:2000,step:25,value:100,help:'One-off cost each time the route leaves a mapped trail. 100 equals 100 m of flat off-track travel at the default distance weight. Set 0 to disable.'},
   {key:'heatmapCost',label:'Strong heat cost multiplier',min:0.05,max:1,step:0.05,value:0.35,help:'Cost at full trace strength. Heat intensity and width both contribute; weaker traces get a smaller discount.'},
-  {key:'leaveHeatmap',label:'Leaving a Strava trace',min:0,max:2000,step:25,value:100,help:'One-off cost each time the route leaves a Strava trace, including broad faint traces supported by their width. Set 0 to disable. Applies in Strava and Both modes.'},
+  {key:'leaveHeatmap',label:'Leaving a Strava trace',min:0,max:2000,step:25,value:100,help:'Charged after following near a trace centre for roughly 24 m, then leaving it. Simple crossings are free; short gaps along the trace are tolerated. Required stops reset this history. Set 0 to disable. Applies in Strava and Both modes.'},
   {key:'heatmapCenter',label:'Strava centre preference',min:0,max:30,step:1,value:6,help:'Higher favours the centre of each heat trace over its wide halo, including around bends. Applies in Strava and Both modes.'},
   {key:'distance',label:'Distance',min:0.1,max:5,step:0.1,value:1,help:'Higher favours shorter routes.'},
   {key:'ascent',label:'Ascent',min:0,max:40,step:1,value:14,help:'Cost per metre climbed; higher avoids extra climbing.'},

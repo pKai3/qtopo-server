@@ -47,7 +47,7 @@ Existing `/data/styles/style.json` edits are retained. NSW's style is seeded int
 
 If switching an existing root-owned installation to PUID/PGID, set `FIX_PERMISSIONS=1` for the first start to change ownership of the configured data directories, then remove it. Without PUID/PGID, the container retains the previous root behavior. Stop the old container before starting a replacement against the same data directory.
 
-Keep using `http://<unraid-host>:<host-port>/raster/{z}/{x}/{y}.png` in Gaia or your existing mapping app. No provider selection is required. Open the browser preview and use **Copy QLD + NSW tile URL** when setting up a new app. To roll back, change the Unraid repository to `pkai3/qtopo-server:stable` and update the container; the same mount and port still work.
+Keep using `http://<unraid-host>:<host-port>/raster/{z}/{x}/{y}.png` in Gaia or your existing mapping app. No provider selection is required. Open the browser preview and use the **Copy basemap URL** menu when setting up a new app. To roll back, change the Unraid repository to `pkai3/qtopo-server:stable` and update the container; the same mount and port still work.
 
 ### Status and private logs
 
@@ -143,14 +143,16 @@ Source attribution is retained; these tiles are not stored as offline DEM data.
 Each active overlay has a **copy icon** with a tooltip. Hillshade URLs contain only
 transparent shading; Strava URLs retain the selected activity and palette.
 Set overlay opacity in the receiving map app. Raster accepts zooms through 18
-by enlarging its best available source, matching the browser view. The light-v1 URL remains compatible; light-v2 avoids stale cached zoom-13 previews.
+by enlarging its best available source, matching the browser view. The light-v3 URL removes the source's warm neutral tint; older URLs remain compatible.
 
 **Vector** uses Esri World Hillshade v2 polygons as transparent black
 shadows. Its maximum strength is 40%: setting the slider to 100% applies 40%
 opacity, and lower settings scale proportionally. Vector viewers use the polygon
-tiles directly; its copy URL is `/overlays/hillshade/global-vector-v2/{z}/{x}/{y}.png`,
+tiles directly; its copy URL is `/overlays/hillshade/global-vector-v3/{z}/{x}/{y}.png`,
 with the same 40% cap. Vector, Raster and Compute are alternatives and never
-stack. Labels stay above the selected shading.
+stack. Labels stay above the selected shading. Raster and vector hillshade leave
+neutral ground transparent: raster conversion removes Esri's warm background
+tint, and vector shading excludes the full-tile base and highlight polygons.
 
 **Strava heatmap** has **Off / All / Foot / Cycle / Water / Winter** controls,
 opacity, a specific activity filter and a colour palette. All 47 activity/group choices and six palettes from the
@@ -676,7 +678,13 @@ The live rendering checks depend on public government services. If an upstream s
 
 The bundled NSW style is a snapshot of its published service style, with its source URL recorded in metadata. Existing local styles are never overwritten by an update.
 
-Automatic state selection uses the shared QLD–NSW border from the [ABS ASGS 2021 State and Territory boundary](https://geo.abs.gov.au/arcgis/rest/services/ASGS2021/STE/MapServer/0), simplified to approximately 5 metres and rounded to six decimal places. © Australian Bureau of Statistics, CC BY 4.0. The NSW vector basemap also covers the ACT. The shared border is extended across service coverage to retain river and coastal water. It is used to combine map imagery, not as a surveyed boundary.
+Automatic vector and default raster coverage preserves Queensland and NSW land borders from the [ABS ASGS 2021 State and Territory boundary](https://geo.abs.gov.au/arcgis/rest/services/ASGS2021/STE/MapServer/0), including QLD's western step, NSW's southern border and ACT coverage. © Australian Bureau of Statistics, CC BY 4.0. Queensland's offshore coverage follows the existing QTopo `Seas` polygon, keeping its reef coverage and native northern outline below Papua New Guinea. NSW uses a rough 100 km offshore collar within its source footprint. Other states and foreign land remain on the world basemap. These are display masks, not surveyed maritime boundaries. Bundled land, sea and exclusion inputs record their source URLs and checksums; `assets/basemap-regions.geojson` is the combined result. The older shared-border file remains for regional DEM work and legacy relief composition.
+
+World spot heights respect Esri's per-feature `_minzoom` and `_maxzoom` thresholds, including at zooms 9–11. This preserves the publisher's scale hierarchy without changing named peaks or QLD/NSW labels.
+
+The normalized clipping masks are prebuilt in `assets/basemap-region-masks.json.gz` to keep first-request work small. Shared arcs provide overview detail through zooms 5, 8 and 11, with exact source geometry from zoom 12. Every provider uses the same display-zoom tier, including overzoomed NSW tiles, so the simplifications do not open seams. After changing the land or offshore inputs, run `python3 scripts/build-offshore-regions.py` (requires GDAL/GEOS), then `node scripts/build-region-masks.js`, and commit the source and derived assets; the latter script's `--check` verifies the derived mask. `scripts/extract-qld-seas.js` reproduces the native sea input from nine cached zoom-5 QTopo tiles without network access. Runtime loading checks its schema and source checksum and reports an explicit rebuild instruction if they disagree.
+
+Queensland uses NSW's overview feature hierarchy through zoom 6 and its settlement font/size hierarchy, preserving Queensland's colours and high-zoom detail. Below zoom 3 the world overview remains visible beneath available regional features, rather than leaving the map empty when a state source lacks overview data.
 
 Routing renders mapped trail/road travel in blue, Strava-guided travel in amber, and bushbashing in purple. Explicit straight-line overrides remain dashed. The **Leaving a trail** weight adds a one-off departure cost (default 100; 0 disables it), in addition to the cheaper distance/climb/descent cost on mapped trails. Route progress reports search steps and budget use, not a guessed completion percentage. Terrain expansion reuses verified matching source chunks on their original grid and downloads only missing windows.
 
@@ -685,9 +693,11 @@ Routing renders mapped trail/road travel in blue, Strava-guided travel in amber,
 Routing display preparation uses `ROUTING_DISPLAY_WORKERS` (default 8, range 2–32), split between contours and hillshade. The default split is 6 contour workers and 2 hillshade workers. Routing becomes available after the numeric grid and verified water are published; optional display products finish in the background. Map layers reports their progress and worker counts.
 The routing viewer's **Study DEM** hillshade slider remains 0–100%, scaled to a maximum image opacity of 70% (50% on the slider applies 35%).
 
-Combined vector tiles are clipped in a bounded worker-thread pool, separate from HTTP handling and PNG render workers. `VECTOR_TRANSFORM_WORKERS` defaults to the lesser of 4 and available CPUs (range 1–16). The queue is limited to 128 requests and 64 MiB of inputs, with duplicate requests shared and a 32 MiB result cache. Status shows active and queued vector processing workers. Invalid geometry fails the tile request; it is never silently rendered across a regional boundary.
+Combined vector tiles are clipped in a bounded worker-thread pool, separate from HTTP handling and PNG render workers. `VECTOR_TRANSFORM_WORKERS` defaults to the lesser of 4 and available CPUs (range 1–16). The queue is limited to 128 requests and 64 MiB of inputs, with duplicate requests shared and a 32 MiB result cache. Equivalent display zooms share work and cached results. Each worker also has a 32 MiB budget for clipping geometry, preventing long pans from retaining an unbounded set of detailed coastlines. Status shows active and queued vector processing workers. Invalid geometry fails the tile request; it is never silently rendered across a regional boundary.
 
-The basemap list includes **Default + vector hillshade** for external clients. It uses the same cartography as Default, with Global vector shading at 70% of the overlay's 40% scale (28% strength). Selecting it in the viewer applies the matching overlay preset; the overlay controls remain adjustable. The adjacent copy menu copies the selected external recipe or the unshaded basemap. The existing Default URL continues to use Light at 70%.
+The basemap **copy menu** offers Default with raster hillshade at 70%, vector hillshade at 70% of the overlay's 40% scale (28% strength), computed hillshade at 70%, or no hillshade. These external recipes preserve Default cartography. They are not extra live basemap choices; the viewer's Hillshade controls remain independent. The existing Default URL continues to use Light at 70%.
+
+The computed copy uses `/ready/default-computed-hillshade/{z}/{x}/{y}.png` (or `/ready/default-computed-hillshade/{provider}/{z}/{x}/{y}.png` for a selected provider). It waits for obtainable regional terrain and uses the global Raster hillshade wherever no prepared DEM tile/package covers the area. The live viewer uses the same composite and replaces fallback shading as supported regional terrain finishes preparing. World and Victoria use Raster directly. Compute doubles only the prepared DEM shadow alpha, capped at 255, then applies the slider or the copy recipe's 70% opacity once. Coverage comes from package bounds and tile presence, so transparent, well-lit DEM pixels do not receive a second shade layer. Existing internal nodata holes remain unchanged because legacy PNGs do not distinguish them from unshaded terrain. Versioned source URLs invalidate older renderings without rebuilding retained DEMs or changing Study DEM shading.
 
 Routing controls use **Map layers / Waypoints / Routing settings** tabs. Map layers lists Basemap, Contours, Hillshade and Strava, with Strava initially All/Orange and saved choices preserved. Grey outside terrain area is available while routing as well as while editing the download rectangle. Strava colour is set only in Map layers; routing preferences choose which data influences route costs.
 
@@ -697,4 +707,6 @@ NSW contour preparation overlaps archive downloads and verification with sheet c
 
 NSW parcel/property boundary lines are hidden in both vector and raster output; roads, state and park boundaries remain. Native NSW contours remain visible outside prepared 2 m coverage.
 
-Route legs render progressively, with dashed connectors for unfinished legs. **Export route GPX** is beside the route status and becomes available when the complete route is ready. Waypoint controls follow A → stops → B; automatic stop names follow their positions while custom names are preserved.
+Route legs render progressively, with animated purple dashed connectors for unfinished legs. **Live search preview** in Routing settings optionally displays provisional search paths; completed legs stream regardless of that switch. Provisional geometry never enters totals, elevation profiles or GPX exports. **Export route GPX** is beside the route status and becomes available when the complete route is ready. Start A and End B controls are together above the required stops; automatic stop names follow their positions while custom names are preserved.
+
+The **Map source** selector adds a Victoria vector preview. Tasmania and South Australia topo previews appear only in raster mode. These are explicit previews; automatic coverage still uses QLD, NSW and the world fallback. Victoria's vector basemap does not include contours. Source details and further access preparation are documented in [Tasmania, Victoria and ACT](docs/australian-topo-sources-east.md) and [SA, WA and NT](docs/australian-topo-sources-west.md), including verified endpoints, projections, coverage and access terms.

@@ -39,8 +39,47 @@ test('normal basemaps create no hillshade sources; explicit overlays have indepe
   await controller.update({heatmapColor:'orange'});assert.match(map.getSource('strava-heatmap').tiles[0],/orange/);
   await controller.update({hillshade:'off',heatmap:false});assert.equal(map.getSource('qtopo-relief'),undefined);assert.equal(map.getSource('strava-heatmap'),undefined);
   await controller.update({hillshade:'light'});assert.ok(map.getSource('world-hillshade'));assert.equal(map.getSource('qtopo-relief'),undefined,'ready-made tiles do not use automatic DEM preparation');
-  const light=map.getSource('world-hillshade');assert.equal(light.maxzoom,15);assert.equal(light.tiles[0],'/overlays/hillshade/light-v2/{z}/{x}/{y}.png');
+  const light=map.getSource('world-hillshade');assert.equal(light.maxzoom,15);assert.equal(light.tiles[0],'/overlays/hillshade/light-v3/{z}/{x}/{y}.png');
   await controller.update({hillshade:'off'});assert.equal(map.getSource('world-hillshade'),undefined);
+});
+
+test('Compute uses one global composite including unsupported regions, without stacking Raster',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const map=fakeMap(),controller=createMapOverlays(map),computed=Object.fromEntries(['auto','qld','world','vic'].map(provider=>[provider,
+    {tiles:`/overlays/hillshade/compute-v1/${provider}/{z}/{x}/{y}.png?mask=r`,revision:provider,bounds:[-180,-85,180,85],minzoom:0,maxzoom:17}]));
+  const profiles=[{id:'hillshade-overlay',computed,relief:{}}];
+  for(const provider of ['auto','world','vic']) {
+    await controller.update({profiles,provider,hillshade:'compute',hillshadeOpacity:.7,heatmap:false});
+    assert.equal(map.getSource('qtopo-relief').tiles[0],computed[provider].tiles);
+    assert.equal(map.getLayer('qtopo-relief').paint['raster-opacity'],.7);
+    assert.equal(map.getSource('world-hillshade'),undefined);assert.equal(map.getSource('global-vector-hillshade'),undefined);
+    assert.equal(map.style.layers.filter(layer=>layer.type==='raster').length,1);
+  }
+  await controller.update({hillshade:'off'});assert.equal(map.getSource('qtopo-relief'),undefined);
+});
+test('TAS and SA baked hillshade suppress live shading and restore the unchanged preference on return',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const {basemapDisplayOverlays}=await import('../public/preview.mjs');
+  const {overlaysToParams,overlaysFromParams,overlaySettings}=await import('../public/heatmap-options.mjs');
+  const {createProviders}=require('../lib/providers'),{loadConfig}=require('../lib/config'),providers=createProviders(loadConfig({}));
+  for(const [hillshade,layer]of [['light','world-hillshade'],['global-vector','global-vector-hillshade'],['compute','qtopo-relief']]) {
+    const map=fakeMap(),controller=createMapOverlays(map),saved=overlaySettings({hillshade,hillshadeOpacity:.32,heatmap:true,heatmapColor:'purple'});
+    const original=structuredClone(saved),profiles=[{id:'hillshade-overlay',relief:{qld:{tiles:'/relief/{z}/{x}/{y}.png',revision:'1',minzoom:10,maxzoom:17}}}];
+    const apply=provider=>controller.update({profiles,provider:provider.id,...basemapDisplayOverlays(provider,saved)});
+    await apply(providers.qld);assert.ok(map.getLayer(layer));
+    for(const id of ['tas-topo','sa-topo']) {
+      await apply(providers[id]);
+      for(const shade of ['world-hillshade','global-vector-hillshade','qtopo-relief'])assert.equal(map.getLayer(shade),undefined);
+      assert.ok(map.getLayer('strava-heatmap'),'Strava remains visible');
+      assert.deepEqual(saved,original);
+      assert.deepEqual(overlaysFromParams(overlaysToParams(new URLSearchParams(),saved)),original,'saving a TAS/SA link keeps the chosen overlay for other sources');
+    }
+    assert.strictEqual(basemapDisplayOverlays(providers.qld,saved),saved);
+    assert.strictEqual(basemapDisplayOverlays(providers['nsw-topo'],saved),saved,'ordinary raster sources are unaffected');
+    await apply(providers.qld);assert.ok(map.getLayer(layer));
+    const opacity=map.getLayer(layer).paint[hillshade==='global-vector'?'fill-opacity':'raster-opacity'];
+    assert.equal(hillshade==='global-vector'?opacity[1]:opacity,.32);
+  }
 });
 test('all documented activity and colour options have safe distinct URLs and persist in shared map links',async()=>{
   const {HEATMAP_ACTIVITIES,HEATMAP_COLORS,heatmapURL,overlaySettings,overlaysToParams,overlaysFromParams}=await import('../public/heatmap-options.mjs');
@@ -59,7 +98,7 @@ test('active overlay copy URLs preserve activity and colour and select transpare
   assert.equal(overlayTileURL('hillshade',{hillshade:'mosaic'},origin),null);
   assert.equal(overlayTileURL('strava',{heatmap:false},origin),null);
   assert.equal(overlayTileURL('strava',{},origin),`${origin}/overlays/strava/all/orange/{z}/{x}/{y}.png`);
-  for(const [mode,path]of [['light','overlays/hillshade/light-v2'],['global-vector','overlays/hillshade/global-vector-v2'],['compute','ready/hillshade-overlay']])
+  for(const [mode,path]of [['light','overlays/hillshade/light-v3'],['global-vector','overlays/hillshade/global-vector-v3'],['compute','ready/hillshade-overlay']])
     assert.equal(overlayTileURL('hillshade',{hillshade:mode},origin+'/'),`${origin}/${path}/{z}/{x}/{y}.png`);
   assert.equal(overlayTileURL('strava',{heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'orange'},origin),`${origin}/overlays/strava/sport_Hike/orange/{z}/{x}/{y}.png`);
 });
@@ -86,14 +125,14 @@ test('raster previews place cached labels above every overlay and retain them wh
   assert.deepEqual(Object.keys(rasterPreviewStyle(options).sources),['topo'],'no overlay keeps the normal single tile');
 });
 
-test('the named vector-hillshade raster preview composes exactly one 70%-of-40% shade above an unshaded base',async()=>{
+test('an explicitly selected live vector overlay composes once above an unshaded raster base',async()=>{
   const {basemapRasterPreviewURL,basemapOverlaySettings}=await import('../public/preview.mjs');
   const {rasterPreviewStyle}=await import('../public/raster-preview.mjs');
   const {createMapOverlays}=await import('../public/map-overlays.mjs');
   const profile={id:'default-vector-hillshade',raster:'https://topo.example/default-vector-hillshade/{z}/{x}/{y}.png',
     rasterNoHillshade:'https://topo.example/default-no-hillshade/{z}/{x}/{y}.png',hillshadeMode:'global-vector',
     rasterShade:{mode:'global-vector',opacity:.7,styleOpacityScale:.4}};
-  const map=fakeMap(),settings=basemapOverlaySettings(profile,{heatmap:false});
+  const map=fakeMap(),settings=basemapOverlaySettings(profile,{heatmap:false,hillshade:'global-vector',hillshadeOpacity:.7});
   Object.assign(map.style,rasterPreviewStyle({url:basemapRasterPreviewURL(profile,{id:'auto'},'https://topo.example'),tileSize:512,maxzoom:18,splitLabels:true}));
   const controller=createMapOverlays(map);await controller.update(settings);await controller.update(settings);
   assert.equal(map.style.layers.filter(layer=>layer.id==='global-vector-hillshade').length,1);

@@ -35,6 +35,18 @@ test('custom endpoint edits survive export/import and geometry undo without chan
   assert.throws(()=>validateReview(legacy,pack),/study endpoints/);
 });
 
+test('permanent deletion records prune saved and imported studies without relaxing unknown-case validation',async()=>{
+  const {emptyReview,validateReview,mergeReviews}=await core;
+  const original=emptyReview(expanded);original.cases.base.recordedNotes='Keep this';original.cases[custom.id].recordedNotes='Deleted notes';
+  const manifest={...pack,deletedCaseIds:[custom.id]},validated=validateReview(original,manifest);
+  assert.deepEqual(Object.keys(validated.cases),['base']);assert.equal(validated.cases.base.recordedNotes,'Keep this');
+  assert.equal(original.cases[custom.id].recordedNotes,'Deleted notes','validation does not rewrite an imported file');
+  assert.deepEqual(mergeReviews(validated,original,manifest).cases,validated.cases);
+  assert.throws(()=>validateReview(original,pack),/Unknown case/,'only proven deleted IDs may be omitted');
+  const unknown=structuredClone(original);unknown.cases.other=unknown.cases[custom.id];
+  assert.throws(()=>validateReview(unknown,manifest),/Unknown case/);
+});
+
 test('new study coordinates use labelled latitude, longitude order and reject invalid input',async()=>{
   const {parseStudyCoordinate}=await import('../tools/route-review/studies.mjs');
   assert.deepEqual(parseStudyCoordinate('-28.28, 152.69'),[152.69,-28.28]);
@@ -79,6 +91,82 @@ test('preparation retains failed studies and retries until all terrain and displ
   assert.equal(studyNeedsAttention({state:'ready'}),false);
   assert.equal(studyNeedsAttention({state:'ready',display:{contours:{state:'ready'},hillshade:{state:'ready'}}}),false);
   for(const state of ['queued','running','error'])assert.equal(studyNeedsAttention({state:'ready',routingReady:true,display:{contours:{state}}}),true);
+});
+
+async function deletionEditor(run) {
+  const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
+  const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
+  const elements=new Map(),requests=[],deleted=[],opened=[],ended=[],observed=[],coverageReady=[];
+  const element=()=>({dataset:{},children:[],value:'',files:[],append(...c){this.children.push(...c);},replaceChildren(...c){this.children=c;},setAttribute(){},focus(){},reset(){}});
+  const $=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);};
+  let list={enabled:true,jobs:[],deletedCaseIds:[]},deletion={id:'case-a',deleted:true,permanent:true},getOverride;
+  const response=(body,ok=true)=>({ok,json:async()=>body});
+  global.document={getElementById:$,createElement:element};global.setTimeout=()=>1;global.clearTimeout=()=>{};
+  global.fetch=async(url,options)=>{
+    const route=String(url),body=options?.body&&JSON.parse(options.body);requests.push({route,body});
+    if(route.endsWith('/delete')) {
+      if(deletion.error)return response({message:deletion.error},false);
+      list={...list,jobs:list.jobs.filter(job=>(job.caseId||job.id)!==body.caseId),deletedCaseIds:[...list.deletedCaseIds,body.caseId]};
+      return response({...deletion,id:body.caseId});
+    }
+    if(route.endsWith('/coverage')){const job={id:'coverage-job',caseId:body.caseId,state:'queued',mode:'coverage',title:'Area'};list.jobs=[job];return response(job);}
+    if(route.endsWith('/cleanup')){list.deletionCleanup={pending:0,failed:0};return response({deletionCleanup:list.deletionCleanup});}
+    if(getOverride){const get=getOverride;getOverride=null;return get();}
+    return response(structuredClone(list));
+  };
+  const editor=createStudyEditor({onDelete:id=>deleted.push(id),onReady:async id=>opened.push(id),onDraftEnd:async opts=>ended.push(opts),
+    onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>coverageReady.push(job)});
+  try{await editor.start();await run({editor,$,elements,requests,deleted,opened,ended,observed,coverageReady,
+    setList:value=>{list=value;},setDeletion:value=>{deletion=value;},nextGet:fn=>{getOverride=fn;},response});}
+  finally{for(const [key,value]of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}}
+}
+
+test('permanent deletion discards a stale ready poll without closing an unrelated draft or restoring the removed row',async()=>{
+  await deletionEditor(async({editor,$,elements,deleted,opened,ended,observed,setList,nextGet,response})=>{
+    const ready={id:'case-a',caseId:'case-a',title:'Deleted',state:'ready',routingReady:true};
+    await editor.open();let resolve;
+    nextGet(()=>new Promise(done=>{resolve=done;}));const oldPoll=editor.start();
+    const removing=editor.deleteCase('case-a');await new Promise(done=>setImmediate(done));
+    resolve(response({enabled:true,jobs:[ready],deletedCaseIds:[]}));await Promise.all([oldPoll,removing]);
+    setList({enabled:true,jobs:[ready],deletedCaseIds:['case-a']});await editor.start();
+    assert.deepEqual(deleted,['case-a']);assert.deepEqual(opened,[]);assert.deepEqual(ended,[]);assert.equal(editor.active,true);
+    assert.ok(observed.every(jobs=>jobs.every(job=>job.caseId!=='case-a')));
+    assert.deepEqual($('study-job-list').children,[]);assert.equal($('study-jobs').hidden,true);
+    assert.equal(elements.has('deleted-studies'),false,'the editor has no restore-bin dependency');
+  });
+});
+
+test('deleting a case ends its differently named pending coverage job and reports deferred file cleanup',async()=>{
+  await deletionEditor(async({editor,$,deleted,coverageReady,ended,setList,setDeletion})=>{
+    const points=[[152,-28],[152.01,-28.01]];
+    await editor.openArea({title:'Area',points,requiredPoints:points,parts:[points],bounds:[151.99,-28.02,152.02,-27.99],request:{caseId:'case-a',segments:[{endpoints:{start:points[0],end:points[1]},waypoints:[]}]}});
+    await $('study-form').onsubmit({preventDefault(){}});assert.equal(editor.previewing,true);
+    setDeletion({deleted:true,permanent:true,pending:true});
+    const result=await editor.deleteCase('case-a');assert.equal(result.pending,true);assert.equal(editor.previewing,false);assert.deepEqual(deleted,['case-a']);
+    assert.deepEqual(ended.map(value=>value.preparing),[true,false]);
+    setList({enabled:true,jobs:[{id:'coverage-job',caseId:'case-a',mode:'coverage',state:'ready',routingReady:true}],deletedCaseIds:['case-a'],deletionCleanup:{pending:1,failed:0}});
+    await editor.start();assert.deepEqual(coverageReady,[]);assert.equal($('study-jobs').hidden,false);assert.match($('study-job-error').textContent,/cleanup will finish/);
+    setList({enabled:true,jobs:[],deletedCaseIds:['case-a'],deletionCleanup:{pending:0,failed:0}});await editor.start();assert.equal($('study-jobs').hidden,true);
+  });
+});
+
+test('failed deletion keeps the study and its active draft intact',async()=>{
+  await deletionEditor(async({editor,deleted,ended,setDeletion})=>{
+    await editor.open({title:'Failed study',endpoints:{start:[152,-28],end:[152.01,-28.01]}},'case-a');
+    setDeletion({error:'Could not delete study files'});
+    await assert.rejects(editor.deleteCase('case-a'),/Could not delete/);
+    assert.deepEqual(deleted,[]);assert.deepEqual(ended,[]);assert.equal(editor.active,true);
+  });
+});
+
+test('failed permanent file cleanup has a retry action without restoring study controls',async()=>{
+  await deletionEditor(async({editor,$,elements,requests,setList})=>{
+    setList({enabled:true,jobs:[],deletedCaseIds:['case-a'],deletionCleanup:{pending:0,failed:1,message:'Storage is busy'}});
+    await editor.start();assert.equal($('study-jobs').hidden,false);assert.equal($('retry-study-cleanup').hidden,false);
+    await $('retry-study-cleanup').onclick();
+    assert.ok(requests.some(request=>request.route.endsWith('/cleanup')&&JSON.stringify(request.body)==='{}'));
+    assert.equal($('study-jobs').hidden,true);assert.equal($('retry-study-cleanup').hidden,true);assert.equal(elements.has('deleted-studies'),false);
+  });
 });
 
 test('clicked routes retain ordered intermediate stops when first opened and after review migration',async()=>{

@@ -1,5 +1,5 @@
 import { recordingDistances, routeStats } from './core.mjs';
-import { ROUTE_COLORS, OVERRIDE_COLOR } from './route-display.mjs';
+import { ROUTE_COLORS, OVERRIDE_COLOR, ENDPOINT_COLOR } from './route-display.mjs';
 
 // Sample both compared geometries from the same DEM. Explicit recording gaps
 // and missing cells stay blank; recorded sensor heights never replace the DEM.
@@ -122,10 +122,11 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
       const row=x(guide.distance)-lastLabel[0]>=21?0:1,cy=10+row*18;
       lastLabel[row]=x(guide.distance);
       const group=el('g',{'data-waypoint':guide.number});
-      group.append(el('title',{},`${guide.number} · ${guide.name} · ${((guide.travelDistance??guide.distance)/1000).toFixed(2)} km along calculated route${guide.shared===false?' · not matched as a shared GPX anchor':''}`),
-        el('line',{x1:x(guide.distance),x2:x(guide.distance),y1:cy+10,y2:bottom,stroke:'#7550b3','stroke-opacity':0.55,'stroke-dasharray':'4 4'}),
-        el('circle',{cx:x(guide.distance),cy,r:8,fill:guide.shared===false?'#fcfdf8':'#7550b3',stroke:'#7550b3','stroke-width':1.5}),
-        el('text',{x:x(guide.distance),y:cy+3.5,'text-anchor':'middle',fill:guide.shared===false?'#7550b3':'white','font-size':10},guide.number));
+      const color=guide.number==='A'||guide.number==='B'?ENDPOINT_COLOR:ROUTE_COLORS.bushbash;
+      group.append(el('title',{},`${guide.number} · ${guide.name} · ${((guide.travelDistance??guide.distance)/1000).toFixed(2)} km along proposed route${guide.shared===false?' · not matched as a shared GPX anchor':''}`),
+        el('line',{x1:x(guide.distance),x2:x(guide.distance),y1:cy+10,y2:bottom,stroke:color,'stroke-opacity':0.55,'stroke-dasharray':'4 4'}),
+        el('circle',{cx:x(guide.distance),cy,r:8,fill:guide.shared===false?'#fcfdf8':color,stroke:color,'stroke-width':1.5}),
+        el('text',{x:x(guide.distance),y:cy+3.5,'text-anchor':'middle',fill:guide.shared===false?color:'white','font-size':10},guide.number));
       svg.append(group);
     }
     svg.setAttribute('aria-label',`${series.map(s=>`${s.label}, ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} kilometres`).join('; ')}. ${axis.aligned?'Aligned at shared waypoints. ':''}Elevation ${Math.round(bounds.min)} to ${Math.round(bounds.max)} metres. Use left and right arrows to inspect.`);

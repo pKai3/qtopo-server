@@ -83,7 +83,7 @@ test('compact route controls expose one GPX toggle, with search and detailed pre
   assert.doesNotMatch(header,/attempt-summary/);
   assert.equal((html.match(/id="show-recorded"/g)||[]).length,1,'there is no competing GPX visibility control');
   const scroll=html.indexOf('id="sidebar-content"'),panel=html.indexOf('id="sidebar-panel-layers"');
-  for(const id of ['study-jobs','deleted-studies']){
+  for(const id of ['study-jobs']){
     const i=html.indexOf(`id="${id}"`);assert.ok(i>scroll&&i<panel,`${id} shares the lower scroll area and remains reachable from every tab`);
   }
   const search=html.indexOf('id="map-search"');
@@ -91,11 +91,12 @@ test('compact route controls expose one GPX toggle, with search and detailed pre
   assert.ok(search<html.indexOf('id="readout"'),'search is on the map below the legend');
   assert.match(html,/<form id="map-search" class="map-search-panel" role="search">/);
   assert.doesNotMatch(html,/Terrain attempt/i);
+  assert.doesNotMatch(html,/deleted-stud|restore a deleted study/i,'permanently deleted studies have no restore bin');
 });
 
-test('the route editor lists Start A, intermediate waypoints and End B in DOM and keyboard order',()=>{
+test('the route editor groups Start A and End B above the required waypoints in DOM and keyboard order',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../tools/route-review/index.html'),'utf8');
-  const order=['route-start-label','section-start','edit-study-start','pick-start','waypoint-list','route-end-label','section-end','edit-study-end','pick-end'];
+  const order=['route-start-label','section-start','edit-study-start','pick-start','route-end-label','section-end','edit-study-end','pick-end','add-waypoint','waypoint-list'];
   let previous=-1;
   for(const id of order){const position=html.indexOf(`id="${id}"`);assert.ok(position>previous,`${id} follows the preceding stop`);previous=position;}
   assert.match(html,/<div id="study-endpoint-editor">/,'the shared editor must stay visible in recording mode');

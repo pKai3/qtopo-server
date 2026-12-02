@@ -8,16 +8,22 @@ export const LIGHT_HILLSHADE={type:'raster',tiles:[LIGHT_HILLSHADE_TILE],tileSiz
   attribution:'Hillshade: Esri, Vantor, Airbus DS, USGS, NGA, NASA, CGIAR, N Robinson, NCEAS, NLS, OS, NMA, Geodatastyrelsen, Rijkswaterstaat, GSA, Geoland, FEMA, Intermap and the GIS user community'};
 export function createMapOverlays(map) {
   let active=null,provider=null,revision=0,dataset=null,profiles=[],settings=overlaySettings(),dirty=false;
-  function remove(id){if(map.getLayer(id))map.removeLayer(id);if(map.getSource(id))map.removeSource(id);}
+  const requested=new Map();
+  function remove(id){if(id==='qtopo-relief')requested.clear();if(map.getLayer(id))map.removeLayer(id);if(map.getSource(id))map.removeSource(id);}
   return {
-    transform:url=>reliefTileURL(url,active?.relief,globalThis.location?.origin||'http://localhost'),
+    transform:url=>{
+      const next=reliefTileURL(url,{...active?.relief,...active?.computed},globalThis.location?.origin||'http://localhost');
+      const match=/\/overlays\/hillshade\/compute-v1\/[^/]+\/(\d+)\/(\d+)\/(\d+)\.png/.exec(next);
+      if(match){const [z,x,y]=match.slice(1).map(Number),key=`${z}/${x}/${y}`;requested.delete(key);requested.set(key,{z,x,y});if(requested.size>512)requested.delete(requested.keys().next().value);}
+      return next;
+    },
     profile:()=>active,
     provider:()=>provider,
     moved(){if(dirty&&map.getSource('qtopo-relief')){map.refreshTiles('qtopo-relief');dirty=false;}},
     async update(value={}) {
       settings={...settings,...value,...overlaySettings({...settings,...value})};profiles=value.profiles||profiles;
       const id=hillshadeProfile(settings.hillshade),next=profiles.find(p=>p.id===id),selected=settings.provider==='nsw-topo'?'nsw':settings.provider;
-      const nextDataset=next?.relief?.[selected],request=++revision;
+      const nextDataset=next?.computed?.[selected]||next?.relief?.[selected],request=++revision;
       const rasterLabels=map.getLayer(RASTER_LABEL_LAYER)?.id;
       const style=map.getStyle(),combined=style?.metadata?.['qtopo:combined']||style?.layers.some(l=>l.id.endsWith('auto-background'));
       const before=settings.beforeId||rasterLabels||style?.layers.find(l=>combined?l.type==='symbol':!['background','fill','raster'].includes(l.type))?.id;
@@ -28,7 +34,7 @@ export function createMapOverlays(map) {
         map.addLayer({id:'qtopo-relief',type:'raster',source:'qtopo-relief',paint:{'raster-opacity':settings.hillshadeOpacity,'raster-fade-duration':0}},before);
       } else {
         const previous=dataset;active=next;
-        if(previous?.revision!==nextDataset.revision){dirty=true;await refreshReliefTiles({map,provider:selected,before:previous,after:nextDataset,isCurrent:()=>request===revision});}
+        if(previous?.revision!==nextDataset.revision){dirty=true;await refreshReliefTiles({map,provider:selected,before:previous,after:nextDataset,requested:[...requested.values()],isCurrent:()=>request===revision});}
         // Keep the last applied snapshot until refresh completes. If a newer
         // poll overtakes this one, its change range must include these tiles.
         if(request===revision)dataset=nextDataset;

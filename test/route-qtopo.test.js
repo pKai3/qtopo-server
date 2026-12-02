@@ -101,9 +101,10 @@ test('public routing supports studies without management access and shares the n
   const post=(action,origin=s.url)=>fetch(s.url+'/routing/api/studies/'+action,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({caseId:'one'})});
   assert.equal((await post('delete','https://foreign.example')).status,403);
   assert.equal((await post('delete')).status,200);
-  assert.equal((await (await get('/routing/data/manifest.json')).json()).deletedStudies[0].id,'one');
-  assert.equal((await post('restore')).status,200);
-  assert.deepEqual((await (await get('/routing/data/manifest.json')).json()).deletedStudies,[]);
+  const removed=await(await get('/routing/data/manifest.json')).json();assert.deepEqual(removed.deletedCaseIds,['one']);assert.deepEqual(removed.cases,[]);
+  assert.equal(removed.deletedStudies,undefined);assert.equal((await get('/routing/data/one/elevation.f32')).status,404);
+  assert.equal((await post('restore')).status,410);
+  assert.equal((await post('delete')).status,200,'permanent deletion is idempotent');
   const style=await (await get('/styles/readable/qld.json')).json(),{qldContextStyle}=await context;
   const c=qldContextStyle(style,s.url),raw='/vector/qld/14/15162/9531.pbf';
   assert.equal((await get(raw)).status,200);

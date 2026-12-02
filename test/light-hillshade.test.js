@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { shadowPixels, shadowPng, createLightHillshade } = require('../lib/light-hillshade');
+const { shadowPixels, shadowPng, createLightHillshade, NEUTRAL_RGB, NEUTRAL_LUMINANCE } = require('../lib/light-hillshade');
 const { createCache } = require('../lib/cache');
 const { atomicWrite } = require('../lib/utils');
 const { EMPTY } = require('../lib/relief');
@@ -11,11 +11,18 @@ const { EMPTY } = require('../lib/relief');
 test('light hillshade removes the pale background and darkens basemap colours without adding grey', () => {
   const pixels = new Uint8ClampedArray([255,255,255,255, 128,128,128,255, 0,0,0,255, 0,0,0,0, 0,0,0,128]);
   shadowPixels(pixels);
-  assert.deepEqual([...pixels], [0,0,0,0, 0,0,0,127, 0,0,0,255, 0,0,0,0, 0,0,0,128]);
+  assert.deepEqual([...pixels], [0,0,0,0, 0,0,0,123, 0,0,0,255, 0,0,0,0, 0,0,0,128]);
   const green = [60,150,90], strength = .5, alpha = pixels[7] / 255 * strength;
   const composited = green.map(channel => channel * (1 - alpha));
   assert.ok(Math.abs(composited[0] / composited[1] - green[0] / green[1]) < 1e-12);
   assert.ok(Math.abs(composited[2] / composited[1] - green[2] / green[1]) < 1e-12);
+});
+
+test('the source neutral tint and brighter illumination are transparent without flattening actual shadows',()=>{
+  assert.deepEqual(NEUTRAL_RGB,[248,247,245]);assert.equal(NEUTRAL_LUMINANCE,247.0625);
+  const pixels=Uint8ClampedArray.from([...NEUTRAL_RGB,255,250,249,247,255,245,244,242,255,128,128,128,128,0,0,0,255]);
+  shadowPixels(pixels);
+  assert.equal(pixels[3],0);assert.equal(pixels[7],0);assert.ok(pixels[11]>0);assert.equal(pixels[15],62);assert.equal(pixels[19],255);
 });
 
 test('parallel tile requests share conversion, keep source/output held, and reuse the result', async t => {
@@ -35,10 +42,10 @@ test('parallel tile requests share conversion, keep source/output held, and reus
     return EMPTY;
   });
   const tile = { z: 15, x: 30285, y: 19078 };
-  await atomicWrite(path.join(root, 'v2', 'light-hillshade', 'shadows-v1', '15', '30285', '19078.png'), Buffer.from('old cropped z13 result'));
+  await atomicWrite(path.join(root, 'v2', 'light-hillshade', 'shadows-v2', '15', '30285', '19078.png'), Buffer.from('old neutral-tinted result'));
   const results = await Promise.all(Array.from({ length: 8 }, () => service.readTile(tile, hold)));
   assert.equal(downloads, 1); assert.equal(conversions, 1); assert.equal(written, EMPTY.length);
-  assert.match(results[0].path, /shadows-v2/);
+  assert.match(results[0].path, /shadows-v3/);
   assert(held.has(results[0].path));
   for (const result of results) assert.deepEqual(await fs.readFile(result.path), EMPTY);
   await service.readTile(tile, hold); assert.equal(downloads, 1); assert.equal(conversions, 1);
@@ -118,11 +125,24 @@ test('shadow rendering crops the actual source tile at native, fallback and over
     drawing.drawImage(rendered,0,0);
     return [...drawing.getImageData(128,128,1,1).data];
   };
-  assert.deepEqual(await alpha({z:15,x:0,y:0,sourceZ:15}), [0,0,0,191]);
-  assert.deepEqual(await alpha({z:15,x:1,y:0,sourceZ:14}), [0,0,0,63]);
-  assert.deepEqual(await alpha({z:16,x:0,y:1,sourceZ:15}), [0,0,0,127]);
+  assert.deepEqual(await alpha({z:15,x:0,y:0,sourceZ:15}), [0,0,0,189]);
+  assert.deepEqual(await alpha({z:15,x:1,y:0,sourceZ:14}), [0,0,0,57]);
+  assert.deepEqual(await alpha({z:16,x:0,y:1,sourceZ:15}), [0,0,0,123]);
   assert.deepEqual(await alpha({z:16,x:3,y:3,sourceZ:13}), [0,0,0,0]);
-  assert.deepEqual(await alpha({z:16,x:7,y:7,sourceZ:13}), [0,0,0,191]);
+  assert.deepEqual(await alpha({z:16,x:7,y:7,sourceZ:13}), [0,0,0,189]);
+});
+
+test('real neutral and mountain raster tiles remove only the neutral veil', {skip:!canvas},async()=>{
+  const fixture=name=>fs.readFile(path.join(__dirname,'fixtures',name));
+  const read=async bytes=>{const image=await canvas.loadImage(bytes),c=canvas.createCanvas(256,256),context=c.getContext('2d');context.drawImage(image,0,0);return context.getImageData(0,0,256,256).data;};
+  const flatBytes=await fixture('hillshade-neutral.jpg'),source=await read(flatBytes);
+  for(let i=0;i<source.length;i+=4)assert.deepEqual([...source.slice(i,i+3)],NEUTRAL_RGB);
+  const flat=await read(await shadowPng(flatBytes,{z:13,x:7218,y:4766}));
+  assert.ok(flat.every(value=>value===0),'all 65,536 neutral pixels are fully transparent');
+  const mountain=await read(await shadowPng(await fixture('hillshade-mountain.jpg'),{z:13,x:7570,y:4767}));
+  let shadow=0,clear=0,max=0;
+  for(let i=0;i<mountain.length;i+=4){assert.equal(mountain[i]+mountain[i+1]+mountain[i+2],0);const a=mountain[i+3];shadow+=a>0;clear+=a===0;max=Math.max(max,a);}
+  assert.ok(shadow>50000&&max>100,'substantial mountain shadow remains');assert.ok(clear>100,'illuminated terrain remains clear');
 });
 
 test('conversion errors leave no cached image and can be retried; absent upstream tiles stay transparent', async t => {

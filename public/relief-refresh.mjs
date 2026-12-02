@@ -1,10 +1,12 @@
 // Keep source identities and existing textures while a replacement image loads.
 // transformRequest resolves the latest snapshot only when MapLibre needs a tile.
-const supportedSource=tiles=>/^\/relief(?:-auto)?\/(qld|nsw)\//.test(tiles||'');
+const compositeSource=tiles=>/^\/overlays\/hillshade\/compute-v1\//.test(tiles||'');
+const supportedSource=tiles=>/^\/relief(?:-auto)?\/(qld|nsw)\//.test(tiles||'')||compositeSource(tiles);
 export function reliefTileURL(url, datasets, origin) {
   const parsed=new URL(url,origin);
   if(parsed.origin!==origin)return url;
-  const match=/^\/relief(?:-auto)?\/(qld|nsw)\/[^/]+\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(parsed.pathname);
+  const match=/^\/relief(?:-auto)?\/(qld|nsw)\/[^/]+\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(parsed.pathname)
+    ||/^\/overlays\/hillshade\/compute-v1\/([a-z0-9-]+)\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(parsed.pathname);
   if(!match || !supportedSource(datasets?.[match[1]]?.tiles))return url;
   return new URL(datasets[match[1]].tiles.replace('{z}',match[2]).replace('{x}',match[3]).replace('{y}',match[4]),origin).href;
 }
@@ -14,6 +16,13 @@ async function changedTiles(provider,before,after,fetchImpl) {
   // Retired/unknown sources from an older tab must not start fresh downloads
   // or be redirected onto the current survey source.
   if((before?.tiles&&!supportedSource(before.tiles))||(after?.tiles&&!supportedSource(after.tiles)))return [];
+  if(compositeSource(before?.tiles)||compositeSource(after?.tiles)) {
+    const ids=[...new Set([...Object.keys(before?.sources||{}),...Object.keys(after?.sources||{})])];
+    if(!ids.length)return undefined;
+    const changes=await Promise.all(ids.map(id=>changedTiles(id,before?.sources?.[id],after?.sources?.[id],fetchImpl)));
+    if(changes.some(value=>value===undefined))return undefined;
+    return [...new Map(changes.flat().map(tile=>[`${tile.z}/${tile.x}/${tile.y}`,tile])).values()];
+  }
   let tiles;
   const old=/^\/relief-auto\/[^/]+\/([^/]+)\//.exec(before?.tiles||'');
   const next=/^\/relief-auto\/[^/]+\/([^/]+)\//.exec(after?.tiles||'');
@@ -26,8 +35,11 @@ async function changedTiles(provider,before,after,fetchImpl) {
   return tiles;
 }
 
-export async function refreshReliefTiles({map,provider,before,after,isCurrent=()=>true,fetchImpl=fetch}) {
-  const tiles=await changedTiles(provider,before,after,fetchImpl);
+export async function refreshReliefTiles({map,provider,before,after,requested=[],isCurrent=()=>true,fetchImpl=fetch}) {
+  let tiles=await changedTiles(provider,before,after,fetchImpl);
+  // A global composite can be displayed above NSW's native z15. Refresh the
+  // requested child tiles, not merely an absent z15 tile ID in MapLibre.
+  if(compositeSource(after?.tiles)&&tiles?.length)tiles=requested.length?affectedRasterTiles(tiles,requested,{metatileSize:1,bufferPx:0}):undefined;
   if(isCurrent() && map.getSource('qtopo-relief') && (!tiles || tiles.length))map.refreshTiles('qtopo-relief',tiles);
 }
 

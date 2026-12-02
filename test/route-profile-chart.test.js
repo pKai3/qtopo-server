@@ -28,7 +28,7 @@ async function chart(run) {
   const component=createElevationChart({svg,legend,note,readout,onHover:points=>located.push(points)});
   const stats={length:1000,profile:[{distance:0,elevation:100,coordinate:[0,0]},{distance:1000,elevation:200,coordinate:[1,1]}]};
   component.update([{id:'route',label:'Route',color:'#7550b3',stats}],'Ready');
-  try{await run({svg,readout,located,resize:()=>resize(),screen:next=>{screen=next;},cursor:()=>svg.querySelector('.profile-cursor')?.children[0]});}
+  try{await run({svg,readout,located,component,stats,resize:()=>resize(),screen:next=>{screen=next;},cursor:()=>svg.querySelector('.profile-cursor')?.children[0]});}
   finally{for(const [key,value]of Object.entries(original)){if(value===undefined)delete global[key];else global[key]=value;}}
 }
 
@@ -71,5 +71,22 @@ test('profile hover clamps outside plot edges and leaves keyboard and hidden cha
     screen(matrix(0,0,0,0,0,0));assert.doesNotThrow(()=>svg.events.pointermove({clientX:500,clientY:100}));
     assert.equal(located.at(-1)[0].point.distance,10,'missing/singular transforms cannot produce a bogus distance');
     svg.events.pointerleave();assert.equal(cursor(),undefined);assert.deepEqual(located.at(-1),[]);
+  });
+});
+
+test('elevation guides keep endpoints orange and numbered stops purple, including unmatched waypoint outlines',async()=>{
+  await chart(({svg,component,stats})=>{
+    component.update([{id:'route',label:'Route',color:'#7550b3',stats}],'Ready',[
+      {number:'A',name:'Start',distance:0},{number:1,name:'Saddle',distance:400},
+      {number:2,name:'Free stop',distance:600,shared:false},{number:'B',name:'End',distance:1000},
+    ]);
+    const guides=svg.children.filter(child=>child.attributes?.['data-waypoint']);
+    for(const guide of guides) {
+      const key=guide.attributes['data-waypoint'],color=key==='A'||key==='B'?'#c26a31':'#7550b3';
+      assert.equal(guide.children[1].attributes.stroke,color);assert.equal(guide.children[2].attributes.stroke,color);
+      assert.equal(guide.children[2].attributes.fill,key==='2'?'#fcfdf8':color);
+      assert.equal(guide.children[3].attributes.fill,key==='2'?color:'white');
+    }
+    assert.equal(svg.children.find(child=>child.attributes?.['data-profile']==='route').attributes.stroke,'#7550b3','endpoint identity never changes route line colours');
   });
 });

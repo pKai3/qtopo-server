@@ -43,7 +43,7 @@ export function reliefAttribution(profile, provider) {
 }
 
 export function reliefStatus(status,view={}) {
-  if(!status.enabled)return view.overlay?'Shading where prepared; transparent elsewhere.':'Shading where prepared.';
+  if(!status.enabled)return 'Prepared terrain where available; raster hillshade elsewhere.';
   const paused={'waiting-space':'Reclaiming cache space','waiting-memory':'Waiting for memory','waiting-map':'Waiting for map rendering','waiting-resources':'Waiting for resources'}[status.phase];
   if(paused)return status.active?`${status.downloading??0} downloading · ${status.processing||0} processing · ${paused.toLowerCase()}`:paused;
   if(status.active||status.queued)return `${status.downloading??status.active??0} downloading · ${status.processing||0} processing · ${status.queued||0} queued`;

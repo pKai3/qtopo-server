@@ -91,6 +91,35 @@ test('actual QLD geometry missing types retains points, contour labels, waterway
   assert.strictEqual(normalizeVectorValues(repaired), repaired);
 });
 
+test('the exact high-zoom QLD tile retains all contour geometry including collapsed line parts', async () => {
+  const { PbfReader } = await import('pbf'), { VectorTile } = await import('@mapbox/vector-tile');
+  const raw = require('node:fs').readFileSync(require('node:path').join(__dirname, 'fixtures/qld-highzoom-collapsed.pbf'));
+  assert.equal(require('node:crypto').createHash('sha256').update(raw).digest('hex'), 'd63d3b1afc07cf0d123793bb5137ca4437a78021fbd0d33d4a798bdd5f4368d1');
+  const repaired = normalizeVectorValues(raw), decoded = new VectorTile(new PbfReader(repaired));
+  const before = fields(raw).filter(f => f.key === 26), after = fields(repaired).filter(f => f.key === 26);
+  assert.equal(after.length, before.length);
+  let count = 0, vertices = 0;
+  for (let i = 0; i < before.length; i++) {
+    const a = fields(before[i].body), b = fields(after[i].body), name = a.find(f => f.key === 10).body.toString();
+    const original = a.filter(f => f.key === 18), normalized = b.filter(f => f.key === 18);
+    assert.equal(normalized.length, original.length, `${name}: no discarded features`);
+    for (let j = 0; j < original.length; j++) {
+      const source = fields(original[j].body), target = fields(normalized[j].body), feature = decoded.layers[name].feature(j);
+      assert.deepEqual(target.find(f => f.key === 34).body, source.find(f => f.key === 34).body, `${name}/${j}: every geometry byte is retained`);
+      assert.deepEqual(target.find(f => f.key === 8)?.raw, source.find(f => f.key === 8)?.raw, `${name}/${j}: feature identity is retained`);
+      assert.ok([1, 2, 3].includes(feature.type), `${name}/${j}: complete geometry has a usable type`);
+      count++; vertices += feature.loadGeometry().flat().length;
+    }
+  }
+  const collapsed = decoded.layers['Contour (Large Scale)/label'].feature(72), multipart = decoded.layers['Contour (Large Scale)'].feature(0);
+  assert.equal(collapsed.type, 2); assert.equal(multipart.type, 2);
+  const coordinates = collapsed.loadGeometry()[0];
+  assert.equal(coordinates.length, 2); assert.deepEqual(coordinates[0], coordinates[1]);
+  assert.ok(multipart.loadGeometry().length > 200, 'the collapsed first part cannot hide the remaining high-resolution contours');
+  assert.equal(count, 303); assert.equal(vertices, 27859);
+  assert.strictEqual(normalizeVectorValues(repaired), repaired);
+});
+
 function geometryTile(commands, type, extra = Buffer.alloc(0)) {
   const geometry = Buffer.concat(commands.map(encode));
   return message(26, Buffer.concat([
@@ -102,12 +131,13 @@ function geometryTile(commands, type, extra = Buffer.alloc(0)) {
 test('type inference accepts multipoints, multipart lines and polygon rings only as complete command sequences', async () => {
   const { PbfReader } = await import('pbf'), { VectorTile } = await import('@mapbox/vector-tile');
   const line = [9, 2, 4, 10, 6, 8], ring = [9, 2, 4, 18, 6, 8, 2, 4, 15];
-  for (const [commands, expected] of [[[17, 2, 4, 6, 8], 1], [[...line, ...line], 2], [[...ring, ...ring], 3]]) {
+  for (const [commands, expected] of [[[17, 2, 4, 6, 8], 1], [[...line, ...line], 2], [[...ring, ...ring], 3],
+    [[9, 2, 4, 10, 0, 0], 2], [[9, 2, 4, 10, 0, 0, ...line], 2]]) {
     const repaired = normalizeVectorValues(geometryTile(commands));
     assert.equal(new VectorTile(new PbfReader(repaired)).layers.test.feature(0).type, expected);
     assert.strictEqual(normalizeVectorValues(repaired), repaired);
   }
-  for (const commands of [[], [1], [9, 2], [9, 2, 4, 2], [9, 2, 4, 10, 0, 0],
+  for (const commands of [[], [1], [9, 2], [9, 2, 4, 2],
     [9, 2, 4, 10, 6, 8, 15], [9, 2, 4, 18, 6, 8, 2, 4, 23],
     [...ring, ...line], [...line, ...ring], [...line, 9, 2, 4], [17, 2, 4, 6, 8, 10, 2, 4],
     [9, 2, 4, 11, 2, 4], [9, 2, 4, 0xffffffff]]) {

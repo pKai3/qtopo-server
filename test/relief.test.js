@@ -73,9 +73,11 @@ test('Hillshade is optional, follows Readable and preserves both browser and nat
   for (const provider of ['qld', 'nsw']) {
     const base = await (await fetch(`${s.url}/styles/readable/${provider}.json`)).json();
     const shade = await (await fetch(`${s.url}/styles/hillshade/${provider}.json`)).json();
-    assert.deepEqual(shade, base);
+    const unshaded=structuredClone(shade);delete unshaded.sources[SOURCE];unshaded.layers=unshaded.layers.filter(layer=>layer.source!==SOURCE);
+    assert.deepEqual(unshaded, base);
+    assert.match(shade.sources[SOURCE].tiles[0],/compute-v1/,'unprepared areas use Raster fallback');
     assert.equal((await fetch(`${s.url}/raster/hillshade/${provider}/15/30258/19054.png`)).status, 200);
-    assert.equal(s.jobs.at(-1).style.sources[SOURCE], undefined);
+    assert.match(s.jobs.at(-1).style.sources[SOURCE].tiles[0],/compute-v1/);
   }
 });
 
@@ -86,7 +88,9 @@ test('transparent hillshade profiles contain only relief, bypass vector coverage
     assert.equal(profile.overlay,true);assert.equal(profile.rasterReady,`${s.url}/ready/${id}/{z}/{x}/{y}.png`);
     for(const provider of ['qld','nsw']) {
       const style=await (await fetch(`${s.url}/styles/${id}/${provider}.json`)).json();
-      assert.deepEqual(style,{version:8,sources:{},layers:[]},'unprepared overlay has no base map');
+      assert.deepEqual(Object.keys(style.sources),[SOURCE],'unprepared overlay has just the fallback shade, no base map');
+      assert.equal(style.layers.length,1);assert.equal(style.layers[0].source,SOURCE);
+      assert.match(style.sources[SOURCE].tiles[0],/compute-v1/);
       const response=await fetch(`${s.url}/ready/${id}/${provider}/15/30258/19054.png`);
       assert.equal(response.status,200);assert.equal(response.headers.get('x-qtopo-terrain'),'complete');
       assert.equal(response.headers.get('cache-control'),'public, max-age=0');

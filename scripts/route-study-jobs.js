@@ -139,17 +139,79 @@ function defaultRunner({jobDir,basePack,workerScript,fetcherDir,studiesDir,maxRe
     let written=0;
     const record=chunk=>{if(written>=1024**2)return;const kept=chunk.subarray(0,1024**2-written);written+=kept.length;fs.writeSync(log,kept);};
     child.stdout.on('data',record);child.stderr.on('data',record);
-    const stop=()=>{try {if(process.platform!=='win32'&&child.pid)process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch {}};
+    const lease=path.join(jobDir,'worker-process.json');let killTimer,spawnError;
+    child.once('spawn',()=>{
+      try{if(process.platform!=='win32')atomicJson(lease,{pid:child.pid,identity:processIdentity(child.pid)});}
+      catch(e){spawnError=e;stop();}
+    });
+    const stop=()=>{
+      try {if(process.platform!=='win32'&&child.pid)process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch {}
+      if(!killTimer){killTimer=setTimeout(()=>{try{if(process.platform!=='win32'&&child.pid)process.kill(-child.pid,'SIGKILL');else child.kill('SIGKILL');}catch{}},2000);killTimer.unref?.();}
+    };
     signal.addEventListener('abort',stop,{once:true});
     if(signal.aborted)stop();
-    child.once('error',reject);
-    child.once('close',code=>{signal.removeEventListener('abort',stop);fs.closeSync(log);resolve(code);});
+    child.once('error',e=>{spawnError=e;});
+    child.once('close',async code=>{
+      signal.removeEventListener('abort',stop);clearTimeout(killTimer);fs.closeSync(log);
+      try {
+        if(child.pid&&process.platform!=='win32')await settleProcessGroup(child.pid);
+        fs.rmSync(lease,{force:true});
+        if(spawnError)reject(spawnError);else resolve(code);
+      }catch(e){reject(e);}
+    });
   });
 }
 
+function processIdentity(pid) {
+  if(process.platform==='linux')try{
+    const stat=fs.readFileSync(`/proc/${pid}/stat`,'utf8'),fields=stat.slice(stat.lastIndexOf(')')+2).split(' ');
+    return createHash('sha256').update(fields[19]+':'+fs.readFileSync(`/proc/${pid}/cmdline`)).digest('hex');
+  }catch{return null;}
+  const result=spawnSync('ps',['-p',String(pid),'-o','lstart=','-o','command='],{encoding:'utf8',env:{...process.env,LC_ALL:'C'},timeout:5000});
+  if(result.status!==0||!result.stdout?.trim())return null;
+  return createHash('sha256').update(result.stdout.trim()).digest('hex');
+}
+function groupExists(pid) {
+  try{process.kill(-pid,0);}catch(e){if(e.code==='ESRCH')return false;throw e;}
+  if(process.platform!=='linux')return true;
+  // A container's PID 1 may retain reparented zombies. They cannot hold files
+  // open or write anything; only live members keep the deletion barrier open.
+  for(const entry of fs.readdirSync('/proc'))if(/^\d+$/.test(entry)) {
+    try {
+      const stat=fs.readFileSync(`/proc/${entry}/stat`,'utf8'),fields=stat.slice(stat.lastIndexOf(')')+2).split(' ');
+      if(Number(fields[2])===pid&&!['Z','X'].includes(fields[0]))return true;
+    }catch(e){if(!['ENOENT','ESRCH'].includes(e.code))throw e;}
+  }
+  return false;
+}
+async function settleProcessGroup(pid) {
+  if(!groupExists(pid))return;
+  const signal=name=>{try{process.kill(-pid,name);}catch(e){if(e.code!=='ESRCH')throw e;}};
+  signal('SIGTERM');const start=Date.now();let killed=false;
+  while(groupExists(pid)) {
+    if(Date.now()-start>2000&&!killed){signal('SIGKILL');killed=true;}
+    if(Date.now()-start>5000)throw new Error('Study worker has not stopped; file cleanup is pending');
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+}
+async function settleSavedWorker(directory) {
+  let stat;try{stat=fs.lstatSync(directory);}catch(e){if(e.code==='ENOENT')return;throw e;}
+  if(stat.isSymbolicLink()||!stat.isDirectory())throw new Error('Unexpected study directory; file cleanup is pending');
+  const file=path.join(directory,'worker-process.json');
+  if(!fs.existsSync(file))return;
+  if(process.platform==='win32'||fs.lstatSync(file).isSymbolicLink()||fs.statSync(file).size>4096)throw new Error('Study worker ownership could not be verified; file cleanup is pending');
+  const lease=readJson(file);
+  if(!Number.isSafeInteger(lease.pid)||lease.pid<2)throw new Error('Invalid study worker identity');
+  if(groupExists(lease.pid)) {
+    if(!lease.identity||processIdentity(lease.pid)!==lease.identity)throw new Error('Study worker ownership could not be verified; file cleanup is pending');
+    await settleProcessGroup(lease.pid);
+  }
+  fs.unlinkSync(file);
+}
+
 function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'prepare-route-study.py'),fetcherDir,
-  maxRetainedBytes=20*GiB,minFreeBytes=5*GiB,maxStudies=50,onReady=()=>{},runner=defaultRunner,
-  statfs=directory=>fs.statfsSync(directory),initialCaseCount=0,getCaseSnapshot=()=>null,maxCoverageJobs=200}) {
+  maxRetainedBytes=20*GiB,minFreeBytes=5*GiB,maxStudies=50,onReady=()=>{},onDelete=()=>{},runner=defaultRunner,
+  statfs=directory=>fs.statfsSync(directory),initialCaseCount=0,initialCaseIds=[],getCaseSnapshot=()=>null,maxCoverageJobs=200}) {
   if(!Number.isSafeInteger(maxRetainedBytes)||maxRetainedBytes<1||!Number.isSafeInteger(minFreeBytes)||minFreeBytes<0)throw new Error('Invalid study storage limits');
   fs.mkdirSync(studiesDir,{recursive:true,mode:0o700});
   const root=fs.realpathSync(studiesDir),jobs=new Map(),queue=[],deleted=new Map();
@@ -157,15 +219,24 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   if(fs.existsSync(deletedFile)) {
     if(fs.lstatSync(deletedFile).isSymbolicLink()||fs.statSync(deletedFile).size>2*1024**2)throw new Error('Invalid deleted-study index');
     const saved=readJson(deletedFile);
-    if(saved.version!==1||!Array.isArray(saved.studies)||saved.studies.length>5000)throw new Error('Invalid deleted-study index');
+    if(![1,2].includes(saved.version)||!Array.isArray(saved.studies)||saved.studies.length>5000)throw new Error('Invalid deleted-study index');
     for(const item of saved.studies) {
-      if(!item||!(/^[a-z0-9-]{1,100}$/).test(item.id)||typeof item.title!=='string'||item.title.length>160||typeof item.deletedAt!=='string')throw new Error('Invalid deleted-study entry');
-      deleted.set(item.id,item);
+      if(!item||!(/^[a-z0-9-]{1,100}$/).test(item.id))throw new Error('Invalid deleted-study entry');
+      if(saved.version===1) {
+        if(typeof item.title!=='string'||item.title.length>160||typeof item.deletedAt!=='string')throw new Error('Invalid deleted-study entry');
+        deleted.set(item.id,{id:item.id,state:'legacy'});
+      }else {
+        if(!['legacy','pending','complete','error'].includes(item.state)||(item.jobs!==undefined&&(!Array.isArray(item.jobs)||item.jobs.length>maxCoverageJobs+1||!item.jobs.every(id=>ID.test(id)))))throw new Error('Invalid permanent-deletion entry');
+        deleted.set(item.id,{id:item.id,state:item.state,...(item.jobs?{jobs:[...new Set(item.jobs)]}:{})});
+      }
     }
   }
-  const deletedCase=job=>deleted.has(job.targetCaseId||job.id);
-  const saveDeleted=()=>atomicJson(deletedFile,{version:1,studies:[...deleted.values()]});
-  let active=null,closed=false;
+  const deletedJobIds=new Set([...deleted.values()].flatMap(item=>item.jobs||[]));
+  const deletedCase=job=>!!job&&(deleted.has(job.targetCaseId||job.id)||deletedJobIds.has(job.id));
+  const saveDeleted=()=>atomicJson(deletedFile,{version:2,studies:[...deleted.values()]});
+  let active=null,closed=false,deleting=0,deletionTail=Promise.resolve();
+  const deletions=new Map();
+  const baseCount=()=>initialCaseIds.length?initialCaseIds.filter(id=>!deleted.has(id)).length:initialCaseCount;
   const jobDir=id=>path.join(root,id);
   const clean=value=>{
     let text=String(value||'').slice(0,1000);
@@ -220,6 +291,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       createdAt:job.createdAt,updatedAt:job.updatedAt,...(job.state==='running'?safeProgress(job):{display:safeProgress(job).display}),...(job.state==='ready'||job.routingReady?{routingReady:true,caseId:job.targetCaseId||job.id,assetRevision:job.id,displayRevision:job.displayRevision}:{})};
   }
   function publish(job,{restoring=false,requireInputProof=false}={}) {
+    if(deletedCase(job))return;
     const output=path.join(jobDir(job.id),'output');
     const real=fs.realpathSync(output);
     if(real!==output)throw new Error('Unexpected study output link');
@@ -254,11 +326,11 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     job.published=displayRevision;set(job,{routingReady:true,displayRevision});
   }
   async function drain() {
-    if(closed||active||!queue.length)return;
+    if(closed||deleting||active||!queue.length)return;
     const job=jobs.get(queue.shift());
-    if(deletedCase(job)||job.state!=='queued'){setImmediate(drain);return;}
+    if(!job||deletedCase(job)||job.state!=='queued'){setImmediate(drain);return;}
     const controller=new AbortController();
-    active={id:job.id,controller};
+    let settled;active={id:job.id,controller,settled:new Promise(resolve=>{settled=resolve;})};
     let timeout,publicationTimer;
     try {
       guard();
@@ -277,19 +349,63 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
         if(safeProgress(job).phase==='display')try{publish(job,{requireInputProof:true});}catch{/* Validate again at the next atomic publication. */}
       },500);publicationTimer.unref?.();
       const code=await runner({jobDir:jobDir(job.id),basePack,workerScript,fetcherDir,studiesDir:root,maxRetainedBytes,minFreeBytes,signal:controller.signal});
-      if(deletedCase(job))throw new Error('Study deleted. Restore it before retrying preparation.');
-      if(controller.signal.reason?.studyDeleted)throw new Error('Preparation stopped when the study was deleted. Retry to continue.');
+      if(deletedCase(job))return;
       if(closed||controller.signal.aborted)throw new Error(closed?'Preparation was interrupted. Retry to continue.':'Preparation exceeded two hours. Retry to continue.');
       if(code!==0){try{publish(job,{requireInputProof:true});}catch{}throw new Error(safeProgress(job).message||'Terrain preparation failed. Retry to continue.');}
       guard();
       publish(job);
       set(job,{state:'ready',phase:'ready',message:'Terrain ready'});
     } catch(e) {
-      set(job,{state:'error',phase:'error',message:deletedCase(job)?'Study deleted. Restore it before retrying preparation.':clean(e.message)});
+      if(!closed&&!deletedCase(job))set(job,{state:'error',phase:'error',message:clean(e.message)});
     } finally {
-      clearTimeout(timeout);clearInterval(publicationTimer);active=null;
+      clearTimeout(timeout);clearInterval(publicationTimer);active=null;settled();
       if(!closed)setImmediate(drain);
     }
+  }
+  function removalDirectory(id,caseId) {
+    const directory=jobDir(id);
+    let stat;try{stat=fs.lstatSync(directory);}catch(e){if(e.code==='ENOENT')return null;throw e;}
+    if(fs.realpathSync(root)!==root||stat.isSymbolicLink()||!stat.isDirectory())throw new Error('Unexpected study directory; file cleanup is pending');
+    // Never follow source paths recorded in input-case.json. Only remove a
+    // direct job directory whose own request establishes this case identity.
+    let request;
+    try{request=readJson(path.join(directory,'request.json'));}catch(e){if(e.code!=='ENOENT'&&id!==caseId)throw new Error('Study revision ownership could not be verified');}
+    if(request&&(request.id!==id||(request.targetCaseId||request.id)!==caseId))throw new Error('Study revision ownership could not be verified');
+    return directory;
+  }
+  function scheduleRemoval(item) {
+    if(deletions.has(item.id))return deletions.get(item.id);
+    item.state='pending';
+    deleting++;
+    const operation=deletionTail.catch(()=>{}).then(async()=>{
+      // All preparations may read another study as a terrain donor. Pause new
+      // readers, stop this study's own worker, and let an unrelated reader settle.
+      const running=active;
+      if(running&&deletedCase(jobs.get(running.id)))running.controller.abort(Object.assign(new Error('Study permanently deleted'),{studyDeleted:true}));
+      if(running)await running.settled;
+      // A process interrupted during an earlier server lifetime must also be
+      // settled before its files (or a terrain donor) can be unlinked.
+      for(const job of jobs.values())await settleSavedWorker(jobDir(job.id));
+      const directories=(item.jobs||[]).map(id=>[id,removalDirectory(id,item.id)]);
+      for(const [id,directory]of directories) {
+        if(directory)await fs.promises.rm(directory,{recursive:true,force:true});
+        jobs.delete(id);
+      }
+      item.state='complete';delete item.jobs;saveDeleted();
+      return {id:item.id,deleted:true,permanent:true,pending:false};
+    }).catch(e=>{
+      item.state='error';try{saveDeleted();}catch{}
+      throw error('Study is removed, but its file cleanup failed. Repeat deletion to retry cleanup.',503);
+    });
+    deletionTail=operation;
+    const finish=()=>{deleting--;deletions.delete(item.id);if(!closed)setImmediate(drain);};
+    operation.then(finish,finish);
+    // Startup cleanup has no HTTP caller; retain its failure in the journal.
+    operation.catch(()=>{});deletions.set(item.id,operation);return operation;
+  }
+  function deletionCleanup() {
+    const pending=[...deleted.values()].filter(item=>item.state==='pending').length,failed=[...deleted.values()].filter(item=>item.state==='error').length;
+    return {pending,failed,...(failed?{message:'A removed study still has files awaiting cleanup. Retry file cleanup to finish removal.'}:{})};
   }
   const saved=[];
   for(const entry of fs.readdirSync(root,{withFileTypes:true})) {
@@ -313,7 +429,9 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   // Coverage publications depend on the previous revision (or a newly created
   // study); replay their original creation order, never directory-name order.
   saved.sort(creationOrder);
+  for(const item of deleted.values())onDelete(item.id);
   for(const job of saved) {
+    if(deletedCase(job))continue;
     if(job.state==='ready') {
       try{publish(job,{restoring:true});}catch(e){set(job,{state:'error',phase:'error',message:`Prepared study could not be loaded: ${clean(e.message)}`});}
     }else if(fs.existsSync(path.join(jobDir(job.id),'output','case.json'))&&!deletedCase(job)) {
@@ -321,34 +439,38 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       catch{set(job,{state:'error',phase:'error',message:'Preparation was interrupted. Retry to continue.'});}
     }else if(job.state!=='error')set(job,{state:'error',phase:'error',message:'Preparation was interrupted. Retry to continue.'});
   }
+  for(const item of deleted.values())if(['pending','error'].includes(item.state))scheduleRemoval(item);
   return {
-    list(){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)).map(summary),deletedStudies:[...deleted.values()],fetchingConfigured:!!fetcherDir,supportedFetchProviders:fetcherDir?['qld','nsw']:[],reusePreparedTerrain:true,
-      limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxStudies:Math.max(0,maxStudies-initialCaseCount),maxRetainedBytes,minFreeBytes}};},
-    deleted(){return [...deleted.values()].map(item=>({...item}));},
+    list(){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)).map(summary),deletedCaseIds:[...deleted.keys()],deletionCleanup:deletionCleanup(),
+      fetchingConfigured:!!fetcherDir,supportedFetchProviders:fetcherDir?['qld','nsw']:[],reusePreparedTerrain:true,
+      limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxStudies:Math.max(0,maxStudies-baseCount()),maxRetainedBytes,minFreeBytes}};},
+    deletedCaseIds(){return [...deleted.keys()];},
+    retryCleanup(value) {
+      if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length)throw error('File cleanup expects an empty JSON object');
+      if(closed)throw error('Study preparation is stopping',503);
+      for(const item of deleted.values())if(['pending','error'].includes(item.state))this.remove({caseId:item.id}).catch(()=>{});
+      return {deletionCleanup:deletionCleanup()};
+    },
     remove(value) {
       if(!value||Object.keys(value).join(',')!=='caseId'||!(/^[a-z0-9-]{1,100}$/).test(value.caseId))throw error('Invalid study deletion');
       const id=value.caseId,snapshot=getCaseSnapshot(id),job=jobs.get(id);
-      if(deleted.has(id))return {...deleted.get(id)};
-      if(!snapshot&&(!job||job.mode==='coverage'))throw error('Study not found',404);
-      const item={id,title:snapshot?.case.title||job?.title||id,deletedAt:new Date().toISOString()};
+      if(deletions.has(id))return deletions.get(id);
+      const previous=deleted.get(id);
+      if(previous?.state==='complete')return Promise.resolve({id,deleted:true,permanent:true,pending:false});
+      if(!previous&&!snapshot&&(!job||job.mode==='coverage'))throw error('Study not found',404);
+      const related=[...jobs.values()].filter(job=>(job.targetCaseId||job.id)===id);
+      const item={id,state:'pending',jobs:[...new Set([...(previous?.jobs||[]),...related.map(job=>job.id)])]};
       deleted.set(id,item);
-      try{saveDeleted();}catch(e){deleted.delete(id);throw e;}
-      for(const related of jobs.values())if((related.targetCaseId||related.id)===id) {
-        if(related.state==='queued')set(related,{state:'error',phase:'error',message:'Study deleted. Restore it before retrying preparation.'});
-        if(active?.id===related.id)active.controller.abort(Object.assign(new Error('Study deleted'),{studyDeleted:true}));
-      }
-      return {...item};
+      try{saveDeleted();}catch(e){if(previous)deleted.set(id,previous);else deleted.delete(id);throw e;}
+      for(const jobId of item.jobs)deletedJobIds.add(jobId);
+      for(let i=queue.length-1;i>=0;i--)if(item.jobs.includes(queue[i]))queue.splice(i,1);
+      onDelete(id);
+      if(active&&item.jobs.includes(active.id))active.controller.abort(Object.assign(new Error('Study permanently deleted'),{studyDeleted:true}));
+      return scheduleRemoval(item);
     },
-    restore(value) {
-      if(!value||Object.keys(value).join(',')!=='caseId'||!(/^[a-z0-9-]{1,100}$/).test(value.caseId))throw error('Invalid study restore');
-      const item=deleted.get(value.caseId);if(!item)throw error('Deleted study not found',404);
-      deleted.delete(value.caseId);
-      try{saveDeleted();}catch(e){deleted.set(value.caseId,item);throw e;}
-      return {id:item.id,restored:true};
-    },
-    get(id){const job=jobs.get(id);if(!job)throw error('Study not found',404);return summary(job);},
+    get(id){const job=jobs.get(id);if(!job||deletedCase(job))throw error('Study not found',404);return summary(job);},
     draft(id) {
-      const job=jobs.get(id);if(!job)throw error('Study not found',404);
+      const job=jobs.get(id);if(!job||deletedCase(job))throw error('Study not found',404);
       if(deletedCase(job)||job.unreadable||job.mode==='coverage'||job.state!=='error'||job.routingReady)throw error('Only failed unprepared studies can be edited here; use Edit area for prepared terrain',409);
       const request=readJson(path.join(jobDir(id),'request.json'));
       if(job.kind==='recording') {
@@ -384,7 +506,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     create(value) {
       if(closed)throw error('Study preparation is stopping',503);
       const input=validateRequest(value);
-      if([...jobs.values()].filter(j=>j.mode!=='coverage').length+initialCaseCount>=maxStudies)throw error('This viewer supports up to 50 studies',409);
+      if([...jobs.values()].filter(j=>j.mode!=='coverage'&&!deletedCase(j)).length+baseCount()>=maxStudies)throw error('This viewer supports up to 50 studies',409);
       guard(input.gpx?Buffer.byteLength(input.gpx):4096);
       const id=`study-${randomUUID()}`,directory=jobDir(id),now=nextCreatedAt();
       fs.mkdirSync(directory,{mode:0o700});
@@ -397,7 +519,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     },
     coverage(value) {
       if(closed)throw error('Study preparation is stopping',503);
-      if(deleted.has(value?.caseId))throw error('Restore this deleted study before preparing terrain',409);
+      if(deleted.has(value?.caseId))throw error('Study not found',404);
       const snapshot=getCaseSnapshot(value?.caseId),planned=coverageRequest(value,snapshot);
       const response=job=>({...summary(job),requestedFingerprint:planned.fingerprint,requestMatched:job.fingerprint===planned.fingerprint});
       if(planned.ready)return {id:null,mode:'coverage',caseId:value.caseId,state:'ready',phase:'ready',message:'Terrain and mapped water are ready',assetRevision:snapshot.case.assetRevision,
@@ -420,8 +542,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     },
     retry(id) {
       if(closed)throw error('Study preparation is stopping',503);
-      const job=jobs.get(id);if(!job)throw error('Study not found',404);
-      if(deletedCase(job))throw error('Restore this deleted study before retrying',409);
+      const job=jobs.get(id);if(!job||deletedCase(job))throw error('Study not found',404);
       if(job.unreadable)throw error('This study needs its saved metadata repaired before retrying',409);
       if(job.state!=='error'&&!Object.values(safeProgress(job).display||{}).some(v=>v?.state==='error'))throw error('Only failed preparations can be retried',409);
       guard();
@@ -430,7 +551,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       set(job,{state:'queued',phase:'queued',message:'Waiting to retry terrain preparation',waterRequired:true});queue.push(id);setImmediate(drain);
       return summary(job);
     },
-    close(){closed=true;active?.controller.abort();},
+    close(){closed=true;active?.controller.abort();return active?.settled||Promise.resolve();},
   };
 }
 

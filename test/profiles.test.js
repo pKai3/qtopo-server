@@ -7,7 +7,8 @@ const { validateStyleMin } = require('@maplibre/maplibre-gl-style-spec');
 const { loadConfig } = require('../lib/config');
 const { createProviders } = require('../lib/providers');
 const { seedStyles, createStyleCache, getStyle, styleRevision, renderStyle } = require('../lib/styles');
-const { profiles, isReliefOverlay } = require('../lib/profiles');
+const { profiles, isReliefOverlay, usesRelief, RELIEF_SOURCE } = require('../lib/profiles');
+const { qldOverviewStyle } = require('../lib/low-zoom-style');
 
 test('profiles validate for both states, keep independent cache identities', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-profiles-'));
@@ -17,6 +18,7 @@ test('profiles validate for both states, keep independent cache identities', asy
   const cache = createStyleCache(config);
   for (const id of ['qld', 'nsw']) {
     const provider = providers[id], original = await getStyle(config, provider), revisions = new Set(), emptyRevisions = new Set();
+    const base = id === 'qld' ? qldOverviewStyle(original) : original;
     const appearanceProfiles = profiles.filter(profile => profile.id !== 'nsw-2m');
     for (const profile of appearanceProfiles) {
       const prepared = await cache.get(provider, profile.id);
@@ -24,7 +26,9 @@ test('profiles validate for both states, keep independent cache identities', asy
       revisions.add(prepared.revision); emptyRevisions.add(prepared.atZoom(null).revision);
       assert.deepEqual(validateStyleMin(prepared.style), [], `${id}/${profile.id}`);
       for (const scale of [0.5, 1, 3]) assert.deepEqual(validateStyleMin(renderStyle(prepared.style, scale)), []);
-      assert.deepEqual(prepared.style.sources, isReliefOverlay(profile.id)?{}:original.sources, 'overlays omit base sources; map profiles preserve their source detail');
+      const baseSources=Object.fromEntries(Object.entries(prepared.style.sources).filter(([key])=>key!==RELIEF_SOURCE));
+      assert.deepEqual(baseSources, isReliefOverlay(profile.id)?{}:original.sources, 'overlays omit base sources; map profiles preserve their source detail');
+      assert.equal(!!prepared.style.sources[RELIEF_SOURCE],usesRelief(profile.id),'Compute profiles retain their Raster fallback before DEM preparation');
       for (const layer of prepared.style.layers.filter(l => l.id.startsWith('powerlines-'))) {
         const before = original.layers.find(l => l.id === layer.id);
         if (profile.refined) {
@@ -37,12 +41,12 @@ test('profiles validate for both states, keep independent cache identities', asy
           assert.deepEqual(layer.paint['line-dasharray'], before.paint['line-dasharray']);
         }
       }
-      for (const layer of prepared.style.layers.filter(l=>!l.metadata?.['qtopo:trail-original'])) {
-        const before = original.layers.find(l => l.id === layer.id);
+      for (const layer of prepared.style.layers.filter(l=>l.source!==RELIEF_SOURCE&&!l.metadata?.['qtopo:trail-original'])) {
+        const before = base.layers.find(l => l.id === layer.id);
         assert.deepEqual([layer.filter, layer.minzoom, layer.maxzoom], [before.filter, before.minzoom, before.maxzoom]);
       }
-      if (profile.factor === 1) for (const layer of prepared.style.layers.filter(l=>!l.metadata?.['qtopo:trail-original'])) {
-        const before = original.layers.find(l => l.id === layer.id);
+      if (profile.factor === 1) for (const layer of prepared.style.layers.filter(l=>l.source!==RELIEF_SOURCE&&!l.metadata?.['qtopo:trail-original'])) {
+        const before = base.layers.find(l => l.id === layer.id);
         for (const key of ['text-size', 'icon-size']) assert.deepEqual(layer.layout?.[key], before.layout?.[key], `${profile.id}/${layer.id}/${key}`);
         if (!layer.id.startsWith('powerlines-') && !prepared.style.layers.some(l=>l.metadata?.['qtopo:trail-original']===layer.id)) assert.deepEqual(layer.paint?.['line-width'], before.paint?.['line-width'], `${profile.id}/${layer.id}/line-width`);
       }

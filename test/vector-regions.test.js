@@ -12,6 +12,7 @@ const nsw = { type: 'MultiPolygon', coordinates: [
 const qldBounds = [coordinate([20, 60])[0], coordinate([20, 60])[1], coordinate([70, 10])[0], coordinate([70, 10])[1]];
 const { clipRegionTile } = createRegionClipper({ nsw, qldBounds });
 const tile = { z: 0, x: 0, y: 0 };
+const tileAt = (lon, lat, z = 17) => ({ z, x: Math.floor((lon + 180) / 360 * 2 ** z), y: Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z) });
 async function fixture(features, name = 'mixed') {
   const { PbfWriter, PbfReader } = await import('pbf'), { VectorTile } = await import('@mapbox/vector-tile');
   const writer = new PbfWriter();
@@ -104,14 +105,88 @@ test('cached transforms are isolated by source content, tile coordinates and reg
   assert.notDeepEqual(clipRegionTile(first.bytes, 'qld', { z: 2, x: 0, y: 0 }), initial);
 });
 
+test('panning keeps retained regional masks within one weighted budget without changing output', async () => {
+  const bounded=createRegionClipper({nsw,qldBounds,geometryCacheBytes:8192});
+  const reference=createRegionClipper({nsw,qldBounds});
+  for(let pass=0;pass<3;pass++)for(let x=0;x<4;x++)for(let y=0;y<4;y++) {
+    const {bytes}=await fixture([{id:pass*16+x*4+y+1,type:3,paths:[ring(-20,-20,120,120)]}]);
+    const tile={z:2,x,y};
+    for(const region of ['qld','nsw','world'])assert.deepEqual(bounded.clipRegionTile(bytes,region,tile),reference.clipRegionTile(bytes,region,tile));
+    assert.ok(bounded.geometryCacheStats.bytes<=8192);
+  }
+  assert.ok(bounded.geometryCacheStats.evictions>0,'a small budget actually evicts geometry across pan positions');
+});
+
+test('detailed masks clip dispersed multipart islands through bounded local subsets without losing holes or area', async () => {
+  const boundary = Array.from({ length: 1201 }, (_, i) => [50 + 2 * Math.sin(i * Math.PI / 5), 20 + i * .05]);
+  const state = [[...boundary, [80, 80], [80, 20], boundary[0]]];
+  const stateGeometry = { type: 'Polygon', coordinates: state.map(r => r.map(coordinate)) };
+  const clipper = createRegionClipper({ nsw: stateGeometry, qldBounds });
+  const islands = Array.from({ length: 20 }, (_, i) => ring(46, 23 + i * 2, 54, 24 + i * 2));
+  islands.push(ring(30, 30, 33, 33), ring(85, 30, 88, 33));
+  const { bytes, decode } = await fixture([{ id: 1, type: 3, paths: islands }]);
+  const qldMask = polygon.difference([[ring(20, 10, 70, 60)]], [state]);
+  const masks = { nsw: [state], qld: qldMask, world: polygon.difference([[ring(0, 0, 100, 100)]], [state], qldMask) };
+  for (const region of ['qld', 'nsw', 'world']) {
+    const result = features(decode(clipper.clipRegionTile(bytes, region, tile)));
+    const expected = polygon.intersection(islands.map(r => [r]), masks[region]);
+    const expectedArea = expected.reduce((n, rings) => n + rings.reduce((m, r) => m + signedArea(r.map(p => p.map(Math.round))), 0), 0);
+    const actualArea = result.reduce((n, f) => n + paths(f).reduce((m, r) => m + signedArea(r), 0), 0);
+    assert.ok(Math.abs(actualArea - expectedArea) <= 1, `${region}: local subsets preserve the independently clipped multipart area`);
+    assert.equal(result[0].id, 1); assert.equal(result[0].properties.name, 'retained');
+  }
+});
+
 test('production footprint covers Queensland, NSW and the rest of the world without a midpoint switch', () => {
-  const tileAt = (lon, lat, z = 10) => ({ z, x: Math.floor((lon + 180) / 360 * 2 ** z), y: Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z) });
-  assert.equal(regionCoverage(tileAt(153.03, -27.47)).region, 'qld');
-  assert.equal(regionCoverage(tileAt(151.2, -33.8)).region, 'nsw');
+  assert.equal(regionCoverage(tileAt(152.98, -27.47)).region, 'qld');
+  assert.equal(regionCoverage(tileAt(150.9, -33.7)).region, 'nsw');
   assert.equal(regionCoverage(tileAt(-126.3, 52.2)).region, 'world');
   assert.equal(regionCoverage(tile).region, 'border');
   assert.deepEqual(new Set(regionCoverage(tile).regions), new Set(['qld', 'nsw', 'world']));
   assert.match(regionRevision, /^[a-f0-9]{20}$/);
+});
+
+test('native QTopo offshore coverage retains reefs and Torres islands while excluding PNG and neighbouring state land', async () => {
+  const { createStateSelector } = await import('../public/preview.mjs');
+  const data = JSON.parse(require('node:fs').readFileSync(require.resolve('../assets/basemap-regions.geojson'), 'utf8'));
+  const selectState = createStateSelector(data);
+  for (const [name, lng, lat, expected] of [
+    ['Northern Territory west of 138', 137.9, -20, 'world'], ['Queensland east of 138', 138.1, -20, 'qld'],
+    ['SA west of the southern step', 140.9, -27, 'world'], ['QLD east of the southern step', 141.1, -27, 'qld'],
+    ['southern Papua New Guinea', 142.85, -9.1, 'world'], ['Torres Strait island', 142.219, -10.58, 'qld'],
+    ['Daru island in PNG', 143.21, -9.08, 'world'],
+    ['Boigu island', 142.22, -9.26, 'qld'], ['Saibai island', 142.70, -9.40, 'qld'],
+    ['reef off Cairns', 146.27, -16.65, 'qld'], ['reef off Lizard Island', 145.7, -14.7, 'qld'],
+    ['north of declared QLD coverage', 142.3, -8.95, 'world'],
+    ['offshore south of declared NSW coverage', 150.5, -37.7, 'world'],
+    ['east of Lord Howe source coverage', 159.5, -31.5, 'world'],
+    ['native QTopo Coral Sea coverage', 155, -20, 'qld'], ['east of QLD source coverage', 162.8, -20, 'world'],
+    ['Melbourne', 144.9, -37.8, 'world'],
+    ['Victoria south of the Murray', 145.63, -36, 'world'], ['NSW north of the Murray', 145.63, -35.5, 'nsw'],
+    ['SA west of NSW', 140.9, -33, 'world'], ['NSW east of SA', 141.1, -33, 'nsw'],
+    ['Canberra', 149.13, -35.28, 'nsw'],
+  ]) {
+    assert.equal(regionCoverage(tileAt(lng, lat)).region, expected, name);
+    assert.equal(selectState({ lng, lat }), expected, `${name}: browser selector`);
+    assert.equal(selectState({ lng: lng + 360, lat }), expected, `${name}: wrapped longitude`);
+  }
+  assert.deepEqual(new Set(regionCoverage(tileAt(138, -20, 14)).regions), new Set(['qld', 'world']));
+});
+
+test('nonrectangular Queensland mask clips its coast and holes rather than the service extent', async () => {
+  const qld = { type: 'MultiPolygon', coordinates: [
+    [[[20, 10], [70, 10], [70, 40], [40, 40], [20, 20], [20, 10]].map(coordinate), ring(30, 15, 35, 20).reverse().map(coordinate)],
+    [ring(80, 20, 85, 25).map(coordinate)],
+  ] };
+  const clipper = createRegionClipper({ nsw, qld });
+  const { bytes, decode } = await fixture([{ id: 1, type: 2, paths: [[[10, 20], [90, 20]]] },
+    { id: 2, type: 1, paths: [[[25, 30]], [[30, 25]], [[32, 17]], [[82, 22]]] }]);
+  const output = Object.fromEntries(['qld', 'nsw', 'world'].map(region => [region, features(decode(clipper.clipRegionTile(bytes, region, tile)))]));
+  assert.deepEqual(paths(output.qld[0]), [[[20, 20], [70, 20]], [[80, 20], [85, 20]]]);
+  assert.deepEqual(paths(output.world[0]), [[[10, 20], [20, 20]], [[70, 20], [80, 20]], [[85, 20], [90, 20]]]);
+  assert.deepEqual(paths(output.qld[1]), [[[30, 25]], [[82, 22]]]);
+  assert.deepEqual(paths(output.world[1]), [[[25, 30]], [[32, 17]]]);
+  assert.equal(output.nsw.length, 0);
 });
 
 // Independent oracle: the previous coverage implementation constructed the
@@ -173,7 +248,7 @@ test('coverage ignores boundary-only contact but detects enclosed boundaries mis
   }
 });
 
-test('production border coverage preserves exact render padding and runs without polygon Boolean operations', () => {
+test('legacy two-state border coverage preserves exact render padding and runs without polygon Boolean operations', () => {
   const geometry = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, '../assets/nsw-coverage.geojson'), 'utf8')), expected = coverageOracle(geometry, QLD_BOUNDS);
   const clipper = createRegionClipper({ nsw: geometry });
   const cases = [

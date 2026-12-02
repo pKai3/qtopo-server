@@ -10,12 +10,14 @@ const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay } = require
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
 const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
+const { createComputedHillshade, computedDatasets, validateComputedRequest, COMPUTED_ALPHA_SCALE, COMPUTED_PRESET_OPACITY } = require('./lib/computed-hillshade');
+const {createComputedFallback,fallbackDataset,fallbackReferences}=require('./lib/computed-fallback');
 const { VECTOR_PRESET_OPACITY, VECTOR_STYLE_OPACITY_SCALE } = require('./lib/default-hillshade');
 const { cachedRaster, httpError } = require('./lib/utils');
 const { seedStyles, createStyleCache, absoluteStyle, renderStyle } = require('./lib/styles');
 const { rasterLayers } = require('./lib/raster-layers');
 const { contourExclusion } = require('./lib/vector-clip');
-const { regionCoverage,regionRevision } = require('./lib/vector-regions');
+const { regionCoverage,regionRasterMask,regionRevision } = require('./lib/vector-regions');
 const { createVectorTransformPool } = require('./lib/vector-transform');
 const { combinedGlyphRequest } = require('./lib/combined-style');
 const { composedGlyphResource } = require('./lib/glyphs');
@@ -62,10 +64,11 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     return fallback;
   });
   const automaticRelief=dependencies.automaticRelief||await openRelief(config);
+  const computedHillshade = createComputedHillshade({ rasterMask:regionRasterMask, regionRevision, ...(dependencies.computedTransform ? {transform:dependencies.computedTransform} : {}) });
   function currentProfile(id) {
     let profile = profileCatalog.get(id);
     if (usesRelief(profile?.id)) {
-      const reliefDatasets = {...automaticRelief.datasets(relief.datasets)};
+      const reliefDatasets = computedDatasets(automaticRelief.datasets(relief.datasets));
       profile = { ...profile, reliefDatasets, prefetchToken:profile.token, token: hash(`${profile.token}/${JSON.stringify(reliefDatasets)}`) };
     }
     if (!usesNswContours(profile?.id)) return profile;
@@ -82,6 +85,17 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const files = createCacheFiles(), fileScopes = new AsyncLocalStorage();
   const cache = dependencies.cache || createCache({ timeoutMs: config.upstreamTimeoutMs, emptyTTL: config.emptyTTL, concurrency: config.upstreamConcurrency, logger: L, files });
   const lightHillshade = createLightHillshade(config, cache, files, dependencies.lightHillshadeTransform);
+  const computedFallback=createComputedFallback({regionRevision,rasterMask:regionRasterMask,
+    ...(dependencies.computedFallbackTransform?{transform:dependencies.computedFallbackTransform}:{}),
+    readPrepared:async(provider,reference,tile,context)=>{
+      if(!reference.automatic)return relief.readTile(provider,reference.reference,tile,{overzoom:true});
+      const z=Math.min(tile.z,provider==='qld'?17:15),scale=2**(tile.z-z),sourceTile={z,x:Math.floor(tile.x/scale),y:Math.floor(tile.y/scale)};
+      const result=await automaticRelief.readTile(provider,reference.reference,sourceTile,{base:reference.base,priority:context.priority,
+        enqueue:context.enqueue,manual:{readTile:(id,revision,requested)=>relief.readTile(id,revision,requested,{overzoom:true})}});
+      return {...result,sourceTile:result.sourceTile||sourceTile};
+    },
+    readLight:async(tile)=>{const result=await lightHillshade.readTile(tile,holdFile);return fs.readFile(result.path);},
+  });
   const flyby = dependencies.flyby || createRenderFlyby();
   const renderer = dependencies.renderer || createRenderer(config, undefined, flyby, {}, files);
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
@@ -213,11 +227,18 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     await holdFile(file);
     return cache.get({file,provider:p.id,url:tileURL(p,z,x,y),ttl:config.vectorTTL,logTag:'PBF',priority});
   }
+  function regionDetail(req) {
+    const value=req.query.regionDetail;
+    if(value===undefined)return null;
+    if(typeof value!=='string'||!/^\d{1,2}$/.test(value)||Number(value)>22)throw httpError('Invalid regional display zoom',400);
+    return Number(value);
+  }
   const vector = fileRequest(async (req, res, signal) => {
     const p = providerFor(req, 'vector');
     const { z, x, y } = coordinates(req, p);
     const exclusion=contourExclusion(req.query.excludeContours);
     const region=req.query.region;
+    const detail=regionDetail(req);
     if(region!==undefined&&!['qld','nsw','world'].includes(region))throw httpError('Invalid vector region',400);
     if(region&&!regionCoverage({z,x,y},{buffer:1}).regions.includes(region)){
       headers(res,3600);return res.status(204).end();
@@ -240,7 +261,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if (region || exclusion || (p.id === 'qld' && req.query.values === '2')) {
       let data = await fs.readFile(result.path);
       signal.throwIfAborted();
-      data=await vectorTransforms.transform(data,{region,tile:{z,x,y},normalize:p.id==='qld'&&req.query.values==='2',exclusion},{signal});
+      data=await vectorTransforms.transform(data,{region,regionDetail:detail,tile:{z,x,y},normalize:p.id==='qld'&&req.query.values==='2',exclusion},{signal});
       signal.throwIfAborted();
       if(data[0]===0x1f&&data[1]===0x8b)res.set('Content-Encoding','gzip');
       return res.type('application/x-protobuf').send(data);
@@ -275,7 +296,13 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       const footprint = rasterFootprint(tile);
       const available = (await Promise.all(footprint.nswTiles.map(t => nativeZoom(providers.nsw, t)))).filter(z => z !== null);
       const nswZoom = available.length ? Math.min(...available) : null;
-      return styles.getAuto(providers,profile,{nswZoom});
+      const variant = await styles.getAuto(providers,profile,{nswZoom,regionDetail:tile.z});
+      if (variant.reliefSnapshots) {
+        const keys = Object.fromEntries(Object.entries(variant.reliefSnapshots).map(([id,snapshot]) =>
+          [id,automaticRelief.renderKey?.(id,snapshot,metatileLayout(tile,config)) || snapshot]));
+        return variant.withReliefKeys(keys);
+      }
+      return variant;
     }
     const prepared = await styles.get(p, profile);
     const variant=p.tileMap && !isReliefOverlay(profile.id) ? prepared.atZoom(await nativeZoom(p, tile)) : prepared;
@@ -288,7 +315,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const renderTag = priority => ['RDR', 'PREFETCH', 'PREFETCH-Z'][priority];
   async function rasterFile(p, tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
     interest?.signal?.throwIfAborted();
-    if(priority===PRIORITY.REQUEST && usesRelief(profile.id)) automaticRelief.requestMap(p.id,tile);
+    if(priority===PRIORITY.REQUEST && usesRelief(profile.id)) {
+      for (const id of p.id === 'auto' ? rasterFootprint(tile).regions : [p.id]) if (['qld','nsw'].includes(id)) automaticRelief.requestMap(id,tile);
+    }
     const { style, revision } = await styleForRaster(p, tile, profile);
     interest?.signal?.throwIfAborted();
     const outPath = path.join(config.rasterDir, 'v2', p.id, revision, String(tile.z), String(tile.x), `${tile.y}.png`);
@@ -360,10 +389,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         const tile = coordinates(req, p || providers.qld);
         L.log('PROFILE', `${profile.id} ${tile.z}/${tile.x}/${tile.y}`);
         if(req.terrainComplete) {
-          const region=p?null:coverage(tile).region;
-          const terrainProviders=p?[p]:region==='border'?[providers.qld,providers.nsw]:[providers[region]];
+          const terrainProviders=p?[p]:rasterFootprint(tile).regions.map(id=>providers[id]);
           const cancel=new AbortController(),signal=AbortSignal.any([lifetime.signal,cancel.signal]);
-          const settled=await Promise.allSettled(terrainProviders.filter(p=>p?.type==='vector').map(async provider=>{
+          const settled=await Promise.allSettled(terrainProviders.filter(p=>p?.type==='vector'&&['qld','nsw'].includes(p.id)).map(async provider=>{
             try {
               const release=await automaticRelief.acquireMap(provider.id,tile,{signal});
               if(signal.aborted){release();signal.throwIfAborted();}
@@ -395,7 +423,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   async function automaticRasterFile(tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
     const footprint=rasterFootprint(tile);
     if(footprint.region==='world'&&providers.world)return rasterFile(providers.world,tile,priority,rank,interest,profile);
-    if(footprint.region==='border'&&providers.world&&!usesRelief(profile.id))return rasterFile(automaticProvider,tile,priority,rank,interest,profile);
+    if(footprint.region==='border'&&providers.world)return rasterFile(automaticProvider,tile,priority,rank,interest,profile);
     const area = coverage(tile);
     if (priority === PRIORITY.REQUEST) L.log('AUTO', `${tile.z}/${tile.x}/${tile.y}: ${area.region === 'border' ? 'QLD + NSW border' : area.region.toUpperCase()} vectors`);
     if (area.region === 'qld') return rasterFile(providers.qld, tile, priority, rank, interest, profile);
@@ -424,10 +452,15 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.set('Cache-Control', 'no-cache').json({
       routing: routeReview?{href:'/routing/'}:null,
       defaultProvider: config.defaultProvider, defaultProfile: ['readable','classic','default-no-hillshade'].includes(config.defaultProfile)||(config.defaultProfile === 'nsw-2m' && !contours.dataset) ? 'default' : config.defaultProfile,
-      profiles: available.filter(p => p.id !== 'mobile-3x' || !available.some(other => other.id === 'mobile')).map(p => {
+      profiles: available.filter(p => !p.copyOnly && (p.id !== 'mobile-3x' || !available.some(other => other.id === 'mobile'))).map(p => {
         const id = p.id === 'mobile-3x' ? 'mobile' : p.id==='readable'?'default':p.id;
         return { id, name: id === 'mobile' ? 'Mobile' : id==='default'?'Default':p.name, aliases: p.id === 'mobile-3x' ? ['mobile-3x'] : id==='default'?['readable','classic','default-no-hillshade']:[],
           hidden: hidden.has(id), factor: p.factor, refined: p.refined, raster: `${origin(req)}/${id}/{z}/{x}/{y}.png`,
+          ...(id==='default'?{
+            rasterComputeHillshade:`${origin(req)}/ready/default-computed-hillshade/{z}/{x}/{y}.png`,
+            rasterComputeHillshadeProvider:`${origin(req)}/ready/default-computed-hillshade/{provider}/{z}/{x}/{y}.png`,
+            rasterComputeShade:{mode:'compute',opacity:COMPUTED_PRESET_OPACITY,alphaScale:COMPUTED_ALPHA_SCALE},
+          }:{}),
           ...(['default','default-vector-hillshade'].includes(id)?{
             rasterNoHillshade:`${origin(req)}/default-no-hillshade/{z}/{x}/{y}.png`,
             rasterNoHillshadeProvider:`${origin(req)}/raster/default-no-hillshade/{provider}/{z}/{x}/{y}.png`,
@@ -436,13 +469,16 @@ async function createApp(config = loadConfig(), dependencies = {}) {
           }:{}),
           ...(p.contourDataset ? { contourRevision: p.contourDataset.revision } : {}),
           ...(p.reliefDatasets ? { relief: p.reliefDatasets } : {}),
-          ...(usesRelief(p.id)?{rasterReady:`${origin(req)}/ready/${id}/{z}/{x}/{y}.png`,overlay:isReliefOverlay(p.id),reliefSource:'survey'}:{}) };
+          ...(usesRelief(p.id)?{rasterReady:`${origin(req)}/ready/${id}/{z}/{x}/{y}.png`,overlay:isReliefOverlay(p.id),reliefSource:'survey',
+            computed:Object.fromEntries(['auto',...Object.values(providers).filter(provider=>provider.type==='vector'&&!provider.hidden).map(provider=>provider.id)].map(provider=>[provider,fallbackDataset(p.reliefDatasets,provider,{regionRevision})]))}:{} ) };
       }),
       automatic: { style:'/styles/auto.json', raster: `${origin(req)}/raster/{z}/{x}/{y}.png`, tileSize: config.tilePx, maxzoom: Math.min(MAX_MAP_ZOOM, providers.qld.maxzoom), bounds: [-180,-85.05112878,180,85.05112878], attribution: `${providers.qld.attribution}; ${providers.nsw.attribution}; ${providers.world?.attribution||'Esri'}`,
         renderGrid:{metatileSize:config.metatileSize,bufferPx:config.renderBufferPx} },
       providers: Object.values(providers).filter(p=>!p.hidden).map(p => ({
         id: p.id, name: p.name, type: p.type, bounds: p.bounds, center: p.center, zoom: p.zoom,
+        ...(p.previewOnly ? { previewOnly: true, note: p.note } : {}),
         minzoom: p.minzoom, maxzoom: Math.min(MAX_MAP_ZOOM, p.maxzoom), tileSize: p.type === 'raster' ? 256 : config.tilePx,
+        bakedHillshade: !!p.bakedHillshade,
         attribution: p.attribution, style: `/styles/${p.id}.json`,
         raster: `${origin(req)}/raster/${p.id}/{z}/{x}/{y}.png`,
       })),
@@ -488,11 +524,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if (!tile) throw httpError('Invalid contour tile coordinates', 400);
     const exclusion=contourExclusion(req.query.excludeContours);
     const region=req.query.region;
+    const detail=regionDetail(req);
     if(region!==undefined&&region!=='nsw')throw httpError('Invalid contour region',400);
     const original = await contours.readTile(req.params.revision, tile);
     res.set('Cache-Control', 'public, max-age=31536000, immutable');
     if (!original) return res.status(204).end();
-    const data=region||exclusion?await vectorTransforms.transform(original,{region,tile,exclusion},{signal}):original;
+    const data=region||exclusion?await vectorTransforms.transform(original,{region,regionDetail:detail,tile,exclusion},{signal}):original;
     signal.throwIfAborted();
     res.type('application/x-protobuf');
     if (data[0] === 0x1f && data[1] === 0x8b) res.set('Content-Encoding', 'gzip');
@@ -504,37 +541,49 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   });
   app.get('/api/relief/changes/:provider/:from/:to', (req,res) => res.set('Cache-Control','no-store')
     .json(automaticRelief.changes?.(req.params.provider,req.params.from,req.params.to)||{tiles:null}));
+  app.get('/overlays/hillshade/compute-v1/:provider/:z/:x/:y.png',fileRequest(async(req,res,signal)=>{
+    const tile=parseTile(req.params,MAX_MAP_ZOOM),provider=req.params.provider;
+    if(!tile)throw httpError('Invalid computed fallback tile coordinates',400);
+    if(provider!=='auto')providerFor(req,'vector');
+    const references=fallbackReferences(req.query,provider,regionRevision);
+    const result=await computedFallback.readTile(provider,tile,references,{priority:resourcePriority(req),enqueue:req.get('X-QTopo-Priority')==null});
+    signal.throwIfAborted();res.set('Cache-Control',result.immutable?'public, max-age=604800':'no-store');res.type('image/png').send(result.data);
+  }));
   app.get('/relief-auto/:provider/:snapshot/:z/:x/:y.png', async (req,res) => {
     const tile = parseTile(req.params, MAX_MAP_ZOOM);
     if (!tile) throw httpError('Invalid relief tile coordinates',400);
+    validateComputedRequest(req.query,regionRevision);
+    if(req.query.region && req.query.region !== req.params.provider)throw httpError('Computed hillshade region must match its provider',400);
     const result = await automaticRelief.readTile(req.params.provider,req.params.snapshot,tile,
       // Native metatile buffers are speculative. rasterFile already queues
       // the requested map footprint; browser source requests queue themselves.
       {base:req.query.base,priority:resourcePriority(req),enqueue:req.get('X-QTopo-Priority')==null,manual:relief});
     res.set('Cache-Control',result.immutable?'public, max-age=31536000, immutable':'no-store');
-    res.type('image/png').send(result.data);
+    res.type('image/png').send(await computedHillshade.readTile(result.data,{...req.query,tile}));
   });
   app.get('/relief/:provider/:revision/:z/:x/:y.png', async (req, res) => {
     const tile = parseTile(req.params, MAX_MAP_ZOOM);
     if (!tile) throw httpError('Invalid relief tile coordinates', 400);
+    validateComputedRequest(req.query,regionRevision);
+    if(req.query.region && req.query.region !== req.params.provider)throw httpError('Computed hillshade region must match its provider',400);
     const result = await relief.readTile(req.params.provider, req.params.revision, tile);
     // Even absent/corrupt relief is a valid transparent raster, never a native
     // renderer error or a sparse-source ancestor retry. Faults are not immutable.
     res.set('Cache-Control', result.immutable ? 'public, max-age=31536000, immutable' : 'no-store');
-    res.type('image/png').send(result.data);
+    res.type('image/png').send(await computedHillshade.readTile(result.data,{...req.query,tile}));
   });
-  app.get(['/overlays/hillshade/light-v1/:z/:x/:y.png','/overlays/hillshade/light-v2/:z/:x/:y.png'], fileRequest(async (req, res, signal) => {
+  app.get(['/overlays/hillshade/light-v1/:z/:x/:y.png','/overlays/hillshade/light-v2/:z/:x/:y.png','/overlays/hillshade/light-v3/:z/:x/:y.png'], fileRequest(async (req, res, signal) => {
     const tile = parseTile(req.params, MAX_MAP_ZOOM);
     if (!tile) throw httpError('Invalid Light hillshade tile', 400);
     const result = await lightHillshade.readTile(tile, holdFile);
     signal.throwIfAborted(); headers(res, (result.empty ? config.emptyTTL : LIGHT_HILLSHADE_TTL) / 1000);
     await sendFile(res, result.path, 'image/png');
   }));
-  app.get('/overlays/hillshade/global-vector-v2/:z/:x/:y.png', fileRequest(async (req,res,signal) => {
+  app.get(['/overlays/hillshade/global-vector-v2/:z/:x/:y.png','/overlays/hillshade/global-vector-v3/:z/:x/:y.png'], fileRequest(async (req,res,signal) => {
     const tile=parseTile(req.params,MAX_MAP_ZOOM);
     if(!tile)throw httpError('Invalid global vector hillshade tile',400);
     if(actions.cacheBusy)throw httpError('Rendered tiles are being cleared; please retry shortly.',503);
-    const profile={id:'global-vector-hillshade',name:'Global vector hillshade',factor:1,revision:2,noHillshade:true};
+    const profile={id:'global-vector-hillshade',name:'Global vector hillshade',factor:1,revision:3,noHillshade:true};
     const interest={...requestFocus.observe(req.ip,tile).forTile(tile),signal};
     activeRasterRequests++;
     try {
@@ -587,6 +636,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   });
   app.get(profileTile, (req, res) => {
     req.params = { profile: req.params[0], z: req.params[1], x: req.params[2], y: req.params[3] };
+    if(req.params.profile==='default-computed-hillshade')req.terrainComplete=true;
     return automaticRaster(req, res);
   });
   for (const [old, current, extension] of [['tiles_raster', 'raster', 'png'], ['tiles_vector', 'vector', 'pbf']]) {

@@ -114,33 +114,42 @@ test('failed endpoint studies reopen and revise the same job while retaining che
   const archived=await fs.readdir(path.join(jobDirectory,'revisions'));
   assert.equal(await fs.readFile(path.join(jobDirectory,'revisions',archived[0],'download-budget.json'),'utf8'),'old ledger');
   assert.equal(await fs.readFile(path.join(jobDirectory,'revisions',archived[0],'selection.json'),'utf8'),'old bounds');
-  jobs.remove({caseId:job.id});assert.throws(()=>jobs.draft(job.id),/Only failed/);
+  await jobs.remove({caseId:job.id});assert.throws(()=>jobs.draft(job.id),/not found/);
 });
 
-test('study deletion is persistent and reversible, retaining GPX files and completed terrain',async t=>{
-  const root=await directory(t),published=[],base={id:'base',title:'Original study'};
+test('permanent deletion removes owned files, frees study slots and keeps shared caches and unrelated studies',async t=>{
+  const root=await directory(t),published=[],removed=[],base={id:'base',title:'Original study'};
+  await fs.mkdir(path.join(root,'shared-cache'));await fs.writeFile(path.join(root,'shared-cache','terrain.tif'),'shared');
   const options={studiesDir:root,basePack:root,statfs:ampleDisk,getCaseSnapshot:id=>id==='base'?{case:base}:null,
-    runner:async({jobDir})=>{await fakeOutput(jobDir);return 0;},onReady:c=>published.push(c.id)};
-  const jobs=createStudyJobs(options),created=jobs.create({title:'Retained original',gpx:'<gpx>original content</gpx>'});
-  await until(()=>jobs.get(created.id).state==='ready');
-  const bytes=await fs.readFile(path.join(root,created.id,'output/case.json'));
-  jobs.remove({caseId:created.id});jobs.remove({caseId:'base'});
-  assert.equal(jobs.list().jobs.length,0);assert.equal(jobs.deleted().length,2);
-  assert.throws(()=>jobs.retry(created.id),/Restore/);
-  assert.throws(()=>jobs.coverage({caseId:'base'}),/Restore/);
+    initialCaseCount:1,initialCaseIds:['base'],maxStudies:3,
+    runner:async({jobDir})=>{await fakeOutput(jobDir);return 0;},onReady:c=>published.push(c.id),onDelete:id=>removed.push(id)};
+  const jobs=createStudyJobs(options),created=jobs.create({title:'Private original',gpx:'<gpx>original content</gpx>'}),other=jobs.create(endpoint);
+  await until(()=>jobs.get(other.id).state==='ready');
+  await fs.mkdir(path.join(root,created.id,'revisions','old'),{recursive:true});
+  await fs.writeFile(path.join(root,created.id,'revisions','old','original.gpx'),'old revision');
+  assert.throws(()=>jobs.create(endpoint),/50 studies/);
+  const result=await jobs.remove({caseId:created.id});await jobs.remove({caseId:'base'});
+  assert.deepEqual(result,{id:created.id,deleted:true,permanent:true,pending:false});
+  assert.equal(fss.existsSync(path.join(root,created.id)),false);assert.ok(fss.existsSync(path.join(root,other.id,'output/case.json')));
+  assert.equal(await fs.readFile(path.join(root,'shared-cache','terrain.tif'),'utf8'),'shared');
+  assert.equal(jobs.list().jobs.length,1);assert.deepEqual(jobs.deletedCaseIds(),[created.id,'base']);assert.equal(jobs.list().deletedStudies,undefined);
+  assert.throws(()=>jobs.get(created.id),/not found/);assert.throws(()=>jobs.retry(created.id),/not found/);
+  assert.throws(()=>jobs.coverage({caseId:'base'}),/not found/);
   assert.throws(()=>jobs.remove({caseId:'../outside'}),/Invalid/);
   assert.throws(()=>jobs.remove({caseId:'missing'}),/not found/);
+  assert.deepEqual(await jobs.remove({caseId:created.id}),result,'repeated deletion is idempotent');
+  assert.equal(jobs.list().limits.maxStudies,3,'removed immutable base cases release viewer slots too');
+  const additional=jobs.create(endpoint);await until(()=>jobs.get(additional.id).state==='ready');
   jobs.close();
   const restored=createStudyJobs(options);t.after(()=>restored.close());
-  assert.equal(restored.list().jobs.length,0);assert.equal(restored.deleted().length,2);
-  assert.equal(await fs.readFile(path.join(root,created.id,'original.gpx'),'utf8'),'<gpx>original content</gpx>');
-  assert.deepEqual(await fs.readFile(path.join(root,created.id,'output/case.json')),bytes);
-  restored.restore({caseId:created.id});restored.restore({caseId:'base'});
-  assert.equal(restored.list().jobs[0].state,'ready');assert.deepEqual(restored.deleted(),[]);
-  assert.equal(published.length,2,'restart reloads retained output without rerunning acquisition');
+  assert.equal(restored.list().jobs.length,2);assert.equal(restored.restore,undefined);
+  assert.equal(published.filter(id=>id===created.id).length,1,'deleted output is never republished on restart');
+  assert.deepEqual(removed,[created.id,'base',created.id,'base']);
+  const journal=JSON.parse(await fs.readFile(path.join(root,'deleted-studies.json'),'utf8'));
+  assert.deepEqual(journal,{version:2,studies:[{id:created.id,state:'complete'},{id:'base',state:'complete'}]});
 });
 
-test('deleting running and queued studies prevents late publication and accidental restart on restore',async t=>{
+test('running and queued deletions settle late writes before removing directories and prevent publication',async t=>{
   const root=await directory(t);let release,aborted=false,calls=0,published=[];
   const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,onReady:c=>published.push(c.id),runner:async({jobDir,signal})=>{
     calls++;signal.addEventListener('abort',()=>{aborted=true;});
@@ -148,11 +157,86 @@ test('deleting running and queued studies prevents late publication and accident
     await fakeOutput(jobDir);return 0;
   }});t.after(()=>jobs.close());
   const a=jobs.create(endpoint),b=jobs.create({...endpoint,title:'Queued'});
-  await until(()=>release);jobs.remove({caseId:a.id});jobs.remove({caseId:b.id});
+  await until(()=>release);const deletingA=jobs.remove({caseId:a.id}),deletingB=jobs.remove({caseId:b.id});
   assert.equal(aborted,true);assert.equal(jobs.list().jobs.length,0);
-  jobs.restore({caseId:b.id});release();await until(()=>jobs.get(a.id).state==='error');await tick();
-  assert.equal(calls,1);assert.deepEqual(published,[]);assert.equal(jobs.get(b.id).state,'error');
-  jobs.retry(b.id);await until(()=>jobs.get(b.id).state==='ready');assert.deepEqual(published,[b.id]);
+  assert.ok(fss.existsSync(path.join(root,a.id)),'a worker that has not settled still has its directory');
+  assert.throws(()=>jobs.get(a.id),/not found/);assert.throws(()=>jobs.retry(b.id),/not found/);
+  const c=jobs.create({...endpoint,title:'Unrelated queued work'});await tick();assert.equal(calls,1);
+  release();await Promise.all([deletingA,deletingB]);await until(()=>jobs.get(c.id).state==='ready');
+  assert.equal(calls,2);assert.deepEqual(published,[c.id]);
+  assert.equal(fss.existsSync(path.join(root,a.id)),false);assert.equal(fss.existsSync(path.join(root,b.id)),false);
+  await tick();assert.equal(fss.existsSync(path.join(root,a.id)),false,'settled callbacks cannot recreate status files');
+});
+
+test('deletion waits for an unrelated terrain donor reader without aborting it or removing its hardlinked data',async t=>{
+  const root=await directory(t);let donor,release,calls=0,aborted=false;
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async({jobDir,signal})=>{
+    calls++;
+    if(calls===2) {
+      signal.addEventListener('abort',()=>{aborted=true;});await new Promise(resolve=>release=resolve);
+      await fs.link(path.join(root,donor.id,'original.gpx'),path.join(jobDir,'retained-source.gpx'));
+    }
+    await fakeOutput(jobDir);return 0;
+  }});t.after(()=>jobs.close());
+  donor=jobs.create({title:'Donor',gpx:'<gpx>source</gpx>'});await until(()=>jobs.get(donor.id).state==='ready');
+  const reader=jobs.create(endpoint);await until(()=>release);
+  const removal=jobs.remove({caseId:donor.id}),queued=jobs.create(endpoint);await tick();
+  assert.equal(calls,2);assert.equal(aborted,false);assert.ok(fss.existsSync(path.join(root,donor.id)));
+  release();await removal;await until(()=>jobs.get(queued.id).state==='ready');
+  assert.equal(await fs.readFile(path.join(root,reader.id,'retained-source.gpx'),'utf8'),'<gpx>source</gpx>');
+  assert.equal(fss.existsSync(path.join(root,donor.id)),false);assert.equal(aborted,false);
+});
+
+test('legacy hidden studies stay non-restorable without startup purging, while explicit and interrupted deletions finish cleanup',async t=>{
+  const root=await directory(t),published=[];
+  const options={studiesDir:root,basePack:root,statfs:ampleDisk,runner:async({jobDir})=>{await fakeOutput(jobDir);return 0;},onReady:c=>published.push(c.id)};
+  const original=createStudyJobs(options),legacy=original.create(endpoint),pending=original.create(endpoint);
+  await until(()=>original.get(pending.id).state==='ready');original.close();
+  const journal=path.join(root,'deleted-studies.json');
+  await fs.writeFile(journal,JSON.stringify({version:1,studies:[{id:legacy.id,title:'Old private name',deletedAt:new Date().toISOString()}]}));
+  const migrated=createStudyJobs(options);await tick();
+  assert.ok(fss.existsSync(path.join(root,legacy.id)),'legacy deletion made no promise of physical removal');
+  assert.equal(migrated.restore,undefined);assert.throws(()=>migrated.get(legacy.id),/not found/);
+  await migrated.remove({caseId:legacy.id});migrated.close();
+  assert.equal(fss.existsSync(path.join(root,legacy.id)),false);
+  const revision='study-00000000-0000-0000-0000-000000000001';
+  await fs.mkdir(path.join(root,revision));await fs.writeFile(path.join(root,revision,'partially-removed-grid'),'retained after interrupted removal');
+  const saved=JSON.parse(await fs.readFile(journal,'utf8'));saved.studies.push({id:pending.id,state:'pending',jobs:[pending.id,revision]});
+  await fs.writeFile(journal,JSON.stringify(saved));published.length=0;
+  const resumed=createStudyJobs(options);t.after(()=>resumed.close());
+  assert.deepEqual(published,[],'a ready job awaiting cleanup is never replayed into the manifest');
+  assert.equal(resumed.list().jobs.length,0,'the deletion journal hides even a partially removed revision whose request is gone');
+  assert.throws(()=>resumed.get(revision),/not found/);
+  await until(()=>!fss.existsSync(path.join(root,revision)));
+  assert.deepEqual(resumed.list().deletionCleanup,{pending:0,failed:0});assert.equal(resumed.list().jobs.length,0);
+});
+
+test('cleanup fails closed on a replaced job directory and can retry without following links',async t=>{
+  const root=await directory(t),outside=path.join(root,'unrelated-cache');await fs.mkdir(outside);await fs.writeFile(path.join(outside,'kept'),'shared');
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async({jobDir})=>{await fakeOutput(jobDir);return 0;}});t.after(()=>jobs.close());
+  const job=jobs.create(endpoint);await until(()=>jobs.get(job.id).state==='ready');
+  const owned=path.join(root,job.id),retained=path.join(root,'retained-job');
+  await fs.rename(owned,retained);await fs.symlink(outside,owned);
+  await assert.rejects(jobs.remove({caseId:job.id}),/file cleanup failed/);
+  assert.equal(jobs.list().deletionCleanup.failed,1);assert.equal(jobs.list().jobs.length,0);
+  assert.equal(await fs.readFile(path.join(outside,'kept'),'utf8'),'shared');assert.throws(()=>jobs.retry(job.id),/not found/);
+  await fs.unlink(owned);await fs.rename(retained,owned);
+  await fs.symlink(outside,path.join(owned,'cache-link'));
+  assert.throws(()=>jobs.retryCleanup({caseId:job.id}),/empty JSON/);
+  assert.deepEqual(jobs.retryCleanup({}),{deletionCleanup:{pending:1,failed:0}});
+  await until(()=>!fss.existsSync(owned));assert.equal(fss.existsSync(owned),false);
+  assert.equal(await fs.readFile(path.join(outside,'kept'),'utf8'),'shared','recursive removal unlinks child links and never follows them');
+});
+
+test('the real worker runner stops its subprocess group before permanent file removal',{skip:process.platform==='win32'},async t=>{
+  const root=await directory(t),script=path.join(root,'worker.py'),studies=path.join(root,'studies');
+  await fs.writeFile(script,`import pathlib,signal,subprocess,sys,time\njob=pathlib.Path(sys.argv[sys.argv.index('--job-dir')+1])\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\nchild="import pathlib,signal,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(3.2); p=pathlib.Path(sys.argv[1]); p.mkdir(exist_ok=True); (p/'resurrected').write_text('late child')"\nsubprocess.Popen([sys.executable,'-c',child,str(job)])\n(job/'process-ready').write_text('ready')\nwhile True: time.sleep(1)\n`);
+  const jobs=createStudyJobs({studiesDir:studies,basePack:root,workerScript:script,statfs:ampleDisk});t.after(()=>jobs.close());
+  const job=jobs.create(endpoint),owned=path.join(studies,job.id);
+  await until(()=>fss.existsSync(path.join(owned,'process-ready')));
+  const lease=JSON.parse(await fs.readFile(path.join(owned,'worker-process.json'),'utf8'));assert.ok(lease.pid>1);assert.match(lease.identity,/^[a-f0-9]{64}$/);
+  const result=await jobs.remove({caseId:job.id});assert.equal(result.pending,false);assert.equal(fss.existsSync(owned),false);
+  await new Promise(resolve=>setTimeout(resolve,1500));assert.equal(fss.existsSync(owned),false,'an ignored SIGTERM in a child cannot recreate the removed study');
 });
 
 test('initial stops are validated and retained in the preparation request',async t=>{
@@ -362,6 +446,49 @@ test('coverage publications preserve route identity, old revision URLs and repla
   const afterRestart=(await request('/data/manifest.json')).json();assert.equal(afterRestart.cases[0].assetRevision,b.id);assert.equal(afterRestart.cases.length,1);
   assert.equal((await request(`/data/route/revisions/${a.id}/contours/12/1/2.pbf`)).text,'tile revision 1');
   assert.equal((await request('/data/route/contours/12/1/2.pbf')).text,'tile revision 2');assert.equal(calls,2);
+  const removal=await request('/api/studies/delete',{caseId:'route'});assert.equal(removal.status,200);assert.equal(removal.json().permanent,true);
+  const removed=(await request('/data/manifest.json')).json();assert.deepEqual(removed.cases,[]);assert.deepEqual(removed.deletedCaseIds,['route']);assert.equal(removed.deletedStudies,undefined);
+  for(const url of ['/data/route/hillshade.png','/data/route/contours/12/1/2.pbf',`/data/route/revisions/${a.id}/hillshade.png`,
+    `/data/route/revisions/${a.id}/contours/12/1/2.pbf`,`/data/route/revisions/base-${pack.datasetId}/elevation.f32`])assert.equal((await request(url)).status,404);
+  assert.equal(fss.existsSync(path.join(studies,a.id)),false);assert.equal(fss.existsSync(path.join(studies,b.id)),false);
+  assert.equal(await fs.readFile(path.join(base,'route','hillshade.png'),'utf8'),'fixture','immutable pack files remain intact');
+  assert.equal((await request('/api/studies/restore',{caseId:'route'})).status,410);
+  await new Promise(r=>server.close(r));server=createReviewServer(options);await listen();
+  assert.deepEqual((await request('/data/manifest.json')).json().cases,[]);assert.equal((await request('/healthz')).json().cases,0);
+  assert.equal((await request(`/api/studies/${b.id}`)).status,404);assert.equal(calls,2,'deletion cannot replay owned revisions or restart preparation');
+});
+
+test('deleting a routing-ready study returns pending until background display settles and never republishes it',async t=>{
+  const root=await directory(t),base=path.join(root,'base'),studies=path.join(root,'jobs'),vendor=path.join(root,'vendor');
+  await fs.mkdir(base);await fs.mkdir(vendor);
+  await fs.writeFile(path.join(base,'manifest.json'),JSON.stringify({version:2,datasetId:'f'.repeat(64),cases:[]}));
+  for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendor,name),'fixture');
+  let release,aborted=false;
+  const server=createReviewServer({dataDir:base,vendorDir:vendor,studiesDir:studies,studyStatfs:ampleDisk,studyRunner:async({jobDir,signal})=>{
+    signal.addEventListener('abort',()=>{aborted=true;});
+    const request=JSON.parse(await fs.readFile(path.join(jobDir,'request.json'),'utf8')),output=path.join(jobDir,'output');
+    const c=await terrainFixture(output,request.id,{kind:'endpoints',water:true});
+    c.display={contours:{state:'building'},hillshade:{state:'building'}};
+    c.studyInputFiles={request:createHash('sha256').update(await fs.readFile(path.join(jobDir,'request.json'))).digest('hex')};
+    await fs.writeFile(path.join(output,'case.json'),JSON.stringify(c));
+    await fs.writeFile(path.join(jobDir,'progress.json'),JSON.stringify({phase:'display',display:c.display}));
+    await new Promise(resolve=>release=resolve);
+    c.display={contours:{state:'ready'},hillshade:{state:'ready'}};
+    await fs.writeFile(path.join(output,'case.json'),JSON.stringify(c));return 0;
+  }});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  const request=(url,body)=>fetch(origin+url,body?{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+  const created=await(await request('/api/studies',endpoint)).json();
+  await until(async()=>(await(await request('/data/manifest.json')).json()).cases.length===1);
+  const response=await request('/api/studies/delete',{caseId:created.id});assert.equal(response.status,202);assert.equal((await response.json()).pending,true);
+  assert.equal(aborted,true);assert.ok(fss.existsSync(path.join(studies,created.id)));
+  assert.deepEqual((await(await request('/data/manifest.json')).json()).cases,[]);
+  assert.equal((await request(`/data/${created.id}/elevation.f32`)).status,404);assert.equal((await request(`/api/studies/${created.id}`)).status,404);
+  release();await until(()=>!fss.existsSync(path.join(studies,created.id)));
+  assert.deepEqual((await(await request('/data/manifest.json')).json()).cases,[]);
+  assert.deepEqual((await(await request('/api/studies')).json()).deletionCleanup,{pending:0,failed:0});
+  assert.equal((await request('/api/studies/delete',{caseId:created.id})).status,200);
 });
 
 test('numeric routing publishes before display finishes and display refresh does not rehash the DEM',async t=>{
@@ -481,6 +608,10 @@ test('local API persists and publishes studies without exposing originals or all
     const req=http.request(origin+route,{method,headers:{...(method==='POST'?{'Content-Type':'application/json',Origin:origin}:{}),...headers}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,text,json:()=>JSON.parse(text)}));});req.on('error',reject);req.end(bytes);
   });
   const config=(await request('/api/studies')).json();assert.equal(config.enabled,true);assert.deepEqual(config.supportedFetchProviders,['qld','nsw']);
+  for(const name of ['pending-route.mjs','processed-heatmap.mjs','processed-heatmap-worker.mjs','processed-heatmap-display.mjs','heatmap-following.mjs'])assert.equal((await request('/'+name)).status,200,`${name} is served to the browser`);
+  assert.equal((await request('/api/studies/cleanup',{method:'POST',body:{}})).status,200);
+  assert.equal((await request('/api/studies/cleanup',{method:'POST',body:{caseId:'existing'}})).status,400);
+  assert.equal((await request('/api/studies/cleanup',{method:'POST',body:{},headers:{Origin:'https://elsewhere.test'}})).status,403);
   assert.equal((await request('/api/studies',{method:'POST',body:endpoint,headers:{Origin:'https://elsewhere.test'}})).status,403);
   assert.equal((await request('/api/studies',{method:'POST',body:endpoint,headers:{Origin:''}})).status,403);
   assert.equal((await request('/api/studies',{method:'POST',body:endpoint,headers:{'Content-Type':'text/plain'}})).status,415);

@@ -2,7 +2,7 @@
 
 A terrain-routing workspace with a public shared study library when embedded in QTopo. The standalone development harness remains local-only. Recording cases show the full original GPX and editable sections; endpoint cases use supplied coordinates with fixed start/end anchors. Both support required waypoints, manually drawn alternatives and provisional automated terrain attempts. Source resolution, credits and contour intervals are shown per case; the Queensland examples use verified **1 m LiDAR**, while the British Columbia endpoint example uses **30 m MRDEM** terrain.
 
-The viewer is included in QTopo at `/routing/`, using its existing Queensland tile endpoint, normalization and cache. Personal GPXs, DEMs and reviews stay outside Git and the image. A fresh install starts with an empty library and offers **New route study** immediately. Routing is public and does not require management-network settings. Those settings protect raw server logs only. Visitors share prepared studies and can create, delete or restore them; route edits and reviews remain in each browser. Existing installations can continue setting `REVIEW_DATA_DIR` to a prepared pack. Without that override, the persistent library identity is initialized in `/data/routing/base`, and studies are stored in `/data/routing/studies`. `REVIEW_ENABLED=0` disables routing. The local development runner below extends the published `pkai3/qtopo-server:latest` image.
+The viewer is included in QTopo at `/routing/`, using its existing Queensland tile endpoint, normalization and cache. Personal GPXs, DEMs and reviews stay outside Git and the image. A fresh install starts with an empty library and offers **New route study** immediately. Routing is public and does not require management-network settings. Those settings protect raw server logs only. Visitors share prepared studies and can create or permanently delete them; route edits and reviews remain in each browser. Existing installations can continue setting `REVIEW_DATA_DIR` to a prepared pack. Without that override, the persistent library identity is initialized in `/data/routing/base`, and studies are stored in `/data/routing/studies`. `REVIEW_ENABLED=0` disables routing. The local development runner below extends the published `pkai3/qtopo-server:latest` image.
 
 ## Prepare the Queensland recording pack
 
@@ -85,7 +85,9 @@ Review exports include the profiles. **Export profiles** produces a smaller file
 
 Alternatively, choose **A GPX recording**. The entire uploaded GPX is preserved privately; served recording geometry omits timestamps. Only explicit GPX segment boundaries become gaps, so sparse exports are not cut into artificial sections. New recordings begin as one editable section with automatic terrain stops. Endpoint studies let you move A/B, add Free stops, and inspect the calculated route and elevation profile. Moving beyond the prepared extent requests more terrain automatically.
 
-**Delete study** removes the whole study from the picker and stops queued or active preparation for it. **Deleted studies → Restore** brings it back with its saved browser edits and prepared terrain. Deletion persists in the private study directory across restarts; original files are retained and continue to count toward storage/study limits. A preparation interrupted by deletion requires an explicit retry after restoration. This is separate from deleting a drawn alternative or a selected GPX section.
+**Delete study** permanently removes the study from the shared picker, disables its asset URLs and stops its queued or active preparation. There is no restore bin. App-created studies lose their private originals, source chunks, prepared terrain and all owned revision directories. Shared map caches, immutable base-pack assets and source files outside those owned directories are retained. Deleting a base-pack case removes it from the viewer and deletes its owned expansion revisions; it does not rewrite the base pack. This is separate from deleting a drawn alternative or a selected GPX section.
+
+If another preparation is still reading the study as a terrain source, the study disappears immediately and file cleanup finishes after that reader stops. **Study preparation** reports pending cleanup and offers **Retry file cleanup** if removal fails. A durable record of deleted IDs prevents studies reappearing after restart or from stale requests. Browsers discard the deleted study's saved edits, undo history and cached assets when they receive that record; unrelated work stays intact. Older installations' soft-deleted studies remain hidden and cannot be restored through the viewer, but upgrading does not automatically purge their retained files.
 
 Study jobs reuse a verified prepared crop when it covers the requested area and points. Otherwise `prepare-route-study.py` calls the **shared** `dem_arcgis.py` acquisition module supplied through `REVIEW_DEM_FETCHER_DIR`; it shares the low-level transport and native-grid planning. Routing still owns its study scheduler, selection and chunk cache; it does not yet consume the live hillshade block cache or share its admission queue. The current connected module supports public QLD ground surveys at 1 m and the NSW 5 m service. Existing BC crops can be reused, but fetching a new BC area requires a BC provider in that shared interface. Elevation pixels, provenance and resumable chunks stay on disk. Native exports are validated before contouring, including rejection of the known QLD extreme-value checkerboard response. Missing terrain is not replaced with coarse or fabricated values.
 
@@ -108,11 +110,11 @@ The image uses its bundled shared acquisition module. Route studies retain their
 
 ## Select sections and required stops
 
-The **full recording** is grey, selected sections are orange, automatic attempts are purple and drawn alternatives are teal. Dashed connectors mark recording gaps, not known paths. Terrain coverage is limited to the prepared crop even though the full recording is visible.
+The legend labels the grey recording **Full GPX** and rose selected recording **GPX section**. Proposed routes use blue for mapped trails, orange for Strava-guided travel and purple for bushbash; drawn alternatives are teal. These colours also distinguish the elevation profiles. A/B markers are orange and numbered required stops are purple on the map, in the editor and on the profile. Dashed recording-gap connectors are not known paths. Terrain coverage is limited to the prepared crop even though the full GPX is visible.
 
 Select a section to edit its start/end distances, pick new endpoints on the recording or drag A/B. **Add section** takes two clicks on the full recording; multiple sections can overlap and are routed separately. Distance fields disambiguate overlapping out-and-back lines. **Remove** and **Undo last edit** allow revision. The supplied selections are suggestions, not definitive classifications of off-trail travel.
 
-Within a section, choose **Free** or **Snap to GPX**, then **Add waypoint** and click the map. Free stops stay at the chosen coordinate. Snapped stops project onto the nearest real segment of the selected GPX section and remain snapped while dragging. Each existing waypoint has the same mode selector; changing it preserves its identity and any adjoining straight-line override. Recording gaps are never snap targets. Endpoint-only studies use Free stops. Untouched automatic stops start snapped; explicit Free choices persist. Name it, drag its numbered marker, reorder it with the arrows or remove it. The attempt must visit A, each numbered stop in order, then B. A stop outside the available terrain is retained and triggers preparation; the route waits for verified terrain and mapped water. Editing endpoints or stops cancels obsolete work and recalculates; changing names/notes does not.
+Within a section, choose **Free** or **Snap to GPX**, then **Add waypoint** and click the map. Free stops stay at the chosen coordinate. Snapped stops project onto the nearest real segment of the selected GPX section and remain snapped while dragging. Each existing waypoint has the same mode selector; changing it preserves its identity and any adjoining straight-line override. Recording gaps are never snap targets. Endpoint-only studies use Free stops. Untouched automatic stops start snapped; explicit Free choices persist. Name it, drag its numbered marker, reorder it with its three-bar handle or remove it. The proposed route must visit A, each numbered stop in order, then B. A stop outside the available terrain is retained and triggers preparation; the route waits for verified terrain and mapped water. Editing endpoints or stops cancels obsolete work and recalculates; changing names/notes does not.
 
 Obvious summit visits in the original recording are automatically added as **Auto summit** stops. Detection uses a 5 m DEM profile with a five-sample median and at least 25 m of profile drop on both sides, looking up to 2 km each way. At recording/coverage boundaries the available side is used. Every candidate must also be a local terrain high point: complete samples on 30 m and 60 m rings, none more than 4 m higher, and at least 12 of 16 samples on the outer ring at least 5 m lower. Stops use actual recorded coordinates, never an interpolated gap or GPX elevation spike. This conservative heuristic can miss broad or subtle summits. Prominent ridge crossings are also eligible when profile drop is at least 75 m and opposing flanks descend at least 2 m at 30 m and 5 m at 60 m; these are labelled separately from summits. Optional sourced `mappedPeaks` can identify rounded named summits: the original recording must visit within 40 m, and both sampled heights must exist and agree within 15 m. The actual GPX point is retained.
 
@@ -138,7 +140,7 @@ Spur preference adds a nonnegative flank penalty, reduced where the centre is hi
 
 Search runs in up to four browser workers, solving independent legs concurrently when shared memory is available. Each section has a shared expansion budget of ten million nodes across all terrain-routed legs, including a single long leg. Straight overrides need no search budget; explicit programmatic limits remain strict shared totals. A coarse lattice may miss narrow passages, and the best path within this crop may differ from one using a wider region. Missing coverage, disconnected paths and exhausted budgets are explicit failures. Completed legs remain visible, but unresolved joins stay dashed and the incomplete route cannot be exported. The hard DEM slope cutoff does not model vegetation, water flow, land access or climbability. A plotted attempt is an experiment, not a validated hiking route.
 
-The comparison table and collapsible elevation chart sample both paths every 5 m using bilinear DEM interpolation and spherical ground distances. Select a section for an orange GPX/purple calculated-route comparison; endpoint cases display only the calculated route. Both use the same DEM elevation source. By default their horizontal axes align at shared required waypoints, with exact common anchor samples included on both profiles; each path’s true distance is shown on hover and in the legend. Disable **Align shared waypoints** for separate actual distances from A. A shared anchor must be a valid **Snap to GPX** position on a real segment, or coincide with a saved GPX vertex within 1 cm, in visit order. This is not a general off-track classification. Unmatched waypoints are not forced onto the GPX profile. **Scale sections by route length** is enabled by default and keeps section widths proportional to the calculated route; turn it off for equal section widths. Numbered dashed vertical guides show required waypoints along the calculated route; shared stops align with the original GPX. Hover or use the arrow keys over the chart to locate corresponding heights on the map. Full-recording view shows the full GPX, and a selected drawing shows its own profile. These displayed gain/loss estimates differ from the finer samples used by the routing cost. No vertical-noise correction is applied. For a recorded section with gaps or missing DEM coverage, gain/loss is withheld and the profile leaves those spans blank. GPX sensor heights do not replace the shared DEM source.
+The comparison table and collapsible elevation chart sample both paths every 5 m using bilinear DEM interpolation and spherical ground distances. Select a section to compare the rose GPX profile with the proposed route, whose colours follow its travel modes; endpoint cases display only the proposed route. Both use the same DEM elevation source. By default their horizontal axes align at shared required waypoints, with exact common anchor samples included on both profiles; each path’s true distance is shown on hover and in the legend. Disable **Align shared waypoints** for separate actual distances from A. A shared anchor must be a valid **Snap to GPX** position on a real segment, or coincide with a saved GPX vertex within 1 cm, in visit order. This is not a general off-track classification. Unmatched waypoints are not forced onto the GPX profile. **Scale sections by route length** is enabled by default and keeps section widths proportional to the calculated route; turn it off for equal section widths. Numbered dashed vertical guides show required waypoints along the calculated route; shared stops align with the original GPX. Hover or use the arrow keys over the chart to locate corresponding heights on the map. Full-recording view shows the full GPX, and a selected drawing shows its own profile. These displayed gain/loss estimates differ from the finer samples used by the routing cost. No vertical-noise correction is applied. For a recorded section with gaps or missing DEM coverage, gain/loss is withheld and the profile leaves those spans blank. GPX sensor heights do not replace the shared DEM source.
 
 ## Map overlays and trail preferences
 
@@ -162,9 +164,10 @@ and connections within 0.25 m inherit its slope exception; adjacent terrain does
 not. Water and missing elevation remain barriers even on trails.
 
 **Strava** routing uses heat instead of mapped trails; **Both** enables both
-sources, and **Off** uses terrain alone. Routing always samples the blue–red
-palette from the configured proxy, so display colour and opacity cannot alter
-the cost surface. The selected routing activity filter does affect it.
+sources, and **Off** uses terrain alone. Routing always samples the Purple
+palette from the configured proxy: Blue–red can omit faint traces before the
+tile reaches the app. Display colour and opacity cannot alter the cost surface.
+The selected routing activity filter does affect it.
 
 Travel strength starts at linear `alpha / 255`. A broad, faint trace can receive
 additional strength from its width: a bounded transverse section sums linear
@@ -175,22 +178,73 @@ per-pixel strength. Nearby valleys separate adjacent switchback arms; uniform
 heat has no inferred centre or width boost. The reference width is a weighting
 heuristic, not a measurement of the physical trail.
 
+Short gaps and intensity dips receive a bounded continuity pass. It requires
+raw trace support on both sides, continuation beyond each end and aligned local
+tangents. The anchor search spans at most eight native-pixel steps, about 17 m
+in QLD and below 24 ground metres including pixel rounding. It uses the weaker
+endpoint's effective strength and never uses inferred pixels as new anchors.
+This preserves faint corridors and mild bends without repeatedly extending a
+bridge. Unsupported ends, long gaps, round speckles and transverse jumps between
+parallel switchback arms are not connected. This is a local image heuristic,
+not evidence that a crossing is passable.
+
 Terrain travel components are multiplied by
 `1 - (1 - heatmapCost) * strength`, defaulting to **0.35** at full strength.
 Centre preference is a separate penalty based on a contrast-weighted transverse
-centre. Leaving a trace adds a separate departure penalty when effective strength
-drops below approximately **0.464**; width-supported faint traces qualify too.
+centre. The exit penalty is armed only after roughly **24 m of longitudinal
+progress within 4 m of an inferred trace centre**, above approximately **0.464**
+effective strength. Broad faint traces boosted by width qualify too. Perpendicular
+and ordinary oblique crossings do not spend enough distance near the centre to
+arm it; near-parallel travel can count as following. Short lattice zigzags and
+sidesteps cannot erase accumulated progress. Progress uses fixed **4 m spatial
+bins**, preserving continuity across short edges and connectors. Once armed,
+gaps of roughly **8 m** are tolerated while continuing within 30° of the last
+trace tangent; a transverse exit is charged immediately, including a hop towards
+a nearby parallel switchback arm. Remaining off-trace does not repeat the charge.
+These distances and four local tangent directions are approximations, not exact
+trail classifications. Every start, required waypoint and mapped-trail edge
+resets Strava commitment, allowing independent parallel legs. A leg ending within
+a tolerated gap is not charged. `heatmapDepartures` counts charged committed exits,
+and is zero when the exit penalty is disabled. Smoothing reprices this history
+over the whole leg and cannot add departure charges. Additional search states
+are allocated only when visited, capped at 262,144 per leg; exhaustion reports a
+budget failure rather than merging incompatible histories.
 Slope exceptions still require raw pixel opacity of at least **0.9473**
-(alpha 242/255), preserving the previous strong-heat cutoff. Width never grants
-a slope exception. These are relative visual heuristics, not activity counts or
-a verified trail inventory. Mapped water and nodata still block heat-guided
+(alpha 242/255), preserving the numeric strong-heat cutoff. Width and inferred
+gap pixels never grant a slope exception. These are relative visual heuristics,
+not activity counts or a verified trail inventory. Mapped water and nodata still block heat-guided
 routes. Both sources fetch at most eight tiles concurrently and use the same
 server resource cache as maps.
 
-**Cost** is the sum of weighted components, with a collapsible breakdown.
-It is a relative optimisation score under the selected settings, not a walking
-time. Straight overrides have no verified cost and are excluded from subtotals.
-A walking-speed model can be added later without labelling this score as time.
+In routing mode, **Strava display → Original / Processed** compares the supplied
+heatmap with the strength used for routing. Processed uses the same linear,
+width-aware and continuity sampler at the native zoom-15 pixels, including
+neighbouring tile context, and is clipped to the prepared terrain area. At
+lower zooms each display pixel retains its strongest native signal, so averaging
+does not erase narrow faint traces. Palette colour and alpha both increase with
+effective strength; native alpha is exactly strength × 255, before the display
+opacity slider. It shows strength rather
+than terrain cost, slope exceptions or the separate centre/departure penalties.
+Palette and opacity remain display settings; switching views does not recalculate
+the route. Four small browser workers process requested tiles, sharing existing
+routing input when available. Off-screen requests and hidden views cancel their
+pixel work, and completed tiles use a bounded cache. The original tile URL remains
+available in Original view; processed diagnostics are local to the study.
+
+**Routing settings → Route comparison** shows the recorded GPX and proposed route
+with separate expandable component/cost tables. The recorded score follows every
+original vertex, using the same weights, native terrain and enabled trail/Strava
+data as the router; it never reroutes or smooths the recording. One background
+worker evaluates it independently of route search, so its cost can appear before
+the proposed route finishes or when no proposed route is found. Verified shared
+waypoints reset departure history; off-GPX stops do not move the recording.
+Weights, selected sections, activities and terrain changes invalidate old scores.
+Recording gaps or missing DEM data leave the total unavailable. Water and slope
+violations retain a model cost with an explicit constraint warning.
+
+Cost is a relative optimisation score, not a walking time. Gain/loss in the
+comparison samples the DEM every 5 m; cost uses native terrain evaluation.
+Straight overrides have no verified cost and are excluded from subtotals.
 
 ## Mapped water and explicit crossings
 
@@ -221,8 +275,10 @@ Before creating a study, review the proposed download rectangle. Drag any edge o
 
 Routing always uses the vector basemap, including both states at a border and the global fallback elsewhere. **Map layers** chooses Basemap or Study DEM contours and Off, Vector, Raster or Study DEM hillshade, with independent opacity. Study DEM uses the prepared terrain image with a 70% opacity ceiling. Until a computed product is ready, basemap contours stay visible. The numeric routing grid and verified water publish first; contours and hillshade build concurrently in the background. `ROUTING_DISPLAY_WORKERS` controls their shared budget (8 by default: 6 contour and 2 hillshade workers). Progress and worker counts appear under Map layers. Failed display work can be retried without downloading the DEM again or invalidating a ready route.
 
-Completed routing legs appear as soon as each worker finishes. Unfinished legs remain connected by neutral dashed lines; progress reports completed legs and active workers. Verified completed legs remain visible if another leg fails, while whole-route totals and GPX export stay unavailable. Editing route geometry discards obsolete partial results.
+Completed routing legs appear as soon as each worker finishes. Unfinished legs remain connected by purple dashed lines, including after a failed search; these joins are visual guides, not calculated routes. Their dashes animate while visible, stop when the route or page is hidden, and remain static when reduced motion is requested. Progress reports completed legs and active workers. Verified completed legs remain visible if another leg fails, while whole-route totals and GPX export stay unavailable. Editing route geometry discards obsolete partial results.
 
-The Waypoints panel follows visit order: **A → required stops → B**. Drag a stop's three-bar handle to reorder it, or press Space/Enter and use the arrow keys; Escape cancels. Automatic `Stop N` names appear as grey placeholders and follow their current positions after inserting, removing or reordering. Entered names appear in black and remain unchanged; clearing a name restores the automatic label. New studies use a **Map points / GPX recording** toggle.
+**Routing settings → Live search preview** optionally shows the advancing search path for each active leg as faint, short purple dashes. The animated unfinished connector starts at that path's current tip. Search paths may jump between branches; they are replaced by verified completed legs and never contribute to statistics, elevation profiles or GPX exports. The switch defaults off and is remembered in this browser separately from route-cost settings and saved profiles. Enabling applies to new calculations without restarting the current route; use **Recalculate** to see it on a fresh search. Turning it off hides previews immediately. Snapshots are limited to at most four per second per worker and require at least 1,024 further search steps; oversized paths are skipped rather than shortened into misleading straight links.
+
+The Waypoints panel groups **Start A** and **End B** together above **Required waypoints**, for both endpoint and GPX studies. Route visit order remains **A → required stops → B**. Drag a stop's three-bar handle to reorder it, or press Space/Enter and use the arrow keys; Escape cancels. Automatic `Stop N` names appear as grey placeholders and follow their current positions after inserting, removing or reordering. Entered names appear in black and remain unchanged; clearing a name restores the automatic label. New studies use a **Map points / GPX recording** toggle.
 
 The study picker and **Proposed Route** controls stay above the Map layers / Waypoints / Routing settings tabs. Only the selected tab scrolls at ordinary desktop heights. Recording studies also have a **Show GPX** checkbox beside the proposed route's visibility control. Search sits on the map below the legend. Single-route endpoint studies open directly to their route points; the section picker remains available for studies with multiple sections.

@@ -6,13 +6,13 @@ const { createProviders } = require('../lib/providers');
 
 test('automatic vector preview keeps all regional providers regardless of camera centre', async () => {
   const { createStateSelector, selectPreview } = await import('../public/preview.mjs');
-  const selectState = createStateSelector(JSON.parse(await fs.readFile(require.resolve('../assets/nsw-coverage.geojson'), 'utf8')));
+  const selectState = createStateSelector(JSON.parse(await fs.readFile(require.resolve('../assets/basemap-regions.geojson'), 'utf8')));
   const providers = Object.values(createProviders(loadConfig({})));
   const automatic = { id: 'auto', type: 'vector', raster: '/raster/{z}/{x}/{y}.png' };
   for (const [lng, lat, expected] of [
     [152.5178, -27.8374, 'qld'], [151.933, -28.654, 'qld'],
-    [150.31, -33.72, 'nsw'], [153.54, -28.186, 'nsw'], [149.13, -35.28, 'nsw'],
-    [11, 47, 'world'], [153.54 + 360, -28.186, 'nsw'], [152.5178 - 360, -27.8374, 'qld'],
+    [150.31, -33.72, 'nsw'], [152.2, -30.5, 'nsw'], [149.13, -35.28, 'nsw'],
+    [11, 47, 'world'], [152.2 + 360, -30.5, 'nsw'], [152.5178 - 360, -27.8374, 'qld'],
   ]) {
     const result = selectPreview(automatic, 'vector', providers, { lng, lat }, selectState);
     assert.equal(result.mode, 'vector'); assert.equal(result.provider.type, 'vector');
@@ -34,6 +34,40 @@ const vectorProfile={id:'default-vector-hillshade',name:'Default + vector hillsh
   rasterNoHillshadeProvider:`${origin}/raster/default-no-hillshade/{provider}/{z}/{x}/{y}.png`,
   hillshadeMode:'global-vector',rasterShade:{mode:'global-vector',opacity:0.7,styleOpacityScale:0.4}};
 
+test('state preview choices keep raster-only sources out of vector mode and export the selected source',async()=>{
+  const {previewProviders,providerForPreviewMode,basemapRasterPreviewURL,basemapRasterExportURL}=await import('../public/preview.mjs');
+  const providers=[{id:'auto',type:'vector'},{id:'vic',type:'vector'},{id:'tas-topo',type:'raster',raster:'https://tas.example/tile/{z}/{y}/{x}'}];
+  assert.deepEqual(previewProviders(providers,'vector').map(p=>p.id),['auto','vic']);
+  assert.deepEqual(previewProviders(providers,'raster'),providers);
+  assert.equal(providerForPreviewMode(providers,providers[2],'vector').id,'auto');
+  assert.equal(providerForPreviewMode(providers,providers[1],'raster').id,'vic');
+  assert.equal(basemapRasterPreviewURL(vectorProfile,providers[2],origin),providers[2].raster);
+  assert.equal(basemapRasterExportURL(vectorProfile,providers[2],origin),providers[2].raster);
+  assert.equal(basemapRasterExportURL(vectorProfile,providers[1],origin),`${origin}/raster/default-vector-hillshade/vic/{z}/{x}/{y}.png`);
+  assert.equal(basemapRasterExportURL(vectorProfile,providers[1],origin,{unshaded:true}),`${origin}/raster/default-no-hillshade/vic/{z}/{x}/{y}.png`);
+});
+
+test('regional clipping uses camera detail and refreshes sparse native tiles only at shared detail changes',async()=>{
+  const {regionalTileURL,attachRegionalTileRefresh}=await import('../public/preview.mjs');
+  const tiles=region=>`${origin}/vector/${region}/4/14/8.pbf?region=${region}&values=2&mask=revision`;
+  for(const region of ['qld','nsw','world']) {
+    const url=new URL(regionalTileURL(tiles(region),8.01));
+    assert.equal(url.searchParams.get('regionDetail'),'9');assert.equal(url.searchParams.get('mask'),'revision');
+  }
+  const overview=new URL(regionalTileURL(tiles('world'),2.9));
+  assert.equal(overview.searchParams.has('region'),false);assert.equal(overview.searchParams.has('mask'),false);assert.equal(overview.searchParams.get('values'),'2');
+  assert.equal(regionalTileURL('/strava/4/14/8.png',9),'/strava/4/14/8.png');
+  const handlers={},calls=[];let zoom=2;
+  const sources={qld:{type:'vector',tiles:[tiles('qld')]},nsw:{type:'vector',tiles:[tiles('nsw')]},world:{type:'vector',tiles:[tiles('world')]},terrain:{type:'raster'},route:{type:'geojson'},vic:{type:'vector',tiles:['/vector/vic/{z}/{x}/{y}.pbf']}};
+  const map={getZoom:()=>zoom,getStyle:()=>({sources}),refreshTiles:id=>calls.push(id),on:(event,fn)=>{handlers[event]=fn;},off:event=>{delete handlers[event];}};
+  attachRegionalTileRefresh(map);
+  const move=value=>{zoom=value;handlers.zoomend();};
+  move(2.9);assert.deepEqual(calls,[]);
+  for(const [value,expected]of [[3,3],[5,3],[5.1,6],[7,6],[8.1,9],[11.1,12],[18,12],[8,15]]){move(value);assert.equal(calls.length,expected);}
+  assert.deepEqual([...new Set(calls)],['qld','nsw','world']);
+  handlers.remove();assert.deepEqual(handlers,{});
+});
+
 test('shaded profiles preview the metadata-supplied unshaded raster for automatic and explicit providers',async()=>{
   const {basemapRasterPreviewURL,basemapCopyLabel}=await import('../public/preview.mjs');
   const original=structuredClone(vectorProfile);
@@ -44,37 +78,78 @@ test('shaded profiles preview the metadata-supplied unshaded raster for automati
   const custom={id:'my-style',raster:`${origin}/my-style/{z}/{x}/{y}.png`};
   assert.equal(basemapRasterPreviewURL(custom,{id:'auto'},origin),custom.raster);
   assert.equal(basemapRasterPreviewURL(custom,{id:'nsw'},origin),`${origin}/raster/my-style/nsw/{z}/{x}/{y}.png`);
-  assert.equal(basemapCopyLabel(vectorProfile),'Copy with vector hillshade · 28%');
+  assert.equal(basemapCopyLabel(vectorProfile),'Copy with vector hillshade');
   assert.equal(basemapCopyLabel({rasterShade:{mode:'light',opacity:.7}}),'Copy with raster hillshade · 70%');
   assert.equal(basemapCopyLabel(custom),'Copy basemap URL');
   assert.deepEqual(vectorProfile,original,'preview never rewrites the baked copy URL');
 });
 
-test('the vector preset changes only shading while other basemaps keep overlay preferences',async()=>{
+test('basemap changes preserve live overlay preferences including legacy copy-only profiles',async()=>{
   const {basemapOverlaySettings}=await import('../public/preview.mjs');
   const {overlaySettings}=await import('../public/heatmap-options.mjs');
   const current=overlaySettings({hillshade:'compute',hillshadeOpacity:.23,heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'purple',heatmapOpacity:.41});
   const selected=basemapOverlaySettings(vectorProfile,current);
-  assert.deepEqual(selected,{...current,hillshade:'global-vector',hillshadeOpacity:.7});
+  assert.strictEqual(selected,current);
   assert.strictEqual(basemapOverlaySettings({id:'default',hillshadeMode:'light'},current),current);
   assert.strictEqual(basemapOverlaySettings({id:'mobile-2x'},current),current);
   assert.equal(current.hillshade,'compute');assert.equal(current.hillshadeOpacity,.23);
 });
 
-test('initial named-profile shading honors explicit URL overrides and keeps Default raster behavior',async()=>{
+test('legacy profile links keep explicit URL overlays and use Default defaults without a preset',async()=>{
   const {basemapOverlaySettings}=await import('../public/preview.mjs');
   const {overlaysFromParams}=await import('../public/heatmap-options.mjs');
   const initial=(profile,query,mode)=>{const params=new URLSearchParams(query);return basemapOverlaySettings(profile,overlaysFromParams(params),{initial:true,mode,params});};
   for(const mode of ['vector','raster']) {
-    const selected=initial(vectorProfile,'',mode);assert.equal(selected.hillshade,'global-vector');assert.equal(selected.hillshadeOpacity,.7);
+    const selected=initial(vectorProfile,'',mode);assert.equal(selected.hillshade,mode==='raster'?'light':'off');
+    if(mode==='raster')assert.equal(selected.hillshadeOpacity,.7);
     for(const hillshade of ['off','light','compute','global-vector']) {
       const query=`hillshade=${hillshade}&shadeOpacity=23&strava=0&stravaColor=purple`;
       assert.deepEqual(initial(vectorProfile,query,mode),overlaysFromParams(new URLSearchParams(query)));
     }
-    const opacityOnly=initial(vectorProfile,'shadeOpacity=12',mode);assert.equal(opacityOnly.hillshade,'global-vector');assert.equal(opacityOnly.hillshadeOpacity,.12);
+    const opacityOnly=initial(vectorProfile,'shadeOpacity=12',mode);assert.equal(opacityOnly.hillshade,mode==='raster'?'light':'off');assert.equal(opacityOnly.hillshadeOpacity,.12);
   }
   const normal={id:'default',hillshadeMode:'light',rasterShade:{mode:'light',opacity:.7}};
   assert.equal(initial(normal,'','vector').hillshade,'off');
   assert.equal(initial(normal,'','raster').hillshade,'light');assert.equal(initial(normal,'','raster').hillshadeOpacity,.7);
   assert.equal(initial(normal,'shadeOpacity=20','raster').hillshadeOpacity,.2);
+});
+
+test('copy-only recipes are absent from choices and catalog refresh while remaining available for copying',async()=>{
+  const {liveBasemapId,isCopyOnlyBasemap,vectorHillshadeCopyProfile,basemapRasterExportURL}=await import('../public/preview.mjs');
+  const {addAvailableProfiles}=await import('../public/contour-status.mjs');
+  const normal={id:'default',name:'Default',raster:`${origin}/default/{z}/{x}/{y}.png`,aliases:['readable']};
+  const custom={id:'custom',name:'Custom'},computed={id:'default-computed-hillshade',name:'Computed'};
+  const profiles=[normal,vectorProfile,custom,computed];
+  assert.deepEqual(profiles.filter(p=>!isCopyOnlyBasemap(p)).map(p=>p.id),['default','custom']);
+  for(const id of ['default-vector-hillshade','default-computed-hillshade'])assert.equal(liveBasemapId(id),'default');
+  assert.equal(liveBasemapId('custom'),'custom');assert.equal(liveBasemapId('default'),'default');
+  assert.strictEqual(vectorHillshadeCopyProfile(profiles,normal),vectorProfile);
+  assert.strictEqual(vectorHillshadeCopyProfile(profiles,vectorProfile),vectorProfile);
+  assert.equal(vectorHillshadeCopyProfile(profiles,custom),undefined);
+  assert.equal(basemapRasterExportURL(vectorHillshadeCopyProfile(profiles,normal),{id:'auto'},origin),vectorProfile.raster);
+  assert.equal(basemapRasterExportURL(vectorHillshadeCopyProfile(profiles,normal),{id:'qld'},origin),`${origin}/raster/default-vector-hillshade/qld/{z}/{x}/{y}.png`);
+  const added=[],select={value:'default',ownerDocument:{createElement:()=>({})},add:option=>added.push(option)};
+  const refreshed=addAvailableProfiles(select,[normal],profiles.map(p=>isCopyOnlyBasemap(p)?{...p,hidden:true}:p));
+  assert.deepEqual(added.map(p=>p.value),['custom']);assert.equal(select.value,'default');
+  assert.equal(vectorHillshadeCopyProfile(refreshed,normal).raster,vectorProfile.raster,'a late catalog update keeps the external recipe available');
+});
+
+test('computed copies use finished metadata URLs for automatic and explicit providers without changing live settings',async()=>{
+  const {computedHillshadeCopyURL,basemapOverlaySettings}=await import('../public/preview.mjs');
+  const profile={id:'default',rasterComputeHillshade:`${origin}/ready/default-computed-hillshade/{z}/{x}/{y}.png`,
+    rasterComputeHillshadeProvider:`${origin}/ready/default-computed-hillshade/{provider}/{z}/{x}/{y}.png`};
+  const current={hillshade:'global-vector',hillshadeOpacity:.33,heatmap:true};
+  assert.equal(computedHillshadeCopyURL(profile),profile.rasterComputeHillshade);
+  for(const id of ['qld','nsw','world','vic'])assert.equal(computedHillshadeCopyURL(profile,{id,type:'vector'}),`${origin}/ready/default-computed-hillshade/${id}/{z}/{x}/{y}.png`);
+  assert.equal(computedHillshadeCopyURL(profile,{id:'tas-topo',type:'raster'}),undefined,'baked raster basemaps do not offer unsupported variants');
+  assert.equal(computedHillshadeCopyURL({id:'custom'}),undefined);
+  assert.strictEqual(basemapOverlaySettings(profile,current),current);assert.deepEqual(current,{hillshade:'global-vector',hillshadeOpacity:.33,heatmap:true});
+});
+
+test('main and routing copy menus expose accessible vector, computed and unshaded actions',async()=>{
+  for(const [file,prefix]of [['../public/index.html','copy-'],['../tools/route-review/index.html','routing-copy-']]) {
+    const html=await fs.readFile(require.resolve(file),'utf8');
+    for(const label of ['Copy with vector hillshade','Copy with computed hillshade','Copy without hillshade'])assert.ok(html.includes(`type="button" hidden>${label}</button>`));
+    assert.ok(html.includes(`id="${prefix}${prefix==='copy-'?'computed-shade-url':'computed-shade'}"`));
+  }
 });

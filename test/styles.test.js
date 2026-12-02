@@ -8,6 +8,7 @@ const { createProviders, hash } = require('../lib/providers');
 const preparedRevision=(style,config,provider)=>provider.type==='raster'?styleRevision(style,config,provider):hash(JSON.stringify({revision:styleRevision(style,config,provider),profile:'readable',recipe:getProfile('readable').revision}));
 const { seedStyles, getStyle, styleRevision, createStyleCache } = require('../lib/styles');
 const { getProfile, NSW_CONTOUR_SOURCE } = require('../lib/profiles');
+const { regionRevision } = require('../lib/vector-regions');
 const { validateStyleMin, featureFilter } = require('@maplibre/maplibre-gl-style-spec');
 
 test('local terrain cache keys preserve source, manual-publication and style-edit isolation',async t=>{
@@ -21,9 +22,15 @@ test('local terrain cache keys preserve source, manual-publication and style-edi
   const next=await prepare({tiles:dataset.tiles.replace('-1/','-2/')});
   assert.equal(first.withReliefKey('same').revision,next.withReliefKey('same').revision);
   assert.notEqual(first.withReliefKey('same').revision,next.withReliefKey('changed').revision);
-  assert.equal(first.style.sources['qtopo-relief'].tiles[0],dataset.tiles,'cache normalization cannot alter resource URLs');
+  const sourceURL=prepared=>new URL(prepared.style.sources['qtopo-relief'].tiles[0],'http://local.invalid');
+  assert.equal(sourceURL(first).pathname,'/overlays/hillshade/compute-v1/qld/%7Bz%7D/%7Bx%7D/%7By%7D.png');
+  assert.equal(sourceURL(first).searchParams.get('mask'),regionRevision);
+  assert.equal(sourceURL(first).searchParams.get('qld'),epoch+'-1','cache normalization preserves the actual prepared snapshot');
+  assert.equal(sourceURL(next.withReliefKey('same')).searchParams.get('qld'),epoch+'-2','a stable render key must not substitute the snapshot in resource URLs');
   const manual=await prepare({tiles:dataset.tiles+'?base='+'b'.repeat(64)});
   const prepared=await prepare({tiles:`/relief/qld/${'c'.repeat(64)}/{z}/{x}/{y}.png`});
+  assert.equal(sourceURL(manual).searchParams.get('qld'),epoch+'-1');
+  assert.equal(sourceURL(manual).searchParams.get('qldBase'),'b'.repeat(64));
   assert.notEqual(manual.withReliefKey('same').revision,first.withReliefKey('same').revision);
   assert.notEqual(prepared.revision,first.withReliefKey('same').revision);
   assert.equal(prepared.withReliefKey,undefined,'a fixed published source does not adopt automatic survey snapshots');

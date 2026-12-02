@@ -106,7 +106,7 @@ test('CLI accepts bounded stdin and exports JSON for SSH streaming', async t => 
   const catalog = createProfileCatalog(config); await catalog.refresh(true);
   const prepared = await createStyleCache(config).get(createProviders(config).qld, catalog.get(official.id));
   assert.equal(prepared.style.sprite, '/resources/qld/sprites/sprite');
-  assert.equal(prepared.style.glyphs, '/resources/qld/fonts/{fontstack}/{range}.pbf');
+  assert.equal(prepared.style.glyphs, '/resources/auto/fonts/{fontstack}/{range}.pbf', 'QLD retains its original font namespace while settlement labels can use NSW fonts');
 });
 
 test('2 m profile exports editable Readable base styles before any contour dataset is ready', async t => {

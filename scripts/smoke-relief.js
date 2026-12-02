@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const { createCanvas, loadImage } = require('canvas');
 const { EMPTY } = require('../lib/relief');
+const { COMPUTED_ALPHA_SCALE, COMPUTED_SHADE_VERSION } = require('../lib/computed-hillshade');
 const origin = 'http://127.0.0.1:' + (process.env.PORT || 8080);
 const size = Number(process.env.TILE_PX || 1024);
 const xyz = (lon, lat, z) => `${z}/${Math.floor((lon+180)/360*2**z)}/${Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*2**z)}`;
@@ -41,6 +42,10 @@ async function main() {
   assert.ok(catalog.profiles.find(p=>p.id==='default').aliases.includes('readable'));
   assert.ok(!catalog.profiles.some(p=>p.id.includes('mosaic')));
   assert.ok(profile.relief.qld);
+  for (const dataset of Object.values(profile.relief)) {
+    assert.equal(dataset.alphaScale,COMPUTED_ALPHA_SCALE);
+    assert.equal(new URL(dataset.tiles,origin).searchParams.get('shade'),COMPUTED_SHADE_VERSION);
+  }
   const covered = process.env.RELIEF_SMOKE_LON ? xyz(Number(process.env.RELIEF_SMOKE_LON), Number(process.env.RELIEF_SMOKE_LAT), 16) : '15/30258/19054';
   const uncovered = xyz(153.00782,-27.49382,15);
   await fs.mkdir('/tmp/smoke/relief', { recursive: true });
@@ -71,7 +76,7 @@ async function main() {
       assert.equal(p.data[i]+p.data[i+1]+p.data[i+2],0,'overlay contains only black shadow pixels');
       maximumAlpha=Math.max(maximumAlpha,p.data[i+3]);if(p.data[i+3])shadows++;
     }
-    assert.ok(maximumAlpha<128,'shading must stay translucent without an opaque background');
+    assert.ok(maximumAlpha<=90*COMPUTED_ALPHA_SCALE && maximumAlpha<255,'prepared alpha90 cap is scaled once and remains translucent');
     if(name==='covered')assert.ok(shadows>1000,'covered overlay contains visible relief');
     else assert.equal(shadows,0,'missing coverage is fully transparent');
     assert.deepEqual(await get(`/raster/hillshade-overlay/${provider}/${tile}.png`),overlay,'live and finished overlay pixels agree');
@@ -85,6 +90,7 @@ async function main() {
   }
   const missing=await get(`/relief/qld/${'f'.repeat(64)}/15/30258/19054.png`);
   assert.deepEqual(missing,EMPTY);
+  assert.deepEqual(await get(`/relief/qld/${'f'.repeat(64)}/15/30258/19054.png?shade=${COMPUTED_SHADE_VERSION}`),EMPTY,'the scaled source preserves the missing-data fallback');
   assert.ok((await pixels(missing)).data.every(value=>value===0),'missing relief decodes to transparent pixels');
   // Load an unprepared revision through the actual Native renderer, not just
   // HTTP. It must complete a nonblank map with no resource error or retry.
@@ -98,7 +104,7 @@ async function main() {
   const { createRenderer } = require('../lib/render');
   const { loadConfig } = require('../lib/config');
   const style=await (await fetch(origin+'/styles/hillshade/qld.json')).json();
-  style.sources['qtopo-relief'].tiles=[`${origin}/relief/qld/${'e'.repeat(64)}/{z}/{x}/{y}.png`];
+  style.sources['qtopo-relief'].tiles=[`${origin}/relief/qld/${'e'.repeat(64)}/{z}/{x}/{y}.png?shade=${COMPUTED_SHADE_VERSION}`];
   const [z,x,y]=covered.split('/').map(Number), outPath='/tmp/smoke/relief/missing-native.png';
   const renderer=createRenderer(loadConfig());
   const baseStyle = structuredClone(style);

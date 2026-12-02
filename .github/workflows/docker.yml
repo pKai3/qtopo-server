@@ -54,6 +54,7 @@ jobs:
       - name: Exercise optional hillshade and missing-relief native fallback
         run: |
           docker run -d --name qtopo-relief --entrypoint /bin/bash -e NSW_CONTOURS_ENABLED=0 -e RELIEF_AUTO_ENABLED=0 -e CACHE_MIN_FREE_GIB=0 -e PREFETCH_RADIUS=0 -e RENDER_CONCURRENCY=2 -e RENDER_TIMEOUT_SECONDS=90 qtopo:test -c 'python3 test/fixtures/prepare-relief.py /data/relief && exec /usr/bin/tini -g -- ./start.sh'
+          docker exec qtopo-relief node --test test/hillshade-neutral.test.js test/computed-hillshade.test.js test/computed-fallback.test.js
           docker exec qtopo-relief node scripts/smoke-relief.js
           mkdir -p test-results
           docker cp qtopo-relief:/tmp/smoke/. test-results/

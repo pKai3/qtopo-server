@@ -139,7 +139,10 @@ export function validateReview(value, manifest) {
   output.routing=routingSettings(value.routing);
   output.routingProfiles=validateRoutingProfiles(value.routingProfiles);
   const text = (s, max) => typeof s === 'string' && s.length <= max;
-  if (Object.keys(value.cases).some(id => !manifest.cases.some(c => c.id === id))) throw new Error('Unknown case in review');
+  const deletedIds=new Set(manifest.deletedCaseIds||[]);
+  // Permanent deletion records allow old browser reviews and exports to omit
+  // only the removed studies. Unrecognised IDs remain an import error.
+  if (Object.keys(value.cases).some(id => !deletedIds.has(id)&&!manifest.cases.some(c => c.id === id))) throw new Error('Unknown case in review');
   const priorIds = manifest.previousCaseIds?.[value.datasetId];
   for (const c of manifest.cases) {
     const entry = value.cases[c.id];

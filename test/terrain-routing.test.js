@@ -394,15 +394,27 @@ test('faint Strava traces give a proportional travel discount without granting s
       `alpha ${alpha} preserves the existing ground and along-route slope exception boundary`);
   }
 });
-test('Strava departure boundary is unchanged while weaker trace pixels still reduce travel cost',async()=>{
+test('a uniform heat boundary does not establish following while faint pixels still reduce travel cost',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(65,17),start=s.coordinate(8,8),end=s.coordinate(56,8);
   for(const alpha of [118,119]){
     const heat=patternedHeat(s,(x)=>x<32?(alpha/255)**3:0);
     const result=createTerrainRouter(s.grid,s.buffer,{heatmap:heat,useHeatmap:true,useTrails:false,smoothing:false}).route({start,end});
     assert.equal(result.status,'ok');
-    assert.equal(result.metrics.heatmapDepartures,alpha===119?1:0);
-    assert.equal(result.metrics.breakdown.leaveHeatmap,alpha===119?100:0);
+    assert.equal(result.metrics.heatmapDepartures,0);
+    assert.equal(result.metrics.breakdown.leaveHeatmap,0);
     assert.ok(result.metrics.breakdown.distance<result.metrics.length,'both sides of the departure threshold still receive a travel discount');
+  }
+});
+test('actual perpendicular and oblique routes cross broad faint heat without a departure detour',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(129,129),heatmap=patternedHeat(s,x=>((90/255)*Math.exp(-(((x-64)/15)**2)))**3);
+  const weights={ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,heatmapCost:1,heatmapCenter:0};
+  const free=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing:false,weights:{...weights,leaveHeatmap:0}});
+  const protectedRouter=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing:true,weights:{...weights,leaveHeatmap:1000}});
+  for(const [a,b]of [[[8,64],[120,64]],[[8,8],[120,120]]])for(const reverse of [false,true]) {
+    const request={start:s.coordinate(...(reverse?b:a)),end:s.coordinate(...(reverse?a:b))},baseline=free.route(request),route=protectedRouter.route(request);
+    assert.equal(route.status,'ok',route.message);assert.equal(route.metrics.heatmapDepartures,0);assert.equal(route.metrics.breakdown.leaveHeatmap,0);
+    assert.ok(route.metrics.heatmapLength>0,'the route actually crosses the supplied heat');
+    assert.ok(route.metrics.length<=baseline.metrics.length*1.001,'the exit setting cannot send a simple crossing around the trace');
   }
 });
 test('empty retained Strava data does not broaden the search when no discounted travel exists',async()=>{
@@ -429,26 +441,35 @@ test('directed mapped-edge caches preserve fresh routes, costs and arrival-state
 });
 test('a broad faint trace can incur a departure cost but cannot grant a slope exception',async()=>{
   const {createTerrainRouter}=await routerModule,{heatmapTraceSamplers,HEATMAP_STRONG_THRESHOLD}=await import('../tools/route-review/heatmap.mjs');
-  const s=scene(97,97),heatmap=patternedHeat(s,x=>Math.abs(x-40)<16?(100/255)**3:0);
-  const start=s.coordinate(40,48),end=s.coordinate(80,48),samplers=heatmapTraceSamplers(heatmap);
+  const s=scene(97,97,x=>Math.abs(x-40)<3?100:-9999),heatmap=patternedHeat(s,(x,y)=>Math.abs(x-40)<16&&y<64?(100/255)**3:0);
+  const start=s.coordinate(40,8),end=s.coordinate(40,88),samplers=heatmapTraceSamplers(heatmap);
   const xy=[R*start[0]*Math.PI/180,R*Math.asinh(Math.tan(start[1]*Math.PI/180))];
   assert.ok(samplers.travel(...xy)>=HEATMAP_STRONG_THRESHOLD,'width can make a faint core strongly preferred');
   assert.ok(samplers.raw(...xy)<HEATMAP_STRONG_THRESHOLD);
   const result=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing:false}).route({start,end});
   assert.equal(result.status,'ok');assert.equal(result.metrics.heatmapDepartures,1);assert.equal(result.metrics.breakdown.leaveHeatmap,100);
+  const smoothed=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing:true}).route({start,end});
+  assert.equal(smoothed.status,'ok');assert.equal(smoothed.metrics.heatmapDepartures,1);
+  assert.ok(Math.abs(smoothed.metrics.cost-Object.values(smoothed.metrics.breakdown).reduce((a,b)=>a+b,0))<1e-6);
+  const reversed=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing:true}).route({start:end,end:start});
+  assert.equal(reversed.status,'ok');assert.equal(reversed.metrics.heatmapDepartures,0,'entering then ending on the trace is not an exit');
+  const reset=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing:true}).route({start,end,waypoints:[s.coordinate(40,45)]});
+  assert.equal(reset.status,'ok');assert.equal(reset.metrics.heatmapDepartures,0,'required anchors reset following for independent ordered legs');
+  const capped=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,maxHeatStates:1}).route({start,end});
+  assert.equal(capped.status,'budget-exceeded');assert.match(capped.message,/Strava-following memory budget/);assert.equal(capped.points,undefined);assert.equal(capped.extraStateCount,1);
   const steep=scene(97,97,(x,y)=>100+.8*y);
   assert.equal(createTerrainRouter(steep.grid,steep.buffer,{heatmap,useHeatmap:true,useTrails:false,maxSlopeDegrees:15,maxRouteSlopeDegrees:10}).route({start:steep.coordinate(40,20),end:steep.coordinate(40,80)}).status,'blocked-slope');
 });
-test('Strava departure discourages shortcuts, counts exits once, and is directional and optional',async()=>{
+test('starting on a trace is uncommitted, so a short departure or crossing has no inherited exit penalty',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(81,141),start=s.coordinate(25,20),end=s.coordinate(55,20);
   const heatmap=patternedHeat(s,(x,y)=>y>=16&&y<=124&&((Math.abs(x-25)<=4)||(Math.abs(x-55)<=4)||(y>=116&&x>=25&&x<=55))?1:0);
   const weights={ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,heatmapCenter:0};
   const without=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,weights:{...weights,leaveHeatmap:0}}).route({start,end});
-  assert.equal(without.status,'ok');assert.ok(without.metrics.length<40);assert.equal(without.metrics.heatmapDepartures,1);
+  assert.equal(without.status,'ok');assert.ok(without.metrics.length<40);assert.equal(without.metrics.heatmapDepartures,0);
   for(const smoothing of [false,true]){
     const router=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing,weights:{...weights,leaveHeatmap:100}});
-    const kept=router.route({start,end});assert.equal(kept.status,'ok');assert.ok(kept.metrics.length>200);assert.equal(kept.metrics.heatmapDepartures,0);
-    const exited=router.route({start,end:s.coordinate(25,5)});assert.equal(exited.metrics.heatmapDepartures,1);assert.equal(exited.metrics.breakdown.leaveHeatmap,100);
+    const kept=router.route({start,end});assert.equal(kept.status,'ok');assert.ok(kept.metrics.length<40);assert.equal(kept.metrics.heatmapDepartures,0);
+    const exited=router.route({start,end:s.coordinate(25,5)});assert.equal(exited.metrics.heatmapDepartures,0);assert.equal(exited.metrics.breakdown.leaveHeatmap,0);
     const entered=router.route({start:s.coordinate(25,5),end:start});assert.equal(entered.metrics.heatmapDepartures,0);assert.equal(entered.metrics.breakdown.leaveHeatmap,0);
     assert.ok(Math.abs(exited.metrics.cost-Object.values(exited.metrics.breakdown).reduce((a,b)=>a+b,0))<1e-6);
   }
@@ -462,7 +483,8 @@ test('Strava centre preference follows a hairpin core rather than cutting its br
     return Math.exp(-.5*(Math.max(0,d-7)/4)**2);
   });
   const weights={ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveHeatmap:1000};
-  const run=heatmapCenter=>createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,weights:{...weights,heatmapCenter}}).route({start,end});
+  const water={type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[s.coordinate(42,-2),s.coordinate(58,-2),s.coordinate(58,112),s.coordinate(42,112),s.coordinate(42,-2)]]}}]};
+  const run=heatmapCenter=>createTerrainRouter(s.grid,s.buffer,{heatmap,water,useHeatmap:true,useTrails:false,weights:{...weights,heatmapCenter}}).route({start,end});
   const before=run(0),after=run(6);
   assert.equal(before.status,'ok');assert.equal(after.status,'ok');
   const apex=r=>Math.max(...r.points.map(p=>s.cell(p)[1]));

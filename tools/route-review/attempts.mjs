@@ -7,12 +7,12 @@ const isShared = buffer => typeof SharedArrayBuffer !== 'undefined' && buffer in
 // The DEM and native-cell slope memo are shared; search arrays and heaps are
 // private to each router. This is a conservative admission estimate, not a
 // claim about browser memory availability. Never copy a large DEM per leg.
-export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, heatmapBytes = 0,
+export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, heatmapBytes = 0, reservedBytes = 0,
   sharedMemory = typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true,
   maxWorkers = Math.min(4, globalThis.navigator?.hardwareConcurrency || 2),
   memoryBudgetBytes = Math.min(2048 * MiB, (globalThis.navigator?.deviceMemory || 8) * 1024 * MiB * 0.3)} = {}) {
   const cells = grid?.width * grid?.height;
-  if (!sharedMemory || !Number.isSafeInteger(cells) || cells < 1 || !Number.isFinite(bufferBytes)) return {workers:1, shared:false, reason:'Shared memory unavailable'};
+  if (!Number.isSafeInteger(cells) || cells < 1 || !Number.isFinite(bufferBytes)) return {workers:1, shared:false, reason:'Unusable grid dimensions'};
   const [,dx,,y0,,dy] = grid.transform || [];
   const scale = 6371008.8 / 6378137 / Math.cosh((y0 + grid.height * dy / 2) / 6378137);
   if (!(dx > 0 && dy < 0 && scale > 0)) return {workers:1, shared:false, reason:'Unusable grid spacing'};
@@ -26,11 +26,20 @@ export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCo
   const sharedBytes = bufferBytes * (sharedBuffer ? 1 : 2) + cells;
   // 120 bytes/node for typed arrays; allow another 72 plus a fixed reserve for
   // heap entries, trail vertices and worker runtime. Heat has a private memo.
-  const perWorkerBytes = nodes() * 192 + 32 * MiB + heatmapBytes * 3;
-  const limit = Math.max(1, Math.min(4, Math.floor(maxWorkers) || 1, taskCount));
-  const workers = Math.max(1, Math.min(limit, Math.floor((memoryBudgetBytes - sharedBytes) / perWorkerBytes)));
-  return {workers, shared:workers > 1, sharedBytes, perWorkerBytes, estimatedBytes:sharedBytes + workers * perWorkerBytes,
-    memoryBudgetBytes, reason:workers > 1 ? 'Shared DEM and slope cache; bounded private search arrays' : 'Single-worker fallback under the parallel memory/concurrency bound'};
+  // Sustained trace following adds a bounded sparse search-state/transition
+  // reserve and a one-byte direction memo per heat pixel.
+  const heatCommitment=settings.useHeatmap&&(settings.weights?.leaveHeatmap??100)>0;
+  const perWorkerBytes = nodes() * 192 + 32 * MiB + (heatCommitment?64*MiB:0) + heatmapBytes * (heatCommitment?4:3);
+  reservedBytes=Number.isFinite(reservedBytes)?Math.max(0,reservedBytes):0;
+  const limit = sharedMemory?Math.max(1, Math.min(4, Math.floor(maxWorkers) || 1, taskCount)):1;
+  const capacity=Math.floor((memoryBudgetBytes-sharedBytes-reservedBytes)/perWorkerBytes);
+  // If the scorer and even one search worker cannot coexist, let the small
+  // scoring job finish first. A lone router retains the previous fallback.
+  const waitingForMemory=reservedBytes>0&&capacity<1;
+  const workers=waitingForMemory?0:Math.max(1,Math.min(limit,capacity));
+  return {workers, shared:workers > 1, sharedBytes, perWorkerBytes, reservedBytes, waitingForMemory,
+    estimatedBytes:sharedBytes + reservedBytes + workers * perWorkerBytes,
+    memoryBudgetBytes, reason:waitingForMemory?'Waiting for recorded scoring memory':workers > 1 ? 'Shared DEM and slope cache; bounded private search arrays' : 'Single-worker fallback under the parallel memory/concurrency bound'};
 }
 
 export function routeSearchProgress(result) {
@@ -44,7 +53,7 @@ export function routeSearchProgress(result) {
 
 // Geometry edits terminate the old generation. Verified legs may be previewed,
 // but a complete/exportable result requires every leg and one shared budget.
-export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorkers, memoryBudgetBytes,
+export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorkers, memoryBudgetBytes, liveSearchPreview = false,
   sharedMemory = typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true}) {
   const cache = new Map();
   let plan = null, signature = '', worker = null, timer, epoch = 0, active = null;
@@ -59,6 +68,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     slots = []; sections = []; tasks = [];
   }
   function store(key, result) {
+    pending.delete(key);
     cache.delete(key); cache.set(key, result);
     while (cache.size > 100) cache.delete(cache.keys().next().value);
   }
@@ -71,14 +81,21 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     if (!job) { stop(); onUpdate(); return; }
     active = job;
     active.completedLegs=Array((job.waypoints?.length||0)+1);
-    pending.set(job.key, {status:'running',completedLegs:active.completedLegs}); onUpdate();
-    worker.postMessage({type:'route', requestId:job.key, start:job.start, end:job.end, waypoints:job.waypoints, straightLegs:job.straightLegs,streamLegs:true});
+    active.provisionalLegs=Array(active.completedLegs.length);active.streamSearch=liveSearchPreview;
+    pending.set(job.key, {status:'running',completedLegs:active.completedLegs,provisionalLegs:active.provisionalLegs}); onUpdate();
+    worker.postMessage({type:'route', requestId:job.key, start:job.start, end:job.end, waypoints:job.waypoints, straightLegs:job.straightLegs,streamLegs:true,streamSearch:active.streamSearch});
   }
   function validLeg(job,index,result) {
     const anchors=[job.start,...(job.waypoints||[]),job.end],points=result?.points;
     return Number.isInteger(index)&&index>=0&&index<anchors.length-1&&result?.status==='ok'&&Array.isArray(points)&&points.length>=2
       &&points.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))
       &&points[0].every((v,k)=>v===anchors[index][k])&&points.at(-1).every((v,k)=>v===anchors[index+1][k]);
+  }
+  function validPreview(job,index,preview) {
+    const anchors=[job.start,...(job.waypoints||[]),job.end],points=preview?.points;
+    return Number.isInteger(index)&&index>=0&&index<anchors.length-1&&Array.isArray(points)&&points.length>=2
+      &&points.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))
+      &&points[0].every((v,k)=>v===anchors[index][k]);
   }
   function finishStream(job,data) {
     if(data.status!=='ok'||!data.streamedLegs)return data.status==='ok'?data:{...data,completedLegs:job.completedLegs};
@@ -98,16 +115,22 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       if (data.type === 'ready') return next();
       if (data.type === 'error' && !data.requestId) return fail(data.message || 'Could not initialise terrain routing');
       if (!active || data.requestId !== active.key) return;
+      if(data.type==='preview') {
+        if(!liveSearchPreview||!active.streamSearch||active.completedLegs[data.legIndex]||!validPreview(active,data.legIndex,data.preview))return;
+        active.provisionalLegs=active.provisionalLegs.slice();active.provisionalLegs[data.legIndex]=data.preview;
+        pending.set(active.key,{...pending.get(active.key),provisionalLegs:active.provisionalLegs});onUpdate();
+      }
       if(data.type==='leg') {
         if(!validLeg(active,data.legIndex,data.result))return fail('A completed route leg did not match its required stops.');
         if(active.completedLegs[data.legIndex])return;
         active.completedLegs=active.completedLegs.slice();active.completedLegs[data.legIndex]=data.result;
+        if(active.provisionalLegs[data.legIndex]){active.provisionalLegs=active.provisionalLegs.slice();active.provisionalLegs[data.legIndex]=undefined;}
         const previous=pending.get(active.key);
-        pending.set(active.key,{...previous,status:'running',completedLegs:active.completedLegs,progress:{...previous?.progress,
+        pending.set(active.key,{...previous,status:'running',completedLegs:active.completedLegs,provisionalLegs:active.provisionalLegs,progress:{...previous?.progress,
           activeWorkers:1,workerLimit:1,completedLegs:active.completedLegs.filter(Boolean).length,legs:active.completedLegs.length}});onUpdate();
       }
       if (data.type === 'progress') {
-        pending.set(active.key, {status:'running',completedLegs:active.completedLegs, progress:{...data.progress, activeWorkers:1, workerLimit:1, completedLegs:active.completedLegs.filter(Boolean).length}}); onUpdate();
+        pending.set(active.key, {status:'running',completedLegs:active.completedLegs,provisionalLegs:active.provisionalLegs, progress:{...data.progress, activeWorkers:1, workerLimit:1, completedLegs:active.completedLegs.filter(Boolean).length}}); onUpdate();
       }
       if (data.type === 'result') { store(active.key, finishStream(active,data)); active = null; onUpdate(); next(); }
     };
@@ -122,7 +145,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
   function publishProgress(section) {
     if (section.done) return;
     const activeSlots = slots.filter(slot => slot.task?.section === section);
-    pending.set(section.job.key, {status:activeSlots.length || section.completed ? 'running' : 'queued',completedLegs:section.completedLegs, progress:{
+    pending.set(section.job.key, {status:activeSlots.length || section.completed ? 'running' : 'queued',completedLegs:section.completedLegs,provisionalLegs:section.provisionalLegs, progress:{
       expandedNodes:Atomics.load(section.budgetView, 0), maxExpandedNodes:Atomics.load(section.budgetView, 1),
       activeWorkers:activeSlots.length, workerLimit:slots.length, completedLegs:section.completed, legs:section.results.length,
       frontierNodes:activeSlots.reduce((sum, slot) => sum + (slot.progress?.frontierNodes || 0), 0)}});
@@ -144,11 +167,11 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       if (!slot.ready || slot.task) continue;
       const task = tasks.find(t => !t.started && !t.section.done);
       if (!task) continue;
-      task.started = true; slot.task = task; slot.progress = null;
+      task.started = true; task.streamSearch=liveSearchPreview; slot.task = task; slot.progress = null;
       const {section, index} = task;
       section.assumptions ||= slot.assumptions;
       slot.worker.postMessage({type:'route', requestId:task.id, start:section.anchors[index], end:section.anchors[index + 1],
-        waypoints:[], straightLegs:[section.straightLegs[index]], sharedBudget:section.budget});
+        waypoints:[], straightLegs:[section.straightLegs[index]], sharedBudget:section.budget,streamSearch:task.streamSearch});
     }
     for (const section of sections) publishProgress(section);
     onUpdate();
@@ -166,7 +189,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       const straightLegs = job.straightLegs ?? Array(anchors.length - 1).fill(false);
       if (anchors.length > 102 || straightLegs.length !== anchors.length - 1 || !straightLegs.every(v => typeof v === 'boolean')) throw new Error('Invalid ordered route legs');
       const budget = createSharedRouteBudget(plan.settings?.maxExpandedNodes ?? (straightLegs.every(Boolean) ? 0 : MAX_EXPANDED));
-      return {job, anchors, straightLegs, budget, budgetView:new Int32Array(budget), results:Array(anchors.length - 1), completedLegs:Array(anchors.length-1),completed:0, done:false};
+      return {job, anchors, straightLegs, budget, budgetView:new Int32Array(budget), results:Array(anchors.length - 1), completedLegs:Array(anchors.length-1),provisionalLegs:Array(anchors.length-1),completed:0, done:false};
     });
     tasks = sections.flatMap((section, sectionIndex) => Array.from({length:section.results.length}, (_, index) => ({section, index, id:`${generation}:${sectionIndex}:${index}`, started:false})));
     const init = {type:'init', grid:plan.grid, buffer:sharedData.buffer, slopeCellsBuffer:sharedData.slopeCellsBuffer,
@@ -180,10 +203,16 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
         const task = slot.task;
         if (!task || data.requestId !== task.id) return;
         const section = task.section;
+        if(data.type==='preview') {
+          if(section.done||!liveSearchPreview||!task.streamSearch||data.legIndex!==0||!validPreview(section.job,task.index,data.preview))return;
+          section.provisionalLegs=section.provisionalLegs.slice();section.provisionalLegs[task.index]=data.preview;
+          publishProgress(section);onUpdate();
+        }
         if (data.type === 'progress') { slot.progress = data.progress; publishProgress(section); onUpdate(); }
         if (data.type === 'result') {
           slot.task = null; slot.progress = null;
           if (!section.done) {
+            if(section.provisionalLegs[task.index]){section.provisionalLegs=section.provisionalLegs.slice();section.provisionalLegs[task.index]=undefined;}
             if(data.status==='ok'&&!validLeg(section.job,task.index,data))return fail('A completed route leg did not match its required stops.');
             section.results[task.index] = data;
             if (data.status === 'ok') {section.completed++;section.completedLegs=section.completedLegs.slice();section.completedLegs[task.index]=data;}
@@ -196,20 +225,45 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       slot.worker.postMessage(init);
     }
   }
-  function start() {
+  function start(ignoreReservation=false) {
     if (!jobs.some(j => !cache.has(j.key))) return;
     const generation = epoch;
     try {
+      const reservation=plan.memoryReservation;
+      const reservedBytes=!ignoreReservation&&reservation?.active!==false&&typeof reservation?.until?.then==='function'?reservation.bytes:0;
       const admission = routeWorkerPlan({grid:plan.grid, bufferBytes:plan.buffer.byteLength, sharedBuffer:isShared(plan.buffer),
         taskCount:jobs.filter(j => !cache.has(j.key)).reduce((sum, job) => sum + (job.waypoints?.length || 0) + 1, 0), settings:plan.settings,
-        heatmapBytes:routingPreferenceData(plan, plan.settings).heatmap?.data?.byteLength || 0, sharedMemory, maxWorkers, memoryBudgetBytes});
+        heatmapBytes:routingPreferenceData(plan, plan.settings).heatmap?.data?.byteLength || 0, reservedBytes, sharedMemory, maxWorkers, memoryBudgetBytes});
+      if(admission.waitingForMemory) {
+        for(const job of jobs)if(!cache.has(job.key))pending.set(job.key,{status:'queued',message:'Scoring the recording before route calculation…'});
+        onUpdate();
+        const resume=()=>{if(generation===epoch)start(true);};
+        reservation.until.then(resume,resume);return;
+      }
       if (admission.shared) startParallel(generation, admission); else startSequential(generation);
     } catch (error) { fail(error.message); }
   }
   return {
+    // Display preference only: never invalidate a route or change its cost key.
+    // A synchronous search already running cannot receive worker messages, so
+    // opt-in starts with the next request; disabling hides its snapshots now.
+    setSearchPreview(enabled) {
+      liveSearchPreview=enabled===true;
+      if(liveSearchPreview)return;
+      if(active)active.provisionalLegs=Array(active.completedLegs.length);
+      for(const section of sections)section.provisionalLegs=Array(section.results.length);
+      let changed=false;
+      for(const [key,result]of pending)if(result.provisionalLegs?.some(Boolean)){
+        pending.set(key,{...result,provisionalLegs:Array(result.provisionalLegs.length)});changed=true;
+      }
+      if(changed)onUpdate();
+    },
     update(value, retry = false) {
       const dataKey = value.dataKey ?? JSON.stringify([value.grid, value.water ?? null]);
-      const nextSignature = JSON.stringify([value.caseId, dataKey, value.sections.map(s => [s.id, s.start, s.end, s.waypoints, s.straightLegs]), value.settings]);
+      // Resource changes restart only unfinished work; completed route cache
+      // keys stay independent of scheduling. A new scorer must not start next
+      // to a pool admitted after an earlier scorer had already finished.
+      const nextSignature = JSON.stringify([value.caseId, dataKey, value.sections.map(s => [s.id, s.start, s.end, s.waypoints, s.straightLegs]), value.settings, value.memoryReservation?.id]);
       if (!retry && nextSignature === signature) return;
       stop(); plan = {...value, settings:structuredClone(value.settings)}; signature = nextSignature;
       jobs = value.sections.map(s => ({...structuredClone(s), key:keyFor(value.caseId, s, value.settings, dataKey)})); pending = new Map();
@@ -221,6 +275,6 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       const job = jobs.find(j => j.id === sectionId);
       return job ? cache.get(job.key) || pending.get(job.key) : null;
     },
-    reset() { stop(); plan = null; sharedData = null; signature = ''; jobs = []; pending.clear(); },
+    reset() { stop(); plan = null; sharedData = null; signature = ''; jobs = []; pending.clear(); onUpdate(); },
   };
 }

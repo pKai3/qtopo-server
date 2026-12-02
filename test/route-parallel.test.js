@@ -70,7 +70,7 @@ test('independent legs reproduce sequential anchors, smoothing, trail departures
     assert.deepEqual(merged.assumptions.straightOverrides.legIndices, serial.assumptions.straightOverrides.legIndices);
     assert.equal(merged.expandedNodes, serial.expandedNodes);
     if (useHeatmap && !straightLegs.some(Boolean)) {
-      assert.ok(merged.metrics.heatmapDepartures > 0);
+      assert.equal(merged.metrics.heatmapDepartures,0,'a uniform heat swath supplies no trace direction to commit to');
       assert.ok(merged.travelSegments.some(segment => segment.mode === 'heatmap'));
     }
   }
@@ -260,6 +260,12 @@ test('memory admission bounds a 250M-cell DEM and retains sequential fallback wi
   assert.equal(routeWorkerPlan({...options, sharedMemory:false}).workers, 1);
   assert.equal(routeWorkerPlan({...options, memoryBudgetBytes:1024*1024*1024}).workers, 1);
   assert.equal(routeWorkerPlan({...options, grid:s.grid, bufferBytes:s.buffer.byteLength, taskCount:2}).workers, 2);
+  const heatmapBytes=512*512,withoutExit=routeWorkerPlan({...options,heatmapBytes,settings:{useHeatmap:true,weights:{leaveHeatmap:0}}});
+  const withExit=routeWorkerPlan({...options,heatmapBytes,settings:{useHeatmap:true,weights:{leaveHeatmap:100}}});
+  assert.equal(withExit.perWorkerBytes-withoutExit.perWorkerBytes,64*1024*1024+heatmapBytes,
+    'sustained Strava following reserves bounded sparse states plus a byte per heat pixel for direction');
+  assert.equal(routeWorkerPlan({...options,heatmapBytes,settings:{useHeatmap:false,weights:{leaveHeatmap:100}}}).perWorkerBytes,withoutExit.perWorkerBytes,
+    'disabled heat routing does not reserve commitment state');
 });
 
 test('one section failure leaves other sections running with their own budget; a worker crash fails pending work', async t => {

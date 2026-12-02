@@ -26,11 +26,12 @@ export function studyNeedsAttention(job) {
 }
 
 export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
-  onPreparation=()=>{},onLibraryChange=async()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{},onEditArea=async()=>{}}) {
+  onPreparation=()=>{},onLibraryChange=async()=>{},onDelete=()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{},onEditArea=async()=>{}}) {
   const $=id=>document.getElementById(id),panel=$('study-editor');
   let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false,active=false,preparing=false,editingId=null;
   let points=[],gpxPoints=[],gpxParts=[],history=[],pickIndex=null,searchResult=null,librarySignature,gpxRevision=0;
   let boundsMode='auto',customBounds=null,areaContext=null,failedRecording=false,nativeSpacing=1,pendingArea=null,boundsInputError=false,studyKind='endpoints';
+  const deletedIds=new Set(),removing=new Map();let pollRevision=0,latestJobs=[],retryingCleanup=false;
   async function api(url,body) {
     const response=await fetch(reviewPath(url),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const result=await response.json();
@@ -107,12 +108,30 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     await onDraftEnd({preparing});
     if(job)onPreparation(job);else onPreparation(null);$('new-study').disabled=!enabled;
   }
-  async function removeCase(id) {
-    await api('/api/studies/delete',{caseId:id});
-    if(pending===id){pending=null;await close();}
-    librarySignature=undefined;
-    await refresh();
-    $('deleted-studies').open=true;
+  async function forgetCase(id) {
+    if(deletedIds.has(id))return;
+    deletedIds.add(id);
+    const pendingDeleted=pending===id||pendingArea?.request.caseId===id||latestJobs.some(job=>job.id===pending&&(job.caseId||job.id)===id);
+    const editingDeleted=editingId===id||areaContext?.request.caseId===id;
+    if(pendingDeleted){pending=null;pendingArea=null;}
+    await onDelete(id);
+    if(editingDeleted||pendingDeleted&&preparing&&!active)await close();
+    if(editingDeleted){editingId=null;areaContext=null;}
+  }
+  function removeCase(id) {
+    if(removing.has(id))return removing.get(id);
+    const operation=(async()=>{
+      pollRevision++;clearTimeout(timer);
+      try {
+        const result=await api('/api/studies/delete',{caseId:id});
+        pollRevision++;await forgetCase(id);librarySignature=undefined;
+        try{await onLibraryChange();}catch(error){jobError(`Study deleted. ${error.message}`);}
+        return result;
+      } finally {
+        removing.delete(id);await refresh();
+      }
+    })();
+    removing.set(id,operation);return operation;
   }
   function show(job) {
     const item=document.createElement('div'),title=document.createElement('strong'),status=document.createElement('p');
@@ -154,44 +173,49 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     }
     return item;
   }
-  function showDeleted(item) {
-    const row=document.createElement('div'),name=document.createElement('span'),restore=document.createElement('button');
-    row.className='deleted-study';name.textContent=item.title;restore.className='text-button';restore.textContent='Restore';restore.setAttribute('aria-label',`Restore study ${item.title}`);
-    restore.onclick=async()=>{restore.disabled=true;try{
-      await api('/api/studies/restore',{caseId:item.id});librarySignature=undefined;await refresh();await onLibraryChange({preferredId:item.id});
-    }catch(e){jobError(e.message);restore.disabled=false;}};
-    row.append(name,restore);return row;
-  }
   async function refreshNow() {
     clearTimeout(timer);
+    if(removing.size){timer=setTimeout(refresh,1000);return;}
+    const revision=pollRevision;
     try {
-      const result=await api('/api/studies');enabled=result.enabled;
+      const result=await api('/api/studies');if(revision!==pollRevision)return;
+      enabled=result.enabled;
       $('study-job-error').textContent='';$('new-study').disabled=!enabled||active;
       if(!enabled){$('study-job-list').replaceChildren();$('study-jobs').hidden=true;return;}
-      const jobs=result.jobs||[],attention=jobs.filter(studyNeedsAttention),running=attention.filter(j=>['queued','running'].includes(j.state)||Object.values(j.display||{}).some(item=>['queued','running'].includes(item?.state))),deleted=result.deletedStudies||[];
-      $('study-job-list').replaceChildren(...attention.slice().reverse().map(show));$('study-jobs').hidden=!attention.length;
+      for(const id of result.deletedCaseIds||[])await forgetCase(id);
+      if(revision!==pollRevision)return;
+      const jobs=(result.jobs||[]).filter(job=>!deletedIds.has(job.caseId||job.id));latestJobs=jobs;
+      const attention=jobs.filter(studyNeedsAttention),running=attention.filter(j=>['queued','running'].includes(j.state)||Object.values(j.display||{}).some(item=>['queued','running'].includes(item?.state)));
+      const cleanup=result.deletionCleanup||{},cleaning=cleanup.pending>0||cleanup.failed>0;
+      $('study-job-list').replaceChildren(...attention.slice().reverse().map(show));$('study-jobs').hidden=!attention.length&&!cleaning;
       $('study-job-count').textContent=running.length?` · ${running.length} preparing`:'';
-      $('deleted-studies').hidden=!deleted.length;$('deleted-study-list').replaceChildren(...deleted.map(showDeleted));
+      $('study-job-error').textContent=cleanup.failed>0?`Study removed; file cleanup needs attention. ${cleanup.message||''}`:cleanup.pending>0?'Study removed; file cleanup will finish after current preparation.':'';
+      $('retry-study-cleanup').hidden=!(cleanup.failed>0);$('retry-study-cleanup').disabled=retryingCleanup;
       $('study-fetch-help').textContent=result.fetchingConfigured
         ?'Terrain and mapped water download automatically when needed. QLD and NSW are connected; existing prepared terrain can also be reused.'
         :'Downloaded terrain can be reused. The shared fetcher is not connected to this viewer yet.';
-      const signature=JSON.stringify([deleted,jobs.filter(j=>j.routingReady).map(j=>[j.caseId,j.assetRevision,j.displayRevision])]);
+      const signature=JSON.stringify([[...deletedIds].sort(),jobs.filter(j=>j.routingReady).map(j=>[j.caseId,j.assetRevision,j.displayRevision])]);
       if(signature!==librarySignature){librarySignature=signature;await onLibraryChange();}
+      if(revision!==pollRevision)return;
       try{await onCoverageJobs(jobs);}catch(error){jobError(error.message);}
+      if(revision!==pollRevision)return;
       if(preparing)onPreparation(jobs.find(j=>j.id===pending)||null);
       const areaReady=pendingArea&&jobs.find(j=>j.id===pending&&(j.state==='ready'||j.routingReady));
       if(areaReady&&!active) {
         await onCoverageReady(areaReady);
+        if(revision!==pollRevision||deletedIds.has(areaReady.caseId))return;
         if(pendingArea.fingerprint&&pendingArea.fingerprint!==areaReady.requestFingerprint) {
           const next=await api('/api/studies/coverage',pendingArea.request);
+          if(revision!==pollRevision)return;
           pendingArea.fingerprint=next.requestedFingerprint;pending=next.id;
           if(next.state==='ready'){pendingArea=null;pending=null;await close();await onCoverageReady(next);}else onPreparation(next);
         } else {pendingArea=null;pending=null;await close();await onCoverageReady(areaReady);}
       }
       const ready=pending&&jobs.find(j=>j.id===pending&&(j.state==='ready'||j.routingReady)&&j.mode!=='coverage');
-      if(ready){pending=null;if(!active){preparing=false;onPreparation(null);await onDraftEnd({restore:false});await onReady(ready.caseId||ready.id);}}
-      timer=setTimeout(refresh,running.length?1000:10000);
-    }catch(error){jobError(error.message);timer=setTimeout(refresh,10000);}
+      if(ready){pending=null;if(!active){preparing=false;onPreparation(null);await onDraftEnd({restore:false});if(revision!==pollRevision||deletedIds.has(ready.caseId||ready.id))return;await onReady(ready.caseId||ready.id);}}
+      if(revision!==pollRevision)return;
+      timer=setTimeout(refresh,running.length||cleanup.pending>0?1000:10000);
+    }catch(error){if(revision===pollRevision){jobError(error.message);timer=setTimeout(refresh,10000);}}
   }
   async function refresh() {
     if(refreshing){refreshAgain=true;return refreshing;}
@@ -223,6 +247,11 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     try{await onDraftStart();renderDraft({fit:!!request||!!area});$(area?'study-bounds-mode':'study-title').focus();}catch(e){setError(e.message);}
   }
   $('new-study').onclick=()=>open();
+  $('retry-study-cleanup').onclick=async()=>{
+    if(retryingCleanup)return;retryingCleanup=true;$('retry-study-cleanup').disabled=true;
+    try{await api('/api/studies/cleanup',{});await refresh();}catch(error){jobError(error.message);}
+    finally{retryingCleanup=false;$('retry-study-cleanup').disabled=false;}
+  };
   $('close-study').onclick=()=>close();
   $('study-margin').onchange=()=>renderDraft();
   $('study-bounds-mode').onchange=()=>{boundsInputError=false;setError('');boundsMode=$('study-bounds-mode').value;if(boundsMode==='custom')customBounds=automaticStudyBounds(requiredPoints(),Number($('study-margin').value));else customBounds=null;renderDraft();};

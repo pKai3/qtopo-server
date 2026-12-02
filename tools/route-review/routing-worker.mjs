@@ -16,7 +16,8 @@ self.onmessage = ({ data }) => {
       return;
     }
     const result = router.route(data, progress => self.postMessage({ type: 'progress', requestId: data.requestId, progress }),
-      data.streamLegs ? (legIndex,result) => self.postMessage({type:'leg',requestId:data.requestId,legIndex,result}) : undefined);
+      data.streamLegs ? (legIndex,result) => self.postMessage({type:'leg',requestId:data.requestId,legIndex,result}) : undefined,
+      data.streamSearch ? (legIndex,preview) => self.postMessage({type:'preview',requestId:data.requestId,legIndex,preview}) : undefined);
     if(data.streamLegs&&result.status==='ok') {
       // Every native point already crossed the worker boundary exactly once.
       const {points,...summary}=result;

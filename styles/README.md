@@ -20,6 +20,13 @@ row. `node scripts/format-styles.js` formats this folder; pass filenames to form
 other exports, or `--check` to check without writing. Export, sync and generation
 use this layout automatically. Values, key order and drawing order are preserved.
 
+QLD's prepared overview follows the NSW feature hierarchy through zoom 6, with
+its existing detailed cartography returning at zoom 7. City and town labels use
+the matching NSW profile's font and size hierarchy, including Mobile scaling.
+The saved source JSON is not rewritten. Prepared QLD styles use namespaced font
+requests so Public Sans comes from NSW while other QLD labels keep their original
+font publisher; exported styles retain these routes when synced again.
+
 Live cartography revisions are maintained on `codex/live-styles`. Pushes to that
 branch do not trigger the Docker release workflow. Application releases remain
 on `master`; style changes can be synced independently.

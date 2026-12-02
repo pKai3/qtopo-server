@@ -44,7 +44,7 @@ test('hillshade summary is compact and detailed metrics remain separate',async()
   assert.equal(details['Download workers'],'16 / 32');assert.equal(details['Transferred'],'1.0 MiB');
   assert.equal(details['QLD at this scale'],'12.30 km²');assert.equal(details['Service / download'],'2.0 s');
   assert.equal(reliefStatus({enabled:true,phase:'waiting-space'}),'Reclaiming cache space');
-  assert.match(reliefStatus({enabled:false},{overlay:true}),/transparent/);
+  assert.match(reliefStatus({enabled:false},{overlay:true}),/raster hillshade elsewhere/);
   assert.equal(reliefStatus({...status,phase:'waiting-memory'}),'16 downloading · 2 processing · waiting for memory');
   const memory=Object.fromEntries(reliefDetails({...status,memory:{workingBytes:3*1024**3,limitBytes:6*1024**3,reservedBytes:2*1024**3,processingReserveBytes:256*1024**2,headroomBytes:512*1024**2}}));
   assert.equal(memory['Memory at last admission check'],'3.00 GiB / 6.00 GiB');assert.equal(memory['Worker growth reserved'],'2.00 GiB');

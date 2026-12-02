@@ -1,7 +1,10 @@
 {
   "version": 8,
   "name": "Global vector hillshade · transparent shadows",
-  "metadata": { "qtopo:source": "https://basemaps.arcgis.com/arcgis/rest/services/World_Hillshade_v2/VectorTileServer" },
+  "metadata": {
+    "qtopo:source": "https://basemaps.arcgis.com/arcgis/rest/services/World_Hillshade_v2/VectorTileServer",
+    "qtopo:shadow-categories": "0–3 are the source's Very Strong, Strong, Moderate and Light shadows. Full-tile Shadow Base (6) and overlaid highlights (5,4) are background/illumination, not transparent shadows."
+  },
   "sources": {
     "global-vector-hillshade": {
       "type": "vector",
@@ -16,10 +19,11 @@
     "type": "fill",
     "source": "global-vector-hillshade",
     "source-layer": "Hillshade",
+    "filter": ["in", ["get", "_symbol"], ["literal", [0, 1, 2, 3]]],
     "paint": {
       "fill-color": "#000000",
       "fill-antialias": false,
-      "fill-opacity": ["*", 0.4, ["match", ["get", "_symbol"], 0, 0.509804, 1, 0.376471, 2, 0.313725, 3, 0.180392, 4, 0.015686, 5, 0.070588, 6, 0.12549, 0]]
+      "fill-opacity": ["*", 0.4, ["match", ["get", "_symbol"], 0, 0.509804, 1, 0.376471, 2, 0.313725, 3, 0.180392, 0]]
     }
   }]
 }

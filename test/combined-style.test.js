@@ -70,16 +70,18 @@ test('combined browser style namespaces resources, clips every vector source and
   for (const [id, source] of Object.entries(style.sources)) if (source.type === 'vector') {
     const url = new URL(source.tiles[0], 'http://localhost'), region = id.split(':')[0];
     assert.equal(url.searchParams.get('region'), region);
+    assert.equal(url.searchParams.get('mask'), require('../lib/vector-regions').regionRevision, 'boundary changes invalidate browser tile caches');
     assert.equal(source.sparse === true, url.pathname.startsWith('/vector/nsw/'));
     if (id === 'qld:qld') assert.equal(url.searchParams.get('values'), '2');
   }
   const prepared = style.sources[`nsw:${NSW_CONTOUR_SOURCE}`];
-  assert.match(prepared.tiles[0], /\?region=nsw$/); assert.ok(!prepared.sparse);
+  assert.match(prepared.tiles[0], /\?region=nsw&mask=[a-f0-9]+$/); assert.ok(!prepared.sparse);
   assert.ok(!style.layers.some(l => l.type === 'raster' || l.type === 'hillshade'));
   for (const layer of style.layers) {
     if (layer.layout?.['text-font']) {
       const font = combinedGlyphRequest(layer.layout['text-font'].join(','));
-      assert.equal(font.provider, layer.id.startsWith('qld:') ? 'local' : layer.id.split(':')[0]);
+      const qldFont = layer['source-layer'] === 'Populated Place' ? 'nsw' : 'local';
+      assert.equal(font.provider, layer.id.startsWith('qld:') ? qldFont : layer.id.split(':')[0]);
     }
     if (typeof layer.layout?.['icon-image'] === 'string') assert.ok(layer.layout['icon-image'].startsWith(layer.id.split(':')[0] + ':'));
   }
@@ -103,6 +105,24 @@ test('native NSW availability never removes world, QLD or prepared contours, and
   assert.match(original.style.sources['qld:qld'].tiles[0], /values=2/);
   const changed = { ...providers, 'world-contours': { ...providers['world-contours'], cacheId: 'changed-upstream' } };
   assert.notEqual((await cache.getAuto(changed, profile)).revision, original.revision);
+});
+
+test('native combined styles use the display zoom for every region even when NSW overzooms an older source', async t => {
+  const { providers, cache } = await setup(t), profile = { ...getProfile('readable'), contourDataset };
+  const low = await cache.getAuto(providers, profile, { nswZoom: 5, regionDetail: 5 });
+  const high = await cache.getAuto(providers, profile, { nswZoom: 5, regionDetail: 14 });
+  for (const [prepared, detail] of [[low, '5'], [high, '14']]) for (const source of Object.values(prepared.style.sources)) for (const url of source.tiles || []) {
+    const query = new URLSearchParams(url.split('?')[1]);
+    if (query.has('region')) assert.equal(query.get('regionDetail'), detail);
+  }
+  assert.equal(high.style.sources['nsw:esri'].maxzoom, 5); assert.notEqual(low.revision, high.revision);
+  const overview = await cache.getAuto(providers, profile, { nswZoom: 2, regionDetail: 2 });
+  for (const [id, source] of Object.entries(overview.style.sources)) for (const url of source.tiles || []) {
+    const query = new URLSearchParams(url.split('?')[1]);
+    if (id.startsWith('world:')) assert.equal(query.has('region'), false, 'World context remains visible below display zoom3');
+  }
+  assert.equal(new URLSearchParams(overview.style.sources['qld:qld'].tiles[0].split('?')[1]).get('regionDetail'), '2');
+  await assert.rejects(cache.getAuto(providers, profile, { regionDetail: 3.5 }), /display zoom/);
 });
 
 test('default native raster adds Light once under labels; unshaded and split variants stay independent', async t => {

@@ -27,7 +27,7 @@ test('Show GPX controls the full recording, selected sections and gaps independe
     layerOpacities:{'show-recorded':{value:.6},'show-attempts':{value:.8}},setLayerOpacity:(id,value)=>opacities.set(id,value)});
   $('show-recorded').checked=false;applyLayers();
   for(const id of ['recorded','recorded-halo','gaps','sections','sections-halo']){assert.equal(layouts.get(id),'none');assert.equal(opacities.get(id),.6);}
-  for(const id of ['attempts','attempts-halo','attempts-pending','attempts-pending-halo','overrides','overrides-halo']){assert.equal(layouts.get(id),'visible');assert.equal(opacities.get(id),.8);}
+  for(const id of ['attempts','attempts-halo','attempts-pending','attempts-pending-halo','attempts-provisional','attempts-provisional-halo','overrides','overrides-halo']){assert.equal(layouts.get(id),'visible');assert.equal(opacities.get(id),.8);}
   $('show-recorded').checked=true;$('show-attempts').checked=false;applyLayers();
   assert.equal(layouts.get('recorded'),'visible');assert.equal(layouts.get('sections'),'visible');assert.equal(layouts.get('attempts'),'none');
 });
@@ -112,8 +112,8 @@ test('Study DEM slider scales to 70% without changing stored ratios, image sourc
     addLayer(layer,before){const i=style.layers.findIndex(l=>l.id===before);style.layers.splice(i<0?style.layers.length:i,0,layer);},
     removeLayer(id){style.layers=style.layers.filter(l=>l.id!==id);},
     setLayoutProperty(id,key,value){this.getLayer(id).layout[key]=value;},setPaintProperty(id,key,value){this.getLayer(id).paint[key]=value;}};
-  const overlayControls={value:{hillshade:'compute',hillshadeOpacity:1,heatmap:false}},overlays=createMapOverlays(map);
-  const {applyMapOverlays}=functions(['applyMapOverlays'],{map,overlays,overlayControls,notice:message=>assert.fail(message)});
+  const overlayControls={value:{hillshade:'compute',hillshadeOpacity:1,heatmap:false,heatmapActivity:'all'}},overlays=createMapOverlays(map);
+  const {applyMapOverlays}=functions(['applyMapOverlays'],{map,overlays,overlayControls,state:{data:null,ready:false},processedHeatmap:undefined,notice:message=>assert.fail(message)});
   for(const [ratio,effective]of [[0,0],[.25,.175],[.5,.35],[1,.7]]) {
     overlayControls.value.hillshadeOpacity=ratio;await applyMapOverlays();
     assert.equal(relief.paint['raster-opacity'],effective);
@@ -137,23 +137,57 @@ test('completed-leg geometry updates only on leg, anchor, selection or map-sourc
   const anchors=[[152,-28],[152.01,-28.01],[152.02,-28.02]],segment={id:'s',waypoints:[{point:anchors[1]}]};
   const state={ready:true,selected:'section:s',c:{},data:{recording:null}},sources=new Map(),calls=[];
   const install=id=>sources.set(id,{setData(data){this.data=data;calls.push(id);}});
-  ['attempts','overrides','attempts-pending'].forEach(install);
+  ['attempts','overrides','attempts-pending','attempts-provisional'].forEach(install);
   let result={status:'running',completedLegs:Array(2)},edited=false;
   const {renderAttemptGeometry}=functions(['renderAttemptGeometry'],{state,currentEntry:()=>({segments:[segment]}),
     attempts:{result:()=>result},sectionEndpoints:()=>({start:anchors[0],end:anchors[2]}),attemptBeingEdited:()=>edited,
-    map:{getSource:id=>sources.get(id)},routeAttemptFeatures,attemptGeometrySnapshot:undefined});
+    map:{getSource:id=>sources.get(id)},routeAttemptFeatures,attemptGeometrySnapshot:undefined,pendingRouteAnimation:undefined});
   renderAttemptGeometry();assert.equal(sources.get('attempts-pending').data.features.length,2);
-  result={...result,progress:{expandedNodes:10000}};renderAttemptGeometry();assert.equal(calls.length,3,'search progress does not serialise the existing GeoJSON again');
+  result={...result,progress:{expandedNodes:10000}};renderAttemptGeometry();assert.equal(calls.length,4,'search progress does not serialise the existing GeoJSON again');
   const leg={status:'ok',points:[anchors[1],[152.015,-28.012],anchors[2]]};
   result={...result,completedLegs:[undefined,leg]};renderAttemptGeometry();
-  assert.equal(calls.length,6);assert.deepEqual(sources.get('attempts').data.features[0].geometry.coordinates,leg.points);
+  assert.equal(calls.length,8);assert.deepEqual(sources.get('attempts').data.features[0].geometry.coordinates,leg.points);
   assert.equal(sources.get('attempts-pending').data.features.length,1);
-  result={...result,status:'budget-exceeded'};renderAttemptGeometry();assert.equal(calls.length,6,'a failure preserves the already displayed verified leg');
-  install('attempts');renderAttemptGeometry();assert.equal(calls.length,9,'a style rebuild restores route sources');
+  result={...result,provisionalLegs:[{points:[anchors[0],[152.004,-28.005]]}]};renderAttemptGeometry();
+  assert.equal(calls.length,10);assert.deepEqual(calls.slice(-2),['attempts-pending','attempts-provisional'],'live snapshots do not upload or serialise unchanged completed paths');
+  assert.equal(sources.get('attempts-provisional').data.features.length,1);
+  result={...result,status:'budget-exceeded'};renderAttemptGeometry();assert.equal(calls.length,12,'failure clears only provisional paths and restores unfinished joins');
+  assert.equal(sources.get('attempts-provisional').data.features.length,0);
+  assert.deepEqual(sources.get('attempts').data.features[0].geometry.coordinates,leg.points);
+  install('attempts');renderAttemptGeometry();assert.equal(calls.length,16,'a style rebuild restores route sources');
   edited=true;renderAttemptGeometry();assert.equal(sources.get('attempts').data.features.length,0);assert.equal(sources.get('attempts-pending').data.features.length,0);
   edited=false;segment.waypoints[0].point=[152.011,-28.01];result={status:'queued'};renderAttemptGeometry();
   assert.equal(sources.get('attempts').data.features.length,0,'changed stops never retain obsolete finished legs');
   assert.deepEqual(sources.get('attempts-pending').data.features[0].geometry.coordinates[1],segment.waypoints[0].point);
+  result={status:'running',provisionalLegs:[{points:[anchors[0],[152.002,-28.003]]}]};renderAttemptGeometry();
+  state.ready=false;renderAttemptGeometry();
+  for(const item of sources.values())assert.equal(item.data.features.length,0,'leaving a study immediately clears all route geometry');
+});
+
+test('live preview is an optional browser display preference, separate from route costs and recalculation',()=>{
+  const html=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/index.html'),'utf8');
+  const input=html.match(/<input id="live-search-preview"[^>]*>/)?.[0];
+  assert.ok(input);assert.doesNotMatch(input,/checked/);assert.ok(html.indexOf(input)>html.indexOf('id="routing-settings"'));
+  const control={},calls=[],writes=[];
+  const {setLiveSearchPreview}=functions(['setLiveSearchPreview'],{$:()=>control,attempts:{setSearchPreview:value=>calls.push(value)},
+    localStorage:{setItem:(...value)=>writes.push(value)}});
+  setLiveSearchPreview(true,false);assert.equal(control.checked,true);assert.deepEqual(calls,[true]);assert.deepEqual(writes,[]);
+  setLiveSearchPreview(false);assert.equal(control.checked,false);assert.deepEqual(writes,[['qtopo-review-live-search-preview','false']]);
+});
+
+test('map A and B retain orange identity for endpoint, GPX and drawn routes',()=>{
+  const points=[[152,-28],[152.01,-28.01]],s={id:'s',waypoints:[{id:'stop',point:[152.005,-28.005]}]},sources=new Map();let route=null;
+  const state={ready:true,c:{kind:'endpoints'},data:{recording:null},selected:'section:s',drawing:false,picking:null};
+  const feature=(geometry,properties)=>({geometry,properties});
+  const {renderGeometry}=functions(['renderGeometry'],{state,currentEntry:()=>({routes:[],segments:[s]}),alternative:()=>route,section:()=>s,
+    isEndpointCase:c=>c.kind==='endpoints',sectionEndpoints:()=>({start:points[0],end:points[1]}),selectedPoints:()=>points,recordingParts:()=>[points],
+    feature,line:(coordinates,properties)=>feature({type:'LineString',coordinates},properties),ENDPOINT_COLOR:'#c26a31',renderAttemptGeometry(){},$:()=>({checked:true}),
+    map:{getSource(id){if(!sources.has(id))sources.set(id,{setData(value){this.data=value;}});return sources.get(id);},getCanvas:()=>({style:{}})}});
+  for(const kind of ['endpoints','recording','drawn']) {
+    state.c.kind=kind;state.data.recording=kind==='recording'?{points,gaps:[]}:null;route=kind==='drawn'?{points}:null;
+    renderGeometry();assert.deepEqual(sources.get('ends').data.features.map(item=>[item.properties.label,item.properties.color]),[['A','#c26a31'],['B','#c26a31']]);
+    assert.equal(sources.get('waypoints').data.features[0].properties.label,'1');
+  }
 });
 
 test('route GPX export is visible in the status header and refuses incomplete or failed leg previews',()=>{
@@ -163,7 +197,7 @@ test('route GPX export is visible in the status header and refuses incomplete or
   assert.ok(button>html.indexOf('id="route-status"')&&button<html.indexOf('id="route-status-retry"'));
   assert.match(html.slice(button,button+110),/disabled>Export route GPX/);
   const start=source.indexOf("$('export-attempt').onclick=()=>{"),end=source.indexOf("\n$('remove-section')",start);
-  const control={},exports=[],s={id:'s',name:'Study',notes:'',waypoints:[]};let result={status:'running',completedLegs:[{status:'ok',points:[[1,2],[3,4]]}]};
+  const control={},exports=[],s={id:'s',name:'Study',notes:'',waypoints:[]};let result={status:'running',completedLegs:[{status:'ok',points:[[1,2],[3,4]]}],provisionalLegs:[{points:[[3,4],[4,5]]}]};
   const deps={$:()=>control,section:()=>s,attempts:{result:()=>result},state:{c:{id:'study',source:{title:'DEM'}},review:{routing:{}},data:{sample:()=>100}},
     sourceResolution:()=> '1 m DEM',routeGpx:route=>route.points,showExport:(...args)=>exports.push(args),notice:message=>assert.fail(message)};
   new Function(...Object.keys(deps),source.slice(start,end))(...Object.values(deps));
@@ -207,6 +241,36 @@ test('display-only validation preserves rendered waypoint references so later ed
   waypoint.name='Typed after contours completed';assert.equal(review.cases.study.segments[0].waypoints[0].name,waypoint.name);
   const changed=structuredClone(review);changed.cases.study.segments.push({waypoints:[]});
   assert.notEqual(preserveValidatedEntries(review,changed).cases.study,review.cases.study,'actual migrations are retained');
+});
+
+test('successful study deletion removes only its browser work and cached assets, and stale manifests cannot revive it',()=>{
+  const removed={id:'removed'},kept={id:'kept'},oldManifest={datasetId:'same',cases:[removed,kept]};
+  const state={manifest:oldManifest,review:{cases:{removed:{notes:'Delete'},kept:{notes:'Keep'}}},histories:new Map([['removed',[1]],['kept',[2]]]),c:removed,data:{buffer:1},ready:true,generation:4};
+  const deletedStudyIds=new Set(),cache=new Map([['removed@one',{shade:'blob:one'}],['removed@two',{shade:'blob:two'}],['kept@one',{shade:'blob:keep'}]]);
+  const values=new Map([['qtopo-study-context:removed','old'],['qtopo-study-context:kept','keep'],['qtopo-review-last-case','removed'],['routing-preferences','keep']]);
+  const localStorage={getItem:key=>values.get(key),removeItem:key=>values.delete(key)},revoked=[],stopped=[];let saved=0;
+  const {removeStudyFromBrowser,applyStudyDeletions}=functions(['forgetStudy','applyStudyDeletions','removeStudyFromBrowser'],{state,cache,deletedStudyIds,localStorage,
+    URL:{revokeObjectURL:url=>revoked.push(url)},draftReturnId:'removed',draftReturnReady:true,abort:{abort:()=>stopped.push('load')},coverage:{deactivate:()=>stopped.push('coverage')},attempts:{reset:()=>stopped.push('route')},recordedScores:{reset:()=>stopped.push('recorded-score')},waypointReorder:{cancel(){}},studyContextView:{clear(){}},
+    processedHeatmap:{update:(_settings,context)=>{assert.deepEqual(context,{});stopped.push('processed');}},overlayControls:{value:{}},
+    profileMarkers:[{remove:()=>stopped.push('profile')}],$:()=>({}),renderCaseOptions(){},save(){saved++;}});
+  removeStudyFromBrowser('removed');
+  assert.deepEqual(state.manifest.cases,[kept]);assert.deepEqual(state.review.cases,{kept:{notes:'Keep'}});assert.equal(saved,1);
+  assert.deepEqual([...state.histories.keys()],['kept']);assert.deepEqual([...cache.keys()],['kept@one']);assert.deepEqual(revoked,['blob:one','blob:two']);
+  assert.deepEqual([...values.keys()],['qtopo-study-context:kept','routing-preferences']);assert.equal(state.c,null);assert.equal(state.data,null);assert.equal(state.ready,false);assert.equal(state.generation,5);
+  assert.deepEqual(stopped,['load','coverage','route','recorded-score','processed','profile']);
+  assert.deepEqual(applyStudyDeletions(oldManifest).cases,[kept],'an already requested manifest with the old case is filtered by permanent deletion proof');
+  assert.deepEqual(revoked,['blob:one','blob:two'],'already released assets are not released again');
+});
+
+test('deleting the selected study chooses a remaining case or empty view while an unrelated draft stays open',async()=>{
+  let cases=[{id:'kept'}],fail=false,empty=0;const selected=[],state={c:null},studyEditor={previewing:false},control={};
+  const {refreshLibrary}=functions(['refreshLibrary'],{state,studyEditor,$:()=>control,visibleCases:()=>cases,
+    refreshManifest:async()=>{if(fail)throw new Error('Offline');},selectCase:async id=>selected.push(id),showEmptyStudy:()=>empty++});
+  await refreshLibrary();assert.deepEqual(selected,['kept']);assert.equal(control.value,'kept');
+  cases=[];await refreshLibrary();assert.equal(empty,1);
+  studyEditor.previewing=true;cases=[{id:'other'}];await refreshLibrary();assert.deepEqual(selected,['kept']);
+  studyEditor.previewing=false;fail=true;await assert.rejects(refreshLibrary(),/Offline/);
+  assert.deepEqual(selected,['kept','other'],'a successful deletion can still fall back from its local manifest if the refresh fails');
 });
 
 function displayHarness({fetchAsset=async()=>new ArrayBuffer(32),data:initial={}}={}) {
@@ -260,8 +324,12 @@ test('combined basemap contours have one active source per region and local revi
   const empty=()=>({type:'FeatureCollection',features:[]}),feature=(geometry,properties={})=>({type:'Feature',geometry,properties});
   const {caseStyle}=functions(['caseStyle'],{state,composeReviewStyle,downloadChunkLayers,font:['Open Sans Regular,Arial Unicode MS Regular'],
     location:{origin:'http://localhost'},reviewPath:x=>x,caseAssetBase:c=>`/data/${c.id}/revisions/${c.assetRevision}`,empty,feature,
-    line:(coordinates,properties)=>feature({type:'LineString',coordinates},properties),ROUTE_COLORS:{trail:'#123',heatmap:'#234',bushbash:'#345'},OVERRIDE_COLOR:'#456',PENDING_ROUTE_COLOR:'#567'});
+    line:(coordinates,properties)=>feature({type:'LineString',coordinates},properties),ROUTE_COLORS:{trail:'#123',heatmap:'#234',bushbash:'#345'},OVERRIDE_COLOR:'#456',PENDING_ROUTE_COLOR:'#7550b3',GPX_SECTION_COLOR:'#c3356a'});
   const style=caseStyle(c,{basemap:base,recording:null});
+  assert.equal(style.layers.find(layer=>layer.id==='sections').paint['line-color'],'#c3356a');
+  assert.equal(style.layers.find(layer=>layer.id==='recorded').paint['line-color'],'#77857d');
+  assert.equal(style.layers.find(layer=>layer.id==='attempts-pending').paint['line-color'],'#7550b3');
+  assert.deepEqual(require('@maplibre/maplibre-gl-style-spec').validateStyleMin(style),[],'the animated dash base style remains valid MapLibre style JSON');
   const map={getStyle:()=>style,setLayoutProperty(id,key,value){const layer=style.layers.find(l=>l.id===id);layer.layout={...layer.layout,[key]:value};}};
   syncStudyContours(map,true);
   for(const region of ['qld','nsw','world'])for(const kind of ['line','symbol']) {
@@ -363,11 +431,11 @@ test('an older style-load completion cannot apply layers while a newer basemap i
   h.styleLoads[1]();await second;assert.equal(h.applied,1);assert.equal(h.state.data.basemap.name,'second');
 });
 
-test('selecting the routing vector-hillshade basemap applies and saves its preview preset without replacing heatmap choices',async()=>{
+test('legacy routing basemap events preserve and save independent live overlay choices',async()=>{
   const preset={id:'default-vector-hillshade',hillshadeMode:'global-vector',rasterShade:{mode:'global-vector',opacity:.7,styleOpacityScale:.4}};
   const h=await basemapSelectionHarness({profiles:[preset,{id:'default',hillshadeMode:'light'}]});
   const before={...h.overlayControls.value},first=h.change(preset.id);
-  assert.deepEqual(h.overlayControls.value,{...before,hillshade:'global-vector',hillshadeOpacity:.7});
+  assert.deepEqual(h.overlayControls.value,before);
   assert.deepEqual(h.saved.at(-1),['qtopo-review-overlays',h.overlayControls.value]);
   h.loads.get(preset.id).resolve({name:preset.id});await first;
   h.overlayControls.value={...before,hillshade:'off'};

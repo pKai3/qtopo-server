@@ -13,7 +13,7 @@ function lineTile(lines = 4000) {
   return message(26, Buffer.concat([message(10, Buffer.from('Contours')), Buffer.from([120, 2, 40]), encode(4096), message(18, feature)]));
 }
 const tile = { z: 0, x: 0, y: 0 }, bytes = lineTile();
-const options = { region: 'qld', tile, normalize: true };
+const options = { region: 'qld', regionDetail: 0, tile, normalize: true };
 function pool(t, options) { const result = createVectorTransformPool({ workers: 1, ...options }); t.after(() => result.close()); return result; }
 
 test('heavy geometry work leaves the main event loop responsive; duplicate requests and cached repeats share one result', async t => {
@@ -77,6 +77,20 @@ test('QLD upstream geometry without type metadata is normalized before regional 
   assert.equal(p.stats.failed, 1); assert.equal(p.stats.completed, 1); assert.equal(p.stats.cacheHits, 1);
 });
 
+test('the reported QLD high-zoom request clips successfully without losing collapsed contour parts or detail', async t => {
+  const p = pool(t), { VectorTile } = await import('@mapbox/vector-tile'), { PbfReader } = await import('pbf');
+  const raw = require('node:fs').readFileSync(require('node:path').join(__dirname, 'fixtures/qld-highzoom-collapsed.pbf'));
+  const request = { region: 'qld', tile: { z: 17, x: 121128, y: 76271 }, normalize: true };
+  const result = await p.transform(raw, request), decoded = new VectorTile(new PbfReader(result));
+  assert.deepEqual(result, require('../lib/vector-values').normalizeVectorValues(raw), 'this interior QLD tile retains all normalized source bytes');
+  assert.equal(Object.keys(decoded.layers).length, 8);
+  assert.equal(Object.values(decoded.layers).reduce((total, layer) => total + layer.length, 0), 303);
+  assert.equal(decoded.layers['Contour (Large Scale)/label'].feature(72).type, 2);
+  assert.ok(decoded.layers['Contour (Large Scale)'].feature(0).loadGeometry().length > 200);
+  assert.strictEqual(await p.transform(raw, request), result);
+  assert.equal(p.stats.failed, 0); assert.equal(p.stats.completed, 1); assert.equal(p.stats.cacheHits, 1);
+});
+
 test('gzip normalization and contour exclusion run in the worker and exclusion changes cannot reuse the wrong cached result', async t => {
   const p = pool(t), { gzipSync } = require('node:zlib'), { VectorTile } = await import('@mapbox/vector-tile'), { PbfReader } = await import('pbf');
   const raw = gzipSync(lineTile(2)), request = { ...options, region: 'world', exclusion: [-10, -10, 10, 10] };
@@ -115,6 +129,32 @@ test('contour exclusion collections reject malformed or unbounded rectangles bef
     await assert.rejects(p.transform(bytes, { ...options, exclusion }), error => error.status === 400);
   }
   assert.equal(p.stats.completed, 0); assert.equal(p.stats.active, 0); assert.equal(p.stats.queued, 0);
+});
+
+test('display zoom is validated, transferred to clipping and included in the worker result cache', async t => {
+  const p = pool(t), raw = lineTile(20), { clipRegionTile } = require('../lib/vector-regions');
+  for (const regionDetail of [-1, 23, 3.5, '5', [], NaN]) await assert.rejects(p.transform(raw, { ...options, regionDetail }), error => error.status === 400);
+  for (const regionDetail of [5, 12, null]) {
+    const result = await p.transform(raw, { ...options, regionDetail });
+    assert.deepEqual(result, clipRegionTile(raw, 'qld', tile, { detailZoom: regionDetail }));
+    assert.strictEqual(await p.transform(raw, { ...options, regionDetail }), result);
+  }
+  assert.equal(p.stats.completed, 2); assert.equal(p.stats.cacheHits, 4, 'explicit high zoom and the exact-detail default share one result');
+});
+
+test('camera zooms within one mask tier share active and cached work across workers', async t => {
+  const p = pool(t, { workers: 2 }), raw = qldUntypedTile();
+  const request = { region:'qld', tile:{ z:17, x:121123, y:76282 }, normalize:true };
+  const pending = [6, 7, 8].map(regionDetail => p.transform(raw, { ...request, regionDetail }));
+  assert.equal(p.stats.active, 1);
+  assert.equal(p.stats.inflightHits, 2);
+  const results = await Promise.all(pending);
+  assert.strictEqual(results[0], results[1]); assert.strictEqual(results[0], results[2]);
+  assert.strictEqual(await p.transform(raw, { ...request, regionDetail:7 }), results[0]);
+  await p.transform(raw, { ...request, regionDetail:9 });
+  await p.transform(raw, { ...request, regionDetail:11 });
+  assert.equal(p.stats.completed, 2, 'a different mask tier still gets its own transform');
+  assert.equal(p.stats.cacheHits, 2);
 });
 
 test('shutdown rejects queued and active interests, releases all capacity, and is idempotent', async t => {

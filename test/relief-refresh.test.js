@@ -54,6 +54,18 @@ test('published survey relief remains supported and changed manual coverage refr
   assert.deepEqual(calls,[['qtopo-relief',undefined]]);
 });
 
+test('composite publications refresh requested overzoomed children and retain the global source',async()=>{
+  const {reliefTileURL,refreshReliefTiles}=await modulePromise,calls=[];
+  const composite=n=>({tiles:`/overlays/hillshade/compute-v1/auto/{z}/{x}/{y}.png?mask=r&nsw=abc-${n}`,
+    sources:{nsw:{tiles:`/relief-auto/nsw/abc-${n}/{z}/{x}/{y}.png?shade=alpha-2`}}});
+  const old=composite(1),next=composite(2),requested=[{z:17,x:400,y:800},{z:17,x:420,y:800}];
+  assert.equal(reliefTileURL('http://localhost/overlays/hillshade/compute-v1/auto/17/400/800.png?mask=r&nsw=abc-1',{auto:next},'http://localhost'),
+    'http://localhost/overlays/hillshade/compute-v1/auto/17/400/800.png?mask=r&nsw=abc-2');
+  await refreshReliefTiles({map:{getSource:()=>({}),refreshTiles:(...args)=>calls.push(args)},provider:'auto',before:old,after:next,requested,
+    fetchImpl:async url=>{assert.equal(url,'/api/relief/changes/nsw/abc-1/abc-2');return {ok:true,json:async()=>({tiles:[{z:15,x:100,y:200}]})};}});
+  assert.deepEqual(calls,[['qtopo-relief',[requested[0]]]],'new native z15 coverage replaces its displayed z17 Raster fallback only');
+});
+
 test('PNG refresh ignores distant publications and includes metatile buffers, overzoom and both states',async()=>{
   const {refreshRasterTiles,affectedRasterTiles}=await modulePromise,calls=[];
   const requested=[{z:15,x:30258,y:19054},{z:15,x:30270,y:19054},{z:18,x:30258*8,y:19054*8}];

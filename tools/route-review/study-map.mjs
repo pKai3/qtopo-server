@@ -149,7 +149,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
       if(options.areaOnly)return;
       if(options.recording&&index!==0&&index!==points.length-1)return;
       const element=document.createElement('div'),label=draftLabel(index,points.length);
-      element.className='study-draft-marker';element.textContent=label;element.setAttribute('aria-label',`Route point ${label}${options.picking?'; drag to move':''}`);
+      element.className=`study-draft-marker${label==='A'||label==='B'?' endpoint-marker':''}`;element.textContent=label;element.setAttribute('aria-label',`Route point ${label}${options.picking?'; drag to move':''}`);
       element.addEventListener('click',event=>event.stopPropagation());
       const marker=new Marker({element,draggable:!!options.picking}).setLngLat(point).addTo(map);
       marker.on('dragend',()=>{const p=marker.getLngLat();onMove(index,[p.lng,p.lat]);});markers.push(marker);
