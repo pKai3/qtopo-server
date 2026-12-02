@@ -1431,6 +1431,7 @@ function checkStudyEndpoint(s,boundary,point) {
 }
 
 async function start() {
+  for(const id of ['align-profile','scale-profile'])$(id).checked=true;
   const response=await fetch(reviewPath('/data/manifest.json'));if(!response.ok)throw new Error('Could not load terrain manifest');
   state.manifest=applyStudyDeletions(await response.json());
   $('qtopo-navigation').hidden=!state.manifest.application?.qtopo;
