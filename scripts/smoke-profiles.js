@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const { createCanvas, loadImage } = require('canvas');
 const { profiles: builtInProfiles, usesRelief } = require('../lib/profiles');
 // The prepared dataset has its own boot/render/restart smoke check. Its QLD
-// appearance also intentionally shares Readable's pixels, unlike this suite.
+// appearance also intentionally shares Default's base pixels, unlike this suite.
 const profiles = builtInProfiles.filter(profile => profile.id!=='nsw-2m' && !usesRelief(profile.id));
 const origin = 'http://127.0.0.1:' + (process.env.PORT || 8080);
 const size = Number(process.env.TILE_PX || 1024);
@@ -14,6 +14,10 @@ function coordinates(lng, lat, z) {
 }
 async function main() {
   await fs.mkdir('/tmp/smoke/profiles', { recursive: true });
+  const catalog=await (await fetch(origin+'/api/providers')).json();
+  assert.equal(catalog.defaultProfile,'default');
+  assert.ok(catalog.profiles.find(p=>p.id==='default').aliases.includes('readable'));
+  assert.ok(catalog.profiles.some(p=>p.id==='default-vector-hillshade'),'the baked vector-hillshade preset is available');
   const samples = [
     { name: 'brisbane', center: [153.00782, -27.49382], z: 15, profiles },
     { name: 'swanbank-powerlines', center: [152.833, -27.658], z: 14, profiles: profiles.filter(p => ['readable', 'mobile-3x'].includes(p.id)) },
@@ -28,7 +32,7 @@ async function main() {
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, contact.width, contact.height);
     const xyz = coordinates(...sample.center, sample.z);
     for (const [index, profile] of sample.profiles.entries()) {
-      const route = `/${profile.id}/${xyz}`;
+      const route = `/${profile.id==='readable'?'default':profile.id}/${xyz}`;
       console.log('Profile smoke:', sample.name, route);
       const response = await fetch(origin + route, { signal: AbortSignal.timeout(120000) });
       assert.equal(response.status, 200, response.ok ? '' : await response.text());
@@ -42,7 +46,10 @@ async function main() {
       seen.add(require('node:crypto').createHash('sha256').update(data).digest('hex'));
       if (profile.id === 'readable') {
         const legacy = await fetch(origin + '/raster/' + xyz);
-        assert.deepEqual(Buffer.from(await legacy.arrayBuffer()), data, 'unqualified default must be Readable');
+        assert.equal(legacy.status,200);
+        assert.deepEqual(Buffer.from(await legacy.arrayBuffer()), data, 'unqualified tiles use canonical Default');
+        const alias=await fetch(origin+'/readable/'+xyz);assert.equal(alias.status,200);
+        assert.deepEqual(Buffer.from(await alias.arrayBuffer()),data,'Readable remains a byte-identical Default alias');
       }
       const cached = await fetch(origin + route);
       assert.deepEqual(Buffer.from(await cached.arrayBuffer()), data);

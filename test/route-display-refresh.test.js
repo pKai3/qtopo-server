@@ -19,6 +19,89 @@ const makeCase=()=>({id:'study',kind:'endpoints',assetRevision:'old',bounds:[152
   grid:{crs:'EPSG:3857',encoding:'float32-le',width:2,height:2,transform:[0,1,0,2,0,-1],nodata:-9999},
   files:{'elevation.f32':{sha256:'dem',bytes:16},'water.geojson':{sha256:'water',bytes:80}}});
 
+test('Show GPX controls the full recording, selected sections and gaps independently of the proposed route',()=>{
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{checked:true});return controls.get(id);};
+  const layouts=new Map(),opacities=new Map(),state={ready:true,c:{bounds:[152,-29,153,-28]},interval:5};
+  const map={getLayer:()=>({}),setLayoutProperty:(id,key,value)=>layouts.set(id,value),setFilter(){}};
+  const {applyLayers}=functions(['applyLayers'],{state,map,$,studyMap:null,updateQldContext(){},applyMapOverlays(){},renderGeometry(){},contourDetail(){},
+    layerOpacities:{'show-recorded':{value:.6},'show-attempts':{value:.8}},setLayerOpacity:(id,value)=>opacities.set(id,value)});
+  $('show-recorded').checked=false;applyLayers();
+  for(const id of ['recorded','recorded-halo','gaps','sections','sections-halo']){assert.equal(layouts.get(id),'none');assert.equal(opacities.get(id),.6);}
+  for(const id of ['attempts','attempts-halo','attempts-pending','attempts-pending-halo','overrides','overrides-halo']){assert.equal(layouts.get(id),'visible');assert.equal(opacities.get(id),.8);}
+  $('show-recorded').checked=true;$('show-attempts').checked=false;applyLayers();
+  assert.equal(layouts.get('recorded'),'visible');assert.equal(layouts.get('sections'),'visible');assert.equal(layouts.get('attempts'),'none');
+});
+
+test('GPX visibility controls disappear for endpoint studies and retain their checkbox state when returning',()=>{
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{setAttribute(){}});return controls.get(id);};
+  const group={},label={},opacity={},recordingOnly=[group,label,opacity];let syncs=0;
+  const state={manifest:{application:{}}},document={querySelectorAll:()=>recordingOnly};
+  $('show-recorded').checked=false;
+  const {renderCaseDetails}=functions(['renderCaseDetails'],{state,document,$,isEndpointCase:c=>c.kind==='endpoints',sourceResolution:()=> '1 m DEM',qldContextApplies:()=>false,
+    layerOpacities:{'show-recorded':{sync(){syncs++;opacity.hidden=!$('show-recorded').checked||label.hidden;}}}});
+  const base={id:'study',title:'Study',userStudy:true,source:{title:'DEM',nativeSpacingMetres:1},fullPointCount:10};
+  renderCaseDetails({...base,kind:'endpoints'},{distances:[0,1000]});
+  assert.ok(recordingOnly.every(element=>element.hidden));
+  renderCaseDetails({...base,kind:'recording'},{distances:[0,1000]});
+  assert.equal(group.hidden,false);assert.equal(label.hidden,false);assert.equal(opacity.hidden,true,'an unchecked GPX does not reveal its opacity row');
+  assert.equal($('show-recorded').checked,false);assert.equal(syncs,2);
+});
+
+test('single endpoint routes show only route points while imports and alternatives retain needed selection controls',()=>{
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{setAttribute(){}});return controls.get(id);};
+  const state={c:{kind:'endpoints',title:'Study',userStudy:true,source:{title:'DEM',nativeSpacingMetres:1},fullPointCount:10},manifest:{application:{}}},first={id:'one'},entry={segments:[first]};let selected=first;
+  const {renderRouteChoices,renderCaseDetails}=functions(['renderRouteChoices','renderCaseDetails'],{state,$,isEndpointCase:c=>c.kind==='endpoints',currentEntry:()=>entry,section:()=>selected,
+    document:{querySelectorAll:()=>[]},sourceResolution:()=> '1 m DEM',qldContextApplies:()=>false,layerOpacities:{}});
+  renderRouteChoices();
+  assert.equal($('sections-title').textContent,'Route points');assert.equal($('section-list').hidden,true);assert.equal($('section-name').hidden,true);
+  assert.equal($('fit-section').textContent,'Fit route');assert.equal($('show-route-points').hidden,true);
+  renderCaseDetails(state.c,{distances:[0,1000]});
+  assert.equal($('sections-title').textContent,'Route points','the initial background metadata refresh cannot overwrite the single-route heading');
+  assert.equal($('section-list').hidden,true);assert.equal($('section-name').hidden,true);
+  selected=null;renderRouteChoices();assert.equal($('show-route-points').hidden,false,'a drawn alternative cannot strand the only proposed route');
+  entry.segments.push({id:'imported'});selected=first;renderRouteChoices();
+  assert.equal($('sections-title').textContent,'Route variants');assert.equal($('section-list').hidden,false);assert.equal($('section-name').hidden,false);assert.equal($('remove-section').hidden,false);
+  renderCaseDetails(state.c,{distances:[0,1000]});assert.equal($('sections-title').textContent,'Route variants');
+  entry.segments.pop();renderRouteChoices();assert.equal($('section-list').hidden,true,'removing a variant restores the compact layout');
+  state.c.kind='recording';renderRouteChoices();
+  assert.equal($('sections-title').textContent,'Selected sections');assert.equal($('section-list').hidden,false);assert.equal($('section-name').hidden,false);assert.equal($('fit-section').textContent,'Fit section');
+  assert.match(source,/const route = alternative\(\), selectedSection=section\(\),endpoint=isEndpointCase\(state.c\);\s+renderRouteChoices\(\);/,'every route-list render refreshes conditional controls');
+});
+
+test('default waypoint names are real placeholders and clearing a custom name preserves normalized export names',async()=>{
+  const {waypointName}=await import('../tools/route-review/core.mjs');
+  function element(){return {children:[],dataset:{},append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},setAttribute(){},querySelector(selector){return this.children.find(child=>child.className===selector.slice(1));}};}
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,element());return controls.get(id);};
+  const first={id:'one',name:'Stop 9',point:[152,-28]},custom={id:'two',name:'Water crossing',point:[152.01,-28.01]},s={waypoints:[first,custom]};let saves=0;
+  const {renderWaypoints}=functions(['renderWaypoints'],{state:{data:{recording:null}},section:()=>s,$,document:{createElement:element},waypointName,waypointIsSnapped:()=>false,sectionLegs:()=>[],save(){saves++;},renderProfile(){},checkpoint(){},changed(){},waypointReorder:{cancel(){},refresh(){}}});
+  renderWaypoints();
+  const rows=$('waypoint-list').children,inputs=rows.map(row=>row.children.find(child=>child.className==='waypoint-label').children[0]);
+  assert.deepEqual(rows.map(row=>row.dataset.waypointId),['one','two']);
+  assert.ok(rows.every(row=>row.children.filter(child=>child.dataset.waypointReorder==='').length===1),'each waypoint has one dedicated reorder handle');
+  assert.ok(rows.every(row=>row.children.every(child=>!['↑','↓'].includes(child.textContent))),'the old arrow buttons are absent');
+  assert.equal(inputs[0].value,'');assert.equal(inputs[0].placeholder,'Stop 1');assert.equal(inputs[1].value,'Water crossing');assert.equal(inputs[1].placeholder,'Stop 2');
+  inputs[0].value='Rock saddle';inputs[0].oninput();inputs[0].onchange();assert.equal(first.name,'Rock saddle');assert.equal(inputs[0].value,'Rock saddle');
+  inputs[0].value='';inputs[0].oninput();inputs[0].onchange();assert.equal(first.name,'Stop 1');assert.equal(inputs[0].value,'');assert.equal(waypointName(first,0),'Stop 1');assert.equal(saves,2);
+});
+
+test('a waypoint drop creates one undo snapshot and updates only the active section through the normal save path',async()=>{
+  const {reorderWaypoints}=await import('../tools/route-review/waypoint-reorder.mjs');
+  const points=['one','two','three'].map((id,i)=>({id,name:i===1?'Water crossing':`Stop ${i+1}`,point:[152+i/100,-28]}));
+  const active={id:'section',notes:'Keep these notes',waypoints:points,straightLegs:[{from:'waypoint:one',to:'waypoint:two'},{from:'waypoint:two',to:'waypoint:three'}]},other={id:'other',waypoints:[]};
+  const entry={segments:[active,other],routes:[]},state={ready:true,c:{id:'study'},selected:'section:section',histories:new Map()};let saves=0;
+  const currentEntry=()=>entry,section=()=>entry.segments[0];
+  const {reorderRequiredWaypoint}=functions(['checkpoint','reorderRequiredWaypoint'],{state,currentEntry,section,reorderWaypoints,changed(){saves++;}});
+  reorderRequiredWaypoint({id:'one',beforeId:'two'});reorderRequiredWaypoint({id:'missing',beforeId:null});
+  assert.equal(state.histories.size,0);assert.equal(saves,0,'unchanged or obsolete gestures do not create edits');
+  reorderRequiredWaypoint({id:'one',beforeId:null});
+  assert.equal(saves,1);assert.equal(state.histories.get('study').length,1);assert.equal(entry.segments[1],other);
+  assert.deepEqual(entry.segments[0].waypoints.map(w=>w.id),['two','three','one']);
+  assert.deepEqual(entry.segments[0].waypoints.map(w=>w.name),['Water crossing','Stop 2','Stop 3']);
+  assert.deepEqual(entry.segments[0].straightLegs,[{from:'waypoint:two',to:'waypoint:three'}]);
+  const undo=state.histories.get('study')[0];assert.deepEqual(undo.entry.segments[0],active);assert.equal(undo.selected,'section:section');
+  state.ready=false;reorderRequiredWaypoint({id:'one',beforeId:'two'});assert.equal(saves,1,'a changing study cannot accept a stale drop');
+});
+
 test('Study DEM slider scales to 70% without changing stored ratios, image sources or other hillshade modes',async()=>{
   const {createMapOverlays}=await import('../public/map-overlays.mjs');
   const {expression}=require('@maplibre/maplibre-gl-style-spec');
@@ -239,22 +322,25 @@ test('cancelling a cached numeric load rejects a late basemap without changing t
   assert.deepEqual(h.allocations,[]);
 });
 
-function basemapSelectionHarness({deferStyles=false}={}) {
+async function basemapSelectionHarness({deferStyles=false,profiles=[]}={}) {
+  const {basemapOverlaySettings}=await import('../public/preview.mjs');
   const start=source.indexOf("$('routing-basemap').onchange=async()=>{"),end=source.indexOf('\nfunction renderBasemapCopyButtons(',start);
   assert.ok(start>=0&&end>start);
   const select={value:''},loads=new Map(),styles=[],styleLoads=[],notices=[],state={generation:1,ready:true,c:{},data:{}};
   let nextStyleLoaded,applied=0;
+  const overlayControls={value:{hillshade:'compute',hillshadeOpacity:.23,heatmap:true,heatmapColor:'purple'},set(value){this.value={...value};}},saved=[];
   const map={getCenter:()=>({lng:152,lat:-28}),once(_event,callback){nextStyleLoaded=callback;},
     setStyle(style){styles.push(style);styleLoads.push(nextStyleLoaded);if(!deferStyles)nextStyleLoaded();}};
   const deps={$:()=>select,renderBasemapCopyButtons(){},state,map,studyEditor:{previewing:false},overlayGeneration:0,
+    overlayCatalog:{profiles},overlayControls,basemapOverlaySettings,localStorage:{setItem:(key,value)=>saved.push([key,JSON.parse(value)])},
     loadBasemap:()=>new Promise((resolve,reject)=>loads.set(select.value,{resolve,reject})),
     caseStyle:(_case,data)=>data.basemap,applyLayers(){applied++;},notice:message=>notices.push(message)};
   new Function(...Object.keys(deps),source.slice(start,end))(...Object.values(deps));
-  return {state,select,loads,styles,styleLoads,notices,get applied(){return applied;},change(value){select.value=value;return select.onchange();}};
+  return {state,select,loads,styles,styleLoads,notices,overlayControls,saved,get applied(){return applied;},change(value){select.value=value;return select.onchange();}};
 }
 
 test('late basemap responses cannot replace the newest selection or disagree with its copy menu',async()=>{
-  const h=basemapSelectionHarness(),first=h.change('first'),second=h.change('second');
+  const h=await basemapSelectionHarness(),first=h.change('first'),second=h.change('second');
   h.loads.get('second').resolve({name:'second'});await second;
   h.loads.get('first').resolve({name:'first'});await first;
   assert.equal(h.select.value,'second');assert.equal(h.state.data.basemap.name,'second');
@@ -262,17 +348,29 @@ test('late basemap responses cannot replace the newest selection or disagree wit
 });
 
 test('an obsolete basemap failure cannot overwrite the current map status',async()=>{
-  const h=basemapSelectionHarness(),first=h.change('first'),second=h.change('second');
+  const h=await basemapSelectionHarness(),first=h.change('first'),second=h.change('second');
   h.loads.get('second').resolve({name:'second'});await second;
   h.loads.get('first').reject(new Error('Old profile failed'));await first;
   assert.equal(h.state.data.basemap.name,'second');assert.deepEqual(h.notices,[]);
 });
 
 test('an older style-load completion cannot apply layers while a newer basemap is pending',async()=>{
-  const h=basemapSelectionHarness({deferStyles:true}),first=h.change('first');
+  const h=await basemapSelectionHarness({deferStyles:true}),first=h.change('first');
   h.loads.get('first').resolve({name:'first'});await new Promise(resolve=>setImmediate(resolve));
   const second=h.change('second');h.loads.get('second').resolve({name:'second'});
   await new Promise(resolve=>setImmediate(resolve));
   h.styleLoads[0]();await first;assert.equal(h.applied,0);
   h.styleLoads[1]();await second;assert.equal(h.applied,1);assert.equal(h.state.data.basemap.name,'second');
+});
+
+test('selecting the routing vector-hillshade basemap applies and saves its preview preset without replacing heatmap choices',async()=>{
+  const preset={id:'default-vector-hillshade',hillshadeMode:'global-vector',rasterShade:{mode:'global-vector',opacity:.7,styleOpacityScale:.4}};
+  const h=await basemapSelectionHarness({profiles:[preset,{id:'default',hillshadeMode:'light'}]});
+  const before={...h.overlayControls.value},first=h.change(preset.id);
+  assert.deepEqual(h.overlayControls.value,{...before,hillshade:'global-vector',hillshadeOpacity:.7});
+  assert.deepEqual(h.saved.at(-1),['qtopo-review-overlays',h.overlayControls.value]);
+  h.loads.get(preset.id).resolve({name:preset.id});await first;
+  h.overlayControls.value={...before,hillshade:'off'};
+  const next=h.change('default');h.loads.get('default').resolve({name:'default'});await next;
+  assert.deepEqual(h.overlayControls.value,{...before,hillshade:'off'},'ordinary basemap changes preserve explicit overlay preferences');
 });

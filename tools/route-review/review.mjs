@@ -7,7 +7,7 @@ import {fetchTrails} from './trails.mjs';
 import {fetchHeatmap} from './heatmap.mjs';
 import { reviewPath } from './urls.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
-import { createStateSelector } from './preview.mjs';
+import { createStateSelector, basemapOverlaySettings, basemapCopyLabel } from './preview.mjs';
 import { createStudyMap, composeDraftStyle, composeReviewStyle, syncStudyContours, PICK_CURSOR, studyMapProvider, downloadChunkLayers } from './study-map.mjs';
 import { VEGETATION_CATEGORIES } from './qld-context.mjs';
 import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg, waypointName, normalizeWaypointNames } from './core.mjs';
@@ -25,6 +25,7 @@ import { caseAssetBase, caseDataKey, coverageRequest, coveragePlan, coverageMess
 import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped } from './waypoints.mjs';
 import {createStudyContext,setStudyStyle} from './study-context.mjs';
 import {attachSidebarTabs} from './sidebar.mjs';
+import {createWaypointReorder,reorderWaypoints} from './waypoint-reorder.mjs';
 
 const $ = id => document.getElementById(id);
 const sidebarTabs=attachSidebarTabs();
@@ -33,6 +34,8 @@ const feature = (geometry, properties = {}) => ({ type: 'Feature', geometry, pro
 const line = (coordinates, properties) => feature({ type: 'LineString', coordinates }, properties);
 const font = ['Open Sans Regular,Arial Unicode MS Regular'];
 const state = { manifest: null, review: null, c: null, data: null, selected: 'recorded', drawing: false, picking: null, interval: 5, generation: 0, ready: false, histories: new Map() };
+const waypointReorder=createWaypointReorder({container:$('waypoint-list'),scrollContainer:$('sidebar-content'),
+  onReorder:reorderRequiredWaypoint,announce:message=>{$('waypoint-reorder-status').textContent=message;}});
 const cache = new Map();
 const baseStyles=new Map();
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey;
@@ -472,7 +475,7 @@ function applyLayers() {
   if (!state.ready) return;
   updateQldContext();
   void applyMapOverlays();
-  for (const [control, layers] of [['show-water',['water-fill','water-shore']], ['show-contours',['contours','contour-labels']], ['show-recorded',['recorded','recorded-halo','gaps']], ['show-attempts',['attempts','attempts-halo','attempts-pending','attempts-pending-halo','overrides','overrides-halo']]]) {
+  for (const [control, layers] of [['show-water',['water-fill','water-shore']], ['show-contours',['contours','contour-labels']], ['show-recorded',['recorded','recorded-halo','gaps','sections','sections-halo']], ['show-attempts',['attempts','attempts-halo','attempts-pending','attempts-pending-halo','overrides','overrides-halo']]]) {
     for (const layer of layers) {if(!map.getLayer(layer))continue;map.setLayoutProperty(layer, 'visibility', $(control).checked ? 'visible' : 'none');setLayerOpacity(layer,layerOpacities[control]?.value??1);}
   }
   if(map.getLayer('contours'))map.setFilter('contours', ['==', ['%', ['get','elevation'], state.interval], 0]);
@@ -621,9 +624,9 @@ function renderCaseDetails(c,data) {
   $('water-source-link').hidden=!c.water;
   if(c.water)$('water-source-link').href=c.water.metadataUrl;
   $('selection-note').textContent = endpoint?'This case starts with the supplied coordinates. Required stops are editable. Terrain is available inside the shaded boundary.':'Suggested sections are editable. The full recording stays available, including approaches and creek travel. Dashed lines mark gaps between recorded points; they are not known paths. Terrain is available inside the shaded boundary.';
-  $('sections-title').textContent=endpoint?'Endpoint route':'Selected sections';
   $('section-list').setAttribute('aria-label',endpoint?'Endpoint route variants':'Selected recording sections');
   for(const element of document.querySelectorAll('[data-recording-only]'))element.hidden=endpoint;
+  layerOpacities['show-recorded']?.sync();
   for(const id of ['fit-recording','add-section','restore-summits','export-sections'])$(id).hidden=endpoint;
   for(const id of ['pick-start','pick-end'])$(id).hidden=endpoint&&!c.userStudy;
   $('endpoint-help').hidden=!endpoint;
@@ -801,7 +804,7 @@ function renderAttempts() {
       if(gap){recorded.ascent=null;recorded.descent=null;}
       rows.push(['Recorded',recorded]);
     }
-    rows.push(['Terrain attempt',{...calculated,cost:result.metrics.cost}]);
+    rows.push(['Proposed Route',{...calculated,cost:result.metrics.cost}]);
     $('attempt-comparison').querySelector('tbody').replaceChildren(...rows.map(([label,stats])=>{
       const row=document.createElement('tr');
       for(const text of [label,(stats.length/1000).toFixed(2),stats.ascent===null?'—':Math.round(stats.ascent),stats.descent===null?'—':Math.round(stats.descent),Number.isFinite(stats.cost)?Math.round(stats.cost).toLocaleString():'—']) {const cell=document.createElement('td');cell.textContent=text;row.append(cell);}
@@ -868,8 +871,15 @@ function renderWeightControls() {
   }));
   $('smooth-attempt').checked=state.review.routing.smoothing;
 }
+function reorderRequiredWaypoint({id,beforeId}) {
+  if(!state.ready)return;
+  const s=section();if(!s)return;
+  const next=reorderWaypoints(s,id,beforeId);if(next===s)return;
+  checkpoint();currentEntry().segments=currentEntry().segments.map(item=>item===s?next:item);changed();
+}
 function renderWaypoints() {
   const s=section();
+  waypointReorder.cancel('');
   $('waypoint-list').replaceChildren();
   if(!s)return;
   $('add-waypoint').disabled=s.waypoints.length>=20;
@@ -880,11 +890,12 @@ function renderWaypoints() {
   $('restore-summits').disabled=!(s.ignoredSummits?.length);
   s.waypoints.forEach((w,i)=>{
     const row=document.createElement('li'),number=document.createElement('span'),input=document.createElement('input'),label=document.createElement('div');
-    label.className='waypoint-label';
-    number.className='waypoint-number';number.textContent=i+1;input.value=waypointName(w,i);input.maxLength=160;input.setAttribute('aria-label',`Waypoint ${i+1} name`);
+    row.dataset.waypointId=w.id;label.className='waypoint-label';
+    number.className='waypoint-number';number.textContent=i+1;
+    input.placeholder=`Stop ${i+1}`;input.value=waypointName(w,i)===input.placeholder?'':waypointName(w,i);input.maxLength=160;input.setAttribute('aria-label',`Waypoint ${i+1} name`);
     const automaticLabel=w.autoSummit?.kind==='ridge'?'Auto ridge crossing':'Auto summit';
     input.oninput=()=>{w.name=waypointName({name:input.value},i);if(w.autoSummit){w.autoSummit.edited=true;label.querySelector('.summit-tag').textContent=automaticLabel+' · edited';}save();renderProfile();};
-    input.onchange=()=>{input.value=waypointName(w,i);};
+    input.onchange=()=>{input.value=waypointName(w,i)===input.placeholder?'':waypointName(w,i);};
     label.append(input);
     const position=document.createElement('select');position.className='waypoint-position';position.setAttribute('aria-label',`Waypoint ${i+1} position mode`);
     for(const [value,text]of [['free','Free'],['gpx','Snap to GPX']]){
@@ -899,25 +910,19 @@ function renderWaypoints() {
     };
     label.append(position);
     if(w.autoSummit){const tag=document.createElement('small');tag.className='summit-tag';tag.textContent=automaticLabel+(w.autoSummit.edited?' · edited':'');label.append(tag);}
-    row.append(number,label);
-    for(const [label,text,delta] of [['Move up','↑',-1],['Move down','↓',1],['Remove','×',0]]) {
-      const button=document.createElement('button');button.textContent=text;button.setAttribute('aria-label',`${label} waypoint ${i+1}`);
-      button.disabled=delta!==0&&(i+delta<0||i+delta>=s.waypoints.length);
-      button.onclick=()=>{
-        checkpoint();
-        if(delta){
-          for(const moved of [s.waypoints[i],s.waypoints[i+delta]])if(moved.autoSummit)moved.autoSummit.edited=true;
-          [s.waypoints[i],s.waypoints[i+delta]]=[s.waypoints[i+delta],s.waypoints[i]];
-        }else{
-          if(state.data.recording)Object.assign(s,removeRequiredWaypoint(s,w.id,state.data.summits,state.data.recording.points,state.data.distances));
-          else s.waypoints=s.waypoints.filter(item=>item.id!==w.id);
-        }
-        changed();
-      };
-      row.append(button);
-    }
+    const handle=document.createElement('button');handle.type='button';handle.className='waypoint-reorder';handle.dataset.waypointReorder='';
+    handle.setAttribute('aria-label',`Reorder waypoint ${i+1}`);handle.title='Drag to reorder; Space and arrow keys also work';handle.disabled=s.waypoints.length<2;
+    const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',`Remove waypoint ${i+1}`);
+    remove.onclick=()=>{
+      checkpoint();
+      if(state.data.recording)Object.assign(s,removeRequiredWaypoint(s,w.id,state.data.summits,state.data.recording.points,state.data.distances));
+      else s.waypoints=s.waypoints.filter(item=>item.id!==w.id);
+      changed();
+    };
+    row.append(number,label,handle,remove);
     $('waypoint-list').append(row);
   });
+  waypointReorder.refresh();
   $('override-legs').replaceChildren(...sectionLegs(s).map(leg=>{
     const label=document.createElement('label'),input=document.createElement('input'),text=document.createElement('span');
     input.type='checkbox';input.checked=leg.straight;input.dataset.from=leg.from;input.dataset.to=leg.to;
@@ -969,7 +974,7 @@ function renderProfile() {
           recorded=comparison.recorded;calculated=comparison.calculated;guides=comparison.guides;
           axis={aligned:true,anchors:comparison.anchors};
           note='Both paths use the same DEM. The horizontal axis aligns shared waypoints; hover for each path’s actual distance. Gaps stay blank.';
-          note+=$('scale-profile').checked?' Section widths follow calculated route lengths.':' Each shared section has equal width.';
+          note+=$('scale-profile').checked?' Section widths follow proposed route lengths.':' Each shared section has equal width.';
         } else {recorded=comparison.rawRecorded;calculated=comparison.rawCalculated;guides=comparison.rawGuides;note+=' Horizontal distance is measured separately along each path.';}
         if(comparison.unmatchedNumbers.length)note+=` Stops ${comparison.unmatchedNumbers.join(', ')} are not matched as shared GPX anchors.`;
       } else {
@@ -978,11 +983,11 @@ function renderProfile() {
         calculated=profileWithAnchors(calculated,s.waypoints.map((w,i)=>({distance:guides[i].distance,coordinate:w.point,elevation:state.data.sample(w.point)})));
       }
       if(recorded)series.push({id:'gpx',label:'GPX section',color:'#c36728',stats:recorded});
-      series.push({id:'attempt',label:'Calculated route',color:'#7550b3',stats:calculated});
+      series.push({id:'attempt',label:'Proposed Route',color:'#7550b3',stats:calculated});
       if(result.overrides?.length)note+=' Includes your straight-line overrides.';
     } else {
       if(recorded)series.push({id:'gpx',label:s?'GPX section':'Full GPX',color:'#c36728',stats:recorded});
-      note+=preparationStatus()?` ${coverageMessage(preparationStatus())}`:s?` ${attemptBeingEdited(s.id)?'Release the marker to recalculate.':result?.status==='queued'||result?.status==='running'?'Calculating route…':'No calculated route available.'}`:' Select a section to compare with its calculated route.';
+      note+=preparationStatus()?` ${coverageMessage(preparationStatus())}`:s?` ${attemptBeingEdited(s.id)?'Release the marker to recalculate.':result?.status==='queued'||result?.status==='running'?'Calculating route…':'No proposed route available.'}`:' Select a section to compare with its proposed route.';
     }
   }
   const guideRoute=series.find(item=>item.id==='attempt')||series[0];
@@ -993,9 +998,18 @@ function renderProfile() {
 $('align-profile').onchange=renderProfile;
 $('scale-profile').onchange=renderProfile;
 
+function renderRouteChoices() {
+  const endpoint=isEndpointCase(state.c),single=endpoint&&currentEntry().segments.length===1;
+  $('sections-title').textContent=single?'Route points':endpoint?'Route variants':'Selected sections';
+  $('section-list').hidden=single;$('section-name').hidden=single;
+  $('fit-section').textContent=endpoint?'Fit route':'Fit section';
+  $('remove-section').hidden=single;
+  $('show-route-points').hidden=!single||!!section();
+}
 function renderRoutes() {
   if (!state.ready) return;
   const route = alternative(), selectedSection=section(),endpoint=isEndpointCase(state.c);
+  renderRouteChoices();
   const buttonFor = (id,label,tagText,kind,onClick) => {
     const button=document.createElement('button');button.className='route-row';button.setAttribute('aria-pressed',String(id===state.selected));
     const swatch=document.createElement('i');swatch.className=`swatch ${kind}`;
@@ -1019,7 +1033,6 @@ function renderRoutes() {
       for(const id of ['section-start','section-end'])$(id).max=(state.data.distances.at(-1)/1000).toFixed(3);
     }
   }
-  $('remove-section').hidden=endpoint&&currentEntry().segments.length===1;
   $('undo-all').disabled=!(state.histories.get(state.c.id)?.length);
   $('export-sections').disabled=endpoint||!currentEntry().segments.length;
   $('route-list').replaceChildren(...currentEntry().routes.map(r => {
@@ -1053,6 +1066,7 @@ $('delete-study').onclick=async()=>{
 $('fit').onclick = fit;
 $('fit-recording').onclick=()=>{if(isEndpointCase(state.c))return;selectRoute('recorded');fitBounds(state.c.fullBounds);};
 $('fit-section').onclick=fitSection;
+$('show-route-points').onclick=()=>{const s=currentEntry().segments[0];if(s)selectRoute(`section:${s.id}`);};
 $('add-section').onclick=()=>{
   if(!state.ready||isEndpointCase(state.c))return;
   if(currentEntry().segments.length>=50)return notice('Up to 50 sections can be selected.',true,true);
@@ -1106,8 +1120,8 @@ $('reset-weights').onclick=()=>applyRoutingSettings();
 $('export-attempt').onclick=()=>{
   const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return;
   try {
-    const route={name:`${s.name} — terrain attempt`,notes:[s.notes,`Required stops: ${s.waypoints.map(w=>w.name).join(' → ')||'none'}. Provisional terrain routing with optional mapped trails and heatmap preferences; no vegetation or passability validation.`,`Routing settings: ${JSON.stringify(state.review.routing)}`].filter(Boolean).join('\n'),points:result.points};
-    showExport(`${state.c.id}-terrain-attempt.gpx`,routeGpx(route,state.data.sample,`Provisional terrain attempt from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[]}),'application/gpx+xml');
+    const route={name:`${s.name} — Proposed Route`,notes:[s.notes,`Required stops: ${s.waypoints.map(w=>w.name).join(' → ')||'none'}. Provisional terrain routing with optional mapped trails and heatmap preferences; no vegetation or passability validation.`,`Routing settings: ${JSON.stringify(state.review.routing)}`].filter(Boolean).join('\n'),points:result.points};
+    showExport(`${state.c.id}-proposed-route.gpx`,routeGpx(route,state.data.sample,`Proposed route from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[]}),'application/gpx+xml');
   } catch(error){notice(error.message,true,true);}
 };
 $('remove-section').onclick=()=>{const s=section();if(!s||(isEndpointCase(state.c)&&currentEntry().segments.length===1))return;checkpoint();currentEntry().segments=currentEntry().segments.filter(item=>item.id!==s.id);state.selected=defaultSelection();state.picking=null;changed();};
@@ -1118,6 +1132,11 @@ for (const id of ['show-contours','show-water','show-vegetation','show-recorded'
   applyLayers();
 };
 $('routing-basemap').onchange=async()=>{
+  const profile=overlayCatalog?.profiles.find(p=>p.id===$('routing-basemap').value);
+  if(overlayControls){
+    overlayControls.set(basemapOverlaySettings(profile,overlayControls.value));
+    try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(overlayControls.value));}catch{}
+  }
   renderBasemapCopyButtons();
   if(!map)return;const generation=state.generation,selection=++overlayGeneration;
   try{
@@ -1132,7 +1151,7 @@ function renderBasemapCopyButtons() {
   const profile=overlayCatalog?.profiles.find(p=>p.id===$('routing-basemap').value);
   $('routing-copy-basemap').disabled=!profile?.raster;
   $('routing-copy-unshaded').hidden=!profile?.rasterNoHillshade;
-  $('routing-copy-basemap').textContent=profile?.rasterNoHillshade?'Copy with Light hillshade · 70%':'Copy basemap URL';
+  $('routing-copy-basemap').textContent=basemapCopyLabel(profile);
 }
 copyIcon($('routing-copy-menu'),'Copy basemap URL');
 for(const [id,unshaded,label]of [['routing-copy-basemap',false,'Copy basemap URL'],['routing-copy-unshaded',true,'Copy basemap URL without hillshade']]) {
@@ -1270,7 +1289,7 @@ async function start() {
   state.manifest=await response.json();
   $('qtopo-navigation').hidden=!state.manifest.application?.qtopo;
   let savedOverlays;try{savedOverlays=JSON.parse(localStorage.getItem('qtopo-review-overlays'))||{};}catch{savedOverlays={};}
-  overlayControls=attachOverlayControls($('routing-map-overlays'),{value:savedOverlays,study:true,hillshadeModes:[{id:'off',label:'Off'},{id:'light',label:'Light'},{id:'global-vector',label:'Global vector'},{id:'compute',label:'Study DEM'}],onChange:value=>{try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(value));}catch{}void applyMapOverlays();}});
+  overlayControls=attachOverlayControls($('routing-map-overlays'),{value:savedOverlays,study:true,hillshadeModes:[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'compute',label:'Study DEM'}],onChange:value=>{try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(value));}catch{}void applyMapOverlays();}});
   try{const saved=localStorage.getItem('qtopo-review-grey-outside');if(saved!==null)$('grey-outside').checked=saved==='true';}catch{}
   $('grey-outside').onchange=()=>{try{localStorage.setItem('qtopo-review-grey-outside',String($('grey-outside').checked));}catch{}studyMap?.setOutside(state.c?.bounds,$('grey-outside').checked);};
   $('routing-mode').replaceChildren(...ROUTING_MODES.map(mode=>{

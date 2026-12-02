@@ -37,7 +37,9 @@ async function main() {
   }
   const catalog = await (await fetch(origin+'/api/providers')).json();
   const profile = catalog.profiles.find(p => p.id === 'hillshade');
-  assert.equal(catalog.defaultProfile, 'readable');
+  assert.equal(catalog.defaultProfile, 'default');
+  assert.ok(catalog.profiles.find(p=>p.id==='default').aliases.includes('readable'));
+  assert.ok(!catalog.profiles.some(p=>p.id.includes('mosaic')));
   assert.ok(profile.relief.qld);
   const covered = process.env.RELIEF_SMOKE_LON ? xyz(Number(process.env.RELIEF_SMOKE_LON), Number(process.env.RELIEF_SMOKE_LAT), 16) : '15/30258/19054';
   const uncovered = xyz(153.00782,-27.49382,15);
@@ -45,7 +47,9 @@ async function main() {
   const samples = [['covered', 'qld', covered], ['uncovered', 'qld', uncovered]];
   if (profile.relief.nsw) samples.push(['covered', 'nsw', '15/30065/19647'], ['uncovered', 'nsw', xyz(150.5, -33.8, 15)]);
   for (const [name, provider, tile] of samples) {
-    const base = await get(`/raster/readable/${provider}/${tile}.png`), shaded = await get(`/raster/hillshade/${provider}/${tile}.png`);
+    // Compare the optional DEM overlay with the same unshaded cartography;
+    // public Default/readable PNGs now include a separate Light overlay.
+    const base = await get(`/raster/default-no-hillshade/${provider}/${tile}.png`), shaded = await get(`/raster/hillshade/${provider}/${tile}.png`);
     const finished=await fetch(`${origin}/ready/hillshade/${provider}/${tile}.png`);
     assert.equal(finished.status,200);assert.equal(finished.headers.get('x-qtopo-terrain'),'complete');
     assert.deepEqual(Buffer.from(await finished.arrayBuffer()),shaded,'finished delivery reuses the prepared PNG');
@@ -58,7 +62,7 @@ async function main() {
     }
     assert.ok(coloured>10000, `${name}: retains map detail`);
     if (name==='covered') assert.ok(changed>1000,'native output must show shading');
-    else unchanged(a.data,b.data,'uncovered map matches Readable');
+    else unchanged(a.data,b.data,'uncovered map matches unshaded Default');
     assert.deepEqual(await get(`/raster/hillshade/${provider}/${tile}.png`),shaded,'cached request is stable');
     const overlay=await get(`/ready/hillshade-overlay/${provider}/${tile}.png`),p=await pixels(overlay);
     assert.equal(p.image.width,size);assert.equal(p.image.height,size);
@@ -75,7 +79,7 @@ async function main() {
     const canvas=createCanvas(size*2,size+40),ctx=canvas.getContext('2d');
     ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
     ctx.drawImage(a.image,0,40);ctx.drawImage(b.image,size,40);
-    ctx.fillStyle='#233b2b';ctx.font='22px sans-serif';ctx.fillText('Readable',16,28);ctx.fillText('Hillshade',size+16,28);
+    ctx.fillStyle='#233b2b';ctx.font='22px sans-serif';ctx.fillText('Default — no hillshade',16,28);ctx.fillText('Hillshade',size+16,28);
     await fs.writeFile(`/tmp/smoke/relief/${name}-${provider}.png`,canvas.toBuffer('image/png'));
     console.log(`${name}/${provider}: ${changed} changed pixels, ${coloured} map pixels`);
   }

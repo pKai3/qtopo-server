@@ -34,9 +34,9 @@
     <details id="map-controls" class="panel" open>
       <summary><strong>QTopo</strong><span>Queensland & New South Wales · <b id="mode-label">Vector</b></span></summary>
       <div class="controls">
-        <div class="overlay-heading">Map view</div>
+        <label id="map-view-label">Map view</label>
         <input id="mode" type="hidden" value="vector">
-        <div id="map-view-modes" class="overlay-segments" role="group" aria-label="Map view">
+        <div id="map-view-modes" class="overlay-segments" role="group" aria-labelledby="map-view-label">
           <button type="button" data-value="vector" aria-pressed="true">Vector</button>
           <button type="button" data-value="raster" aria-pressed="false">Raster</button>
         </div>

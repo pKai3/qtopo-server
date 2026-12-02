@@ -85,6 +85,25 @@ test('raster previews place cached labels above every overlay and retain them wh
   assert.equal(splitRasterLabels({type:'raster'},{hillshade:'light'}),false,'external raster images already contain their labels');
   assert.deepEqual(Object.keys(rasterPreviewStyle(options).sources),['topo'],'no overlay keeps the normal single tile');
 });
+
+test('the named vector-hillshade raster preview composes exactly one 70%-of-40% shade above an unshaded base',async()=>{
+  const {basemapRasterPreviewURL,basemapOverlaySettings}=await import('../public/preview.mjs');
+  const {rasterPreviewStyle}=await import('../public/raster-preview.mjs');
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const profile={id:'default-vector-hillshade',raster:'https://topo.example/default-vector-hillshade/{z}/{x}/{y}.png',
+    rasterNoHillshade:'https://topo.example/default-no-hillshade/{z}/{x}/{y}.png',hillshadeMode:'global-vector',
+    rasterShade:{mode:'global-vector',opacity:.7,styleOpacityScale:.4}};
+  const map=fakeMap(),settings=basemapOverlaySettings(profile,{heatmap:false});
+  Object.assign(map.style,rasterPreviewStyle({url:basemapRasterPreviewURL(profile,{id:'auto'},'https://topo.example'),tileSize:512,maxzoom:18,splitLabels:true}));
+  const controller=createMapOverlays(map);await controller.update(settings);await controller.update(settings);
+  assert.equal(map.style.layers.filter(layer=>layer.id==='global-vector-hillshade').length,1);
+  assert.equal(map.getLayer('world-hillshade'),undefined);assert.equal(map.getSource('qtopo-default-global-hillshade'),undefined);
+  assert.ok(Object.values(map.style.sources).filter(source=>source.type==='raster').every(source=>source.tiles[0].includes('/default-no-hillshade/')));
+  assert.equal(map.style.layers.at(-1).id,'topographic-labels');
+  const parsed=expression.createExpression(map.getLayer('global-vector-hillshade').paint['fill-opacity'],'layers[0].paint.fill-opacity');
+  assert.equal(parsed.result,'success');assert.ok(Math.abs(parsed.value.evaluate({zoom:12},{properties:{_symbol:0}})-.7*.4*.509804)<1e-12);
+  await controller.update({hillshade:'off'});assert.equal(map.getLayer('global-vector-hillshade'),undefined,'independent overlay controls can remove all preview shade');
+});
 test('full basemap trails and labels survive prepared and draft styles above terrain overlays',async()=>{
   const {composeReviewStyle,composeDraftStyle}=await import('../tools/route-review/study-map.mjs');
   const empty={type:'FeatureCollection',features:[]},base={version:8,sources:{map:{type:'geojson',data:empty}},layers:[{id:'land',type:'fill',source:'map'},{id:'trail',type:'line',source:'map'},{id:'place',type:'symbol',source:'map'}]};

@@ -21,7 +21,9 @@ async function main() {
   const config = loadConfig(), provider = createProviders(config).qld;
   const profiles = createProfileCatalog(config);
   await profiles.refresh(true);
-  const { revision } = await createStyleCache(config).get(provider, profiles.get(config.defaultProfile));
+  // Match serveRaster's actual native style, including the Default Light
+  // layer; the browser/vector style intentionally has a different revision.
+  const { revision } = await createStyleCache(config).get(provider, {...profiles.get(config.defaultProfile),rasterLayers:'all'});
   let status;
   for (let i = 0; i < 180; i++) {
     status = await (await fetch(origin + '/readyz')).json();

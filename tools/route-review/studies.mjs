@@ -20,6 +20,11 @@ export function studyProgress(job) {
   return {percent,label:percent===null?label:`${label} · ${percent}%`,detail};
 }
 
+export function studyNeedsAttention(job) {
+  return ['queued','running','error'].includes(job.state)
+    ||Object.values(job.display||{}).some(item=>['queued','running','error'].includes(item?.state));
+}
+
 export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
   onPreparation=()=>{},onLibraryChange=async()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{},onEditArea=async()=>{}}) {
   const $=id=>document.getElementById(id),panel=$('study-editor');
@@ -162,9 +167,9 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     try {
       const result=await api('/api/studies');enabled=result.enabled;
       $('study-job-error').textContent='';$('new-study').disabled=!enabled||active;
-      if(!enabled)return;
-      const jobs=result.jobs||[],running=jobs.filter(j=>j.state==='queued'||j.state==='running'),deleted=result.deletedStudies||[];
-      $('study-job-list').replaceChildren(...jobs.slice().reverse().map(show));$('study-jobs').hidden=!jobs.length;
+      if(!enabled){$('study-job-list').replaceChildren();$('study-jobs').hidden=true;return;}
+      const jobs=result.jobs||[],attention=jobs.filter(studyNeedsAttention),running=attention.filter(j=>['queued','running'].includes(j.state)||Object.values(j.display||{}).some(item=>['queued','running'].includes(item?.state))),deleted=result.deletedStudies||[];
+      $('study-job-list').replaceChildren(...attention.slice().reverse().map(show));$('study-jobs').hidden=!attention.length;
       $('study-job-count').textContent=running.length?` · ${running.length} preparing`:'';
       $('deleted-studies').hidden=!deleted.length;$('deleted-study-list').replaceChildren(...deleted.map(showDeleted));
       $('study-fetch-help').textContent=result.fetchingConfigured

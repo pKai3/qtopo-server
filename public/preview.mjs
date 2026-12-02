@@ -22,3 +22,29 @@ export function createStateSelector(coverage) {
 export function selectPreview(provider, mode) {
   return { provider, mode: provider.type === 'raster' ? 'raster' : mode };
 }
+
+// Named shaded basemaps use an unshaded base in the browser, where overlays
+// remain independently adjustable. Their copy URLs keep the baked shading.
+export function basemapRasterPreviewURL(profile, provider, origin) {
+  if(provider.id==='auto')return profile.rasterNoHillshade||profile.raster;
+  if(profile.rasterNoHillshadeProvider)return profile.rasterNoHillshadeProvider.replace('{provider}',encodeURIComponent(provider.id));
+  return `${origin}/raster/${profile.id}/${provider.id}/{z}/{x}/{y}.png`;
+}
+
+export function basemapOverlaySettings(profile, value, {initial=false,mode='vector',params}={}) {
+  if(initial&&params?.has('hillshade'))return value;
+  const vector=profile?.hillshadeMode==='global-vector';
+  // Existing profiles keep their current overlay preferences. Preserve the
+  // original Light default for a new raster-preview session.
+  if(!vector&&!(initial&&mode==='raster'))return value;
+  const hillshade=vector?'global-vector':'light';
+  const opacity=vector?profile.rasterShade?.opacity??0.7:0.7;
+  return {...value,hillshade,hillshadeOpacity:initial&&params?.has('shadeOpacity')?value.hillshadeOpacity:opacity};
+}
+
+export function basemapCopyLabel(profile) {
+  const shade=profile?.rasterShade;
+  if(!shade||!['light','global-vector'].includes(shade.mode))return 'Copy basemap URL';
+  const opacity=Math.round(shade.opacity*(shade.styleOpacityScale??1)*100);
+  return `Copy with ${shade.mode==='global-vector'?'vector':'raster'} hillshade · ${opacity}%`;
+}

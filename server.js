@@ -10,6 +10,7 @@ const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay } = require
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
 const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
+const { VECTOR_PRESET_OPACITY, VECTOR_STYLE_OPACITY_SCALE } = require('./lib/default-hillshade');
 const { cachedRaster, httpError } = require('./lib/utils');
 const { seedStyles, createStyleCache, absoluteStyle, renderStyle } = require('./lib/styles');
 const { rasterLayers } = require('./lib/raster-layers');
@@ -17,6 +18,7 @@ const { contourExclusion } = require('./lib/vector-clip');
 const { regionCoverage,regionRevision } = require('./lib/vector-regions');
 const { createVectorTransformPool } = require('./lib/vector-transform');
 const { combinedGlyphRequest } = require('./lib/combined-style');
+const { composedGlyphResource } = require('./lib/glyphs');
 const { createRenderer } = require('./lib/render');
 const { createCacheFiles } = require('./lib/cache-files');
 const { createCacheStorage } = require('./lib/cache-storage');
@@ -426,7 +428,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         const id = p.id === 'mobile-3x' ? 'mobile' : p.id==='readable'?'default':p.id;
         return { id, name: id === 'mobile' ? 'Mobile' : id==='default'?'Default':p.name, aliases: p.id === 'mobile-3x' ? ['mobile-3x'] : id==='default'?['readable','classic','default-no-hillshade']:[],
           hidden: hidden.has(id), factor: p.factor, refined: p.refined, raster: `${origin(req)}/${id}/{z}/{x}/{y}.png`,
-          ...(id==='default'?{rasterNoHillshade:`${origin(req)}/default-no-hillshade/{z}/{x}/{y}.png`}:{}),
+          ...(['default','default-vector-hillshade'].includes(id)?{
+            rasterNoHillshade:`${origin(req)}/default-no-hillshade/{z}/{x}/{y}.png`,
+            rasterNoHillshadeProvider:`${origin(req)}/raster/default-no-hillshade/{provider}/{z}/{x}/{y}.png`,
+            hillshadeMode:id==='default'?'light':'global-vector',
+            rasterShade:id==='default'?{mode:'light',opacity:0.7}:{mode:'global-vector',opacity:VECTOR_PRESET_OPACITY,styleOpacityScale:VECTOR_STYLE_OPACITY_SCALE},
+          }:{}),
           ...(p.contourDataset ? { contourRevision: p.contourDataset.revision } : {}),
           ...(p.reliefDatasets ? { relief: p.reliefDatasets } : {}),
           ...(usesRelief(p.id)?{rasterReady:`${origin(req)}/ready/${id}/{z}/{x}/{y}.png`,overlay:isReliefOverlay(p.id),reliefSource:'survey'}:{}) };
@@ -606,6 +613,11 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       const bundled=path.join(config.fontDir,fontstack,`${range}.pbf`);
       if(await fs.stat(bundled).then(s=>s.isFile()).catch(()=>false)){headers(res);return sendFile(res,bundled,'application/x-protobuf');}
       if(providerId==='local')throw httpError('Bundled font resource unavailable',404);
+    }
+    if(p.id==='world'&&fontstack.includes(',')) {
+      const result=await composedGlyphResource({fontstack,range,provider:p,cache,resourceDir:config.resourceDir,
+        ttl:config.resourceTTL,priority:resourcePriority(req),holdFile,written:files.written});
+      signal.throwIfAborted();headers(res);return sendFile(res,result.path,'application/x-protobuf');
     }
     const url = `${p.resourceBase}/fonts/${encodeURIComponent(fontstack)}/${range}.pbf`;
     const file = path.join(config.resourceDir, 'v2', p.id, hash(url), `${range}.pbf`);

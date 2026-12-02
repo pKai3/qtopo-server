@@ -545,6 +545,29 @@ test('browser preview loads its MapLibre module from an existing JavaScript asse
   assert.equal(library.status, 200);
   assert.match(library.headers.get('content-type'), /javascript/);
 });
+test('World font routes compose official individual fonts and preserve Unicode fallback in automatic styles',async t=>{
+  const {fields,message,encode,varint}=require('../lib/vector-values'),calls=[];
+  const make=(name,range,id)=>message(10,Buffer.concat([message(10,Buffer.from(name)),message(18,Buffer.from(range)),
+    message(26,Buffer.concat([encode(8),encode(id),message(18,Buffer.from(name)),Buffer.from([24,1,32,1,40,0,48,0,56,5])]))]));
+  const cache={stats:{},close(){},async get(options){calls.push(options);const name=decodeURIComponent(new URL(options.url).pathname.split('/').at(-2));
+    if(name==='Unavailable')throw Object.assign(new Error('Upstream unavailable'),{status:502});
+    await atomicWrite(options.file,make(name,'0-255',name==='Primary'?65:66));return {path:options.file,empty:false};
+  }};
+  const s=await server(t,{cache},{RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0'});
+  const url='/resources/world/fonts/Primary%2CFallback/0-255.pbf';
+  const response=await fetch(s.url+url);assert.equal(response.status,200);assert.equal(response.headers.get('access-control-allow-origin'),'*');
+  const result=Buffer.from(await response.arrayBuffer()),ids=fields(fields(result)[0].body).filter(f=>f.key===26).map(f=>varint(fields(f.body).find(v=>v.key===8).body,{pos:0}));
+  assert.deepEqual(ids,[65,66]);assert.equal(calls.length,2);assert.ok(calls.every(call=>call.allowEmpty===false&&!call.url.includes('%2C')));
+  for(const route of [url,'/resources/auto/fonts/world__Primary%2Cworld__Fallback/0-255.pbf']) {
+    const cached=await fetch(s.url+route);assert.equal(cached.status,200);assert.deepEqual(Buffer.from(await cached.arrayBuffer()),result);
+  }
+  assert.equal(calls.length,2,'direct and namespaced font stacks share the same composed cache');
+  const unchanged=await fetch(s.url+'/resources/qld/fonts/Primary%2CFallback/0-255.pbf');assert.equal(unchanged.status,200);
+  assert.match(calls.at(-1).url,/Primary%2CFallback/,'state font routing is unchanged');
+  assert.equal((await fetch(s.url+'/resources/world/fonts/Primary%2CUnavailable/0-255.pbf')).status,502,'remote failures cannot be hidden behind the primary font');
+  assert.equal((await fetch(s.url+'/resources/world/fonts/'+Array(9).fill('Primary').join('%2C')+'/0-255.pbf')).status,400);
+});
+
 test('public map endpoints support cross-origin clients without allowing cross-origin status or log reads', async t => {
   const s = await server(t, { renderer: { close() {}, async render(job) { await atomicWrite(job.outPath, PNG); } } });
   const headers = { Origin: 'https://www.gaiagps.com' };
@@ -978,7 +1001,7 @@ test('named profile URLs isolate renders and aliases follow the configured defau
   } } }, { DEFAULT_PROFILE: 'readable' });
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'default');
-  assert.deepEqual(catalog.profiles.map(p => p.id), ['default', 'hillshade', 'hillshade-overlay', 'size-2x', 'size-3x', 'mobile-2x', 'mobile', 'mobile-light', 'readable-light']);
+  assert.deepEqual(catalog.profiles.map(p => p.id), ['default', 'default-vector-hillshade', 'hillshade', 'hillshade-overlay', 'size-2x', 'size-3x', 'mobile-2x', 'mobile', 'mobile-light', 'readable-light']);
   const tile = '/13/7578/4746.png';
   for (const profile of catalog.profiles) {
     const response = await fetch(s.url + '/' + profile.id + tile);
@@ -1020,7 +1043,7 @@ test('Default and Mobile aliases preserve live styles and cache identity', async
   } } }, { DEFAULT_PROFILE: undefined });
   let catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.defaultProfile, 'default');
-  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['default', 'Default'], ['hillshade', 'Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['mobile', 'Mobile'], ['mobile-light', 'Hiking Light · mobile 3×'], ['readable-light', 'Readable Light · desktop']]);
+  assert.deepEqual(catalog.profiles.filter(p => !p.hidden).map(p => [p.id, p.name]), [['default', 'Default'], ['default-vector-hillshade', 'Default + vector hillshade'], ['hillshade', 'Hillshade'], ['hillshade-overlay', 'Hillshade overlay'], ['mobile', 'Mobile'], ['mobile-light', 'Hiking Light · mobile 3×'], ['readable-light', 'Readable Light · desktop']]);
   assert.equal((await fetch(s.url + '/classic')).status, 200);
   const tile = '/13/7578/4746.png';
   for (const prefix of ['', '/readable', '/raster']) assert.equal((await fetch(s.url + prefix + tile)).status, 200);
@@ -1064,12 +1087,44 @@ test('Default raster shades once at 70 percent below labels; vector and unshaded
   assert.ok(jobs.at(-1).style.layers.every(l=>l.type==='symbol'),'labels-only raster cannot contain a second shade layer');
 });
 
+test('Default vector hillshade exposes one-pass baked URLs with isolated caches in every map region',async t=>{
+  const jobs=[],shadeId='qtopo-default-global-hillshade',shared=require('../public/vector-hillshade.json');
+  const s=await server(t,{nativeZoom:async()=>12,renderer:{stats:{},close(){},async render(job){jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);}}},
+    {NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const catalog=await(await fetch(s.url+'/api/providers')).json(),profile=catalog.profiles.find(p=>p.id==='default-vector-hillshade'),plain=catalog.profiles.find(p=>p.id==='default');
+  assert.equal(profile.name,'Default + vector hillshade');assert.equal(profile.raster,s.url+'/default-vector-hillshade/{z}/{x}/{y}.png');
+  assert.equal(profile.rasterNoHillshade,s.url+'/default-no-hillshade/{z}/{x}/{y}.png');
+  assert.equal(profile.rasterNoHillshadeProvider,s.url+'/raster/default-no-hillshade/{provider}/{z}/{x}/{y}.png');
+  assert.equal(profile.hillshadeMode,'global-vector');assert.deepEqual(profile.rasterShade,{mode:'global-vector',opacity:0.7,styleOpacityScale:0.4});
+  assert.equal(plain.hillshadeMode,'light');assert.deepEqual(plain.rasterShade,{mode:'light',opacity:0.7});
+  for(const provider of ['qld','nsw','auto','world']) {
+    const actual=await(await fetch(s.url+`/styles/default-vector-hillshade/${provider}.json`)).json();
+    const expected=await(await fetch(s.url+`/styles/default/${provider}.json`)).json();
+    assert.deepEqual(actual,expected,'the browser cartography stays identical and has no baked duplicate shading');
+  }
+  const request=async url=>{const r=await fetch(s.url+url);assert.equal(r.status,200);await r.arrayBuffer();return jobs.at(-1);};
+  for(const tile of ['/13/7578/4746.png','/12/3758/2455.png','/14/15179/9529.png','/12/2048/2048.png']) {
+    const vector=await request('/default-vector-hillshade'+tile),shade=vector.style.layers.find(l=>l.id===shadeId);
+    assert.equal(vector.kind,'vector');assert.equal(vector.profile,'default-vector-hillshade');
+    assert.deepEqual(shade.paint['fill-opacity'],['*',0.7,shared.layers[0].paint['fill-opacity']]);
+    assert.equal(vector.style.layers.filter(l=>l.id===shadeId).length,1);
+    assert.ok(!Object.values(vector.style.sources).some(source=>source.type==='raster'),'native draws shade directly with the map, without an overlay PNG request');
+    assert.match(vector.style.sources[shade.source].tiles[0],/\/vector\/world-hillshade\//);
+    const light=await request('/default'+tile),unshaded=await request('/default-no-hillshade'+tile);
+    assert.equal(light.style.layers.find(l=>l.id===shadeId).paint['raster-opacity'],0.7);
+    assert.ok(!unshaded.style.layers.some(l=>l.id===shadeId));assert.equal(new Set([vector.outPath,light.outPath,unshaded.outPath]).size,3);
+    const count=jobs.length;await request('/default-vector-hillshade'+tile);assert.equal(jobs.length,count,'a repeated preset request reuses its own rendered PNG');
+  }
+  assert.ok(jobs.some(job=>job.outPath.includes('/qld/')));assert.ok(jobs.some(job=>job.outPath.includes('/nsw/')));
+  assert.ok(jobs.some(job=>job.outPath.includes('/world/')));assert.ok(jobs.some(job=>job.style.metadata?.['qtopo:combined']));
+});
+
 test('prefetch keeps the requested profile for neighbouring tiles', async t => {
   const jobs = [];
   const s = await server(t, { renderer: { stats: {}, close() {}, async render(job) {
     jobs.push(job); for (const output of job.outputs || [job]) await atomicWrite(output.outPath, PNG);
   } } }, { PREFETCH_RADIUS: '1', PREFETCH_ZOOM: '0', PREFETCH_QUEUE_LIMIT: '8' });
-  for (const profile of ['classic', 'mobile-2x']) {
+  for (const profile of ['classic', 'mobile-2x', 'default-vector-hillshade']) {
     assert.equal((await fetch(s.url + '/' + profile + '/13/7578/4746.png')).status, 200);
     for (let i = 0; i < 100; i++) {
       const state = await (await fetch(s.url + '/readyz')).json();
@@ -1082,6 +1137,8 @@ test('prefetch keeps the requested profile for neighbouring tiles', async t => {
   const labelSize=style=>JSON.stringify(style.layers.find(l=>l.layout?.['text-field']).layout['text-size']);
   const expected=await Promise.all(['readable','mobile-2x'].map(async id=>labelSize(await (await fetch(s.url+`/styles/${id}/qld.json`)).json())));
   assert.deepEqual(new Set(background.map(j=>labelSize(j.style))),new Set(expected));
+  const vector=background.filter(job=>job.profile==='default-vector-hillshade');assert.ok(vector.length,'the baked vector preset gets its own neighbourhood work');
+  for(const job of vector)assert.equal(job.style.layers.find(l=>l.id==='qtopo-default-global-hillshade')?.type,'fill');
 });
 
 test('profile files create and update public URLs without restart while unrelated profiles stay untouched', async t => {

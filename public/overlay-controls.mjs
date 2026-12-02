@@ -14,7 +14,7 @@ export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={
   sync(value);return {set:sync};
 }
 
-export function attachOverlayControls(element,{value={},onChange=()=>{},hillshadeModes=[{id:'off',label:'Off'},{id:'light',label:'Light'},{id:'global-vector',label:'Global vector'},{id:'compute',label:'Compute'}],study=false}={}) {
+export function attachOverlayControls(element,{value={},onChange=()=>{},hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'compute',label:'Compute'}],study=false}={}) {
   const doc=element.ownerDocument;let settings=overlaySettings(value);
   const node=(tag,className,text)=>{const el=doc.createElement(tag);if(className)el.className=className;if(text)el.textContent=text;return el;};
   element.classList.add('map-overlay-controls');
@@ -84,7 +84,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},hillshad
 export function attachLayerOpacity(input,{value=1,onChange=()=>{}}={}) {
   const doc=input.ownerDocument,row=doc.createElement('label'),slider=doc.createElement('input'),output=doc.createElement('output');
   row.className='overlay-opacity local-opacity';slider.type='range';slider.min=0;slider.max=100;slider.step=1;slider.value=Math.round(value*100);
-  slider.setAttribute('aria-label',`${input.id==='show-attempts'?'Calculated route':input.parentElement.textContent.trim()} opacity`);row.append(slider,output);input.parentElement.after(row);
+  slider.setAttribute('aria-label',`${input.id==='show-attempts'?'Proposed Route':input.parentElement.textContent.trim()} opacity`);row.append(slider,output);input.parentElement.after(row);
   if(input.parentElement.hasAttribute('data-recording-only'))row.setAttribute('data-recording-only','');
   const sync=()=>{output.value=`${slider.value}%`;row.hidden=!input.checked||input.parentElement.hidden;};
   input.addEventListener('change',sync);slider.oninput=()=>{sync();onChange(Number(slider.value)/100);};sync();

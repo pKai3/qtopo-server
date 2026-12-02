@@ -16,16 +16,6 @@
   </header>
   <main>
     <aside aria-label="Terrain and route controls">
-      <details class="search-section compact-search"><summary>Find a place or coordinates</summary>
-        <form id="map-search" role="search">
-          <label class="sr-only" for="map-search-input">Find a place or coordinates</label>
-          <div class="map-search-fields"><input id="map-search-input" type="search" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
-          <ol id="map-search-results" aria-label="Place search results" hidden></ol>
-          <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
-          <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
-          <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
-        </form>
-      </details>
       <section id="study-editor" hidden>
         <form id="study-form">
           <div class="section-title"><h2 id="study-editor-title">New route study</h2><button type="button" id="close-study" class="text-button">Cancel</button></div>
@@ -67,14 +57,13 @@
         <p id="case-detail" class="muted"></p>
         <div class="study-case-actions"><button id="edit-study-area" class="text-button" disabled>Edit terrain area</button><button id="delete-study" class="text-button danger" disabled>Delete study</button></div>
         <p id="empty-studies" class="fine" hidden>No studies selected. Create a new route or restore a deleted study.</p>
-        <details id="deleted-studies" class="study-jobs" hidden><summary>Deleted studies</summary><p class="fine">Restore a study with its saved edits. Terrain and original files are retained.</p><div id="deleted-study-list"></div></details>
-        <details id="study-jobs" class="study-jobs" hidden><summary>Study preparation<span id="study-job-count"></span></summary><div id="study-job-list" aria-live="polite"></div><p id="study-job-error" class="fine"></p></details>
       </section>
       <section class="attempt-section">
-        <div class="section-title"><h2><i class="swatch attempt"></i> Terrain attempt</h2><label class="compact-check"><input id="show-attempts" type="checkbox" checked> Show</label></div>
-        <p id="attempt-summary" class="muted" role="status">Loading selected sections…</p>
-
-        <div class="note-footer"><button id="retry-attempts" class="text-button" disabled>Recalculate</button></div>
+        <div class="section-title"><h2><i class="swatch attempt"></i> Proposed Route</h2><button id="retry-attempts" class="text-button" disabled>Recalculate</button></div>
+        <div class="route-visibility" role="group" aria-label="Route visibility">
+          <div class="route-visibility-control"><label class="compact-check"><input id="show-attempts" type="checkbox" checked> Show</label></div>
+          <div class="route-visibility-control" data-recording-only hidden><label class="compact-check" data-recording-only hidden><input id="show-recorded" type="checkbox" checked> Show GPX</label></div>
+        </div>
       </section>
       <div class="sidebar-tabs" role="tablist" aria-label="Route controls">
         <button id="sidebar-tab-layers" type="button" role="tab" data-sidebar-tab="layers" aria-controls="sidebar-panel-layers" aria-selected="false" tabindex="-1">Map layers</button>
@@ -82,6 +71,10 @@
         <button id="sidebar-tab-routing" type="button" role="tab" data-sidebar-tab="routing" aria-controls="sidebar-panel-routing" aria-selected="false" tabindex="-1">Routing settings</button>
       </div>
       <div id="sidebar-content" class="sidebar-content">
+        <div class="study-activity">
+        <details id="study-jobs" class="study-jobs" hidden><summary>Study preparation<span id="study-job-count"></span></summary><div id="study-job-list" aria-live="polite"></div><p id="study-job-error" class="fine"></p></details>
+        <details id="deleted-studies" class="study-jobs" hidden><summary>Deleted studies</summary><p class="fine">Restore a study with its saved edits. Terrain and original files are retained.</p><div id="deleted-study-list"></div></details>
+        </div>
         <div id="sidebar-panel-layers" class="sidebar-panel" role="tabpanel" data-sidebar-panel="layers" aria-labelledby="sidebar-tab-layers" tabindex="0" hidden>
       <details class="layers-section compact-panel sidebar-section" open><summary>Map layers</summary>
         <label class="study-field" for="routing-basemap">Basemap</label><div class="basemap-selection"><select id="routing-basemap"><option value="default">Default</option></select><details class="basemap-copy-menu"><summary id="routing-copy-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="routing-copy-basemap" type="button" disabled>Copy basemap URL</button><button id="routing-copy-unshaded" type="button" hidden>Copy without hillshade</button></div></details></div>
@@ -93,7 +86,7 @@
         <p id="contour-detail" class="fine"></p>
         <div id="routing-map-overlays" role="group" aria-label="Overlays"></div>
         <div id="routing-relief-status" class="fine" hidden></div>
-        <div class="checks local-layers"><input id="show-contours" type="checkbox" hidden><label id="water-toggle"><input id="show-water" type="checkbox" checked> Water barriers</label><label id="vegetation-toggle" hidden><input id="show-vegetation" type="checkbox" checked> Vegetation</label><label data-recording-only><input id="show-recorded" type="checkbox" checked><i class="swatch context"></i> Full route</label></div>
+        <div class="checks local-layers"><input id="show-contours" type="checkbox" hidden><label id="water-toggle"><input id="show-water" type="checkbox" checked> Water barriers</label><label id="vegetation-toggle" hidden><input id="show-vegetation" type="checkbox" checked> Vegetation</label></div>
         <p id="water-detail" class="fine"></p>
         <p id="context-detail" class="fine" hidden></p><button id="retry-context" class="text-button" hidden>Retry map layers</button>
         <details id="vegetation-key" class="context-key" hidden><summary>Vegetation key</summary><div id="vegetation-key-items"></div></details>
@@ -102,7 +95,7 @@
         </div>
         <div id="sidebar-panel-waypoints" class="sidebar-panel" role="tabpanel" data-sidebar-panel="waypoints" aria-labelledby="sidebar-tab-waypoints" tabindex="0">
       <section class="sections-section">
-        <div class="section-title"><h2 id="sections-title">Selected sections</h2><button id="add-section" class="text-button" disabled>＋ Add section</button></div>
+        <div class="section-title"><h2 id="sections-title">Selected sections</h2><button id="show-route-points" type="button" class="text-button" hidden>Back to proposed route</button><button id="add-section" class="text-button" disabled>＋ Add section</button></div>
         <div id="section-list" class="route-list" aria-label="Selected recording sections"></div>
         <div id="section-controls" hidden>
           <label class="sr-only" for="section-name">Section name</label><input id="section-name" maxlength="160">
@@ -117,6 +110,7 @@
             <div class="waypoint-heading"><h3>Required waypoints</h3><button id="add-waypoint" class="text-button">＋ Add waypoint</button></div>
             <label class="waypoint-placement" for="new-waypoint-mode">New waypoint <select id="new-waypoint-mode"><option value="free">Free</option><option value="gpx">Snap to GPX</option></select></label>
             <ol id="waypoint-list" class="waypoint-list" aria-label="Required waypoints in visit order"></ol>
+            <p id="waypoint-reorder-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <div class="route-endpoint" role="group" aria-labelledby="route-end-label">
               <h3 id="route-end-label"><span class="waypoint-number endpoint-number" aria-hidden="true">B</span><span>End<span class="sr-only"> B</span></span></h3>
               <label class="section-range" data-recording-only>End B · distance along GPX (km)<input id="section-end" type="number" min="0" step="0.01"></label>
@@ -126,7 +120,7 @@
           </div>
           <p class="fine" data-recording-only>Drag A/B along the recording, pick endpoints on the map, or enter distances from the start of the full GPX.</p>
           <p id="endpoint-help" class="fine" hidden></p>
-          <p class="fine">The terrain attempt visits these in order between A and B. Drag a numbered marker to move it.</p>
+          <p class="fine">The proposed route visits these in order between A and B. Drag a numbered marker to move it, or use a three-bar handle to change the visit order.</p>
           <p class="fine" data-recording-only>Free stays where you place it. Snap to GPX follows the selected section, including between recorded points, and skips recording gaps. Each stop keeps its own mode.</p>
           <p class="fine" data-recording-only>Prominent summit visits and ridge crossings in your recording become automatic stops. You can move or remove them like any waypoint.</p>
           <button id="restore-summits" class="text-button" disabled>Restore removed automatic stops</button>
@@ -151,7 +145,7 @@
         <textarea id="route-notes" rows="4" maxlength="10000" disabled placeholder="Explain the spur, gully, climb or traverse that influenced your choice…"></textarea>
         <div class="note-footer"><span id="save-state" role="status">Loading…</span><button id="export-gpx" class="text-button" disabled>Export GPX ↓</button></div>
       </details>
-      <p class="storage-note">Sections, waypoints, notes and drawings stay in this browser. Export a review to keep a backup or share your choices. Terrain attempts are recalculated from your selections.</p>
+      <p class="storage-note">Sections, waypoints, notes and drawings stay in this browser. Export a review to keep a backup or share your choices. Proposed routes are recalculated from your selections.</p>
         </div>
         <div id="sidebar-panel-routing" class="sidebar-panel" role="tabpanel" data-sidebar-panel="routing" aria-labelledby="sidebar-tab-routing" tabindex="0" hidden>
           <section class="routing-tab-content">
@@ -174,6 +168,7 @@
         <details class="weight-panel"><summary>Routing weights</summary><p class="fine">Applied to all sections. Higher values give that factor more influence; these are relative costs, not walking speeds.</p><div id="weight-controls"></div><label class="compact-check smoothing-control"><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><p class="fine">Smoothing preserves required stops and checks each moved segment against the terrain.</p><button id="reset-weights" class="text-button">Reset routing settings</button></details>
         </details><details class="cost-panel"><summary>Route cost breakdown</summary><p id="cost-breakdown" class="fine">Calculate a route to see its score.</p><p id="cost-note" class="fine">Relative cost, not a time estimate.</p></details><details class="attempt-assumptions"><summary>Provisional routing assumptions</summary><p id="attempt-terrain-assumptions"></p><p>It penalises climbing, descent, steep grades, sidehilling and gullies, and favours locally raised spur crests. Required waypoints are visited exactly, in order.</p><p>No vegetation or verified cliff-passability data. Mapped trails and Strava intensity are optional preferences. The result is a terrain experiment, constrained to this prepared crop; it has not learned your route choices.</p><p id="attempt-weights"></p></details>
           <details class="cost-panel"><summary>Route comparison</summary>
+            <p id="attempt-summary" class="fine">Loading selected sections…</p>
         <table id="attempt-comparison" hidden><thead><tr><th>Route</th><th>km</th><th>↑ m</th><th>↓ m</th><th>Cost</th></tr></thead><tbody></tbody></table>
           </details>
           </section>
@@ -190,7 +185,17 @@
         <div><strong id="preparation-title"></strong><p id="preparation-stage"></p><progress id="preparation-progress" max="100" aria-label="Study download progress"></progress><small id="preparation-detail"></small><div class="chunk-key"><span>□ Queued</span><span>□ Downloading</span><span>□ Ready</span><span>□ No coverage</span></div></div>
       </div>
       <div id="notice" class="notice" role="status">Loading your saved terrain…</div>
-      <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full recording</span><span data-recording-only><i class="swatch recorded"></i> Selected</span><span><i class="swatch trail"></i> Trail / road</span><span title="At least 10% average heat strength; not a verified trail"><i class="swatch heatmap"></i> Strava-guided</span><span><i class="swatch attempt"></i> Bushbash</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
+      <div class="map-tools">
+      <div class="map-key"><span data-recording-only><i class="swatch context"></i> Full recording</span><span data-recording-only><i class="swatch recorded"></i> Selected</span><span><i class="swatch trail"></i> Trail / road</span><span title="Guided by heat intensity and trace width; not a verified trail"><i class="swatch heatmap"></i> Strava-guided</span><span><i class="swatch attempt"></i> Bushbash</span><span><i class="swatch alternative"></i> Drawn</span><span class="direction" data-recording-only>Dashed = recording gap</span></div>
+        <form id="map-search" class="map-search-panel" role="search">
+          <label for="map-search-input">Find a place or coordinates</label>
+          <div class="map-search-fields"><input id="map-search-input" type="search" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
+          <ol id="map-search-results" aria-label="Place search results" hidden></ol>
+          <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
+          <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
+          <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
+        </form>
+      </div>
       <div id="readout" class="readout">Move over the map for elevation</div>
       <div id="coverage-label" class="coverage-label">Prepared terrain extent</div>
       </div>
@@ -203,7 +208,7 @@
           </div>
           <svg id="profile" role="img" tabindex="0" aria-label="Elevation profile" aria-describedby="profile-note"></svg>
           <div id="profile-readout" class="profile-readout">Hover over the profile to locate heights on the map.</div>
-          <p id="profile-note" class="profile-note">Select a section to compare its GPX and calculated route.</p>
+          <p id="profile-note" class="profile-note">Select a section to compare its GPX and proposed route.</p>
         </div>
       </details>
     </div>

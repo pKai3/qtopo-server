@@ -310,6 +310,8 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.equal((await request('/routing-profiles.mjs')).status,200);
   assert.equal((await request('/water.mjs')).status,200);
   assert.equal((await request('/waypoints.mjs')).status,200);
+  const reorder=await request('/waypoint-reorder.mjs');assert.equal(reorder.status,200);
+  assert.match(reorder.headers['content-type'],/javascript/);assert.match(reorder.body,/export function createWaypointReorder/);
   assert.equal((await request('/sidebar.mjs')).status,200);
   assert.equal((await request('/data/one/water.geojson')).status,200);
   assert.equal((await request('/data/two/water.geojson')).status,404);

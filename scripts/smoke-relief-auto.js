@@ -14,7 +14,7 @@ async function main(){
     const other=provider==='qld'?'nsw':'qld';
     const priorOther=await json(`/styles/hillshade/${other}.json`);
     const prior=await json(`/styles/hillshade/${provider}.json`);
-    const baseURL=`/raster/readable/${provider}/${tile}.png`,shadeURL=`/raster/hillshade/${provider}/${tile}.png`;
+    const baseURL=`/raster/default-no-hillshade/${provider}/${tile}.png`,shadeURL=`/raster/hillshade/${provider}/${tile}.png`;
     const base=await get(baseURL),first=await get(shadeURL),a=await pixels(base),b=await pixels(first);
     const initial=difference(a.rgba,b.rgba);assert.ok(initial.changed<a.rgba.length/4/10000&&initial.max<=8,`pending DEM retains base map: ${JSON.stringify(initial)}`);
     const start=Date.now();let state;
@@ -26,8 +26,8 @@ async function main(){
     const oldURL=decodeURI(new URL(prior.sources['qtopo-relief'].tiles[0]).pathname).replace('{z}/{x}/{y}',dem);
     const old=await pixels(await get(oldURL));assert.ok(old.rgba.every(v=>v===0),'old snapshot stays transparent');
     const shaded=await get(shadeURL),c=await pixels(shaded),delta=difference(a.rgba,c.rgba);assert.ok(delta.changed>1000,'new PNG shows terrain');
-    assert.deepEqual(await get(baseURL),base,'Readable cache preserved');assert.deepEqual(await get(shadeURL),shaded,'new PNG cache stable');
-    const canvas=createCanvas(a.img.width*2,a.img.height+40),ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(a.img,0,40);ctx.drawImage(c.img,a.img.width,40);ctx.fillStyle='#233b2b';ctx.font='22px sans-serif';ctx.fillText('Readable — before DEM',16,28);ctx.fillText('Automatic hillshade — after DEM',a.img.width+16,28);
+    assert.deepEqual(await get(baseURL),base,'Unshaded Default cache preserved');assert.deepEqual(await get(shadeURL),shaded,'new PNG cache stable');
+    const canvas=createCanvas(a.img.width*2,a.img.height+40),ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(a.img,0,40);ctx.drawImage(c.img,a.img.width,40);ctx.fillStyle='#233b2b';ctx.font='22px sans-serif';ctx.fillText('Default — before DEM',16,28);ctx.fillText('Automatic hillshade — after DEM',a.img.width+16,28);
     await fs.writeFile(`/tmp/smoke/automatic/${provider}.png`,canvas.toBuffer('image/png'));
     console.log(`${provider}: automatic DEM publication, immutable snapshots and native PNG caches passed; ${delta.changed} shaded pixels; ${state.ready} total DEM tiles ready`);
   }

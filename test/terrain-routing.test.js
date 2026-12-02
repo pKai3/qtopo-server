@@ -377,6 +377,68 @@ function patternedHeat(s,pattern){
   }
   return heat;
 }
+test('faint Strava traces give a proportional travel discount without granting slope exceptions',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(65,33),start=s.coordinate(4,16),end=s.coordinate(60,16);
+  for(const alpha of [1,32,64,128,255]){
+    const result=createTerrainRouter(s.grid,s.buffer,{heatmap:studyHeat(s,alpha),useHeatmap:true,useTrails:false,smoothing:false}).route({start,end});
+    assert.equal(result.status,'ok');
+    assert.ok(Math.abs(result.metrics.cost/result.metrics.length-(1-.65*alpha/255))<1e-10,
+      `alpha ${alpha} must reduce travel cost linearly`);
+    assert.ok(Math.abs(result.metrics.heatmapLength/result.metrics.length-alpha/255)<1e-10);
+    assert.equal(result.metrics.breakdown.heatmapCenter,0,'uniform heat must not invent a centre penalty');
+  }
+  const steep=scene(61,21,x=>100+.8*x),request={start:steep.coordinate(5,10),end:steep.coordinate(55,10)};
+  for(const maxSlopeDegrees of [15,60])for(const alpha of [64,217,241,242]){
+    const result=createTerrainRouter(steep.grid,steep.buffer,{heatmap:studyHeat(steep,alpha),useHeatmap:true,useTrails:false,maxSlopeDegrees,maxRouteSlopeDegrees:10}).route(request);
+    assert.equal(result.status,alpha>=242?'ok':maxSlopeDegrees===15?'blocked-slope':'no-route',
+      `alpha ${alpha} preserves the existing ground and along-route slope exception boundary`);
+  }
+});
+test('Strava departure boundary is unchanged while weaker trace pixels still reduce travel cost',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(65,17),start=s.coordinate(8,8),end=s.coordinate(56,8);
+  for(const alpha of [118,119]){
+    const heat=patternedHeat(s,(x)=>x<32?(alpha/255)**3:0);
+    const result=createTerrainRouter(s.grid,s.buffer,{heatmap:heat,useHeatmap:true,useTrails:false,smoothing:false}).route({start,end});
+    assert.equal(result.status,'ok');
+    assert.equal(result.metrics.heatmapDepartures,alpha===119?1:0);
+    assert.equal(result.metrics.breakdown.leaveHeatmap,alpha===119?100:0);
+    assert.ok(result.metrics.breakdown.distance<result.metrics.length,'both sides of the departure threshold still receive a travel discount');
+  }
+});
+test('empty retained Strava data does not broaden the search when no discounted travel exists',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(161,161),request={start:s.coordinate(12,12),end:s.coordinate(148,148)};
+  const baseline=createTerrainRouter(s.grid,s.buffer,{useHeatmap:false,useTrails:false,smoothing:false}).route(request);
+  const empty=createTerrainRouter(s.grid,s.buffer,{useHeatmap:true,useTrails:false,heatmap:studyHeat(s,0),smoothing:false}).route(request);
+  assert.equal(empty.status,'ok');assert.deepEqual(empty.points,baseline.points);assert.deepEqual(empty.metrics,baseline.metrics);
+  assert.equal(empty.expandedNodes,baseline.expandedNodes,'an absent discount must not weaken the admissible lower bound');
+});
+test('directed mapped-edge caches preserve fresh routes, costs and arrival-state search across ordered and reversed legs',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(81,81,(x,y)=>100+.1*x+.05*y);
+  const a=s.coordinate(8,8),b=s.coordinate(12,64),c=s.coordinate(68,64),d=s.coordinate(72,8);
+  const trails=trailCollection([a,b,c,d]);
+  const water={type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[s.coordinate(35,25),s.coordinate(45,25),s.coordinate(45,45),s.coordinate(35,45),s.coordinate(35,25)]]}}]};
+  const heatmap=patternedHeat(s,(x,y)=>.3*Math.exp(-(((y-64)/8)**2)));
+  const settings={trails,water,heatmap,useTrails:true,useHeatmap:true,smoothing:true};
+  const warm=createTerrainRouter(s.grid,s.buffer,settings);
+  for(const request of [{start:a,end:d,waypoints:[b,c]},{start:d,end:a,waypoints:[c,b]},
+    {start:s.coordinate(4,40),end:s.coordinate(76,40)},{start:a,end:d,waypoints:[b,c]}]){
+    const cached=warm.route(request),fresh=createTerrainRouter(s.grid,s.buffer,settings).route(request);
+    assert.equal(cached.status,'ok',cached.message);
+    assert.deepEqual(cached,fresh,'memoized native costs must preserve exact directed paths, metrics and expansion counts');
+  }
+});
+test('a broad faint trace can incur a departure cost but cannot grant a slope exception',async()=>{
+  const {createTerrainRouter}=await routerModule,{heatmapTraceSamplers,HEATMAP_STRONG_THRESHOLD}=await import('../tools/route-review/heatmap.mjs');
+  const s=scene(97,97),heatmap=patternedHeat(s,x=>Math.abs(x-40)<16?(100/255)**3:0);
+  const start=s.coordinate(40,48),end=s.coordinate(80,48),samplers=heatmapTraceSamplers(heatmap);
+  const xy=[R*start[0]*Math.PI/180,R*Math.asinh(Math.tan(start[1]*Math.PI/180))];
+  assert.ok(samplers.travel(...xy)>=HEATMAP_STRONG_THRESHOLD,'width can make a faint core strongly preferred');
+  assert.ok(samplers.raw(...xy)<HEATMAP_STRONG_THRESHOLD);
+  const result=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing:false}).route({start,end});
+  assert.equal(result.status,'ok');assert.equal(result.metrics.heatmapDepartures,1);assert.equal(result.metrics.breakdown.leaveHeatmap,100);
+  const steep=scene(97,97,(x,y)=>100+.8*y);
+  assert.equal(createTerrainRouter(steep.grid,steep.buffer,{heatmap,useHeatmap:true,useTrails:false,maxSlopeDegrees:15,maxRouteSlopeDegrees:10}).route({start:steep.coordinate(40,20),end:steep.coordinate(40,80)}).status,'blocked-slope');
+});
 test('Strava departure discourages shortcuts, counts exits once, and is directional and optional',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(81,141),start=s.coordinate(25,20),end=s.coordinate(55,20);
   const heatmap=patternedHeat(s,(x,y)=>y>=16&&y<=124&&((Math.abs(x-25)<=4)||(Math.abs(x-55)<=4)||(y>=116&&x>=25&&x<=55))?1:0);

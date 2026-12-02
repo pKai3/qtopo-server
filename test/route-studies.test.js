@@ -42,7 +42,7 @@ test('new study coordinates use labelled latitude, longitude order and reject in
   for(const text of ['', '152.69,-28.28','90,0','0,181','1,2,3','hello'])assert.throws(()=>parseStudyCoordinate(text),/latitude/);
 });
 
-test('coverage job polling and refresh leave the selected study and open New Study form alone',async()=>{
+test('completed studies stay out of preparation while active or failed display work keeps its actions without disrupting a draft',async()=>{
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
   const elements=new Map();let closed=0;
@@ -50,19 +50,35 @@ test('coverage job polling and refresh leave the selected study and open New Stu
   global.document={getElementById:id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);},createElement:element};
   global.setTimeout=()=>1;global.clearTimeout=()=>{};
   const coverage={id:'coverage',mode:'coverage',caseId:'old-case',title:'Old case',state:'ready',assetRevision:'revision'},study={id:'new',caseId:'new-case',title:'New study',state:'ready'};
-  global.fetch=async()=>({ok:true,json:async()=>({enabled:true,jobs:[coverage,study]})});
+  let jobs=[coverage,study];
+  global.fetch=async()=>({ok:true,json:async()=>({enabled:true,jobs})});
   const selected=[],observed=[],refreshed=[];
   try {
     const editor=createStudyEditor({onReady:async id=>selected.push(id),onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>refreshed.push(job),onDraftEnd:async()=>closed++});
     await editor.start();
+    assert.deepEqual(elements.get('study-job-list').children,[]);assert.equal(elements.get('study-jobs').hidden,true,'the selector already lists complete studies');
     await elements.get('new-study').onclick();assert.equal(editor.active,true);
     assert.equal(observed.length,1);assert.deepEqual(selected,[]);assert.equal(closed,0);
+    const workingCoverage={...coverage,state:'running',routingReady:true},displayFailed={...study,display:{contours:{state:'error'}}};
+    jobs=[workingCoverage,displayFailed];await editor.start();
+    assert.equal(elements.get('study-jobs').hidden,false);
     const items=elements.get('study-job-list').children;
     await items.find(item=>item.dataset.jobId==='coverage').children.at(-1).onclick();
-    assert.deepEqual(refreshed,[coverage]);assert.deepEqual(selected,[]);assert.equal(closed,0,'coverage completion cannot dismiss an unrelated New Study form');
+    assert.deepEqual(refreshed,[workingCoverage]);assert.deepEqual(selected,[]);assert.equal(closed,0,'coverage completion cannot dismiss an unrelated New Study form');
+    assert.ok(items.find(item=>item.dataset.jobId==='new').children.some(child=>child.textContent==='Retry display layers'));
     await items.find(item=>item.dataset.jobId==='new').children.find(child=>child.textContent==='Open study ↗').onclick();
     assert.deepEqual(selected,['new-case']);assert.equal(closed,1,'new study Open retains its intended behavior');
+    jobs=[coverage,study];await editor.start();
+    assert.equal(elements.get('study-jobs').hidden,true);assert.deepEqual(elements.get('study-job-list').children,[]);
   }finally{for(const [key,value]of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}}
+});
+
+test('preparation retains failed studies and retries until all terrain and display work is complete',async()=>{
+  const {studyNeedsAttention}=await import('../tools/route-review/studies.mjs');
+  for(const state of ['queued','running','error'])assert.equal(studyNeedsAttention({state}),true);
+  assert.equal(studyNeedsAttention({state:'ready'}),false);
+  assert.equal(studyNeedsAttention({state:'ready',display:{contours:{state:'ready'},hillshade:{state:'ready'}}}),false);
+  for(const state of ['queued','running','error'])assert.equal(studyNeedsAttention({state:'ready',routingReady:true,display:{contours:{state}}}),true);
 });
 
 test('clicked routes retain ordered intermediate stops when first opened and after review migration',async()=>{

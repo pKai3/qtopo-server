@@ -8,7 +8,7 @@ async function main(){
   for(const [name,coordinate]of [['cordeaux',[152.393,-28.0418,15]],['border',[152.717932,-28.34442,13]]]){
     const {z,x,y}=tile(...coordinate),images={};
     for(const selection of ['all','base','labels']){
-      const response=await fetch(`${origin}/readable/${z}/${x}/${y}.png?layers=${selection}`,{signal:AbortSignal.timeout(180000)});
+      const response=await fetch(`${origin}/default/${z}/${x}/${y}.png?layers=${selection}`,{signal:AbortSignal.timeout(180000)});
       assert.equal(response.status,200,response.ok?'':await response.text());assert.equal(response.headers.get('x-qtopo-layers'),selection);
       const data=Buffer.from(await response.arrayBuffer());images[selection]=await loadImage(data);
       assert.equal(images[selection].width,size);await fs.writeFile(`/tmp/smoke/${name}-${selection}.png`,data);

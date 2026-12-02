@@ -60,7 +60,7 @@ test('sidebar markup keeps case and status accessible and preserves the three co
   const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(match=>match[1]);
   assert.equal(new Set(ids).size,ids.length,'every existing control still has one unique ID');
   const tabs=html.indexOf('class="sidebar-tabs"'),content=html.indexOf('id="sidebar-content"');
-  for(const id of ['case-select','new-study','attempt-summary','retry-attempts'])assert.ok(html.indexOf(`id="${id}"`)<tabs,`${id} remains outside the panels`);
+  for(const id of ['case-select','new-study','show-attempts','show-recorded','retry-attempts'])assert.ok(html.indexOf(`id="${id}"`)<tabs,`${id} remains outside the panels`);
   const panelStart=id=>html.indexOf(`id="sidebar-panel-${id}"`);
   const layers=html.slice(panelStart('layers'),panelStart('waypoints')),
     waypoints=html.slice(panelStart('waypoints'),panelStart('routing')),
@@ -68,11 +68,29 @@ test('sidebar markup keeps case and status accessible and preserves the three co
   assert.ok(content>tabs);assert.ok(html.indexOf('id="route-status"')>html.indexOf('</aside>'),'map status never disappears with an inactive tab');
   for(const id of ['routing-basemap','contour-source','routing-map-overlays','grey-outside','source-title'])assert.ok(layers.includes(`id="${id}"`));
   for(const id of ['section-list','waypoint-list','override-legs','route-notes','save-state'])assert.ok(waypoints.includes(`id="${id}"`));
-  for(const id of ['routing-settings','routing-mode','max-slope','weight-controls','attempt-comparison','cost-breakdown'])assert.ok(routing.includes(`id="${id}"`));
+  for(const id of ['routing-settings','routing-mode','max-slope','weight-controls','attempt-summary','attempt-comparison','cost-breakdown'])assert.ok(routing.includes(`id="${id}"`));
   for(const id of ['layers','waypoints','routing']) {
     assert.match(html,new RegExp(`id="sidebar-tab-${id}"[^>]+role="tab"[^>]+aria-controls="sidebar-panel-${id}"`));
     assert.match(html,new RegExp(`id="sidebar-panel-${id}"[^>]+role="tabpanel"[^>]+aria-labelledby="sidebar-tab-${id}"`));
   }
+});
+
+test('compact route controls expose one GPX toggle, with search and detailed preparation outside the fixed cards',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../tools/route-review/index.html'),'utf8');
+  const header=html.slice(html.indexOf('<section class="attempt-section">'),html.indexOf('class="sidebar-tabs"'));
+  assert.match(header,/Proposed Route/);assert.match(header,/id="show-attempts"[^>]+> Show/);
+  assert.match(header,/data-recording-only hidden><label[^>]+data-recording-only hidden><input id="show-recorded"[^>]+> Show GPX/);
+  assert.doesNotMatch(header,/attempt-summary/);
+  assert.equal((html.match(/id="show-recorded"/g)||[]).length,1,'there is no competing GPX visibility control');
+  const scroll=html.indexOf('id="sidebar-content"'),panel=html.indexOf('id="sidebar-panel-layers"');
+  for(const id of ['study-jobs','deleted-studies']){
+    const i=html.indexOf(`id="${id}"`);assert.ok(i>scroll&&i<panel,`${id} shares the lower scroll area and remains reachable from every tab`);
+  }
+  const search=html.indexOf('id="map-search"');
+  assert.ok(search>html.indexOf('</aside>')&&search>html.indexOf('class="map-key"'));
+  assert.ok(search<html.indexOf('id="readout"'),'search is on the map below the legend');
+  assert.match(html,/<form id="map-search" class="map-search-panel" role="search">/);
+  assert.doesNotMatch(html,/Terrain attempt/i);
 });
 
 test('the route editor lists Start A, intermediate waypoints and End B in DOM and keyboard order',()=>{

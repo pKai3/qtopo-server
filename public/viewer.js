@@ -2,7 +2,7 @@ import {createMapOverlays,isBasemap,hillshadeProfile} from './map-overlays.mjs';
 import {attachOverlayControls} from './overlay-controls.mjs';
 import {overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from '/vendor/maplibre/maplibre-gl.mjs';
-import { createStateSelector, selectPreview } from './preview.mjs';
+import { createStateSelector, selectPreview, basemapRasterPreviewURL, basemapOverlaySettings, basemapCopyLabel } from './preview.mjs';
 import { attachMapSearch } from './map-search.mjs';
 import { attachContourStatus, addAvailableProfiles } from './contour-status.mjs';
 import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-status.mjs';
@@ -34,8 +34,7 @@ import {copyIcon} from './copy-icon.mjs';
     for (const p of catalog.profiles.filter(p => isBasemap(p)&&(!p.hidden || p === profile))) $('profile').add(new Option(p.name, p.id));
     $('profile').value = profile.id;
     let overlays;
-    const initialOverlays=overlaysFromParams(params);
-    if(params.get('mode')==='raster'&&!params.has('hillshade'))Object.assign(initialOverlays,{hillshade:'light',hillshadeOpacity:.7});
+    const initialOverlays=basemapOverlaySettings(profile,overlaysFromParams(params),{initial:true,mode:params.get('mode'),params});
     const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,onChange:()=>{if(selection)void switchStyle();}});
     let selection, currentStyle, currentBase, shownRelief, reliefChanged=false, revision = 0, stateSelector;
     const requestedRasterTiles=new Map();
@@ -45,10 +44,8 @@ import {copyIcon} from './copy-icon.mjs';
     $('mode-label').textContent = $('mode').value === 'raster' ? 'Raster' : 'Vector';
     function previewStyle({ provider: selected, mode }) {
       if (mode === 'vector') return `/styles/${profile.id}/${selected.id}.json`;
-      let rasterURL = selected.id === 'auto' ? profile.raster : `${location.origin}/raster/${profile.id}/${selected.id}/{z}/{x}/{y}.png`;
-      // Internal previews compose their selected overlays independently.
-      if(profile.id==='default')rasterURL=rasterURL.replace('/default/','/default-no-hillshade/');
-      if (profile.contourRevision && ['auto', 'nsw'].includes(selected.id)) rasterURL += `?contours=${profile.contourRevision}`;
+      let rasterURL = basemapRasterPreviewURL(profile,selected,location.origin);
+      if (profile.contourRevision && ['auto', 'nsw'].includes(selected.id)) rasterURL += `${rasterURL.includes('?')?'&':'?'}contours=${profile.contourRevision}`;
       const relief = reliefKey(profile, selected.id);
       if (relief) rasterURL += `${rasterURL.includes('?') ? '&' : '?'}relief=${encodeURIComponent(relief)}`;
       const attribution = [selected.attribution, reliefAttribution(profile, selected.id)].filter(Boolean).join('; ');
@@ -114,7 +111,7 @@ import {copyIcon} from './copy-icon.mjs';
       $('profile').disabled = provider.type === 'raster';
       $('relief-status').hidden = !hillshadeProfile(overlayControls.value.hillshade);
       $('copy-unshaded-url').hidden=!profile.rasterNoHillshade;
-      $('copy-url').textContent=profile.rasterNoHillshade?'Copy with Light hillshade · 70%':'Copy basemap URL';
+      $('copy-url').textContent=basemapCopyLabel(profile);
       $('hillshade-delivery').hidden=!profile.rasterReady;
       $('hillshade-delivery').textContent=profile.overlay
         ? 'Transparent hillshade only. Add the Gaia link above your normal map; it waits for finished shading. Areas without elevation stay transparent.'
@@ -192,7 +189,11 @@ import {copyIcon} from './copy-icon.mjs';
       if (c.lng < b[0] || c.lng > b[2] || c.lat < b[1] || c.lat > b[3]) map.flyTo({ center: provider.center, zoom: provider.zoom });
     });
     for(const button of $('map-view-modes').children)button.onclick=()=>{$('mode').value=button.dataset.value;void switchStyle();};
-    $('profile').addEventListener('change', () => { profile = catalog.profiles.find(p => p.id === $('profile').value); switchStyle(); });
+    $('profile').addEventListener('change', () => {
+      profile = catalog.profiles.find(p => p.id === $('profile').value);
+      overlayControls.set(basemapOverlaySettings(profile,overlayControls.value));
+      switchStyle();
+    });
     $('regions').addEventListener('change', showRegions);
     $('copy-url').addEventListener('click', async () => {
       $('copy-url').closest('details').open=false;

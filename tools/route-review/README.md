@@ -95,7 +95,7 @@ Editing section ranges or required stops checks every selected original GPX poin
 
 Every new or expanded region also acquires official water polygons for its entire DEM extent: Queensland water areas, NSW HydroArea or the BC Freshwater Atlas. Queries verify complete object-ID lists and counts, preserve island holes, and retain source hashes and provenance. An empty result is accepted only after a complete query; a failed or partial query blocks the refreshed route. Verified existing water data can be reused. Mapped water coverage does not imply that small streams or other unmapped water are absent.
 
-**Study preparation** shows queued/downloading/preparing/water/ready/error states, completed chunks and transferred bytes. Failed or interrupted jobs can be retried; successful source chunks are retained. Ready studies and coverage revisions reappear after a container restart without replacing existing browser review edits. Job inputs and generated terrain live in `REVIEW_STUDIES_DIR` (by default `route-studies` beside the immutable pack); GPX originals and worker logs are never HTTP assets. Default storage limits are 20 GiB retained study data and 5 GiB free disk, with up to 50 studies including the prepared cases. Coverage revisions do not consume additional study slots. Active study preparation is serial, with parallel source requests following `RELIEF_DOWNLOAD_CONCURRENCY` (32 by default, 1–64) and a 250-million-cell study limit. The limit applies to the assembled native-resolution grid.
+**Study preparation** shows active or failed terrain and display jobs, completed chunks and transferred bytes. Ready studies are selected from the study picker. Failed or interrupted jobs can be retried; successful source chunks are retained. Ready studies and coverage revisions reappear after a container restart without replacing existing browser review edits. Job inputs and generated terrain live in `REVIEW_STUDIES_DIR` (by default `route-studies` beside the immutable pack); GPX originals and worker logs are never HTTP assets. Default storage limits are 20 GiB retained study data and 5 GiB free disk, with up to 50 studies including the prepared cases. Coverage revisions do not consume additional study slots. Active study preparation is serial, with parallel source requests following `RELIEF_DOWNLOAD_CONCURRENCY` (32 by default, 1–64) and a 250-million-cell study limit. The limit applies to the assembled native-resolution grid.
 
 Example with a separate private study directory:
 
@@ -136,7 +136,7 @@ Spur preference adds a nonnegative flank penalty, reduced where the centre is hi
 
 **Smooth route bends** applies two local averaging passes after each waypoint leg. Each interior point can move at most 2 ground metres from its lattice position. Both changed edges are checked against the supplied DEM; local and whole-leg cost may increase at most 0.5%, maximum grade at most 0.02 and local gully strength at most 0.01 relative to the original neighbouring edges. Anchors stay exact, there are no long shortcuts or unchecked splines, and final geometry is revalidated before display/export. Legs containing mapped trail edges retain their exact published geometry instead of being smoothed away from the trail. Disable smoothing to inspect the raw lattice route. The original recording is never smoothed.
 
-Search runs in a browser worker, sequentially for selected sections. Each section has a shared expansion budget of ten million nodes across all terrain-routed legs, including a single long leg. Straight overrides need no search budget; explicit programmatic limits remain strict shared totals. A coarse lattice may miss narrow passages, and the best path within this crop may differ from one using a wider region. Missing coverage, disconnected paths and exhausted budgets are explicit failures, with no partial route drawn. The hard DEM slope cutoff does not model vegetation, water flow, land access or climbability. A plotted attempt is an experiment, not a validated hiking route.
+Search runs in up to four browser workers, solving independent legs concurrently when shared memory is available. Each section has a shared expansion budget of ten million nodes across all terrain-routed legs, including a single long leg. Straight overrides need no search budget; explicit programmatic limits remain strict shared totals. A coarse lattice may miss narrow passages, and the best path within this crop may differ from one using a wider region. Missing coverage, disconnected paths and exhausted budgets are explicit failures. Completed legs remain visible, but unresolved joins stay dashed and the incomplete route cannot be exported. The hard DEM slope cutoff does not model vegetation, water flow, land access or climbability. A plotted attempt is an experiment, not a validated hiking route.
 
 The comparison table and collapsible elevation chart sample both paths every 5 m using bilinear DEM interpolation and spherical ground distances. Select a section for an orange GPX/purple calculated-route comparison; endpoint cases display only the calculated route. Both use the same DEM elevation source. By default their horizontal axes align at shared required waypoints, with exact common anchor samples included on both profiles; each path’s true distance is shown on hover and in the legend. Disable **Align shared waypoints** for separate actual distances from A. A shared anchor must be a valid **Snap to GPX** position on a real segment, or coincide with a saved GPX vertex within 1 cm, in visit order. This is not a general off-track classification. Unmatched waypoints are not forced onto the GPX profile. **Scale sections by route length** is enabled by default and keeps section widths proportional to the calculated route; turn it off for equal section widths. Numbered dashed vertical guides show required waypoints along the calculated route; shared stops align with the original GPX. Hover or use the arrow keys over the chart to locate corresponding heights on the map. Full-recording view shows the full GPX, and a selected drawing shows its own profile. These displayed gain/loss estimates differ from the finer samples used by the routing cost. No vertical-noise correction is applied. For a recorded section with gaps or missing DEM coverage, gain/loss is withheld and the profile leaves those spans blank. GPX sensor heights do not replace the shared DEM source.
 
@@ -144,8 +144,8 @@ The comparison table and collapsible elevation chart sample both paths every 5 m
 
 The full QTopo basemap stays beneath the study, including trails, place labels,
 and areas outside the prepared DEM. **Map layers** contains the basemap selector,
-**Off / Light / Global vector / Study DEM** hillshade choices, Strava display filters
-and opacity sliders. Light uses Esri World Hillshade raster tiles. Global vector
+**Off / Vector / Raster / Study DEM** hillshade choices, Strava display filters
+and opacity sliders. Raster uses Esri World Hillshade raster tiles. Vector
 uses World Hillshade v2 polygons, capped at 40% shadow strength when its slider is
 at 100%; its copied PNG URL is `/overlays/hillshade/global-vector-v2/{z}/{x}/{y}.png`.
 Study DEM reuses prepared study shade where available. Its 0–100% slider scales
@@ -154,23 +154,38 @@ choices do not stack. Display preferences do not affect the route calculation.
 Routing status and failures remain above the map; detailed settings and costs
 are collapsible. The elevation profile stays visible during recalculation.
 
-**Prefer mapped trails** is enabled by default and decodes walking paths from
+**Mapped trails** routing is enabled by default and decodes walking paths from
 QTopo's existing cached QLD/NSW vector tiles (QLD Paths/QPWS Trails; NSW walking
 path class). Published lines become explicit graph edges, with a default **0.2**
 multiplier on distance, ascent, descent and terrain costs. Only the actual line
 and connections within 0.25 m inherit its slope exception; adjacent terrain does
 not. Water and missing elevation remain barriers even on trails.
 
-**Use Strava heatmap strength** is a separate, initially disabled option, with
-its own activity filter. Routing always samples the blue–red palette from the
-configured proxy so visual colour/opacity changes cannot alter the cost surface.
-Strength is `(alpha / 255)^3`, a provisional relative visual intensity rather
-than an activity count. Every cost component is multiplied by
-`1 - (1 - heatmapCost) * strength`, defaulting to **0.35** at full intensity.
-Strength at least **0.85** also bypasses slope limits; weaker heat only discounts
-travel. This is an explicit evidence heuristic, not a verified trail inventory.
-Mapped water and nodata still block heat-guided routes. Both sources fetch at
-most eight tiles concurrently and use the same server resource cache as maps.
+**Strava** routing uses heat instead of mapped trails; **Both** enables both
+sources, and **Off** uses terrain alone. Routing always samples the blue–red
+palette from the configured proxy, so display colour and opacity cannot alter
+the cost surface. The selected routing activity filter does affect it.
+
+Travel strength starts at linear `alpha / 255`. A broad, faint trace can receive
+additional strength from its width: a bounded transverse section sums linear
+opacity above its local background and divides by a four-pixel reference width
+(about 8 m at Queensland latitudes in the zoom-15 routing tiles). That result is
+attenuated towards the trace edges, capped at 1, and never reduces the original
+per-pixel strength. Nearby valleys separate adjacent switchback arms; uniform
+heat has no inferred centre or width boost. The reference width is a weighting
+heuristic, not a measurement of the physical trail.
+
+Terrain travel components are multiplied by
+`1 - (1 - heatmapCost) * strength`, defaulting to **0.35** at full strength.
+Centre preference is a separate penalty based on a contrast-weighted transverse
+centre. Leaving a trace adds a separate departure penalty when effective strength
+drops below approximately **0.464**; width-supported faint traces qualify too.
+Slope exceptions still require raw pixel opacity of at least **0.9473**
+(alpha 242/255), preserving the previous strong-heat cutoff. Width never grants
+a slope exception. These are relative visual heuristics, not activity counts or
+a verified trail inventory. Mapped water and nodata still block heat-guided
+routes. Both sources fetch at most eight tiles concurrently and use the same
+server resource cache as maps.
 
 **Cost** is the sum of weighted components, with a collapsible breakdown.
 It is a relative optimisation score under the selected settings, not a walking
@@ -204,8 +219,10 @@ Tests cover terrain registration/nodata, ground distance and profile sampling, o
 
 Before creating a study, review the proposed download rectangle. Drag any edge or corner, enter exact bounds, or reset to the automatic route margin. The rectangle must contain every required route point. The optional grayscale exterior highlights the selected area. **Edit terrain area** adjusts an existing or failed study without moving its points. Existing downloaded terrain is retained when a smaller selection is saved; expanding an area reuses checked source chunks.
 
-Routing always uses the vector basemap, including both states at a border and the global fallback elsewhere. **Map layers** chooses Basemap or Study DEM contours and Off, Light, Global vector or Study DEM hillshade, with independent opacity. Study DEM uses the prepared terrain image with a 70% opacity ceiling. Until a computed product is ready, basemap contours stay visible. The numeric routing grid and verified water publish first; contours and hillshade build concurrently in the background. `ROUTING_DISPLAY_WORKERS` controls their shared budget (8 by default: 6 contour and 2 hillshade workers). Progress and worker counts appear under Map layers. Failed display work can be retried without downloading the DEM again or invalidating a ready route.
+Routing always uses the vector basemap, including both states at a border and the global fallback elsewhere. **Map layers** chooses Basemap or Study DEM contours and Off, Vector, Raster or Study DEM hillshade, with independent opacity. Study DEM uses the prepared terrain image with a 70% opacity ceiling. Until a computed product is ready, basemap contours stay visible. The numeric routing grid and verified water publish first; contours and hillshade build concurrently in the background. `ROUTING_DISPLAY_WORKERS` controls their shared budget (8 by default: 6 contour and 2 hillshade workers). Progress and worker counts appear under Map layers. Failed display work can be retried without downloading the DEM again or invalidating a ready route.
 
 Completed routing legs appear as soon as each worker finishes. Unfinished legs remain connected by neutral dashed lines; progress reports completed legs and active workers. Verified completed legs remain visible if another leg fails, while whole-route totals and GPX export stay unavailable. Editing route geometry discards obsolete partial results.
 
-The Waypoints panel follows visit order: **A → required stops → B**. Automatic `Stop N` names follow their current positions after inserting, removing or reordering; custom names remain unchanged. New studies use a **Map points / GPX recording** toggle.
+The Waypoints panel follows visit order: **A → required stops → B**. Drag a stop's three-bar handle to reorder it, or press Space/Enter and use the arrow keys; Escape cancels. Automatic `Stop N` names appear as grey placeholders and follow their current positions after inserting, removing or reordering. Entered names appear in black and remain unchanged; clearing a name restores the automatic label. New studies use a **Map points / GPX recording** toggle.
+
+The study picker and **Proposed Route** controls stay above the Map layers / Waypoints / Routing settings tabs. Only the selected tab scrolls at ordinary desktop heights. Recording studies also have a **Show GPX** checkbox beside the proposed route's visibility control. Search sits on the map below the legend. Single-route endpoint studies open directly to their route points; the section picker remains available for studies with multiple sections.

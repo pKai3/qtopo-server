@@ -21,17 +21,18 @@ async function main() {
     ['nsw', 150.31, -33.72, 12],
     ['nsw', 151.21, -33.87, 16],
     ['nsw-topo', 150.31, -33.72, 13],
-    ['auto', 153.03, -27.47, 13],
+    ['auto', 153.03, -27.47, 13, 'qld'],
     ['auto', 150.31, -33.72, 13],
     ['auto', 150.31, -33.72, 18],
     ['auto', 153.539, -28.176, 14],
+    ['auto', 11.39, 47.27, 13, 'world'],
   ];
   await fs.mkdir('/tmp/smoke', { recursive: true });
   const contact = createCanvas(512 * samples.length, 554), ctx = contact.getContext('2d');
   ctx.fillStyle = '#e4e7e1'; ctx.fillRect(0, 0, contact.width, contact.height);
   let col = 0;
   const timings = [];
-  for (const [provider, lng, lat, z] of samples) {
+  for (const [provider, lng, lat, z, nativeMatch] of samples) {
     const t = tile(lng, lat, z), url = `${origin}/raster/${provider === 'auto' ? '' : provider + '/'}${t.z}/${t.x}/${t.y}.png`;
     console.log('Rendering', url);
     const started = performance.now();
@@ -62,9 +63,10 @@ async function main() {
     assert.ok(visible > 0 && colors.size > 20, `${provider} z${z} is empty or lacks map detail (${colors.size} colors)`);
     if (provider === 'nsw') assert.equal(opaque, expected * expected, 'NSW standalone maps must have an opaque background');
     await fs.writeFile(`/tmp/smoke/${provider}-z${z}-${size}-${t.x}-${t.y}.png`, data);
-    if (provider === 'auto' && lat > -28) {
-      const qld = await fetch(`${origin}/raster/qld/${t.z}/${t.x}/${t.y}.png`);
-      assert.deepEqual(Buffer.from(await qld.arrayBuffer()), data, 'automatic QLD pixels must remain unchanged');
+    if (nativeMatch) {
+      const native = await fetch(`${origin}/raster/${nativeMatch}/${t.z}/${t.x}/${t.y}.png`);
+      assert.equal(native.status,200);
+      assert.deepEqual(Buffer.from(await native.arrayBuffer()), data, `automatic ${nativeMatch} interior pixels must remain unchanged`);
     }
     const cachedStarted = performance.now();
     const cached = await fetch(url); assert.deepEqual(Buffer.from(await cached.arrayBuffer()), data);
@@ -76,23 +78,47 @@ async function main() {
   }
   await fs.writeFile('/tmp/smoke/contact-' + size + '.png', contact.toBuffer('image/png'));
   await fs.writeFile('/tmp/smoke/timings-' + size + '.json', JSON.stringify(timings, null, 2));
-  // Retired Classic links follow Readable, including immediate revalidation
-  // so a contour publication cannot leave stale client tiles.
-  const blank = await fetch(origin + '/raster/classic/qld/5/1/1.png');
-  assert.equal(blank.status, 200);
-  assert.equal(blank.headers.get('cache-control'), 'public, max-age=0');
-  const readableBlank = await fetch(origin + '/raster/readable/qld/5/1/1.png');
-  assert.equal(readableBlank.status, 200);
-  assert.equal(readableBlank.headers.get('cache-control'), 'public, max-age=0');
+  // Canonical Default and retained Readable/Classic links share the real,
+  // nonblank map and internal cache ID, including immediate revalidation.
+  const aliasTile=tile(153.03,-27.47,13),aliasXYZ=`${aliasTile.z}/${aliasTile.x}/${aliasTile.y}.png`;
+  let defaultPng;
+  for(const profile of ['default','readable','classic']) {
+    const response=await fetch(`${origin}/raster/${profile}/qld/${aliasXYZ}`);
+    assert.equal(response.status,200);assert.equal(response.headers.get('x-qtopo-profile'),'readable');
+    assert.equal(response.headers.get('cache-control'),'public, max-age=0');
+    const data=Buffer.from(await response.arrayBuffer());
+    if(defaultPng)assert.deepEqual(data,defaultPng,`${profile} aliases the same Default PNG`);else defaultPng=data;
+  }
+  // A global shade can be visible outside QLD, so blank native cartography is
+  // checked using the explicitly unshaded version.
+  const blank=await fetch(origin+'/raster/default-no-hillshade/qld/5/1/1.png');
+  assert.equal(blank.status,200);assert.equal(blank.headers.get('cache-control'),'public, max-age=0');
   const blankPng = Buffer.from(await blank.arrayBuffer());
-  assert.deepEqual(Buffer.from(await readableBlank.arrayBuffer()), blankPng);
   const blankImage = await loadImage(blankPng);
   const blankCanvas = createCanvas(size, size), blankContext = blankCanvas.getContext('2d');
   blankContext.drawImage(blankImage, 0, 0);
   const blankPixels = blankContext.getImageData(0, 0, size, size).data;
   for (let i = 3; i < blankPixels.length; i += 4) assert.equal(blankPixels[i], 0);
   const catalog = await (await fetch(origin + '/api/providers')).json();
-  assert.equal(catalog.providers.length, 3);
+  assert.deepEqual(catalog.providers.map(p=>p.id).sort(),['nsw','nsw-topo','qld','world']);
+  assert.equal(catalog.defaultProfile,'default');
+  const normal=catalog.profiles.find(p=>p.id==='default'),vector=catalog.profiles.find(p=>p.id==='default-vector-hillshade');
+  assert.equal(normal.name,'Default');assert.ok(normal.aliases.includes('readable'));
+  assert.deepEqual(normal.rasterShade,{mode:'light',opacity:.7});
+  assert.deepEqual(vector.rasterShade,{mode:'global-vector',opacity:.7,styleOpacityScale:.4});
+  assert.equal(vector.rasterNoHillshade,normal.rasterNoHillshade);
+  assert.ok(!catalog.profiles.some(p=>p.id.includes('mosaic')));
+  for(const removed of ['hillshade-mosaic','hillshade-mosaic-overlay']) {
+    assert.equal((await fetch(`${origin}/${removed}/${aliasXYZ}`)).status,404,'retired Mosaic tile links cannot prepare DEMs');
+    assert.equal((await fetch(`${origin}/api/relief?profile=${removed}`)).status,404);
+  }
+  const combined=await (await fetch(origin+'/styles/default/auto.json')).json();
+  assert.equal(combined.metadata['qtopo:combined'],true);
+  assert.equal(combined.layers.filter(layer=>layer.type==='background').length,1);
+  assert.ok(!combined.layers.some(layer=>layer.id==='qtopo-default-global-hillshade'),'interactive vectors keep shading independent');
+  for(const [id,source]of Object.entries(combined.sources))if(source.type==='vector') {
+    for(const url of source.tiles)assert.equal(new URL(url).searchParams.get('region'),id.split(':')[0]);
+  }
   const status = await (await fetch(origin + '/readyz')).json();
   assert.ok(status.renderer.spawned < samples.length, 'workers must be reused across native renders');
   console.log('All live map smoke checks passed');

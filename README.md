@@ -91,6 +91,7 @@ The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DE
 |---|---|
 | `/default/{z}/{x}/{y}.png` | Default cartography with Light global hillshade at 70%, below labels; prepared NSW contours when available |
 | `/default-no-hillshade/{z}/{x}/{y}.png` | The same cartography without any hillshade |
+| `/default-vector-hillshade/{z}/{x}/{y}.png` | Default cartography with Global vector hillshade at 70% of its 40% scale (28% strength), below labels |
 | `/readable/{z}/{x}/{y}.png` | Compatibility alias for Default |
 | `/hillshade/{z}/{x}/{y}.png` | Readable with subtle DEM terrain shading where prepared; ordinary Readable elsewhere |
 | `/ready/hillshade/{z}/{x}/{y}.png` | Same appearance; waits for completed terrain before delivering a PNG to Gaia or another external client |
@@ -124,14 +125,14 @@ show shading alone and update as tiles arrive. They do not request vector tiles,
 glyphs, sprites or the NSW vector coverage index.
 
 The web viewer separates **Basemap** from independent overlays. Hillshade is
-**Off** by default, with **Light / Global vector / Compute** segmented choices and an
+**Off** by default, with **Vector / Raster / Compute** segmented choices and an
 opacity slider. Internal vector and raster previews apply only the selected overlay; they request unshaded basemap pixels to avoid double hillshade. External Default raster tiles include Light at 70%. Mobile remains unshaded.
 Compute uses `/?profile=readable&hillshade=compute`; external clients can still
 use `/ready/hillshade/{z}/{x}/{y}.png`. `DEFAULT_PROFILE` remains `readable`.
 Older installations must remove `RELIEF_QLD_SOURCE=mosaic` before starting;
 that source option has been retired. Existing source and cache files are retained.
 
-**Light** uses Esri's [World Hillshade](https://services.arcgisonline.com/arcgis/rest/services/Elevation/World_Hillshade/MapServer)
+**Raster** uses Esri's [World Hillshade](https://services.arcgisonline.com/arcgis/rest/services/Elevation/World_Hillshade/MapServer)
 as ready-made tiles, without downloading DEMs or preparing terrain shading.
 QTopo converts their brightness into transparent black shadows, preserving
 basemap colours in both vector and raster views. The opacity slider controls
@@ -141,14 +142,14 @@ It requests native tiles through zoom 15, falling back to a parent down to zoom 
 Source attribution is retained; these tiles are not stored as offline DEM data.
 Each active overlay has a **copy icon** with a tooltip. Hillshade URLs contain only
 transparent shading; Strava URLs retain the selected activity and palette.
-Set overlay opacity in the receiving map app. Light accepts zooms through 18
+Set overlay opacity in the receiving map app. Raster accepts zooms through 18
 by enlarging its best available source, matching the browser view. The light-v1 URL remains compatible; light-v2 avoids stale cached zoom-13 previews.
 
-**Global vector** uses Esri World Hillshade v2 polygons as transparent black
+**Vector** uses Esri World Hillshade v2 polygons as transparent black
 shadows. Its maximum strength is 40%: setting the slider to 100% applies 40%
 opacity, and lower settings scale proportionally. Vector viewers use the polygon
 tiles directly; its copy URL is `/overlays/hillshade/global-vector-v2/{z}/{x}/{y}.png`,
-with the same 40% cap. Light, Global vector and Compute are alternatives and never
+with the same 40% cap. Vector, Raster and Compute are alternatives and never
 stack. Labels stay above the selected shading.
 
 **Strava heatmap** has **Off / All / Foot / Cycle / Water / Winter** controls,
@@ -686,11 +687,11 @@ The routing viewer's **Study DEM** hillshade slider remains 0–100%, scaled to 
 
 Combined vector tiles are clipped in a bounded worker-thread pool, separate from HTTP handling and PNG render workers. `VECTOR_TRANSFORM_WORKERS` defaults to the lesser of 4 and available CPUs (range 1–16). The queue is limited to 128 requests and 64 MiB of inputs, with duplicate requests shared and a 32 MiB result cache. Status shows active and queued vector processing workers. Invalid geometry fails the tile request; it is never silently rendered across a regional boundary.
 
-The single basemap copy menu offers Default with Light at 70% or without hillshade.
+The basemap list includes **Default + vector hillshade** for external clients. It uses the same cartography as Default, with Global vector shading at 70% of the overlay's 40% scale (28% strength). Selecting it in the viewer applies the matching overlay preset; the overlay controls remain adjustable. The adjacent copy menu copies the selected external recipe or the unshaded basemap. The existing Default URL continues to use Light at 70%.
 
 Routing controls use **Map layers / Waypoints / Routing settings** tabs. Map layers lists Basemap, Contours, Hillshade and Strava, with Strava initially All/Orange and saved choices preserved. Grey outside terrain area is available while routing as well as while editing the download rectangle. Strava colour is set only in Map layers; routing preferences choose which data influences route costs.
 
-Route search shares a 10-million-node budget across each section's waypoint legs. Up to four browser workers solve independent legs concurrently, limited by available memory; their numeric DEM and slope memo are shared. Routing pages enable cross-origin isolation for shared memory. The non-isolated fallback runs sequentially with the same total budget. Progress reports active workers, completed legs and budget use; an incomplete section never produces a partial route.
+Route search shares a 10-million-node budget across each section's waypoint legs. Up to four browser workers solve independent legs concurrently, limited by available memory; their numeric DEM and slope memo are shared. Routing pages enable cross-origin isolation for shared memory. The non-isolated fallback runs sequentially with the same total budget. Progress reports active workers, completed legs and budget use. Completed legs remain visible during calculation or failure, but full-route totals and GPX export require every leg to finish.
 
 NSW contour preparation overlaps archive downloads and verification with sheet conversion. `NSW_CONTOURS_DOWNLOAD_WORKERS` defaults to 2 (range 1–4), while one conversion uses eight native tool threads. Status reports configured and active workers. The previous complete contour publication remains available while its replacement prepares; native NSW contours remain outside the prepared extent.
 
