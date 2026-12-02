@@ -2,20 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Terrain · Bushbash review</title>
   <link rel="icon" href="/assets/icons/favicon.ico">
   <link rel="stylesheet" href="./vendor/maplibre-gl.css">
   <link rel="stylesheet" href="./review.css">
   <link rel="stylesheet" href="./overlay-controls.css">
+  <link rel="stylesheet" href="./map-shell.css">
 </head>
-<body>
+<body class="routing-page">
   <header>
     <div class="identity"><span class="mark" aria-hidden="true">⌁</span><div><h1>Bushbash review</h1><p id="source-resolution-label">TERRAIN ROUTE STUDIES</p></div></div>
     <div class="header-actions"><nav id="qtopo-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/status">Status</a></nav><span class="offline"><i></i> Local terrain</span><button id="export-review" disabled>Export review</button><button id="open-import" disabled>Import</button></div>
   </header>
   <main>
-    <aside aria-label="Terrain and route controls">
+    <aside id="map-panel" aria-label="Terrain and route controls">
+      <details id="routing-map-tools-drawer" hidden><summary>Search and map key</summary></details>
       <section id="study-editor" hidden>
         <form id="study-form">
           <div class="section-title"><h2 id="study-editor-title">New route study</h2><button type="button" id="close-study" class="text-button">Cancel</button></div>
@@ -26,7 +28,7 @@
           <div id="study-endpoint-fields">
             <p id="study-pick-help" class="fine" role="status">Click the map for start A.</p>
             <ol id="study-points" aria-label="New route points"></ol>
-            <div class="edit-actions"><button type="button" id="undo-study-point">Undo point</button><button type="button" id="study-append">Continue clicking</button></div>
+            <div class="edit-actions"><button type="button" id="undo-study-point">Undo point</button><button type="button" id="study-append">Pick points on map</button></div>
             <button type="button" id="study-use-search" class="text-button" hidden>Add search result as next point</button>
             <details class="study-coordinates"><summary>Enter coordinates</summary>
               <label class="study-field">Start A · latitude, longitude<input id="study-start" placeholder="−28.28, 152.69"></label>
@@ -225,6 +227,8 @@
       </details>
     </div>
   </main>
+  <button id="map-panel-toggle" type="button" aria-controls="map-panel" aria-expanded="true" aria-label="Hide map panels" title="Hide map panels"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
+  <button id="map-fullscreen-toggle" type="button" aria-pressed="false" aria-label="Enter fullscreen" title="Enter fullscreen"><svg class="fullscreen-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg><svg class="fullscreen-exit" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3m13 5h-5V3M8 21v-5H3m13 5v-5h5"/></svg></button>
   <dialog id="export-dialog" aria-labelledby="export-title">
     <h2 id="export-title">Export review</h2><p class="muted">Download the file, or copy its contents if your browser does not save downloads.</p>
     <label class="sr-only" for="export-content">Export contents</label><textarea id="export-content" rows="12" readonly spellcheck="false"></textarea>

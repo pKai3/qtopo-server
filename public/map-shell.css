@@ -1,0 +1,27 @@
+/* These controls sit outside the drawer, so its handle can always reopen it. */
+#map-panel-toggle,#map-fullscreen-toggle{position:fixed;z-index:20;display:flex;align-items:center;justify-content:center;width:42px;height:42px;margin:0;padding:8px;border:1px solid #c4d0c0;border-radius:8px;background:#fffefbf5;color:#285b45;box-shadow:0 2px 12px #20352e24;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#map-panel-toggle:hover,#map-fullscreen-toggle:hover{background:#edf2e8}
+#map-panel-toggle:focus-visible,#map-fullscreen-toggle:focus-visible{outline:3px solid #285b45;outline-offset:2px}
+#map-panel-toggle svg,#map-fullscreen-toggle svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+#map-panel-toggle{left:var(--map-panel-edge,394px);top:50%;width:28px;height:76px;padding:4px;border-left:0;border-radius:0 9px 9px 0;transform:translateY(-50%);transition:left .2s ease}
+#map-panel-toggle svg{width:16px;height:24px}
+.map-panel-closed #map-panel-toggle{left:max(0px,env(safe-area-inset-left))}
+.map-panel-closed #map-panel-toggle svg{transform:rotate(180deg)}
+#map-fullscreen-toggle{right:max(10px,env(safe-area-inset-right));top:max(10px,env(safe-area-inset-top))}
+#map-fullscreen-toggle .fullscreen-exit{display:none}
+.map-fullscreen #map-fullscreen-toggle .fullscreen-enter{display:none}
+.map-fullscreen #map-fullscreen-toggle .fullscreen-exit{display:block}
+#map-panel{transition:transform .2s ease,visibility .2s;will-change:transform}
+.map-panel-closed #map-panel{visibility:hidden;pointer-events:none}
+.map-fullscreen #coordinates{display:none}
+@media(max-width:760px),(max-width:1000px) and (max-height:500px){
+  body:not(.map-shell-ready) #map-panel{visibility:hidden;transform:translateX(-110%);pointer-events:none}
+  body:not(.map-shell-ready) #map-panel-toggle{left:max(0px,env(safe-area-inset-left))}
+  #map-panel-toggle{width:32px;height:84px}
+  input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea{font-size:16px!important}
+  .maplibregl-ctrl-top-right{top:54px;right:env(safe-area-inset-right)}
+  .maplibregl-ctrl-bottom-right{right:env(safe-area-inset-right);bottom:env(safe-area-inset-bottom)}
+  .maplibregl-ctrl-group button{width:40px;height:40px}
+  .maplibregl-ctrl-attrib.maplibregl-compact{min-height:30px;max-width:calc(100vw - 56px)}
+}
+@media(prefers-reduced-motion:reduce){#map-panel,#map-panel-toggle{transition:none}}

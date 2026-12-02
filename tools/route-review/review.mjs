@@ -29,6 +29,8 @@ import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnap
 import {createStudyContext,setStudyStyle} from './study-context.mjs';
 import {attachSidebarTabs} from './sidebar.mjs';
 import {createWaypointReorder,reorderWaypoints} from './waypoint-reorder.mjs';
+import {attachMapShell,COMPACT_MAP_QUERY} from './map-shell.mjs';
+import {attachRoutingLayout} from './routing-layout.mjs';
 
 const $ = id => document.getElementById(id);
 const sidebarTabs=attachSidebarTabs();
@@ -47,6 +49,10 @@ let overlays,overlayControls,overlayCatalog,overlayGeneration=0,reliefUpdates,pr
 const layerOpacities={},originalOpacities=new Map();
 let studyMap,studyContextView,draftReturnReady=false,draftReturnId,stateSelector;
 let manifestRefresh=Promise.resolve();
+const mapShell=attachMapShell({panel:'#map-panel',toggle:'#map-panel-toggle',fullscreen:'#map-fullscreen-toggle',
+  storageKey:'qtopo-routing-panel',onResize:()=>map?.resize()});
+const routingLayout=attachRoutingLayout({shell:mapShell,panel:$('map-panel'),tools:document.querySelector('.map-tools'),
+  drawer:$('routing-map-tools-drawer'),profile:$('elevation-panel'),media:matchMedia(COMPACT_MAP_QUERY),onResize:()=>map?.resize()});
 const coverage=createCoverageCoordinator({
   prepare:request=>studyEditor.prepareCoverage(request),retry:id=>studyEditor.retryCoverage(id),
   onReady:job=>refreshManifest(job),
@@ -56,6 +62,7 @@ const studyEditor=createStudyEditor({onReady:async id=>{
   await refreshManifest();if(deletedStudyIds.has(id))return;$('case-select').value=id;await selectCase(id);
 },onCoverageJobs:jobs=>{renderDisplayProgress(jobs);return coverage.observe(jobs);},onCoverageReady:job=>coverage.refresh(job),onLibraryChange:refreshLibrary,onDelete:removeStudyFromBrowser,onEditArea:editStudyArea,
   onDraftStart:async()=>{
+    routingLayout.openControls();
     studyContextView?.clear();renderStudyLoading();
     draftReturnReady=state.ready;draftReturnId=$('case-select').value;
     state.generation++;abort?.abort();state.assetRefresh=null;
@@ -821,8 +828,8 @@ $('route-status-retry').onclick=()=>{
   updateAttempts(true);renderAttempts();
 };
 $('route-settings-jump').onclick=()=>{
+  routingLayout.openControls();
   sidebarTabs.select('routing',{focus:true});$('routing-settings').open=true;
-  if(matchMedia('(max-width:620px)').matches)$('sidebar-tab-routing').scrollIntoView({block:'start',behavior:'smooth'});
 };
 function renderCostBreakdown(id,metrics) {
   const body=$(id),breakdown=metrics?.breakdown||{};
@@ -1156,6 +1163,7 @@ $('add-section').onclick=()=>{
   if(!state.ready||isEndpointCase(state.c))return;
   if(currentEntry().segments.length>=50)return notice('Up to 50 sections can be selected.',true,true);
   state.drawing=false;state.picking={type:'new',start:null};
+  routingLayout.beginMapInteraction();
   $('show-recorded').checked=true;applyLayers();
   notice('Click the START of a new section on the full recording. Escape cancels.');
 };
@@ -1163,6 +1171,7 @@ for(const boundary of ['start','end']) {
   $(`pick-${boundary}`).onclick=()=>{
     if(!section()||(isEndpointCase(state.c)&&!state.c.userStudy))return;
     state.drawing=false;state.picking={type:boundary};$('show-recorded').checked=true;applyLayers();
+    routingLayout.beginMapInteraction();
     notice(`Click the new ${boundary.toUpperCase()} ${isEndpointCase(state.c)?'on the map; terrain coverage expands automatically':'on the full recording'}. Escape cancels.`);
   };
   $(`edit-study-${boundary}`).onchange=e=>{
@@ -1189,6 +1198,7 @@ $('new-waypoint-mode').onchange=()=>{
 $('add-waypoint').onclick=()=>{
   if(!section()||section().waypoints.length>=20)return;
   state.drawing=false;state.picking={type:'waypoint',positionMode:state.data.recording?$('new-waypoint-mode').value:'free'};renderGeometry();
+  routingLayout.beginMapInteraction();
   waypointPlacementNotice();
 };
 $('restore-summits').onclick=()=>{const s=section();if(!s||isEndpointCase(state.c))return;checkpoint();s.ignoredSummits=[];changed();};
@@ -1272,8 +1282,9 @@ $('new-route').onclick = () => {
   checkpoint();
   const route = { id:crypto.randomUUID(),name:`Alternative ${currentEntry().routes.length+1}`,notes:'',draft:true,points:[] };
   currentEntry().routes.push(route); state.selected=route.id; state.drawing=true; state.picking=null;changed();
+  routingLayout.beginMapInteraction();
 };
-$('finish').onclick = () => { const route=alternative(); if(!route)return; checkpoint(); route.draft=!route.draft; state.drawing=route.draft; changed(); };
+$('finish').onclick = () => { const route=alternative(); if(!route)return; checkpoint(); route.draft=!route.draft; state.drawing=route.draft; changed(); if(state.drawing)routingLayout.beginMapInteraction(); };
 $('undo').onclick = $('undo-all').onclick = () => {
   const previous=state.histories.get(state.c.id)?.pop(); if(!previous)return;
   // Geometry undo should not discard names or explanations written since that edit.
@@ -1437,6 +1448,7 @@ async function start() {
   pendingRouteAnimation=createPendingRouteAnimation({map,isVisible:()=>state.ready&&!studyEditor.previewing&&$('show-attempts').checked&&(layerOpacities['show-attempts']?.value??1)>0});
   overlays=createMapOverlays(map);processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{onStatus:text=>overlayControls.setHeatmapStatus(text)});
   map.on('remove',()=>processedHeatmap.dispose());
+  map.on('remove',()=>{routingLayout.destroy();mapShell.destroy();});
   map.on('style.load',()=>{originalOpacities.clear();void applyMapOverlays();if(state.ready&&state.c)void refreshDisplay(state.c);});
   map.on('moveend',()=>{if(overlayControls.value.hillshade!=='off')void applyMapOverlays();});
   new ResizeObserver(()=>map.resize()).observe($('map'));

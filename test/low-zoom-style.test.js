@@ -25,16 +25,17 @@ function place(style, category, zoom) {
 test('QLD overview follows NSW feature categories through z6 and restores every original non-city detail at z7', () => {
   const original = readable.styles.qld, before = structuredClone(original), style = qldOverviewStyle(original, readable.styles.nsw);
   assert.deepEqual(validateStyleMin(style), []);
-  for (const id of ['mainland', 'island', 'seas', 'national-park', 'nature-refuge', 'conservation-area', 'lake-small', 'state-border', 'watercourses-small']) {
+  for (const id of ['mainland', 'island', 'seas', 'national-park', 'nature-refuge', 'conservation-area', 'state-forest', 'vegetation', 'lake-small', 'state-border', 'watercourses-small/qtopo-overview']) {
     assert.ok(active(style.layers.find(layer => layer.id === id), 6), id);
   }
-  for (const id of ['urban-area', 'airport-areas', 'state-forest', 'vegetation', 'sand', 'green-bridges', 'major-dam-wall']) {
+  for (const id of ['urban-area', 'airport-areas', 'sand', 'green-bridges', 'major-dam-wall']) {
     const layer = style.layers.find(layer => layer.id === id);
     assert.ok(!active(layer, 6), id); assert.ok(active(layer, 7), `${id} returns at7`);
   }
   for (const zoom of [2, 3, 6, 6.99]) {
     const roads = style.layers.filter(layer => layer['source-layer'] === 'Roads (Low Detail)');
     assert.ok(roads.some(layer => active(layer, zoom, { _symbol: 0 })), `highway at${zoom}`);
+    assert.ok(roads.filter(layer=>layer.id.endsWith('/casing')).every(layer=>!active(layer,zoom,{_symbol:0})), 'overview highways use NSW’s single coloured stroke');
     for (const _symbol of [1, 2, 3, 4, 5]) assert.ok(!roads.some(layer => active(layer, zoom, { _symbol })), `minor road ${_symbol} at${zoom}`);
     assert.ok(!style.layers.some(layer => /Railway/.test(layer['source-layer']) && active(layer, zoom, { _symbol: 0 })));
   }
