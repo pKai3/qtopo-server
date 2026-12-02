@@ -56,7 +56,10 @@ test('invalid profiles cannot import impossible weights or slope limits and old 
   const {validateRoutingProfiles,MAX_PROFILES} = await profiles, {routingSettings} = await config;
   const profile = {id:'one', name:'Test', settings:routingSettings()};
   delete profile.settings.weights.leaveTrail;
+  delete profile.settings.weights.leaveHeatmap;delete profile.settings.weights.heatmapCenter;
   assert.equal(validateRoutingProfiles([profile])[0].settings.weights.leaveTrail,100);
+  assert.equal(validateRoutingProfiles([profile])[0].settings.weights.leaveHeatmap,100);
+  assert.equal(validateRoutingProfiles([profile])[0].settings.weights.heatmapCenter,6);
   assert.throws(()=>validateRoutingProfiles([profile,profile]),/Invalid saved/);
   assert.throws(()=>validateRoutingProfiles([{...profile,name:' '}]),/Invalid saved/);
   assert.throws(()=>validateRoutingProfiles(Array.from({length:MAX_PROFILES+1},(_,i)=>({...profile,id:String(i)}))),/at most/);

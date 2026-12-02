@@ -13,7 +13,7 @@ export function studyProgress(job) {
   const percent=measurable&&job.state!=='error'?Math.min(100,Math.floor(100*job.completed/job.total)):null;
   const label=job.state==='error'?job.message||'Preparation failed':job.phase==='download'?'Downloading terrain':job.phase==='water'?'Downloading water':job.message||job.state;
   const detail=[measurable?`${job.completed}/${job.total} ${job.phase==='water'?'layers checked':'chunks checked'}`:null,
-    job.activeDownloads?`${job.activeDownloads} active`:null,job.downloadedBytes?`${(job.downloadedBytes/1024**2).toFixed(1)} MiB transferred`:null,
+    job.activeDownloads?`${job.activeDownloads}${job.downloadWorkers?`/${job.downloadWorkers}`:''} active`:null,job.downloadedBytes?`${(job.downloadedBytes/1024**2).toFixed(1)} MiB transferred`:null,
     job.reused?`${job.reused} reused`:null,job.missingChunks?`${job.missingChunks} without DEM coverage`:null,job.retries?`${job.retries} retries`:null].filter(Boolean).join(' · ');
   return {percent,label:percent===null?label:`${label} · ${percent}%`,detail};
 }
@@ -21,7 +21,7 @@ export function studyProgress(job) {
 export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
   onPreparation=()=>{},onLibraryChange=async()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{}}) {
   const $=id=>document.getElementById(id),panel=$('study-editor');
-  let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false,active=false,preparing=false;
+  let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false,active=false,preparing=false,editingId=null;
   let points=[],gpxPoints=[],gpxParts=[],history=[],pickIndex=null,searchResult=null,librarySignature,gpxRevision=0;
   async function api(url,body) {
     const response=await fetch(reviewPath(url),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -102,6 +102,13 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       item.append(button);
     }
     if(job.mode!=='coverage'){
+      if(job.state==='error'&&job.kind==='endpoints') {
+        const edit=document.createElement('button');edit.className='text-button';edit.textContent='Edit points / margin';
+        edit.onclick=async()=>{edit.disabled=true;try{
+          if(active)throw new Error('Close the current draft before editing this study.');
+          await open(await api(`/api/studies/${job.id}/draft`),job.id);
+        }catch(e){jobError(e.message);}finally{edit.disabled=false;}};item.append(edit);
+      }
       const remove=document.createElement('button');remove.className='text-button danger';remove.textContent='Delete study';remove.setAttribute('aria-label',`Delete study ${job.title}`);
       remove.onclick=async()=>{remove.disabled=true;try{await removeCase(job.caseId||job.id);}catch(e){jobError(e.message);remove.disabled=false;}};
       item.append(remove);
@@ -148,14 +155,20 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     clearTimeout(timer);timer=setTimeout(refresh,0);
     return result;
   }
-  async function open() {
+  async function open(request=null,id=null) {
     if(active||!enabled)return;
     if(preparing){preparing=false;onPreparation(null);await onDraftEnd({restore:false});}
-    active=true;gpxRevision++;points=[];gpxPoints=[];gpxParts=[];history=[];pickIndex=null;setError('');$('study-form').reset();
+    active=true;gpxRevision++;points=[];gpxPoints=[];gpxParts=[];history=[];pickIndex=null;editingId=id;setError('');$('study-form').reset();
+    if(request) {
+      $('study-kind').value='endpoints';$('study-title').value=request.title;$('study-margin').value=request.marginMetres;
+      points=[request.endpoints.start,...request.waypoints,request.endpoints.end].map(p=>[...p]);
+    }
+    $('create-study').textContent=editingId?'Save and retry':'Create study';
+    $('study-kind').disabled=!!editingId;
     panel.hidden=false;$('new-study').disabled=true;
-    try{await onDraftStart();renderDraft();$('study-title').focus();}catch(e){setError(e.message);}
+    try{await onDraftStart();renderDraft();if(request)onDraftChange(points,{picking:true,fit:true});$('study-title').focus();}catch(e){setError(e.message);}
   }
-  $('new-study').onclick=open;
+  $('new-study').onclick=()=>open();
   $('close-study').onclick=()=>close();
   $('study-margin').onchange=renderDraft;
   $('study-kind').onchange=()=>{pickIndex=null;renderDraft();};
@@ -198,7 +211,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
         if(file.size>24*1024**2)throw new Error('GPX files can be up to 24 MiB');
         body.gpx=await file.text();
       } else Object.assign(body,draftRequest(points));
-      const created=await api('/api/studies',body);pending=created.id||created.job?.id;
+      const created=await api(editingId?`/api/studies/${editingId}/revise`:'/api/studies',body);pending=created.id||created.job?.id;
       await close({job:created.job||created});$('study-jobs').open=true;await refresh();
     }catch(error){setError(error.message);}finally{busy=false;renderDraft();}
   };

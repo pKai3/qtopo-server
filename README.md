@@ -619,13 +619,18 @@ The [bushbash routing viewer](tools/route-review/README.md) runs within QTopo at
 
 
 Routing preparation keeps the map and route visible with a progress overlay and
-colour-coded DEM chunk footprints. Terrain downloads use eight workers, share
+colour-coded DEM chunk footprints. Terrain downloads follow
+`RELIEF_DOWNLOAD_CONCURRENCY` (32 by default, 1–64), share
 exact-query metadata during each study, and skip unavailable surveys without
 repeating the same failed catalogue query. Water layers download in parallel
 (up to five). Progress percentages count checked terrain chunks or water layers;
 transferred bytes and active requests update while responses arrive. Contour and
 geometry processing are separate stages, not part of the download percentage.
-The 50-million-cell limit counts the assembled grid. Full edge requests extend
+The 250-million-cell limit counts the assembled grid, retaining source resolution;
+recorded routes may be up to 500 km. Failed endpoint studies can reopen their
+points and margin for editing, then retry with verified downloaded chunks retained.
+Study selection shows the basemap and saved route anchors before the elevation
+file loads. Full edge requests extend
 beyond the requested bounds without overlapping neighbouring chunks; assembly
 crops the extra cells back to the requested native lattice extent.
 Survey selection considers route anchors before optional margin coverage.

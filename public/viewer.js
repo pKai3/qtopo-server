@@ -9,6 +9,7 @@ import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-stat
 import { reliefTileURL, refreshReliefTiles, refreshRasterTiles } from './relief-refresh.mjs';
 import { attachMapCoordinates } from './map-coordinates.mjs';
 import { updateNavigation } from './navigation.mjs';
+import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
   const params = new URLSearchParams(location.search);
@@ -31,7 +32,7 @@ import { updateNavigation } from './navigation.mjs';
     for (const p of catalog.profiles.filter(p => isBasemap(p)&&(!p.hidden || p === profile))) $('profile').add(new Option(p.name, p.id));
     $('profile').value = profile.id;
     let overlays;
-    const overlayControls=attachOverlayControls($('map-overlays'),{value:overlaysFromParams(params),onChange:()=>{void applyOverlays();if(selection)syncUI();}});
+    const overlayControls=attachOverlayControls($('map-overlays'),{value:overlaysFromParams(params),onChange:()=>{if(selection)void switchStyle();}});
     let selection, currentStyle, currentBase, shownRelief, reliefChanged=false, revision = 0, stateSelector;
     const requestedRasterTiles=new Map();
     for (const p of catalog.providers) $('provider').add(new Option(p.name, p.id));
@@ -45,11 +46,9 @@ import { updateNavigation } from './navigation.mjs';
       const relief = reliefKey(profile, selected.id);
       if (relief) rasterURL += `${rasterURL.includes('?') ? '&' : '?'}relief=${encodeURIComponent(relief)}`;
       const attribution = [selected.attribution, reliefAttribution(profile, selected.id)].filter(Boolean).join('; ');
-      return {
-        version: 8, glyphs: location.origin + '/fonts/{fontstack}/{range}.pbf',
-        sources: { topo: { type: 'raster', tiles: [rasterURL], tileSize: selected.id === 'nsw-topo' ? 256 : 512, bounds: selected.bounds, maxzoom: selected.maxzoom, attribution } },
-        layers: [{ id: 'topographic-map', type: 'raster', source: 'topo' }],
-      };
+      return rasterPreviewStyle({url:rasterURL,glyphs:location.origin+'/fonts/{fontstack}/{range}.pbf',
+        tileSize:selected.id==='nsw-topo'?256:512,bounds:selected.bounds,maxzoom:selected.maxzoom,attribution,
+        splitLabels:splitRasterLabels(selected,overlayControls.value)});
     }
     // Resolve the actual camera after MapLibre restores the shared URL hash.
     // Start empty so automatic vector mode never briefly requests PNG tiles.
@@ -143,7 +142,8 @@ import { updateNavigation } from './navigation.mjs';
         if (request !== revision) return;
         selection = selectPreview(selected, mode, catalog.providers, center, selectState);
         const contours = ['auto', 'nsw'].includes(selection.provider.id) ? profile.contourRevision || '' : '';
-        const base = `${selection.provider.id}/${selection.mode}/${profile.id}/${contours}`;
+        const split=selection.mode==='raster'&&splitRasterLabels(selection.provider,overlayControls.value);
+        const base = `${selection.provider.id}/${selection.mode}/${profile.id}/${contours}/${split?'split':'full'}`;
         const key = `${base}/${reliefKey(profile, selection.provider.id)}`;
         if (key === currentStyle) { syncUI();await applyOverlays();return; }
         syncUI();

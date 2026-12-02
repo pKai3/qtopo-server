@@ -17,6 +17,8 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
+MAX_CELLS = json.loads((Path(__file__).resolve().parents[1] / 'tools/route-review/limits.json').read_text())['maxCells']
+
 CASES = [
     ("lizard-point", "Lizard Point via Mt Bell"),
     ("middle-ridge", "Middle Ridge Traverse"),
@@ -118,8 +120,8 @@ def prepare_case(root, originals, dest, case_id, title, suggestions):
     check_source(meta, info, tif)
     crop, source = meta["crop"], meta["source"]
     width, height = crop["size"]
-    if width * height > 50_000_000:
-        raise ValueError("Review crops are limited to 50 million cells")
+    if width * height > MAX_CELLS:
+        raise ValueError(f'Review crops are limited to {MAX_CELLS/1e6:g} million cells')
     bounds = crop["bounds_epsg4326"]
     # Derive the displayed extent from the actual affine, not a requested bbox.
     x, dx, _, y, _, dy = info["geoTransform"]

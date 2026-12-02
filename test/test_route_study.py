@@ -55,6 +55,14 @@ class TemporaryTest(unittest.TestCase):
 
 
 class InputTests(TemporaryTest):
+    def test_download_workers_follow_the_shared_map_configuration(self):
+        self.assertEqual(study.download_workers({}),32)
+        self.assertEqual(study.download_workers({'RELIEF_DOWNLOAD_CONCURRENCY':'16'}),16)
+        self.assertEqual(study.download_workers({'RELIEF_DOWNLOAD_CONCURRENCY':'64'}),64)
+        for value in ['0','65','3.5','invalid']:
+            with self.subTest(value=value),self.assertRaisesRegex(ValueError,'1 to 64'):
+                study.download_workers({'RELIEF_DOWNLOAD_CONCURRENCY':value})
+
     def read(self,text):
         file = self.root/'input.gpx'; file.write_text(text)
         return study.read_gpx(file)
@@ -76,8 +84,9 @@ class InputTests(TemporaryTest):
         for text in invalid:
             with self.subTest(text=text),self.assertRaises(ValueError):
                 self.read(text)
-        with self.assertRaisesRegex(ValueError,'100 km'):
-            self.read(gpx([[152,-28],[154,-28]]))
+        self.assertEqual(len(self.read(gpx([[152,-28],[154,-28]]))['points']),2)
+        with self.assertRaisesRegex(ValueError,'500 km'):
+            self.read(gpx([[152,-28],[159,-28]]))
 
     def test_file_size_limit_before_parse(self):
         file = self.root/'input.gpx'; file.write_bytes(b'123456')
@@ -95,12 +104,13 @@ class InputTests(TemporaryTest):
         self.assertEqual(spec['endpoints'],request()['endpoints'])
         self.assertLess(spec['bounds'][0],-126.33)
 
-    def test_native_grid_budget_allows_more_than_34_chunks_but_not_50m_cells(self):
-        bounds = [*study.geographic([0,0]),*study.geographic([6500,6500])]
-        jobs = study.chunk_jobs(bounds,[0,1,0,6500,0,-1])
-        self.assertGreater(len(jobs),34)
-        with self.assertRaisesRegex(ValueError,'50 million'):
-            study.chunk_jobs([*study.geographic([0,0]),*study.geographic([7100,7100])],[0,1,0,7100,0,-1])
+    def test_native_grid_budget_supports_barney_and_large_studies_without_resampling(self):
+        for width,height in [(8943,6456),(15000,15000)]:
+            bounds = [*study.geographic([0,0]),*study.geographic([width,height])]
+            jobs = study.chunk_jobs(bounds,[0,1,0,height,0,-1])
+            self.assertGreater(len(jobs),200)
+        with self.assertRaisesRegex(ValueError,'250 million'):
+            study.chunk_jobs([*study.geographic([0,0]),*study.geographic([16000,16000])],[0,1,0,16000,0,-1])
 
     def test_edge_chunks_extend_without_overlap_and_crop_a_46km2_region(self):
         bounds=[*study.geographic([0,0]),*study.geographic([6800,6800])]
@@ -214,6 +224,10 @@ class BudgetTests(TemporaryTest):
             with resumed.reserve(90,'over budget'):
                 self.fail('must not fetch')
         self.assertEqual(len(resumed.data['attempts']),2)
+        expanded = study.DownloadLedger(ledger.path,'same',400)
+        self.assertEqual(expanded.downloaded,11)
+        self.assertEqual(expanded.charged,11)
+        self.assertEqual(expanded.data['limit'],400)
 
     def test_interrupted_call_keeps_worst_case_reservation(self):
         file = self.root/'budget.json'
@@ -582,6 +596,7 @@ class FreshFetchTests(TemporaryTest):
                 patch.object(study.importlib.util,'module_from_spec',return_value=arc),\
                 patch.object(study,'checked_chunk',return_value=meta),\
                 patch.object(study,'chunk_jobs',return_value=[(0,[152,-28,152.005,-27.99]),(1,missing)]),\
+                patch.object(study,'joined_grid',return_value=(1000,1000,None,None)),\
                 patch.object(study,'mosaic_chunks',return_value={}) as join:
             study.fetch_region(spec,target,fetcher,lambda *a,**kw:progress.append(kw),lambda *a:None,[[152.001,-27.995],[152.004,-27.995]])
         self.assertEqual(len(failed_calls),1)

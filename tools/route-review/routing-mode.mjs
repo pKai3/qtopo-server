@@ -1,0 +1,23 @@
+import {routingSettings} from './routing-config.mjs';
+
+export const ROUTING_MODES=Object.freeze([
+  {id:'terrain',label:'Terrain only',useTrails:false,useHeatmap:false},
+  {id:'trails',label:'Mapped trails',useTrails:true,useHeatmap:false},
+  {id:'strava',label:'Strava',useTrails:false,useHeatmap:true},
+  {id:'both',label:'Both',useTrails:true,useHeatmap:true},
+]);
+export function routingMode(settings) {
+  return ROUTING_MODES.find(m=>m.useTrails===(settings.useTrails!==false)&&m.useHeatmap===(settings.useHeatmap===true));
+}
+export function withRoutingMode(settings,id) {
+  const mode=ROUTING_MODES.find(m=>m.id===id);
+  if(!mode)throw new Error('Unknown routing mode');
+  return routingSettings({...settings,useTrails:mode.useTrails,useHeatmap:mode.useHeatmap});
+}
+export function routingOverlaySettings(overlays,settings) {
+  return {...overlays,heatmap:settings.useHeatmap===true,heatmapActivity:settings.heatmapActivity};
+}
+// Disabled sources never cross the worker boundary, even if already downloaded.
+export function routingPreferenceData(data,settings={}) {
+  return {trails:settings.useTrails!==false?data.trails:null,heatmap:settings.useHeatmap===true?data.heatmap:null};
+}

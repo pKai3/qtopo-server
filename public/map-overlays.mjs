@@ -1,5 +1,6 @@
 import {reliefTileURL,refreshReliefTiles} from './relief-refresh.mjs';
 import {heatmapURL,overlaySettings,LIGHT_HILLSHADE_TILE} from './heatmap-options.mjs';
+import {RASTER_LABEL_LAYER} from './raster-preview.mjs';
 export const isBasemap=profile=>!profile?.rasterReady&&!profile?.overlay&&!profile?.id?.startsWith('hillshade');
 export const hillshadeProfile=mode=>mode==='compute'?'hillshade-overlay':mode==='mosaic'?'hillshade-mosaic-overlay':null;
 export const LIGHT_HILLSHADE={type:'raster',tiles:[LIGHT_HILLSHADE_TILE],tileSize:256,maxzoom:13,
@@ -16,7 +17,8 @@ export function createMapOverlays(map) {
       settings={...settings,...value,...overlaySettings({...settings,...value})};profiles=value.profiles||profiles;
       const id=hillshadeProfile(settings.hillshade),next=profiles.find(p=>p.id===id),selected=settings.provider==='nsw-topo'?'nsw':settings.provider;
       const nextDataset=next?.relief?.[selected],request=++revision;
-      const before=settings.beforeId||map.getStyle()?.layers.find(l=>!['background','fill','raster'].includes(l.type))?.id;
+      const rasterLabels=map.getLayer(RASTER_LABEL_LAYER)?.id;
+      const before=settings.beforeId||rasterLabels||map.getStyle()?.layers.find(l=>!['background','fill','raster'].includes(l.type))?.id;
       if(!id||!nextDataset){remove('qtopo-relief');active=null;dataset=null;provider=null;dirty=false;}
       else if(!map.getSource('qtopo-relief')||active?.id!==id||provider!==selected) {
         remove('qtopo-relief');active=next;dataset=nextDataset;provider=selected;dirty=false;
@@ -41,7 +43,7 @@ export function createMapOverlays(map) {
       else if(map.getSource('strava-heatmap')&&map.getStyle().sources['strava-heatmap']?.tiles?.[0]!==heatURL)remove('strava-heatmap');
       if(settings.heatmap&&!map.getSource('strava-heatmap')) {
         map.addSource('strava-heatmap',{type:'raster',tiles:[heatURL],tileSize:512,maxzoom:15,attribution:'Strava Global Heatmap'});
-        map.addLayer({id:'strava-heatmap',type:'raster',source:'strava-heatmap',paint:{'raster-opacity':settings.heatmapOpacity,'raster-fade-duration':0}},settings.heatmapBeforeId);
+        map.addLayer({id:'strava-heatmap',type:'raster',source:'strava-heatmap',paint:{'raster-opacity':settings.heatmapOpacity,'raster-fade-duration':0}},settings.heatmapBeforeId||rasterLabels);
       }
       if(map.getLayer('strava-heatmap'))map.setPaintProperty('strava-heatmap','raster-opacity',settings.heatmapOpacity);
     },

@@ -13,7 +13,7 @@ export function studyMapProvider([lng,lat]) {
 }
 // The same full map survives draft, preparation and ready-study transitions.
 // Keep base IDs stable so an in-progress map can be reused without a blank flash.
-export function composeReviewStyle(base,review={version:8,sources:{},layers:[]}) {
+export function composeReviewStyle(base,review={version:8,sources:{},layers:[]},{contourBounds}={}) {
   const prefix='study-base-',sources={},baseLayers=[];
   if(base) {
     for(const [id,source] of Object.entries(base.sources||{}))sources[prefix+id]=structuredClone(source);
@@ -22,6 +22,17 @@ export function composeReviewStyle(base,review={version:8,sources:{},layers:[]})
       if(['line','symbol'].includes(layer.type)&&/contour/i.test(layer['source-layer']||layer.id))layer.metadata={...layer.metadata,'qtopo:study-contour':true,'qtopo:base-visibility':layer.layout?.visibility||'visible'};
       if(layer.source)layer.source=prefix+layer.source;
       baseLayers.push(layer);
+      if(layer.metadata?.['qtopo:study-contour']&&contourBounds) {
+        const source=sources[layer.source];
+        if(source?.type==='vector'&&source.tiles?.every(url=>/\/(vector|contours\/nsw)\//.test(url))) {
+          const id=layer.source+'-outside-contours';
+          sources[id]||={...structuredClone(source),tiles:source.tiles.map(url=>url+(url.includes('?')?'&':'?')+'excludeContours='+contourBounds.join(','))};
+          layer.metadata['qtopo:has-outside-contours']=true;
+          const outside=structuredClone(layer);outside.id+='-outside-study';outside.source=id;
+          outside.metadata['qtopo:outside-contour']=true;
+          outside.layout={...outside.layout,visibility:'none'};baseLayers.push(outside);
+        }
+      }
     }
   } else {
     for(const [id,source] of Object.entries(review.sources||{}))if(id.startsWith(prefix))sources[id]=structuredClone(source);
@@ -39,11 +50,13 @@ export function composeReviewStyle(base,review={version:8,sources:{},layers:[]})
   if(!layers.some(l=>l.type==='background'))layers.unshift({id:'study-background',type:'background',paint:{'background-color':'#e5e9dc'}});
   return {version:8,sources,layers,...(base?.glyphs||review.glyphs?{glyphs:base?.glyphs||review.glyphs}:{}),...(base?.sprite||review.sprite?{sprite:base?.sprite||review.sprite}:{})};
 }
-// A study's independently generated lines replace the basemap contours. Drawing
-// both produces offset duplicates, including a second set of elevation labels.
+// Replace contours only inside the prepared crop. Boundary-crossing lines are
+// clipped by the tile proxy, so their outside portions and labels remain visible.
 export function syncStudyContours(map, localVisible) {
-  for(const layer of map.getStyle().layers)if(layer.metadata?.['qtopo:study-contour'])
-    map.setLayoutProperty(layer.id,'visibility',localVisible?'none':layer.metadata['qtopo:base-visibility']);
+  for(const layer of map.getStyle().layers)if(layer.metadata?.['qtopo:study-contour']) {
+    const m=layer.metadata,visible=m['qtopo:outside-contour']?localVisible:!localVisible||!m['qtopo:has-outside-contours'];
+    map.setLayoutProperty(layer.id,'visibility',visible?m['qtopo:base-visibility']:'none');
+  }
 }
 export function composeDraftStyle(base,review={version:8,sources:{},layers:[]}) {
   const keep=new Set(['relief','water-fill','water-shore','contours','contour-labels']);

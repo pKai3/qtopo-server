@@ -77,6 +77,30 @@ test('disk and study limits fail before scheduling or deleting anything',async t
   assert.throws(()=>count.create(endpoint),/50 studies/);
 });
 
+test('failed endpoint studies reopen and revise the same job while retaining checked chunks',async t=>{
+  const root=await directory(t);let calls=0;
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async()=>{calls++;return 1;}});t.after(()=>jobs.close());
+  const job=jobs.create({...endpoint,waypoints:[[152.0005,-28.0002]]});
+  await until(()=>jobs.get(job.id).state==='error');
+  const jobDirectory=path.join(root,job.id),terrain=path.join(jobDirectory,'terrain');await fs.mkdir(path.join(terrain,'chunks'),{recursive:true});
+  await fs.writeFile(path.join(terrain,'chunks','verified.tif'),'unchanged terrain');
+  await fs.writeFile(path.join(terrain,'download-budget.json'),'old ledger');
+  await fs.writeFile(path.join(terrain,'selection.json'),'old bounds');
+  const draft=jobs.draft(job.id);assert.deepEqual(draft.waypoints,[[152.0005,-28.0002]]);
+  const revised={...draft,marginMetres:100};
+  assert.equal(jobs.revise(job.id,revised).id,job.id);
+  assert.throws(()=>jobs.revise(job.id,revised),/Only failed/);
+  await until(()=>jobs.get(job.id).state==='error'&&calls===2);
+  assert.deepEqual(jobs.draft(job.id),revised);
+  assert.equal(await fs.readFile(path.join(terrain,'chunks','verified.tif'),'utf8'),'unchanged terrain');
+  assert.equal(fss.existsSync(path.join(terrain,'download-budget.json')),false);
+  assert.equal(fss.existsSync(path.join(terrain,'selection.json')),false);
+  const archived=await fs.readdir(path.join(jobDirectory,'revisions'));
+  assert.equal(await fs.readFile(path.join(jobDirectory,'revisions',archived[0],'download-budget.json'),'utf8'),'old ledger');
+  assert.equal(await fs.readFile(path.join(jobDirectory,'revisions',archived[0],'selection.json'),'utf8'),'old bounds');
+  jobs.remove({caseId:job.id});assert.throws(()=>jobs.draft(job.id),/Only failed/);
+});
+
 test('study deletion is persistent and reversible, retaining GPX files and completed terrain',async t=>{
   const root=await directory(t),published=[],base={id:'base',title:'Original study'};
   const options={studiesDir:root,basePack:root,statfs:ampleDisk,getCaseSnapshot:id=>id==='base'?{case:base}:null,

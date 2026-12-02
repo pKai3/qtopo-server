@@ -94,6 +94,7 @@ jobs:
             docker exec qtopo-smoke-$pixels node scripts/smoke-png.js
             if [ "$pixels" = 1024 ]; then
               docker exec qtopo-smoke-$pixels node scripts/smoke-metatile.js
+              docker exec qtopo-smoke-$pixels node scripts/smoke-raster-layers.js
               docker exec qtopo-smoke-$pixels node scripts/smoke-profiles.js
               docker exec qtopo-smoke-$pixels node scripts/smoke-flyby.js
               docker exec -u 99:100 qtopo-smoke-$pixels node scripts/smoke-profile-sync.js

@@ -17,6 +17,9 @@ import subprocess
 import sys
 import tempfile
 
+LIMITS = json.loads((Path(__file__).resolve().parents[1] / 'tools/route-review/limits.json').read_text())
+MAX_CELLS = LIMITS['maxCells']
+
 
 def run(*args):
     return subprocess.run(list(map(str, args)), check=True, capture_output=True, text=True).stdout
@@ -171,8 +174,8 @@ def prepare_terrain(spec, terrain, destination, required_points):
     x1, y1 = mercator(w, s)
     x2, y2 = mercator(e, n)
     estimated = (math.ceil((x2 - x1) / projected_spacing) + 2) * (math.ceil((y2 - y1) / projected_spacing) + 2)
-    if estimated > 50_000_000:
-        raise ValueError('Planning bounds exceed the 50 million review-cell limit; use a smaller area')
+    if estimated > MAX_CELLS:
+        raise ValueError(f'Planning bounds exceed the {MAX_CELLS/1e6:g} million review-cell limit; use a smaller area')
     case_dir = destination / spec['id']
     case_dir.mkdir()
     interval = spec.get('contourIntervalMetres', 10)
@@ -187,6 +190,8 @@ def prepare_terrain(spec, terrain, destination, required_points):
             '-dstnodata', '-9999', '-co', 'COMPRESS=DEFLATE', tif, warped)
         out_info = json.loads(run('gdalinfo', '-json', warped))
         width, height = out_info['size']
+        if width * height > MAX_CELLS:
+            raise ValueError('Reprojected terrain exceeds the review-cell limit')
         gt = out_info['geoTransform']
         raw = tmp / 'elevation.bin'
         run('gdal_translate', '-q', '-of', 'ENVI', '-ot', 'Float32', warped, raw)
@@ -194,10 +199,14 @@ def prepare_terrain(spec, terrain, destination, required_points):
         header = {k.strip(): v.strip() for k, v in header.items()}
         if int(header['header offset']) != 0 or int(header['data type']) != 4 or int(header['bands']) != 1:
             raise ValueError('Unexpected raw elevation encoding')
-        values = array.array('f', raw.read_bytes())
+        values = array.array('f')
+        if raw.stat().st_size != width * height * 4:
+            raise ValueError('Invalid numeric review grid size')
+        with raw.open('rb') as stream:
+            values.fromfile(stream, width * height)
         if (sys.byteorder == 'little') != (int(header['byte order']) == 0):
             values.byteswap()
-        if len(values) != width * height or len(values) > 50_000_000 or any(not math.isfinite(v) for v in values):
+        if len(values) != width * height or len(values) > MAX_CELLS or any(not math.isfinite(v) for v in values):
             raise ValueError('Invalid numeric review grid')
         valid_count=0
         elevation_range=[math.inf,-math.inf]
@@ -218,7 +227,9 @@ def prepare_terrain(spec, terrain, destination, required_points):
                 raise ValueError(f'{name} does not have valid DEM interpolation support')
         if sys.byteorder != 'little':
             values.byteswap()
-        (case_dir / 'elevation.f32').write_bytes(values.tobytes())
+        with (case_dir / 'elevation.f32').open('wb') as stream:
+            values.tofile(stream)
+        del values
         print(f"{spec['title']}: {width} × {height} review cells, {spacing:g} m source; preparing {interval:g} m contours…", flush=True)
         run('gdal_contour', '-q', '-i', interval, '-a', 'elevation', warped, tmp / 'contours.gpkg')
         run('ogr2ogr', '-f', 'GeoJSONSeq', '-t_srs', 'EPSG:4326', '-lco', 'RS=NO', '-lco', 'COORDINATE_PRECISION=7', tmp / 'contours.geojsonl', tmp / 'contours.gpkg')

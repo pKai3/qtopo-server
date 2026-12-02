@@ -40,15 +40,26 @@ def sibling(name):
 terrain = sibling('add-endpoint-review')
 recording_tools = sibling('add-recording-review')
 water_tools = sibling('fetch-route-water')
-MAX_CELLS = 50_000_000
+MAX_CELLS = terrain.LIMITS['maxCells']
 MIB = 1024**2
-MAX_DOWNLOAD = 1024**3
+MAX_DOWNLOAD = terrain.LIMITS['maxDownloadBytes']
 MIN_FREE = 5 * 1024**3
 MAX_RETAINED = 20 * 1024**3
 MAX_GPX_BYTES = 25 * MIB
 CHUNK_SIDE = 512
 CHUNK_ATTEMPTS = 20
-DOWNLOAD_WORKERS = 8
+def download_workers(environment=None):
+    environment = os.environ if environment is None else environment
+    try:
+        workers = int(environment.get('RELIEF_DOWNLOAD_CONCURRENCY', '32'))
+    except (ValueError, TypeError) as error:
+        raise ValueError('RELIEF_DOWNLOAD_CONCURRENCY must be an integer from 1 to 64') from error
+    if not 1 <= workers <= 64:
+        raise ValueError('RELIEF_DOWNLOAD_CONCURRENCY must be an integer from 1 to 64')
+    return workers
+
+
+DOWNLOAD_WORKERS = download_workers()
 CHUNK_BYTES = 2 * MIB
 DISCOVERY_BYTES = 16 * MIB
 MAX_CANDIDATES = 3
@@ -203,8 +214,8 @@ def read_gpx(path):
                 h = (math.sin(math.radians(point[1]-a[1])/2)**2 + math.cos(math.radians(a[1])) *
                      math.cos(math.radians(point[1])) * math.sin(math.radians(point[0]-a[0])/2)**2)
                 length += 2*6371008.8*math.asin(min(1, math.sqrt(h)))
-                if length > 100000:
-                    raise ValueError('A study supports a GPX of up to 100 km, including segment transfers')
+                if length > terrain.LIMITS['maxRouteMetres']:
+                    raise ValueError(f'A study supports a GPX of up to {terrain.LIMITS["maxRouteMetres"]/1000:g} km, including segment transfers')
             points.append(point)
             if len(points) > 200000:
                 raise ValueError('A study supports up to 200,000 original GPX points')
@@ -295,7 +306,9 @@ def supported_points(case, directory, points):
     verify_asset(directory, 'elevation.f32', case['files']['elevation.f32'])
     if (directory/'elevation.f32').stat().st_size != width*height*4:
         raise ValueError('Existing terrain dimensions do not match its numeric file')
-    values = array.array('f', (directory / 'elevation.f32').read_bytes())
+    values = array.array('f')
+    with (directory/'elevation.f32').open('rb') as stream:
+        values.fromfile(stream, width*height)
     if sys.byteorder != 'little':
         values.byteswap()
     terrain.validate_dem_texture(values, width, height, grid['nodata'])
@@ -387,7 +400,7 @@ class DownloadLedger:
         if path.exists():
             self.data = json.loads(path.read_text())
             if (self.data.get('version') != 1 or self.data.get('identity') != identity or
-                    self.data.get('limit') != limit or not isinstance(self.data.get('attempts'), list)):
+                    type(self.data.get('limit')) is not int or not 0 < self.data['limit'] <= limit or not isinstance(self.data.get('attempts'), list)):
                 raise ValueError('Saved download budget does not match this study')
             for a in self.data['attempts']:
                 if (a.get('state') not in ('active', 'finished', 'interrupted') or
@@ -396,6 +409,7 @@ class DownloadLedger:
                     raise ValueError('Invalid saved download budget')
                 if a['state'] == 'active':
                     a['state'] = 'interrupted'
+            self.data['limit'] = limit
         self.save()
 
     def save(self):
@@ -414,7 +428,7 @@ class DownloadLedger:
     def reserve(self, limit, label):
         with self.lock:
             if self.charged + limit > self.limit:
-                raise ValueError('The 1 GiB study download budget is exhausted; checked chunks are retained for inspection. No unbounded retry was made.')
+                raise ValueError(f'The {self.limit/1024**3:g} GiB study download budget is exhausted; checked chunks are retained for retry.')
             attempt = {'label': label, 'limit': limit, 'bodyBytes': 0, 'state': 'active'}
             self.data['attempts'].append(attempt); self.save()
         self.local.attempt = attempt
@@ -622,7 +636,7 @@ def chunk_jobs(bounds, gt):
     # Full source windows avoid the service's padded partial-edge responses.
     # The review preparer clips the joined source back to the planning bounds.
     if width*height > MAX_CELLS:
-        raise ValueError(f'Terrain including the margin needs {width*height/1e6:.1f} million cells ({width:,} × {height:,}); the limit is 50 million. Reduce the terrain margin or split the study; source resolution is preserved.')
+        raise ValueError(f'Terrain including the margin needs {width*height/1e6:.1f} million cells ({width:,} × {height:,}); the limit is {MAX_CELLS/1e6:g} million. Edit the points or terrain margin to reduce the area; source resolution is preserved.')
     jobs = []
     # Adjacent full-size windows never overlap. Download past the boundary,
     # then copy only the requested cells into the assembled DEM.
@@ -639,10 +653,10 @@ def chunk_jobs(bounds, gt):
             # add an overlapping 513th row (the service can return it as zero).
             inset_x,inset_y=gt[1]*.1,-gt[5]*.1
             jobs.append((len(jobs), [*geographic([x1+inset_x,y1+inset_y]), *geographic([x2-inset_x,y2-inset_y])]))
-    # A normal first pass fits well below 1 GiB even at 50 M cells. Retries are
+    # The transfer budget covers full native windows and retries. Retries are
     # charged as they occur rather than reserving three 10 MiB bodies per tile.
     if len(jobs)*(CHUNK_SIDE**2*4+256*1024) > MAX_DOWNLOAD-DISCOVERY_BYTES:
-        raise ValueError('The bounded terrain-download plan exceeds 1 GiB')
+        raise ValueError(f'The bounded terrain-download plan exceeds {MAX_DOWNLOAD/1024**3:g} GiB')
     return jobs
 
 
@@ -718,6 +732,7 @@ def mosaic_chunks(records, directory, bounds=None):
         raw = Path(tmp)/'grid.bin'
         with raw.open('wb') as stream:
             merged.tofile(stream)
+        del merged
         raw.with_suffix('.hdr').write_text(f'ENVI\nsamples = {width}\nlines = {height}\nbands = 1\nheader offset = 0\ndata type = 4\ninterleave = bsq\nbyte order = {0 if sys.byteorder == "little" else 1}\n')
         output = directory/'elevation.tif'
         terrain.run('gdal_translate', '-q', '-of', 'GTiff', '-a_srs', 'EPSG:3857', '-a_nodata', '-9999',
@@ -967,7 +982,8 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_di
             for future in futures: future.cancel()
             raise
     records.sort(key=lambda row: row[0])
-    guard(MAX_CELLS*8)
+    assembled_width,assembled_height,_,_ = joined_grid(records,bounds)
+    guard(assembled_width*assembled_height*8)
     progress('preparation','Assembling elevation…',completed=0,total=0,activeDownloads=0,downloadedBytes=ledger.downloaded)
     crop = mosaic_chunks(records,directory,bounds)
     source = copy.deepcopy(probe['source'])

@@ -60,6 +60,28 @@ test('active overlay copy URLs preserve activity and colour and select transpare
     assert.equal(overlayTileURL('hillshade',{hillshade:mode},origin+'/'),`${origin}/${path}/{z}/{x}/{y}.png`);
   assert.equal(overlayTileURL('strava',{heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'orange'},origin),`${origin}/overlays/strava/sport_Hike/orange/{z}/{x}/{y}.png`);
 });
+
+test('raster previews place cached labels above every overlay and retain them while opacity changes', async()=>{
+  const {rasterPreviewStyle,splitRasterLabels}=await import('../public/raster-preview.mjs');
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const options={url:'https://topo.example/readable/{z}/{x}/{y}.png?contours=abc',tileSize:512,maxzoom:18};
+  const map=fakeMap();Object.assign(map.style,rasterPreviewStyle({...options,splitLabels:true}));
+  assert.deepEqual(validateStyleMin(map.style),[]);
+  assert.match(map.style.sources.topo.tiles[0],/\?contours=abc&layers=base$/);
+  assert.match(map.style.sources['topo-labels'].tiles[0],/\?contours=abc&layers=labels$/);
+  const controller=createMapOverlays(map),profiles=[{id:'hillshade-overlay',relief:{qld:{tiles:'/relief/{z}/{x}/{y}.png',revision:'1',minzoom:10,maxzoom:17}}}];
+  for(const hillshade of ['light','compute','off']) {
+    await controller.update({profiles,provider:'qld',hillshade,heatmap:true});
+    assert.equal(map.style.layers.at(-1).id,'topographic-labels','text, halos and icons stay above shading and Strava');
+  }
+  const sources=map.added.length,labels=map.getSource('topo-labels');
+  await controller.update({heatmapOpacity:.2,hillshadeOpacity:.9});
+  assert.equal(map.getSource('topo-labels'),labels);assert.equal(map.added.length,sources);
+  assert.equal(splitRasterLabels({type:'vector'},{hillshade:'light'}),true);
+  assert.equal(splitRasterLabels({type:'vector'},{hillshade:'off',heatmap:false}),false);
+  assert.equal(splitRasterLabels({type:'raster'},{hillshade:'light'}),false,'external raster images already contain their labels');
+  assert.deepEqual(Object.keys(rasterPreviewStyle(options).sources),['topo'],'no overlay keeps the normal single tile');
+});
 test('full basemap trails and labels survive prepared and draft styles above terrain overlays',async()=>{
   const {composeReviewStyle,composeDraftStyle}=await import('../tools/route-review/study-map.mjs');
   const empty={type:'FeatureCollection',features:[]},base={version:8,sources:{map:{type:'geojson',data:empty}},layers:[{id:'land',type:'fill',source:'map'},{id:'trail',type:'line',source:'map'},{id:'place',type:'symbol',source:'map'}]};
@@ -70,15 +92,17 @@ test('full basemap trails and labels survive prepared and draft styles above ter
   const draft=composeDraftStyle(null,composed);assert.ok(draft.sources['study-base-map']);assert.equal(draft.sources.route,undefined);assert.ok(draft.sources['study-draft']);
 });
 
-test('study contours replace base line and label layers and restore their original visibility',async()=>{
+test('study contours replace only the crop and restore full basemap lines at lower zooms or when disabled',async()=>{
   const {composeReviewStyle,syncStudyContours}=await import('../tools/route-review/study-map.mjs');
-  const base={sources:{},layers:[{id:'contours',type:'line','source-layer':'Contours'},
-    {id:'height-labels',type:'symbol','source-layer':'Contour',layout:{visibility:'none'}},
-    {id:'paths',type:'line','source-layer':'Paths'}]};
-  const style=composeReviewStyle(base),changes=[];
+  const base={sources:{qld:{type:'vector',tiles:['http://localhost/vector/qld/{z}/{x}/{y}.pbf?values=2']}},layers:[{id:'contours',source:'qld',type:'line','source-layer':'Contours'},
+    {id:'height-labels',source:'qld',type:'symbol','source-layer':'Contour',layout:{visibility:'none'}},
+    {id:'paths',source:'qld',type:'line','source-layer':'Paths'}]};
+  const style=composeReviewStyle(base,undefined,{contourBounds:[152,-28.1,152.1,-28]}),changes=[];
   const map={getStyle:()=>style,setLayoutProperty:(...args)=>changes.push(args)};
+  assert.equal(style.sources['study-base-qld-outside-contours'].tiles[0],'http://localhost/vector/qld/{z}/{x}/{y}.pbf?values=2&excludeContours=152,-28.1,152.1,-28');
+  assert.equal(style.layers.find(l=>l.id==='study-base-paths').source,'study-base-qld','roads and trails remain on the unmodified source');
   syncStudyContours(map,true);
-  assert.deepEqual(changes,[['study-base-contours','visibility','none'],['study-base-height-labels','visibility','none']]);
+  assert.deepEqual(changes,[['study-base-contours','visibility','none'],['study-base-contours-outside-study','visibility','visible'],['study-base-height-labels','visibility','none'],['study-base-height-labels-outside-study','visibility','none']]);
   changes.length=0;syncStudyContours(map,false);
-  assert.deepEqual(changes,[['study-base-contours','visibility','visible'],['study-base-height-labels','visibility','none']]);
+  assert.deepEqual(changes,[['study-base-contours','visibility','visible'],['study-base-contours-outside-study','visibility','none'],['study-base-height-labels','visibility','none'],['study-base-height-labels-outside-study','visibility','none']]);
 });

@@ -60,8 +60,8 @@ test('overrides do not excuse failed normal legs, and malformed mode lists fail 
     const result=router.route({...request,straightLegs:bad});
     assert.equal(result.status,'error');assert.equal(result.points,undefined);
   }
-  const huge=router.route({start:ll(-10,32),end:[2,0],straightLegs:[true]});
-  assert.equal(huge.status,'error');assert.match(huge.message,/100 km/);
+  const huge=router.route({start:ll(-10,32),end:[6,0],straightLegs:[true]});
+  assert.equal(huge.status,'error');assert.match(huge.message,/500 km/);
 });
 
 test('native nodata can be crossed explicitly but normal geometry remains verified',async()=>{

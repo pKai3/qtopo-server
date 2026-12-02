@@ -1,0 +1,37 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
+test('exclusive routing modes round-trip existing profiles and synchronize the overlay in both directions',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {ROUTING_MODES,routingMode,withRoutingMode,routingOverlaySettings,routingPreferenceData}=await import('../tools/route-review/routing-mode.mjs');
+  for(const mode of ROUTING_MODES){
+    const settings=withRoutingMode(routingSettings(),mode.id);
+    assert.equal(routingMode(routingSettings(JSON.parse(JSON.stringify(settings)))).id,mode.id);
+    const overlay=routingOverlaySettings({heatmap:!mode.useHeatmap,heatmapColor:'orange',heatmapOpacity:.4},settings);
+    assert.equal(overlay.heatmap,mode.useHeatmap);assert.equal(overlay.heatmapColor,'orange');assert.equal(overlay.heatmapOpacity,.4);
+    const data={trails:{id:'trail-data'},heatmap:{id:'heat-data'}},selected=routingPreferenceData(data,settings);
+    assert.equal(selected.trails,mode.useTrails?data.trails:null);assert.equal(selected.heatmap,mode.useHeatmap?data.heatmap:null);
+  }
+  assert.equal(routingMode({useTrails:true,useHeatmap:true}).id,'both','legacy combined profiles remain explicit');
+  assert.throws(()=>withRoutingMode(routingSettings(),'unknown'),/Unknown/);
+});
+test('switching away from Strava cancels its worker and excludes cached heat from the new request',async t=>{
+  const {createAttemptQueue}=await import('../tools/route-review/attempts.mjs');
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {withRoutingMode}=await import('../tools/route-review/routing-mode.mjs');
+  const workers=[],queue=createAttemptQueue({delay:0,onUpdate(){},makeWorker(){const w={messages:[],postMessage(m){this.messages.push(m);},terminate(){this.terminated=true;}};workers.push(w);return w;}});
+  t.after(()=>queue.reset());
+  const settings=withRoutingMode(routingSettings(),'strava'),plan={caseId:'c',dataKey:'same-dem',grid:{},buffer:new ArrayBuffer(12),trails:{test:'cached trails'},heatmap:{test:'cached heat'},settings,sections:[{id:'s',start:[152,-28],end:[152.01,-28]}]};
+  queue.update(plan);settings.weights.ascent=40;await tick();
+  assert.equal(workers[0].messages[0].settings.weights.ascent,14,'pending initialization owns an immutable settings snapshot');
+  assert.equal(workers[0].messages[0].trails,null);
+  workers[0].onmessage({data:{type:'ready'}});const old=workers[0].messages[1];
+  queue.update({...plan,settings:withRoutingMode(settings,'trails')});await tick();
+  assert.ok(workers[0].terminated);assert.equal(workers[1].messages[0].heatmap,null);
+  assert.deepEqual(workers[1].messages[0].trails,plan.trails);
+  workers[0].onmessage({data:{type:'result',requestId:old.requestId,status:'ok',points:[old.start,old.end]}});
+  assert.equal(queue.result('s').status,'queued','late heat-guided result is discarded');
+  workers[1].onmessage({data:{type:'ready'}});const next=workers[1].messages[1];
+  workers[1].onmessage({data:{type:'result',requestId:next.requestId,status:'ok',points:[next.start,next.end]}});
+  assert.equal(queue.result('s').requestId,next.requestId);
+});

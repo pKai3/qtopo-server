@@ -289,6 +289,10 @@ test('browser vector tiles repair empty values while native rendering retains ra
   assert.equal(response.status, 200);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from([26, 9, 10, 1, 97, 120, 2, 34, 2, 32, 0]));
   assert.deepEqual(await fs.readFile(cachedPath), raw, 'the existing upstream cache is preserved');
+  const clipped=await fetch(url+'?values=2&excludeContours=152,-28.1,152.1,-28');
+  assert.equal(clipped.status,200);assert.deepEqual(Buffer.from(await clipped.arrayBuffer()),Buffer.from([26,9,10,1,97,120,2,34,2,32,0]));
+  assert.deepEqual(await fs.readFile(cachedPath),raw,'study clipping does not replace the shared vector cache');
+  assert.equal((await fetch(url+'?excludeContours=bad')).status,400);
   const browserStyle = await (await fetch(s.url + '/styles/qld.json')).json();
   assert.ok(Object.values(browserStyle.sources).every(src => src.tiles.every(url => url.endsWith('?values=2'))));
 });
@@ -867,6 +871,52 @@ test('the existing Gaia URL selects QLD and NSW vector rendering and combines bo
   assert.equal(calls.length, 0);
   const catalog = await (await fetch(s.url + '/api/providers')).json();
   assert.equal(catalog.automatic.raster, s.url + '/raster/{z}/{x}/{y}.png');
+});
+
+test('raster base and labels remain separately cached through border composition and reject invalid selections', async t => {
+  const jobs=[];
+  const s=await server(t,{nativeZoom:async()=>12,renderer:{stats:{},close(){},async render(job){
+    jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);
+  }}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const route='/readable/14/15179/9528.png',paths=[];
+  for(const layers of ['all','base','labels']) {
+    const before=jobs.length,response=await fetch(s.url+route+'?layers='+layers);
+    assert.equal(response.status,200);assert.equal(response.headers.get('x-qtopo-layers'),layers);
+    const rendered=jobs.slice(before).filter(job=>job.kind==='vector');assert.equal(rendered.length,2);
+    for(const job of rendered) {
+      assert.deepEqual(validateStyleMin(job.style),[]);
+      const symbols=job.style.layers.filter(layer=>layer.type==='symbol');
+      if(layers==='base')assert.equal(symbols.length,0);
+      else assert.ok(symbols.length>0);
+      if(layers==='labels')assert.equal(symbols.length,job.style.layers.length,'labels have no opaque background or map strokes');
+    }
+    const composite=jobs.at(-1);assert.equal(composite.kind,'composite');assert.ok(composite.clip.length);
+    paths.push(composite.outPath);
+    const count=jobs.length;assert.equal((await fetch(s.url+route+'?layers='+layers)).status,200);
+    assert.equal(jobs.length,count,'each variant reuses its own cached tiles');
+  }
+  assert.equal(new Set(paths).size,3);
+  assert.equal((await fetch(s.url+route+'?layers=unknown')).status,400);
+  assert.equal((await fetch(s.url+route+'?layers=base&layers=labels')).status,400);
+  assert.equal((await fetch(s.url+'/raster/nsw-topo/13/7516/4911.png?layers=labels')).status,400);
+});
+
+test('prefetch retains base-versus-label selection without mixing metatile jobs', async t => {
+  const jobs=[];
+  const s=await server(t,{renderer:{stats:{},close(){},async render(job){
+    jobs.push(job);for(const output of job.outputs||[job])await atomicWrite(output.outPath,PNG);
+  }}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0',PREFETCH_RADIUS:'1',PREFETCH_ZOOM:'0'});
+  for(const layers of ['base','labels']) {
+    const before=jobs.length;
+    assert.equal((await fetch(s.url+'/readable/13/7578/4746.png?layers='+layers)).status,200);
+    for(let i=0;i<100;i++) {
+      const state=await(await fetch(s.url+'/readyz')).json();
+      if(!state.prefetch.queued&&!state.prefetch.active)break;
+      await sleep(20);
+    }
+    const background=jobs.slice(before).filter(job=>job.priority===1);assert.ok(background.length);
+    for(const job of background)assert.ok(job.style.layers.every(layer=>(layer.type==='symbol')===(layers==='labels')));
+  }
 });
 
 test('named profile URLs isolate renders and aliases follow the configured default', async t => {

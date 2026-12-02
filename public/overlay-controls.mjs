@@ -1,5 +1,18 @@
 import {HEATMAP_ACTIVITIES,HEATMAP_GROUPS,HEATMAP_COLORS,overlaySettings,overlayTileURL} from './heatmap-options.mjs';
 
+export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={}) {
+  element.classList.add('overlay-segments','palette-options');
+  element.setAttribute('role','group');element.setAttribute('aria-label','Strava colour');
+  element.replaceChildren(...HEATMAP_COLORS.map(item=>{
+    const button=element.ownerDocument.createElement('button'),swatch=element.ownerDocument.createElement('i');
+    button.type='button';button.dataset.value=item.id;button.textContent=item.label;
+    swatch.className='palette-swatch';swatch.style.background=item.swatch;swatch.setAttribute('aria-hidden','true');button.prepend(swatch);
+    button.onclick=()=>{sync(item.id);onChange(item.id);};return button;
+  }));
+  function sync(color){for(const button of element.children)button.setAttribute('aria-pressed',String(button.dataset.value===color));}
+  sync(value);return {set:sync};
+}
+
 export function attachOverlayControls(element,{value={},onChange=()=>{}}={}) {
   const doc=element.ownerDocument;let settings=overlaySettings(value);
   const node=(tag,className,text)=>{const el=doc.createElement(tag);if(className)el.className=className;if(text)el.textContent=text;return el;};
@@ -44,7 +57,8 @@ export function attachOverlayControls(element,{value={},onChange=()=>{}}={}) {
     for(const a of HEATMAP_ACTIVITIES.filter(a=>a.id.startsWith('sport_')&&a.group===g.id)){const o=node('option','',a.label);o.value=a.id;optgroup.append(o);}activity.append(optgroup);
   }
   activity.onchange=()=>{settings.heatmapActivity=activity.value;changed();};
-  const colorTitle=node('div','overlay-subtitle','Colour'),colors=segments('Strava colour',HEATMAP_COLORS,'heatmapColor');colors.classList.add('palette-options');
+  const colorTitle=node('div','overlay-subtitle','Colour'),colors=node('div');
+  const palette=attachHeatmapPalette(colors,{value:settings.heatmapColor,onChange:color=>{settings.heatmapColor=color;changed();}});
   const heatOpacity=opacity('Strava opacity','heatmapOpacity');
   const heatCopy=copyURL('strava','Copy Strava tile URL');
   heatOptions.append(activity,colorTitle,colors,heatOpacity.row,heatCopy.row);
@@ -52,7 +66,8 @@ export function attachOverlayControls(element,{value={},onChange=()=>{}}={}) {
   element.replaceChildren(shadeTitle,shade,shadeOpacity.row,shadeNote,shadeCopy.row,heatLabel,groups,heatOptions);
   function sync() {
     const activityGroup=settings.heatmap?HEATMAP_ACTIVITIES.find(a=>a.id===settings.heatmapActivity)?.group:'off';
-    for(const [group,value]of [[shade,settings.hillshade],[groups,activityGroup],[colors,settings.heatmapColor]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
+    for(const [group,value]of [[shade,settings.hillshade],[groups,activityGroup]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
+    palette.set(settings.heatmapColor);
     heatOptions.hidden=!settings.heatmap;activity.value=settings.heatmapActivity;
     shadeOpacity.row.hidden=settings.hillshade==='off';
     shadeCopy.row.hidden=settings.hillshade==='off';shadeCopy.reset();heatCopy.reset();

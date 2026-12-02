@@ -176,7 +176,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       if(typeof p.phase==='string')out.phase=clean(p.phase);
       if(typeof p.message==='string')out.message=clean(p.message);
       for(const key of ['completed','total','downloadedBytes','activeDownloads','downloadWorkers','reused','retries','missingChunks'])if(Number.isFinite(p[key])&&p[key]>=0)out[key]=p[key];
-      if(Array.isArray(p.chunks)&&p.chunks.length<=1024&&p.chunks.every(c=>Number.isInteger(c.id)&&c.id>=0
+      if(Array.isArray(p.chunks)&&p.chunks.length<=4096&&p.chunks.every(c=>Number.isInteger(c.id)&&c.id>=0
         &&['queued','downloading','ready','unavailable','error'].includes(c.state)&&Array.isArray(c.bounds)&&c.bounds.length===4
         &&c.bounds.every(Number.isFinite)&&point(c.bounds.slice(0,2))&&point(c.bounds.slice(2))&&c.bounds[0]<c.bounds[2]&&c.bounds[1]<c.bounds[3]))
         out.chunks=p.chunks.map(c=>({id:c.id,bounds:c.bounds,state:c.state}));
@@ -219,7 +219,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     try {
       guard();
       set(job,{state:'running',phase:'preparing',message:'Preparing terrain…'});
-      timeout=setTimeout(()=>controller.abort(),30*60*1000);timeout.unref?.();
+      timeout=setTimeout(()=>controller.abort(),2*60*60*1000);timeout.unref?.();
       const code=await runner({jobDir:jobDir(job.id),basePack,workerScript,fetcherDir,studiesDir:root,maxRetainedBytes,minFreeBytes,signal:controller.signal});
       if(deletedCase(job))throw new Error('Study deleted. Restore it before retrying preparation.');
       if(controller.signal.reason?.studyDeleted)throw new Error('Preparation stopped when the study was deleted. Retry to continue.');
@@ -288,6 +288,29 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       return {id:item.id,restored:true};
     },
     get(id){const job=jobs.get(id);if(!job)throw error('Study not found',404);return summary(job);},
+    draft(id) {
+      const job=jobs.get(id);if(!job)throw error('Study not found',404);
+      if(deletedCase(job)||job.unreadable||job.mode==='coverage'||job.kind!=='endpoints'||job.state!=='error')throw error('Only failed endpoint studies can be edited here',409);
+      const request=readJson(path.join(jobDir(id),'request.json'));
+      return {title:request.title,endpoints:request.endpoints,waypoints:request.waypoints||[],marginMetres:request.marginMetres};
+    },
+    revise(id,value) {
+      if(closed)throw error('Study preparation is stopping',503);
+      this.draft(id);
+      const input=validateRequest(value);if(input.kind!=='endpoints')throw error('Keep this study as an endpoint route');
+      guard();
+      const directory=jobDir(id),archive=path.join(directory,'revisions',randomUUID());fs.mkdirSync(archive,{recursive:true,mode:0o700});
+      fs.copyFileSync(path.join(directory,'request.json'),path.join(archive,'request.json'));
+      for(const name of ['output','terrain/download-budget.json','terrain/selection.json']) {
+        const file=path.join(directory,name);
+        if(fs.existsSync(file))fs.renameSync(file,path.join(archive,path.basename(name)));
+      }
+      // Retain verified native chunks. The new request will reuse matching
+      // lattice windows; bounds-specific selection, ledger and output are archived.
+      atomicJson(path.join(directory,'request.json'),{id,...input});
+      const job=jobs.get(id);set(job,{title:input.title});
+      return this.retry(id);
+    },
     create(value) {
       if(closed)throw error('Study preparation is stopping',503);
       const input=validateRequest(value);

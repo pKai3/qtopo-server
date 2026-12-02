@@ -1,3 +1,5 @@
+import {routingPreferenceData} from './routing-mode.mjs';
+
 // One worker at a time. Geometry edits cancel obsolete work; late messages can
 // never attach a path to newer endpoints or waypoints. Notes do not reroute.
 export function routeSearchProgress(result) {
@@ -46,7 +48,7 @@ export function createAttemptQueue({ makeWorker, onUpdate, delay = 300 }) {
       };
       worker.onerror = event => { if (generation === epoch) fail(event.message || 'Terrain routing worker failed'); };
       const buffer = plan.buffer.slice(0);
-      worker.postMessage({type:'init',grid:plan.grid,buffer,settings:plan.settings,water:plan.water,trails:plan.trails,heatmap:plan.heatmap}, [buffer]);
+      worker.postMessage({type:'init',grid:plan.grid,buffer,settings:plan.settings,water:plan.water,...routingPreferenceData(plan,plan.settings)}, [buffer]);
     } catch (error) { fail(error.message); }
   }
   return {
@@ -54,7 +56,7 @@ export function createAttemptQueue({ makeWorker, onUpdate, delay = 300 }) {
       const dataKey=value.dataKey??JSON.stringify([value.grid,value.water??null]);
       const nextSignature = JSON.stringify([value.caseId, dataKey, value.sections.map(s => [s.id,s.start,s.end,s.waypoints,s.straightLegs]),value.settings]);
       if (!retry && nextSignature === signature) return;
-      stop(); plan = value; signature = nextSignature;
+      stop(); plan = {...value,settings:structuredClone(value.settings)}; signature = nextSignature;
       jobs = value.sections.map(s => ({...s,key:keyFor(value.caseId,s,value.settings,dataKey)})); pending = new Map();
       if (retry) for (const job of jobs) cache.delete(job.key);
       for (const job of jobs) if (!cache.has(job.key)) pending.set(job.key,{status:'queued'});

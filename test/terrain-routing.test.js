@@ -366,6 +366,66 @@ function studyHeat(s,alpha){
   const minX=Math.floor((lon+180)/360*n),minY=Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n);
   return {z:15,minX,minY,columns:2,rows:2,tileSize:512,data:new Uint8Array(1024*1024).fill(alpha)};
 }
+function patternedHeat(s,pattern){
+  const heat=studyHeat(s,0),world=2*Math.PI*R,pixel=world/(2**heat.z*heat.tileSize);
+  const width=heat.columns*heat.tileSize;
+  for(let y=0;y<heat.rows*heat.tileSize;y++)for(let x=0;x<width;x++){
+    const px=(heat.minX*heat.tileSize+x+.5)*pixel-world/2,py=world/2-(heat.minY*heat.tileSize+y+.5)*pixel;
+    const cx=(px-s.grid.transform[0])/s.grid.transform[1]-.5,cy=(py-s.grid.transform[3])/s.grid.transform[5]-.5;
+    heat.data[y*width+x]=Math.round(255*Math.cbrt(Math.max(0,Math.min(1,pattern(cx,cy)))));
+  }
+  return heat;
+}
+test('Strava departure discourages shortcuts, counts exits once, and is directional and optional',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(81,141),start=s.coordinate(25,20),end=s.coordinate(55,20);
+  const heatmap=patternedHeat(s,(x,y)=>y>=16&&y<=124&&((Math.abs(x-25)<=4)||(Math.abs(x-55)<=4)||(y>=116&&x>=25&&x<=55))?1:0);
+  const weights={ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,heatmapCenter:0};
+  const without=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,weights:{...weights,leaveHeatmap:0}}).route({start,end});
+  assert.equal(without.status,'ok');assert.ok(without.metrics.length<40);assert.equal(without.metrics.heatmapDepartures,1);
+  for(const smoothing of [false,true]){
+    const router=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing,weights:{...weights,leaveHeatmap:100}});
+    const kept=router.route({start,end});assert.equal(kept.status,'ok');assert.ok(kept.metrics.length>200);assert.equal(kept.metrics.heatmapDepartures,0);
+    const exited=router.route({start,end:s.coordinate(25,5)});assert.equal(exited.metrics.heatmapDepartures,1);assert.equal(exited.metrics.breakdown.leaveHeatmap,100);
+    const entered=router.route({start:s.coordinate(25,5),end:start});assert.equal(entered.metrics.heatmapDepartures,0);assert.equal(entered.metrics.breakdown.leaveHeatmap,0);
+    assert.ok(Math.abs(exited.metrics.cost-Object.values(exited.metrics.breakdown).reduce((a,b)=>a+b,0))<1e-6);
+  }
+  const disabled=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:false,weights:{...weights,leaveHeatmap:2000}}).route({start,end});
+  assert.equal(disabled.metrics.heatmapDepartures,0);assert.equal(disabled.metrics.breakdown.leaveHeatmap,0);
+});
+test('Strava centre preference follows a hairpin core rather than cutting its broad halo',async()=>{
+  const {createTerrainRouter}=await routerModule,s=scene(101,161),start=s.coordinate(25,25),end=s.coordinate(75,25);
+  const heatmap=patternedHeat(s,(x,y)=>{
+    const d=y>100?Math.abs(Math.hypot(x-50,y-100)-25):y>=25?Math.min(Math.abs(x-25),Math.abs(x-75)):Math.min(Math.hypot(x-25,y-25),Math.hypot(x-75,y-25));
+    return Math.exp(-.5*(Math.max(0,d-7)/4)**2);
+  });
+  const weights={ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveHeatmap:1000};
+  const run=heatmapCenter=>createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,weights:{...weights,heatmapCenter}}).route({start,end});
+  const before=run(0),after=run(6);
+  assert.equal(before.status,'ok');assert.equal(after.status,'ok');
+  const apex=r=>Math.max(...r.points.map(p=>s.cell(p)[1]));
+  assert.ok(apex(after)>apex(before)+4,`centre preference should round the bend: ${apex(before)} -> ${apex(after)}`);
+  assert.ok(apex(after)>121&&apex(after)<129,'route stays within 4 m of the heat core at the apex');
+  assert.equal(after.metrics.heatmapDepartures,0);assert.ok(after.metrics.breakdown.heatmapCenter>0);
+});
+test('mapped-trail and Strava modes choose independent paths even with both datasets retained',async()=>{
+  const {createTerrainRouter}=await routerModule,{routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {withRoutingMode}=await import('../tools/route-review/routing-mode.mjs');
+  const s=scene(81,141),start=s.coordinate(25,20),end=s.coordinate(55,20);
+  const trails=trailCollection([start,s.coordinate(25,120),s.coordinate(55,120),end]),heatmap=studyHeat(s,255);
+  const settings=routingSettings();Object.assign(settings.weights,{ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,trailCost:.2,leaveTrail:100});
+  const results={};
+  for(const mode of ['terrain','trails','strava','both']){
+    results[mode]=createTerrainRouter(s.grid,s.buffer,{...withRoutingMode(settings,mode),trails,heatmap}).route({start,end});
+    assert.equal(results[mode].status,'ok',results[mode].message);
+  }
+  assert.ok(results.trails.metrics.trailLength>225);assert.equal(results.trails.metrics.heatmapLength,0);
+  assert.ok(results.strava.metrics.length<35);assert.equal(results.strava.metrics.trailLength,0);assert.equal(results.strava.assumptions.trails.nodes,0);
+  assert.ok(results.strava.travelSegments.every(s=>s.mode==='heatmap'));
+  assert.ok(results.terrain.travelSegments.every(s=>s.mode==='bushbash'));
+  assert.ok(results.both.metrics.trailLength>225,'Both allows the mapped trail and its departure cost');
+  const noHeat=createTerrainRouter(s.grid,s.buffer,{...withRoutingMode(settings,'trails'),trails}).route({start,end});
+  assert.deepEqual(results.trails.points,noHeat.points);assert.equal(results.trails.metrics.cost,noHeat.metrics.cost,'disabled retained heat cannot influence the score or path');
+});
 test('heat intensity discounts all costs, only strong enabled heat overrides slopes, and water/nodata remain barriers',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(61,21,x=>100+.8*x),start=s.coordinate(5,10),end=s.coordinate(55,10),heatmap=studyHeat(s,255);
   const settings={heatmap,useHeatmap:true,maxSlopeDegrees:15,maxRouteSlopeDegrees:10};

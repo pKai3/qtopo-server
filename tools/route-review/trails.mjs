@@ -6,7 +6,7 @@ const unproject=p=>[p[0]/R/rad,Math.atan(Math.sinh(p[1]/R))/rad];
 export function trailTiles([w,s,e,n],z=16) {
   const xy=([lon,lat])=>[(lon+180)/360*2**z,(1-Math.asinh(Math.tan(lat*rad))/Math.PI)/2*2**z];
   const [x0,y1]=xy([w,s]),[x1,y0]=xy([e,n]);
-  if((Math.floor(x1)-Math.floor(x0)+1)*(Math.floor(y1)-Math.floor(y0)+1)>512)throw new Error('Trail coverage is too large for one study.');
+  if((Math.floor(x1)-Math.floor(x0)+1)*(Math.floor(y1)-Math.floor(y0)+1)>1024)throw new Error('Trail coverage is too large for one study.');
   const tiles=[];for(let y=Math.floor(y0);y<=Math.floor(y1);y++)for(let x=Math.floor(x0);x<=Math.floor(x1);x++)tiles.push({z,x,y});
   return tiles;
 }

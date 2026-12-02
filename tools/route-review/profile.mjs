@@ -1,4 +1,5 @@
 import { recordingDistances, routeStats } from './core.mjs';
+import { ROUTE_COLORS, OVERRIDE_COLOR } from './route-display.mjs';
 
 // Sample both compared geometries from the same DEM. Explicit recording gaps
 // and missing cells stay blank; recorded sensor heights never replace the DEM.
@@ -24,6 +25,26 @@ export function profileSegments(profile) {
   }
   if(part.length)segments.push(part);
   return segments;
+}
+
+export function profileTravelColor(stats,distance,fallback) {
+  const mode=stats.travelSegments?.find(s=>distance>=s.startDistance&&distance<=s.endDistance)?.mode;
+  return mode==='override'?OVERRIDE_COLOR:ROUTE_COLORS[mode]||fallback;
+}
+// Boundaries are inserted before waypoint alignment. Classification uses actual
+// travel distance, so equal-width and length-scaled alignment keep the colours.
+export function profileTravelParts(stats,color) {
+  const output=[];
+  for(const part of profileSegments(stats.profile)) {
+    let current;
+    for(let i=1;i<part.length;i++) {
+      const a=part[i-1],b=part[i],d=((a.travelDistance??a.distance)+(b.travelDistance??b.distance))/2;
+      const next=profileTravelColor(stats,d,color);
+      if(!current||current.color!==next){current={color:next,points:[a]};output.push(current);}
+      current.points.push(b);
+    }
+  }
+  return output;
 }
 
 // Binary search retains each path's own distance scale, and never bridges
@@ -66,7 +87,7 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
     if(!bounds||distance===null){readout.textContent='Hover over the profile to locate heights on the map.';onHover([]);return;}
     const group=el('g',{class:'profile-cursor','pointer-events':'none'});
     group.append(el('line',{x1:x(distance),x2:x(distance),y1:top,y2:bottom,stroke:'#8a9584','stroke-dasharray':'3 3'}));
-    const located=series.map(s=>({...s,point:profileAt(s.stats.profile,distance)}));
+    const located=series.map(s=>{const point=profileAt(s.stats.profile,distance);return {...s,point,color:point?profileTravelColor(s.stats,point.travelDistance??point.distance,s.color):s.color};});
     for(const s of located)if(s.point)group.append(el('circle',{cx:x(distance),cy:y(s.point.elevation),r:3.5,fill:s.color,stroke:'white','stroke-width':1.5}));
     svg.append(group);
     readout.textContent=(axis.aligned?'':`${(distance/1000).toFixed(2)} km · `)+located.map(s=>`${s.label}: ${s.point?Math.round(s.point.elevation)+' m'+(axis.aligned?` · ${((s.point.travelDistance??s.point.distance)/1000).toFixed(2)} km`:''):'—'}`).join(' / ');
@@ -90,9 +111,9 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
       lastTick=x(tick.distance);
       svg.append(el('text',{x:x(tick.distance),y:height-8,'text-anchor':i===0?'start':i===ticks.length-1?'end':'middle',class:'profile-axis'},tick.label));
     }
-    for(const s of series)for(const part of profileSegments(s.stats.profile)) {
-      const path=el('polyline',{points:part.map(p=>`${x(p.distance).toFixed(2)},${y(p.elevation).toFixed(2)}`).join(' '),fill:'none',stroke:s.color,'stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round','data-profile':s.id});
-      if(s.id==='gpx')path.setAttribute('stroke-dasharray','5 2');
+    for(const s of series)for(const part of profileTravelParts(s.stats,s.color)) {
+      const path=el('polyline',{points:part.points.map(p=>`${x(p.distance).toFixed(2)},${y(p.elevation).toFixed(2)}`).join(' '),fill:'none',stroke:part.color,'stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round','data-profile':s.id});
+      if(s.id==='gpx'||part.color===OVERRIDE_COLOR)path.setAttribute('stroke-dasharray','5 2');
       svg.append(path);
     }
     const lastLabel=[-Infinity,-Infinity];
@@ -127,7 +148,7 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
     svg.removeAttribute('aria-busy');svg.classList.remove('recalculating');
     if(series.length===next.length&&series.every((s,i)=>s.stats===next[i].stats&&s.label===next[i].label)&&note.textContent===message&&JSON.stringify(guides)===JSON.stringify(nextGuides)&&JSON.stringify(axis)===JSON.stringify(nextAxis))return;
     series=next;guides=nextGuides;axis=nextAxis;cursor=null;note.textContent=message;
-    legend.replaceChildren(...series.map(s=>{const label=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=s.color;swatch.className='swatch';label.append(swatch,`${s.label} · ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} km`);return label;}));
+    legend.replaceChildren(...series.map(s=>{const label=document.createElement('span'),swatch=document.createElement('i');swatch.style.background=s.stats.travelSegments?`linear-gradient(to right,${ROUTE_COLORS.trail} 33%,${ROUTE_COLORS.heatmap} 33% 67%,${ROUTE_COLORS.bushbash} 67%)`:s.color;swatch.className='swatch';label.append(swatch,`${s.label} · ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} km`);return label;}));
     draw();
   }};
 }

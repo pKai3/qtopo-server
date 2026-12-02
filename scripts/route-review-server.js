@@ -5,10 +5,18 @@ const path = require('node:path');
 const { pipeline } = require('node:stream');
 const { createHash, randomBytes } = require('node:crypto');
 const {createStudyJobs,readStudyBody} = require('./route-study-jobs');
+const {maxCells} = require('../tools/route-review/limits.json');
 
 const ROOT = path.resolve(__dirname, '..');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.json': 'application/json', '.geojson': 'application/geo+json', '.png': 'image/png', '.ico': 'image/x-icon', '.pbf': 'application/x-protobuf', '.f32': 'application/octet-stream' };
+
+function hashFile(file) {
+  const hash=createHash('sha256'),buffer=Buffer.allocUnsafe(8*1024**2),fd=fs.openSync(file,'r');
+  try{let bytes;while((bytes=fs.readSync(fd,buffer,0,buffer.length,null))>0)hash.update(buffer.subarray(0,bytes));}
+  finally{fs.closeSync(fd);}
+  return hash.digest('hex');
+}
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
   studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false }) {
@@ -39,8 +47,8 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');
   for(const name of ['urls.mjs','qld-context.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
-  for(const name of ['study-draft.mjs','study-map.mjs','trails.mjs','heatmap.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
-  for(const name of ['map-search.mjs','preview.mjs','map-overlays.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css'])add(`/${name}`,path.join(ROOT,'public'),name);
+  for(const name of ['study-draft.mjs','study-map.mjs','study-context.mjs','trails.mjs','heatmap.mjs','routing-mode.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
+  for(const name of ['map-search.mjs','preview.mjs','map-overlays.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css'])add(`/${name}`,path.join(ROOT,'public'),name);
   add('/assets/icons/favicon.ico',path.join(ROOT,'assets/icons'),'favicon.ico');
   const ids = new Set();
   function registerCase(c, root, strict=false, replace=false) {
@@ -52,7 +60,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       if(strict) {
         const proof=c.files?.[name];
         if(!proof||!Number.isSafeInteger(proof.bytes)||proof.bytes<1||fs.statSync(file).size!==proof.bytes
-          ||!(/^[a-f0-9]{64}$/).test(proof.sha256)||createHash('sha256').update(fs.readFileSync(file)).digest('hex')!==proof.sha256)throw new Error('Prepared study asset checksum mismatch');
+          ||!(/^[a-f0-9]{64}$/).test(proof.sha256)||hashFile(file)!==proof.sha256)throw new Error('Prepared study asset checksum mismatch');
       }
       pendingFiles.set(`/data/${c.id}/${name}`,file);return file;
     }
@@ -60,7 +68,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       if((!replace&&!c.userStudy)||!['recording','endpoints'].includes(c.kind)||typeof c.title!=='string'||!c.title.trim()||c.title.length>160
         ||!Array.isArray(c.bounds)||c.bounds.length!==4||!c.bounds.every(Number.isFinite)||c.bounds[0]>=c.bounds[2]||c.bounds[1]>=c.bounds[3]
         ||c.bounds[0]<-180||c.bounds[2]>180||c.bounds[1]<=-85.051129||c.bounds[3]>=85.051129
-        ||!Number.isInteger(c.grid?.width)||!Number.isInteger(c.grid?.height)||c.grid.width<2||c.grid.height<2||c.grid.width*c.grid.height>50_000_000
+        ||!Number.isInteger(c.grid?.width)||!Number.isInteger(c.grid?.height)||c.grid.width<2||c.grid.height<2||c.grid.width*c.grid.height>maxCells
         ||c.grid.crs!=='EPSG:3857'||c.grid.encoding!=='float32-le'||!Number.isFinite(c.grid.nodata)
         ||!Array.isArray(c.grid.transform)||c.grid.transform.length!==6||!c.grid.transform.every(Number.isFinite)
         ||c.grid.transform[1]<=0||c.grid.transform[5]>=0||c.grid.transform[2]!==0||c.grid.transform[4]!==0
@@ -91,7 +99,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       if (!endpoint) asset('full-route.json');
       const dbFile=asset('contours.mbtiles');
       pendingFiles.delete(`/data/${c.id}/contours.mbtiles`);
-      if (createHash('sha256').update(fs.readFileSync(dbFile)).digest('hex') !== c.files['contours.mbtiles'].sha256) throw new Error('Contour tiles checksum mismatch');
+      if (hashFile(dbFile) !== c.files['contours.mbtiles'].sha256) throw new Error('Contour tiles checksum mismatch');
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(dbFile, { readOnly: true });
       try{pendingDatabase={db,minzoom,maxzoom,query:db.prepare('SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?')};}catch(e){db.close();throw e;}
@@ -140,8 +148,9 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         try {
           if(!studies)return json(req.method==='GET'||req.method==='HEAD'?200:503,{enabled:false,jobs:[],message:'Study creation is not configured'});
           if(url.pathname==='/api/studies'&&['GET','HEAD'].includes(req.method))return json(200,studies.list());
-          const match=/^\/api\/studies\/(study-[a-f0-9-]{36})(\/retry)?$/.exec(url.pathname);
+          const match=/^\/api\/studies\/(study-[a-f0-9-]{36})(\/(?:retry|draft|revise))?$/.exec(url.pathname);
           if(match&&!match[2]&&['GET','HEAD'].includes(req.method))return json(200,studies.get(match[1]));
+          if(match&&match[2]==='/draft'&&['GET','HEAD'].includes(req.method))return json(200,studies.draft(match[1]));
           if(req.method!=='POST')return json(405,{error:'Method not allowed'});
           if(req.headers.origin!==origin.origin)return json(403,{error:'Study changes require the same origin'});
           const body=await readStudyBody(req);
@@ -149,7 +158,8 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           if(url.pathname==='/api/studies/restore')return json(200,studies.restore(body));
           if(url.pathname==='/api/studies')return json(202,studies.create(body));
           if(url.pathname==='/api/studies/coverage'){const job=studies.coverage(body);return json(job.state==='ready'?200:202,job);}
-          if(match&&match[2]) {
+          if(match&&match[2]==='/revise')return json(202,studies.revise(match[1],body));
+          if(match&&match[2]==='/retry') {
             if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length)return json(400,{error:'Retry expects an empty JSON object'});
             return json(202,studies.retry(match[1]));
           }

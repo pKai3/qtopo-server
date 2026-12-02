@@ -170,7 +170,7 @@ test('Readable automatically adopts completed contours in default browser and GP
 
 test('maintained Mobile and Light styles adopt new contour revisions, including stored label sizes', async t => {
   const source = {
-    qld: require('../styles/style.json'),
+    qld: structuredClone(require('../styles/readable.json').styles.qld),
     nsw: structuredClone(require('../styles/nsw.style.json')),
   };
   for (const layer of source.nsw.layers.filter(layer => layer['source-layer'] === 'Contours/label')) {
@@ -209,7 +209,12 @@ test('maintained Mobile and Light styles adopt new contour revisions, including 
     const legacy = before.get(id).style.layers.find(layer => layer.id === 'Contours/label/Contour 10m');
     assert.equal(label.layout['text-size'], id === 'readable-light' ? 9.33333 : legacy.layout['text-size']);
     assert.equal(label.layout['symbol-spacing'], id === 'readable-light' ? 1000 : legacy.layout['symbol-spacing']);
-    assert.equal(nswStyle.layers.find(layer => layer.id === SOURCE + '-2m').paint['line-width'], 0.5);
+    const qldContours = before.get(id).qldStyle.layers;
+    for (const [interval, scale, role] of [[50, 'Small', 'Index'], [10, 'Small', 'Intermediate'], [2, 'Large', 'Intermediate']]) {
+      const reference = qldContours.find(layer => layer.type === 'line' && layer['source-layer'] === `Contour (${scale} Scale)` && layer.id.includes(`/${role} Contour`));
+      assert.deepEqual(nswStyle.layers.find(layer => layer.id === `${SOURCE}-${interval}m`).paint, reference.paint,
+        `${id}: ${interval} m lines follow the companion Queensland stroke, not just its label styling`);
+    }
     assert.deepEqual(await style(id, 'qld'), before.get(id).qldStyle);
     const count = s.jobs.length;
     assert.equal((await raster(id, 'qld', qld)).status, 200);

@@ -5,6 +5,7 @@ const EARTH = 6371008.8;
 const MERCATOR = 6378137;
 const radians = value => value * Math.PI / 180;
 export const MAX_POINTS = 2000;
+export const MAX_ROUTE_METRES = 500000;
 export const isEndpointCase = c => c.kind === 'endpoints';
 export const sourceResolution = c => `${c.source.nativeSpacingMetres} m DEM`;
 export const contourIntervals = c => [1, 5, 10].map(n => n * (c.contourIntervalMetres ?? 1));
@@ -87,7 +88,7 @@ export function routeStats(points, sample, spacing = 5) {
   const profile = [{ distance: 0, elevation: sample(points[0]), coordinate: points[0] }];
   for (let i = 1; i < points.length; i++) {
     const a = points[i-1], b = points[i], segment = distance(a, b);
-    if (length + segment > 100000) throw new Error('Review routes are limited to 100 km');
+    if (length + segment > MAX_ROUTE_METRES) throw new Error('Review routes are limited to 500 km');
     while (segment > 0 && next < length + segment) {
       const fraction = (next - length) / segment;
       const coordinate = [a[0] + fraction*(b[0]-a[0]), a[1] + fraction*(b[1]-a[1])];
@@ -198,7 +199,7 @@ export function validateReview(value, manifest) {
       });
       let length = 0;
       for (let i = 1; i < points.length; i++) length += distance(points[i-1], points[i]);
-      if (length > 100000) throw new Error('Review routes are limited to 100 km');
+      if (length > MAX_ROUTE_METRES) throw new Error('Review routes are limited to 500 km');
       return { id: r.id, name: r.name, notes: r.notes, draft: r.draft, points };
     }) };
   }

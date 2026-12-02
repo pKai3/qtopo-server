@@ -12,6 +12,8 @@ const { createCache } = require('./lib/cache');
 const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
 const { cachedRaster, httpError } = require('./lib/utils');
 const { seedStyles, createStyleCache, absoluteStyle, renderStyle } = require('./lib/styles');
+const { rasterLayers } = require('./lib/raster-layers');
+const { contourExclusion,clipContourTile } = require('./lib/vector-clip');
 const { createRenderer } = require('./lib/render');
 const { createCacheFiles } = require('./lib/cache-files');
 const { createCacheStorage } = require('./lib/cache-storage');
@@ -121,20 +123,21 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       return { minzoom: p.minzoom, maxzoom: Math.min(MAX_MAP_ZOOM, p.maxzoom) };
     },
     groupKey: (source, tile) => {
-      const [profile, id] = source.split(':');
+      const [profile, id, layers = 'all'] = source.split(':');
       // Only QLD has one vector style variant across the whole metatile.
       // NSW variants, border composites and image tiles retain per-tile slots.
       if (id !== 'qld' && !(id === 'auto' && coverage(tile).region === 'qld')) return;
       const layout = metatileLayout(tile, config);
-      return `${profile}/qld/${tile.z}/${layout.x}/${layout.y}`;
+      return `${profile}/${layers}/qld/${tile.z}/${layout.x}/${layout.y}`;
     },
     render: async (source, tile, priority, rank, interest) => {
-      const [key, id] = source.split(':');
+      const [key, id, layers = 'all'] = source.split(':');
       const [profileId, token] = key.split('@');
       const profile = currentProfile(profileId);
       if (!profile || (profile.prefetchToken||profile.token) !== token) return; // Superseded style edits.
       await withFiles(async () => {
-        const result = await (id === 'auto' ? automaticRasterFile(tile, priority, rank, interest, profile) : rasterFile(providers[id], tile, priority, rank, interest, profile));
+        const selected = { ...profile, rasterLayers: layers };
+        const result = await (id === 'auto' ? automaticRasterFile(tile, priority, rank, interest, selected) : rasterFile(providers[id], tile, priority, rank, interest, selected));
         requests.prefetched(result);
       });
     },
@@ -152,7 +155,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   // Keep status/log endpoints outside this policy, and never enable credentials.
   app.use(['/overlays', '/raster', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/relief-auto-mosaic', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
-    res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain');
+    res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain, X-QTopo-Layers');
     if (req.method === 'OPTIONS') {
       res.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
       res.set('Access-Control-Allow-Headers', 'Accept, Content-Type, If-None-Match, If-Modified-Since, Range');
@@ -215,6 +218,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const vector = fileRequest(async (req, res, signal) => {
     const p = providerFor(req, 'vector');
     const { z, x, y } = coordinates(req, p);
+    const exclusion=contourExclusion(req.query.excludeContours);
     if (p.tileMap && req.query.sparse === '1') {
       const availableZoom = await nativeZoom(p, { z, x, y });
       signal.throwIfAborted();
@@ -230,10 +234,11 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     signal.throwIfAborted();
     headers(res, result.empty ? Math.floor(config.emptyTTL / 1000) : 3600);
     if (result.empty) return res.status(204).end();
-    if (p.id === 'qld' && req.query.values === '2') {
-      const data = await fs.readFile(result.path);
+    if (exclusion || (p.id === 'qld' && req.query.values === '2')) {
+      let data = await fs.readFile(result.path);
       signal.throwIfAborted();
-      return res.type('application/x-protobuf').send(normalizeVectorValues(data));
+      if(p.id==='qld'&&req.query.values==='2')data=normalizeVectorValues(data);
+      return res.type('application/x-protobuf').send(clipContourTile(data,exclusion,{z,x,y}));
     }
     await sendFile(res, result.path, 'application/x-protobuf');
   });
@@ -293,6 +298,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if (result.empty) L.log('RDR', `Empty tile: ${result.path}`);
     headers(res, profile.styles || usesNswContours(profile.id) || usesRelief(profile.id) ? 0 : result.empty ? Math.floor(config.emptyTTL / 1000) : 3600);
     res.set('X-QTopo-Profile', profile.id);
+    res.set('X-QTopo-Layers', profile.rasterLayers || 'all');
     await sendFile(res, result.path, 'image/png');
   }
   async function raster(req, res) {
@@ -312,7 +318,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const terrainLeases=[];
     try {
       await lifetime.wait(withFiles(async () => {
-        let profile = await profileFor(req);
+        const layers = rasterLayers(req.query.layers);
+        if (p?.type === 'raster' && layers !== 'all') throw httpError('This provider supplies labels baked into its images', 400);
+        let profile = { ...await profileFor(req), rasterLayers: layers };
         lifetime.signal.throwIfAborted();
         if (actions.cacheBusy) throw httpError('Rendered tiles are being cleared; please retry shortly.', 503);
         const tile = coordinates(req, p || providers.qld);
@@ -332,12 +340,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
           lifetime.signal.throwIfAborted();
           // Waiting does not occupy a render slot or trigger the foreground
           // pressure gate. Capture the completed DEM snapshot only afterward.
-          profile=await profileFor(req);
+          profile={...await profileFor(req),rasterLayers:layers};
           lifetime.signal.throwIfAborted();
         }
         activeRasterRequests++;
         const focus = requestFocus.observe(req.ip, tile), interest = { ...focus.forTile(tile), signal: lifetime.signal };
-        const finish = prefetch.begin(`${profile.id}@${profile.prefetchToken||profile.token}:${p?.id || 'auto'}`, tile, focus);
+        const finish = prefetch.begin(`${profile.id}@${profile.prefetchToken||profile.token}:${p?.id || 'auto'}:${layers}`, tile, focus);
         let success = false;
         try {
           const result = await (p ? rasterFile(p, tile, PRIORITY.REQUEST, 0, interest, profile) : automaticRasterFile(tile, PRIORITY.REQUEST, 0, interest, profile));
@@ -426,9 +434,11 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   app.get('/contours/nsw/:revision/:z/:x/:y.pbf', async (req, res) => {
     const tile = parseTile(req.params, 22);
     if (!tile) throw httpError('Invalid contour tile coordinates', 400);
-    const data = await contours.readTile(req.params.revision, tile);
+    const exclusion=contourExclusion(req.query.excludeContours);
+    const original = await contours.readTile(req.params.revision, tile);
     res.set('Cache-Control', 'public, max-age=31536000, immutable');
-    if (!data) return res.status(204).end();
+    if (!original) return res.status(204).end();
+    const data=clipContourTile(original,exclusion,tile);
     res.type('application/x-protobuf');
     if (data[0] === 0x1f && data[1] === 0x8b) res.set('Content-Encoding', 'gzip');
     res.send(data);

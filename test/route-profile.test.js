@@ -3,6 +3,21 @@ const assert=require('node:assert/strict');
 const profile=import('../tools/route-review/profile.mjs');
 const point=(metres,z)=>[metres/111195.08,0,z];
 
+test('profile colours match map travel modes, survive waypoint rescaling and preserve gaps',async()=>{
+  const {profileTravelParts,profileTravelColor}=await profile;
+  const {ROUTE_COLORS,OVERRIDE_COLOR,routeProfileRanges}=await import('../tools/route-review/route-display.mjs');
+  const points=[0,10,20,30,40].map(m=>point(m));
+  const result={points,travelSegments:['trail','heatmap','bushbash','override'].map((mode,i)=>({mode,startPointIndex:i,endPointIndex:i+1}))};
+  const ranges=routeProfileRanges(result),distances=[0,...ranges.map(s=>s.endDistance)];
+  const stats={profile:points.map((coordinate,i)=>({coordinate,distance:i/4,travelDistance:distances[i],elevation:100+i})),travelSegments:ranges};
+  const parts=profileTravelParts(stats,'purple');
+  assert.deepEqual(parts.map(p=>p.color),[ROUTE_COLORS.trail,ROUTE_COLORS.heatmap,ROUTE_COLORS.bushbash,OVERRIDE_COLOR]);
+  assert.deepEqual(parts.map(p=>p.points.map(p=>p.distance)),[[0,.25],[.25,.5],[.5,.75],[.75,1]]);
+  assert.equal(profileTravelColor(stats,15, 'purple'),ROUTE_COLORS.heatmap);
+  const gap={...stats,profile:stats.profile.map((p,i)=>i===2?{...p,elevation:null}:p)};
+  assert.deepEqual(profileTravelParts(gap,'purple').map(p=>p.color),[ROUTE_COLORS.trail,OVERRIDE_COLOR]);
+});
+
 test('profile comparison uses one elevation scale and each path’s actual distance',async()=>{
   const {profileBounds,profileAt}=await profile;
   const a={length:100,profile:[{distance:0,elevation:100,coordinate:[0,0]},{distance:100,elevation:200,coordinate:[1,0]}]};
