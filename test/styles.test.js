@@ -23,8 +23,10 @@ test('local terrain cache keys preserve source, manual-publication and style-edi
   assert.notEqual(first.withReliefKey('same').revision,next.withReliefKey('changed').revision);
   assert.equal(first.style.sources['qtopo-relief'].tiles[0],dataset.tiles,'cache normalization cannot alter resource URLs');
   const manual=await prepare({tiles:dataset.tiles+'?base='+'b'.repeat(64)});
-  const mosaic=await prepare({tiles:dataset.tiles.replace('/relief-auto/','/relief-auto-mosaic/')});
-  for(const variant of [manual,mosaic])assert.notEqual(variant.withReliefKey('same').revision,first.withReliefKey('same').revision);
+  const prepared=await prepare({tiles:`/relief/qld/${'c'.repeat(64)}/{z}/{x}/{y}.png`});
+  assert.notEqual(manual.withReliefKey('same').revision,first.withReliefKey('same').revision);
+  assert.notEqual(prepared.revision,first.withReliefKey('same').revision);
+  assert.equal(prepared.withReliefKey,undefined,'a fixed published source does not adopt automatic survey snapshots');
   const edited=await cache.get(providers.qld,{...base,token:'edit',styles:{qld:{version:8,sources:{},layers:[{id:'land',type:'background',paint:{'background-color':'#ff0000'}}]}}});
   assert.notEqual(edited.withReliefKey('same').revision,first.withReliefKey('same').revision);
 });
@@ -55,7 +57,7 @@ test('reuse prepared styles, revision raster settings, and isolate NSW zoom vari
   assert.equal(sixteen.revision, preparedRevision(oldStyle, config, providers.nsw));
   assert.equal(JSON.stringify(nsw.style), original);
   assert.deepEqual(nsw.atZoom(null).style, { version: 8, sources: {}, layers: [] });
-  assert.equal(cache.stats.loads, 3);
+  assert.equal(cache.stats.loads, Object.keys(providers).length);
 
   const edited = JSON.parse(await fs.readFile(providers.nsw.stylePath));
   edited.layers.push({ id: 'test-background', type: 'background' });
@@ -82,13 +84,19 @@ async function contourSetup(t) {
 }
 const legacyContour = layer => ['Contours', 'Contours/label'].includes(layer['source-layer']);
 
-test('2 m style replaces both legacy contour layers at their drawing positions and preserves the rest', async t => {
+test('2 m style replaces contours only inside its prepared extent and preserves the original map outside', async t => {
   const { providers, cache, profile } = await contourSetup(t);
   const readable = (await cache.get(providers.nsw, 'readable')).style;
   const before = structuredClone(readable), prepared = await cache.get(providers.nsw, profile);
   assert.deepEqual(validateStyleMin(prepared.style), []);
-  assert.deepEqual(prepared.style.layers.filter(layer => layer.source !== NSW_CONTOUR_SOURCE), readable.layers.filter(layer => !legacyContour(layer)));
-  assert.ok(!prepared.style.layers.some(legacyContour), 'neither old linework nor old labels remain');
+  assert.deepEqual(prepared.style.layers.filter(layer => layer.source !== NSW_CONTOUR_SOURCE&&!legacyContour(layer)), readable.layers.filter(layer => !legacyContour(layer)));
+  const fallback=prepared.style.layers.filter(legacyContour);
+  assert.deepEqual(fallback.map(layer=>({...layer,source:readable.layers.find(original=>original.id===layer.id).source})),readable.layers.filter(legacyContour),'original line hierarchy, labels and filters stay unchanged outside');
+  assert.equal(new Set(fallback.map(layer=>layer.source)).size,1,'linework and labels share one clipped legacy source');
+  const legacySource=prepared.style.sources[fallback[0].source],legacyURL=new URL(legacySource.tiles[0],'http://localhost');
+  assert.equal(decodeURIComponent(legacyURL.pathname),'/vector/nsw/{z}/{x}/{y}.pbf');
+  assert.deepEqual(legacyURL.searchParams.getAll('excludeContours'),[profile.contourDataset.bounds.join(',')]);
+  assert.deepEqual(legacySource.bounds,readable.sources.esri.bounds,'fallback source retains original coverage, not the prepared crop');
   for (const key of ['glyphs', 'sprite']) assert.deepEqual(prepared.style[key], readable[key]);
   assert.deepEqual(prepared.style.sources.esri, readable.sources.esri);
   assert.equal(prepared.style.layers.findIndex(layer => layer.id === `${NSW_CONTOUR_SOURCE}-50m`), readable.layers.findIndex(layer => layer['source-layer'] === 'Contours'));
@@ -145,10 +153,12 @@ test('independent contours retain full detail and labels when the NSW basemap is
   const { providers, cache, profile } = await contourSetup(t);
   const prepared = await cache.get(providers.nsw, profile), contourLayers = prepared.style.layers.filter(layer => layer.source === NSW_CONTOUR_SOURCE);
   const twelve = prepared.atZoom(12);
+  for(const layer of twelve.style.layers.filter(legacyContour))assert.equal(twelve.style.sources[layer.source].maxzoom,12);
   assert.equal(twelve.style.sources.esri.maxzoom, 12);
   assert.deepEqual(twelve.style.sources[NSW_CONTOUR_SOURCE], prepared.style.sources[NSW_CONTOUR_SOURCE]);
   assert.deepEqual(twelve.style.layers.filter(layer => layer.source === NSW_CONTOUR_SOURCE), contourLayers);
   const absent = prepared.atZoom(null);
+  assert.equal(absent.style.layers.some(legacyContour),false,'native contour fallback follows native coverage availability');
   assert.ok(!Object.hasOwn(absent.style.sources, 'esri'));
   assert.ok(!absent.style.layers.some(layer => layer.source === 'esri'));
   assert.deepEqual(absent.style.layers.filter(layer => layer.source === NSW_CONTOUR_SOURCE), contourLayers);

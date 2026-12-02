@@ -16,6 +16,33 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const TILE_DATA = Buffer.from('local contour tile fixture');
 const GZIP_TILE = gzipSync(TILE_DATA);
 const SOURCE = 'nsw-2m-contours';
+const legacyContour = layer => ['Contours', 'Contours/label'].includes(layer['source-layer']);
+
+function assertContoursOutsidePublication(style, before) {
+  const layers = style.layers.filter(legacyContour), sources = [...new Set(layers.map(layer => layer.source))];
+  assert.ok(layers.length > 0, 'native NSW lines and labels remain available outside the prepared publication');
+  assert.equal(sources.length, 1, 'native lines and labels share one clipped source');
+  for (const id of sources) {
+    const suffix = '-outside-' + SOURCE;
+    assert.ok(id.endsWith(suffix));
+    const source = style.sources[id], original = style.sources[id.slice(0, -suffix.length)];
+    assert.deepEqual({ ...source, tiles: original.tiles }, original, 'the fallback retains the original provider bounds and zoom limits');
+    assert.equal(source.tiles.length, original.tiles.length);
+    source.tiles.forEach((tile, index) => {
+      const url = new URL(tile), originalURL = new URL(original.tiles[index]);
+      assert.deepEqual(url.searchParams.getAll('excludeContours'), [style.sources[SOURCE].bounds.join(',')]);
+      url.searchParams.delete('excludeContours');
+      assert.equal(url.href, originalURL.href, 'prepared clipping keeps every other provider/query option');
+    });
+  }
+  if (before) {
+    const originals = before.layers.filter(legacyContour);
+    assert.deepEqual(layers.map(layer => ({ ...layer, source: originals.find(original => original.id === layer.id)?.source })), originals,
+      'native contour appearance and labels remain unchanged outside the publication');
+    assert.deepEqual(style.layers.filter(layer => layer.source !== SOURCE && !legacyContour(layer)), before.layers.filter(layer => !legacyContour(layer)),
+      'other map detail is retained');
+  }
+}
 
 async function publish(root, digit = 'a') {
   const revision = digit.repeat(64);
@@ -80,8 +107,8 @@ function rawGet(url) {
 test('preparation hides the new profile, falls back to Readable and leaves the ordinary map available', async t => {
   const s = await server(t);
   const catalog = await (await fetch(s.url + '/api/providers')).json();
-  assert.equal(catalog.defaultProfile, 'readable');
-  assert.ok(catalog.profiles.some(profile => profile.id === 'readable'));
+  assert.equal(catalog.defaultProfile, 'default');
+  assert.ok(catalog.profiles.some(profile => profile.id === 'default'));
   assert.ok(!catalog.profiles.some(profile => profile.id === 'nsw-2m'));
   assert.equal((await fetch(s.url + '/healthz')).status, 200);
   const style = await (await fetch(s.url + '/styles/nsw.json')).json();
@@ -112,13 +139,14 @@ test('published contours appear in browser and native styles without inheriting 
   assert.equal(browserStyle.sources[SOURCE].minzoom, 10);
   assert.equal(browserStyle.sources[SOURCE].maxzoom, 16);
   assert.ok(browserStyle.layers.some(layer => layer.source === SOURCE && layer['source-layer'] === 'contours'));
-  assert.ok(!browserStyle.layers.some(layer => ['Contours', 'Contours/label'].includes(layer['source-layer'])));
+  assertContoursOutsidePublication(browserStyle);
   const response = await fetch(s.url + '/raster/nsw-2m/nsw/15/30065/19647.png');
   assert.equal(response.status, 200); assert.equal(response.headers.get('x-qtopo-profile'), 'nsw-2m');
   const firstJob = s.jobs[0];
   assert.equal(firstJob.kind, 'vector');
   assert.deepEqual(firstJob.style.sources[SOURCE].tiles, [expected]);
   assert.equal(firstJob.style.sources[SOURCE].maxzoom, 16);
+  assertContoursOutsidePublication(firstJob.style);
   assert.ok(Object.entries(firstJob.style.sources).filter(([id]) => id !== SOURCE).every(([, source]) => source.maxzoom === 12));
   await publish(s.root, 'b'); await s.contours.refresh(true);
   assert.equal((await fetch(s.url + '/raster/nsw-2m/nsw/15/30065/19647.png')).status, 200);
@@ -142,14 +170,12 @@ test('Readable automatically adopts completed contours in default browser and GP
   const oldNsw = s.jobs[0];
   await publish(s.root); await s.contours.refresh(true);
   const catalog = await (await fetch(s.url + '/api/providers')).json();
-  assert.equal(catalog.defaultProfile, 'readable');
-  assert.equal(catalog.profiles.find(p => p.id === 'readable').contourRevision, 'a'.repeat(64));
+  assert.equal(catalog.defaultProfile, 'default');
+  assert.equal(catalog.profiles.find(p => p.id === 'default').contourRevision, 'a'.repeat(64));
   const after = await (await fetch(s.url + '/styles/nsw.json')).json();
   assert.deepEqual(after, await (await fetch(s.url + '/styles/readable/nsw.json')).json());
   assert.equal(after.sources[SOURCE].maxzoom, 16);
-  assert.ok(!after.layers.some(layer => ['Contours', 'Contours/label'].includes(layer['source-layer'])));
-  assert.deepEqual(after.layers.filter(layer => layer.source !== SOURCE),
-    before.layers.filter(layer => !['Contours', 'Contours/label'].includes(layer['source-layer'])), 'other Readable map detail is retained');
+  assertContoursOutsidePublication(after, before);
   assert.deepEqual(await (await fetch(s.url + '/styles/qld.json')).json(), qld);
   assert.equal((await fetch(s.url + qldRoute)).status, 200);
   assert.equal(s.jobs.length, 2, 'QLD keeps its existing rendered cache');
@@ -203,8 +229,7 @@ test('maintained Mobile and Light styles adopt new contour revisions, including 
     assert.equal(nswStyle.sources[SOURCE].maxzoom, 16);
     assert.equal(nswStyle.layers.find(layer => layer.id === SOURCE + '-80m').minzoom, 10);
     assert.equal(nswStyle.layers.find(layer => layer.id === SOURCE + '-10m').minzoom, 13);
-    assert.deepEqual(nswStyle.layers.filter(layer => layer.source !== SOURCE),
-      before.get(id).style.layers.filter(layer => !['Contours', 'Contours/label'].includes(layer['source-layer'])));
+    assertContoursOutsidePublication(nswStyle, before.get(id).style);
     const label = nswStyle.layers.find(layer => layer.id === SOURCE + '-10m-label');
     const legacy = before.get(id).style.layers.find(layer => layer.id === 'Contours/label/Contour 10m');
     assert.equal(label.layout['text-size'], id === 'readable-light' ? 9.33333 : legacy.layout['text-size']);
@@ -272,7 +297,7 @@ test('disabled startup does not launch preparation and retained data stays unava
   const status = await (await fetch(s.url + '/api/contours')).json();
   assert.equal(status.enabled, false); assert.equal(status.available, false); assert.equal(status.phase, 'disabled');
   const catalog = await (await fetch(s.url + '/api/providers')).json();
-  assert.equal(catalog.defaultProfile, 'readable');
+  assert.equal(catalog.defaultProfile, 'default');
   assert.ok(!catalog.profiles.some(profile => profile.id === 'nsw-2m'));
   assert.equal((await (await fetch(s.url + '/styles/readable/nsw.json')).json()).sources[SOURCE], undefined);
   assert.equal((await fetch(s.url + `/contours/nsw/${'a'.repeat(64)}/10/5/7.pbf`)).status, 503);

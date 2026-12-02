@@ -74,7 +74,7 @@ export function createCoverageCoordinator({prepare,retry,onReady,onChange=()=>{}
   async function accept(entry,job) {
     const matched=job.requestMatched??(entry.requestedFingerprint===job.requestFingerprint);
     Object.assign(entry,job,{matched,requestedFingerprint:job.requestedFingerprint||entry.requestedFingerprint});
-    if(job.state==='ready') {
+    if(job.state==='ready'||job.routingReady) {
       entry.state='refreshing';entry.message='Loading prepared terrain and mapped water…';notify();
       try {
         await publish(job);
@@ -140,7 +140,7 @@ export function createCoverageCoordinator({prepare,retry,onReady,onChange=()=>{}
       // Reloads can miss the completion event. Refresh the newest published
       // revision for each case, even if this browser did not start the job.
       const newest=new Map();
-      for(const job of coverage.filter(j=>j.state==='ready')) {
+      for(const job of coverage.filter(j=>j.state==='ready'||j.routingReady)) {
         const previous=newest.get(job.caseId);
         if(!previous||String(job.updatedAt||job.createdAt||'')>=String(previous.updatedAt||previous.createdAt||''))newest.set(job.caseId,job);
       }

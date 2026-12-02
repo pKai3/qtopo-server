@@ -15,8 +15,7 @@ export function attachReliefUpdates({ onProfiles, element, getView=()=>({}), doc
         if (!stopped && !doc.hidden && !controller.signal.aborted && Array.isArray(catalog.profiles)) onProfiles(catalog.profiles);
       }
       if(element) {
-        const view=getView(),source=['hillshade-mosaic','hillshade-mosaic-overlay'].includes(view.profile)&&view.provider!=='nsw'?'?profile=hillshade-mosaic':'';
-        const status = await fetchImpl('/api/relief'+source, {cache:'no-store',signal:controller.signal});
+        const status = await fetchImpl('/api/relief', {cache:'no-store',signal:controller.signal});
         if(status.ok && !stopped && !doc.hidden) renderReliefStatus(element,await status.json(),getView());
       }
     } catch { /* Optional relief availability must never interrupt the map. */ }

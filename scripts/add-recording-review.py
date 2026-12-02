@@ -81,8 +81,8 @@ def recording_metadata(spec, full):
                          'selectionNote': 'Full original recording retained. Suggested sections are editable comparison ranges, not verified off-trail classifications.'}}
 
 
-def prepare_recording(spec, terrain, destination, full):
-    case = terrain_review.prepare_terrain(spec, terrain, destination, required_recording_points(spec,full))
+def prepare_recording(spec, terrain, destination, full, **options):
+    case = terrain_review.prepare_terrain(spec, terrain, destination, required_recording_points(spec,full), **options)
     directory = destination / spec['id']
     terrain_review.write_json(directory / 'full-route.json', full)
     parts, start = [], 0

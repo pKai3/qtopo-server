@@ -34,16 +34,20 @@
     <details id="map-controls" class="panel" open>
       <summary><strong>QTopo</strong><span>Queensland & New South Wales · <b id="mode-label">Vector</b></span></summary>
       <div class="controls">
-        <label for="mode">Map view</label>
-        <select id="mode"><option value="vector">Vector · interactive map</option><option value="raster">Raster · GPS preview</option></select>
-        <label for="profile">Basemap</label><select id="profile" aria-label="Basemap"></select>
+        <div class="overlay-heading">Map view</div>
+        <input id="mode" type="hidden" value="vector">
+        <div id="map-view-modes" class="overlay-segments" role="group" aria-label="Map view">
+          <button type="button" data-value="vector" aria-pressed="true">Vector</button>
+          <button type="button" data-value="raster" aria-pressed="false">Raster</button>
+        </div>
+        <label for="profile">Basemap</label>
+        <div class="basemap-selection"><select id="profile" aria-label="Basemap"></select><details class="basemap-copy-menu"><summary id="copy-basemap-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="copy-url" type="button">Copy basemap URL</button><button id="copy-unshaded-url" type="button" hidden>Copy without hillshade</button></div></details></div>
         <div id="map-overlays" role="group" aria-label="Overlays"></div>
         <div id="relief-status" class="hint relief-status" hidden></div>
         <p id="contour-status" class="contour-status" role="status" aria-live="polite" hidden></p>
-        <button id="copy-url" type="button">Copy QLD + NSW tile URL</button>
         <p id="hillshade-delivery" class="hint" hidden>The browser updates as terrain arrives. The Gaia link waits for finished shading; areas without elevation use the normal map.</p>
         <details><summary>Advanced previews</summary>
-        <button id="copy-live-url" type="button" hidden>Copy live Hillshade tile URL</button>
+        <button id="copy-live-url" type="button" class="copy-icon" title="Copy live hillshade URL" aria-label="Copy live hillshade URL" hidden></button>
         <label for="provider">Map</label><select id="provider" aria-label="Map provider"></select>
         <fieldset id="layers"><legend>Show on map</legend></fieldset>
         </details>

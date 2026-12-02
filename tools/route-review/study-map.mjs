@@ -1,6 +1,12 @@
 import { draftLabel } from './study-draft.mjs';
+import { studyBoundsFeature, studyBoundsHandles, resizeStudyBounds, outsideBoundsClip } from './study-bounds.mjs';
 
 const empty=()=>({type:'FeatureCollection',features:[]});
+export function withStudyContourExclusion(url,bounds) {
+  const query=new URLSearchParams(url.split('?')[1]||'');
+  if(query.getAll('excludeContours').some(value=>value.split(',').map(Number).join(',')===bounds.join(',')))return url;
+  return `${url}${url.includes('?')?'&':'?'}excludeContours=${bounds.join(',')}`;
+}
 export function downloadChunkLayers() {
   const color=['match',['get','state'],'ready','#318958','downloading','#168eaf','unavailable','#b78b32','error','#ba573b','#87928b'];
   return [{id:'study-download-fill',type:'fill',source:'study-downloads',paint:{'fill-color':color,'fill-opacity':.14}},
@@ -26,7 +32,7 @@ export function composeReviewStyle(base,review={version:8,sources:{},layers:[]},
         const source=sources[layer.source];
         if(source?.type==='vector'&&source.tiles?.every(url=>/\/(vector|contours\/nsw)\//.test(url))) {
           const id=layer.source+'-outside-contours';
-          sources[id]||={...structuredClone(source),tiles:source.tiles.map(url=>url+(url.includes('?')?'&':'?')+'excludeContours='+contourBounds.join(','))};
+          sources[id]||={...structuredClone(source),tiles:source.tiles.map(url=>withStudyContourExclusion(url,contourBounds))};
           layer.metadata['qtopo:has-outside-contours']=true;
           const outside=structuredClone(layer);outside.id+='-outside-study';outside.source=id;
           outside.metadata['qtopo:outside-contour']=true;
@@ -44,7 +50,8 @@ export function composeReviewStyle(base,review={version:8,sources:{},layers:[]},
   const terrain=local.filter(l=>terrainIds.has(l.id)),overlays=local.filter(l=>!terrainIds.has(l.id));
   if(baseLayers.length)for(const layer of terrain)if(layer.id==='relief')layer.paint={...layer.paint,'raster-opacity':.25};
   // Shading and local contours go under roads, trails and place labels.
-  let insert=baseLayers.findIndex(l=>l.type==='line'||l.type==='symbol'||l.type==='circle');
+  const combined=base?.metadata?.['qtopo:combined']||baseLayers.some(l=>l.id.endsWith('auto-background'));
+  let insert=baseLayers.findIndex(l=>combined?l.type==='symbol':l.type==='line'||l.type==='symbol'||l.type==='circle');
   if(insert<0)insert=baseLayers.length;
   const layers=[...baseLayers.slice(0,insert),...terrain,...baseLayers.slice(insert),...overlays];
   if(!layers.some(l=>l.type==='background'))layers.unshift({id:'study-background',type:'background',paint:{'background-color':'#e5e9dc'}});
@@ -68,6 +75,9 @@ export function composeDraftStyle(base,review={version:8,sources:{},layers:[]}) 
   const result=composeReviewStyle(base,{...review,layers:(review.layers||[]).filter(l=>keep.has(l.id)||l.id.startsWith('study-base-'))});
   result.sources['study-downloads']={type:'geojson',data:empty()};
   result.layers.push(...downloadChunkLayers());
+  result.sources['study-bounds']={type:'geojson',data:empty()};
+  result.layers.push({id:'study-bounds-halo',type:'line',source:'study-bounds',paint:{'line-color':'white','line-width':5,'line-opacity':.9}},
+    {id:'study-bounds-outline',type:'line',source:'study-bounds',paint:{'line-color':'#007f84','line-width':2,'line-dasharray':[4,2]}});
   result.sources['study-draft']={type:'geojson',data:empty()};
   result.layers.push({id:'study-draft-halo',type:'line',source:'study-draft',paint:{'line-color':'white','line-width':5}},
     {id:'study-draft-line',type:'line',source:'study-draft',paint:{'line-color':'#007f84','line-width':2.5,'line-dasharray':[2,2]}});
@@ -77,15 +87,66 @@ export function composeDraftStyle(base,review={version:8,sources:{},layers:[]}) 
 const cursorSvg='<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36"><g fill="none" stroke-linecap="round"><path d="M18 2v10m0 12v10M2 18h10m12 0h10" stroke="white" stroke-width="5"/><path d="M18 2v10m0 12v10M2 18h10m12 0h10" stroke="#102d24" stroke-width="2"/><circle cx="18" cy="18" r="2" stroke="white" stroke-width="3"/><circle cx="18" cy="18" r="1" stroke="#102d24" stroke-width="2"/></g></svg>';
 export const PICK_CURSOR=`url("data:image/svg+xml,${encodeURIComponent(cursorSvg)}") 18 18, crosshair`;
 
-export function createStudyMap({map,Marker,onMove,onError,providerFor=studyMapProvider,getProfile=()=>'readable'}) {
+export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,providerFor=studyMapProvider,getProfile=()=>'readable'}) {
   let active=false,integrated=false,original,camera,provider,revision=0,selectionRevision=0,controller,points=[],markers=[],options={},chunks=[];
   const styles=new Map();
+  const boundMarkers=new Map();let exterior,draggingBounds=null,outside={};
+  function drawExterior() {
+    if(!exterior&&map.getContainer){
+      exterior=document.createElement('div');exterior.className='study-bounds-exterior';exterior.setAttribute('aria-hidden','true');
+      exterior.hidden=true;
+      exterior.classList.toggle('dim-fallback',!globalThis.CSS?.supports?.('backdrop-filter','grayscale(1)'));
+      map.getContainer().append(exterior);
+    }
+    if(!exterior)return;
+    const container=map.getContainer(),selection=active?options:outside;
+    const clip=selection.greyOutside&&selection.bounds?outsideBoundsClip(selection.bounds,p=>map.project(p),container.clientWidth,container.clientHeight):null;
+    const next=clip||'';
+    if(exterior.style.clipPath!==next)exterior.style.clipPath=next;
+    if(exterior.hidden!==!clip)exterior.hidden=!clip;
+  }
+  function clearBounds() {for(const marker of boundMarkers.values())marker.remove();boundMarkers.clear();drawExterior();draggingBounds=null;}
+  function drawBounds() {
+    map.getSource('study-bounds')?.setData(studyBoundsFeature(options.bounds));
+    if(!options.bounds||!options.boundsEditing){for(const marker of boundMarkers.values())marker.remove();boundMarkers.clear();drawExterior();return;}
+    const names={nw:'Northwest',n:'North',ne:'Northeast',e:'East',se:'Southeast',s:'South',sw:'Southwest',w:'West'};
+    for(const {id,point}of studyBoundsHandles(options.bounds)) {
+      if(!boundMarkers.has(id)) {
+        const element=document.createElement('button');element.type='button';element.className=`study-bounds-handle handle-${id}`;
+        element.setAttribute('aria-label',`${names[id]} terrain boundary. Drag or use arrow keys.`);element.title=`${names[id]} terrain boundary`;
+        element.addEventListener('click',event=>event.stopPropagation());
+        const marker=new Marker({element,draggable:true}).setLngLat(point).addTo(map);
+        const move=(point,preview)=>{
+          try{options={...options,bounds:resizeStudyBounds(options.bounds,id,point,options.requiredPoints||points)};drawBounds();onBoundsChange(options.bounds,{preview});}
+          catch(error){onError(error.message);}
+        };
+        marker.on('dragstart',()=>{draggingBounds=id;});
+        marker.on('drag',()=>{const p=marker.getLngLat();move([p.lng,p.lat],true);});
+        marker.on('dragend',()=>{draggingBounds=null;const p=marker.getLngLat();move([p.lng,p.lat],false);});
+        element.addEventListener('keydown',event=>{
+          const direction={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];if(!direction)return;
+          event.preventDefault();event.stopPropagation();const p=map.project(marker.getLngLat()),step=event.shiftKey?50:10;
+          const next=map.unproject([p.x+direction[0]*step,p.y+direction[1]*step]);move([next.lng,next.lat],false);
+        });
+        boundMarkers.set(id,marker);
+      }
+      // Repositioning the actively dragged marker interferes with MapLibre's
+      // pointer origin. The border and the other seven handles can still track.
+      if(id!==draggingBounds)boundMarkers.get(id).setLngLat(point);
+    }
+    drawExterior();
+  }
+  // A move event precedes the corresponding canvas frame. Update after that
+  // frame is drawn so the filter cannot jump ahead of the map during a zoom.
+  map.on('render',drawExterior);
   function draw() {
     if(!active)return;
     map.getSource('study-downloads')?.setData(downloadChunks(chunks));
     map.getSource('study-draft')?.setData({type:'FeatureCollection',features:points.length>1?[{type:'Feature',properties:{},geometry:options.parts?{type:'MultiLineString',coordinates:options.parts.filter(p=>p.length>1)}:{type:'LineString',coordinates:points}}]:[]});
+    drawBounds();
     for(const marker of markers)marker.remove();markers=[];
     points.forEach((point,index)=>{
+      if(options.areaOnly)return;
       if(options.recording&&index!==0&&index!==points.length-1)return;
       const element=document.createElement('div'),label=draftLabel(index,points.length);
       element.className='study-draft-marker';element.textContent=label;element.setAttribute('aria-label',`Route point ${label}${options.picking?'; drag to move':''}`);
@@ -100,7 +161,7 @@ export function createStudyMap({map,Marker,onMove,onError,providerFor=studyMapPr
     const center=map.getCenter(),selection=++selectionRevision;
     let current;
     try{
-      const next=integrated?await providerFor([center.lng,center.lat]):null;
+      const next=integrated?'auto':null;
       if(!active||selection!==selectionRevision||(!force&&next===provider))return;
       provider=next;current=++revision;controller?.abort();controller=new AbortController();
       const profile=getProfile(),key=`${profile}/${next}`;let base=styles.get(key);
@@ -117,17 +178,18 @@ export function createStudyMap({map,Marker,onMove,onError,providerFor=studyMapPr
   }
   map.on('moveend',()=>{if(active)void basemap();});
   return {
+    setOutside(bounds,greyOutside){outside={bounds,greyOutside};drawExterior();},
     refreshBasemap:()=>basemap(true),
     async begin(useQtopo) {
-      integrated=useQtopo;original=map.getStyle();camera={center:map.getCenter(),zoom:map.getZoom()};active=true;points=[];chunks=[];provider=undefined;
+      integrated=useQtopo;original=map.getStyle();camera={center:map.getCenter(),zoom:map.getZoom()};active=true;points=[];chunks=[];options={};provider=undefined;
       const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(composeDraftStyle(null,original),{diff:false});await loaded;
       draw();void basemap(true);
     },
-    update(value,opts){points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&points.length>1){const box=points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15});}},
+    update(value,opts){points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&(opts.bounds||points.length>1)){const box=opts.bounds||points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15});}},
     progress(job){if(Array.isArray(job?.chunks)){chunks=job.chunks;map.getSource('study-downloads')?.setData(downloadChunks(chunks));}},
-    freeze(){options={...options,picking:false};draw();},
+    freeze(){options={...options,picking:false,boundsEditing:false};draw();},
     async end({restore=true}={}) {
-      active=false;revision++;selectionRevision++;controller?.abort();for(const marker of markers)marker.remove();markers=[];map.getCanvas().style.cursor='';
+      active=false;revision++;selectionRevision++;controller?.abort();for(const marker of markers)marker.remove();markers=[];clearBounds();map.getCanvas().style.cursor='';
       if(!original||!restore)return;
       const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(original,{diff:false});await loaded;map.jumpTo(camera);
     },

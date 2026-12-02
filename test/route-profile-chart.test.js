@@ -1,0 +1,75 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+
+function matrix(a,b,c,d,e,f) {
+  return {a,b,c,d,e,f,inverse(){const determinant=a*d-b*c;return matrix(d/determinant,-b/determinant,-c/determinant,a/determinant,(c*f-d*e)/determinant,(b*e-a*f)/determinant);}};
+}
+const transform=(point,m)=>({x:m.a*point.x+m.c*point.y+m.e,y:m.b*point.x+m.d*point.y+m.f});
+function element() {
+  const attributes={},node={attributes,children:[],style:{},clientWidth:1000,events:{},textContent:'',classList:{add(){},remove(){}},
+    setAttribute(key,value){attributes[key]=String(value);},getAttribute:key=>attributes[key],removeAttribute(key){delete attributes[key];},
+    append(...children){for(const child of children){if(typeof child==='object')child.parentElement=this;this.children.push(child);}},
+    replaceChildren(...children){this.children=[];this.append(...children);},
+    querySelector(selector){return this.children.find(child=>child.attributes?.class===selector.slice(1));},
+    remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(child=>child!==this);},
+    addEventListener(name,handler){this.events[name]=handler;}};
+  return node;
+}
+async function chart(run) {
+  const {createElevationChart}=await import('../tools/route-review/profile.mjs');
+  const original={document:global.document,ResizeObserver:global.ResizeObserver},svg=element(),legend=element(),note=element(),readout=element(),located=[];
+  let resize,screen=matrix(1,0,0,1,0,0);
+  global.document={createElement:element,createElementNS:element};
+  global.ResizeObserver=class {constructor(callback){resize=callback;}observe(){}};
+  svg.parentElement=element();svg.getScreenCTM=()=>screen;
+  svg.createSVGPoint=()=>({x:0,y:0,matrixTransform(m){return transform(this,m);}});
+  // Deliberately use a viewport whose aspect ratio differs from the viewBox.
+  svg.getBoundingClientRect=()=>({left:100,top:300,width:svg.clientWidth,height:165});
+  const component=createElevationChart({svg,legend,note,readout,onHover:points=>located.push(points)});
+  const stats={length:1000,profile:[{distance:0,elevation:100,coordinate:[0,0]},{distance:1000,elevation:200,coordinate:[1,1]}]};
+  component.update([{id:'route',label:'Route',color:'#7550b3',stats}],'Ready');
+  try{await run({svg,readout,located,resize:()=>resize(),screen:next=>{screen=next;},cursor:()=>svg.querySelector('.profile-cursor')?.children[0]});}
+  finally{for(const [key,value]of Object.entries(original)){if(value===undefined)delete global[key];else global[key]=value;}}
+}
+
+test('profile hover follows the pointer across SVG letterboxing rather than the full viewport width',async()=>{
+  await chart(({svg,screen,cursor,located})=>{
+    const scale=165/173,offset=100+(1000-1000*scale)/2,m=matrix(scale,0,0,scale,offset,300);screen(m);
+    for(const fraction of [.05,.25,.5,.75,.95]) {
+      const userX=48+fraction*(1000-48-18),pointer=transform({x:userX,y:90},m);
+      svg.events.pointermove({clientX:pointer.x,clientY:pointer.y});
+      const line=cursor(),actualScreen=transform({x:Number(line.attributes.x1),y:90},m);
+      assert.ok(Math.abs(actualScreen.x-pointer.x)<1e-9,`cursor remains below the pointer at ${fraction*100}%`);
+      assert.ok(Math.abs(located.at(-1)[0].point.distance-fraction*1000)<1e-9);
+    }
+  });
+});
+
+test('hover conversion follows resized charts and transformed or zoomed SVG viewports',async()=>{
+  await chart(({svg,screen,resize,cursor,located})=>{
+    svg.clientWidth=360;resize();
+    // Nonuniform scaling plus a skew exercises both clientX and clientY in the
+    // inverse transform, beyond the ordinary fixed-height letterbox case.
+    const m=matrix(1.5,.1,.2,1.2,245,81);screen(m);
+    const userX=48+.8*(360-48-18),pointer=transform({x:userX,y:85},m);
+    svg.events.pointermove({clientX:pointer.x,clientY:pointer.y});
+    assert.ok(Math.abs(Number(cursor().attributes.x1)-userX)<1e-9);
+    assert.ok(Math.abs(located.at(-1)[0].point.distance-800)<1e-9);
+  });
+});
+
+test('profile hover clamps outside plot edges and leaves keyboard and hidden chart behavior intact',async()=>{
+  await chart(({svg,screen,cursor,located})=>{
+    const m=matrix(.9,0,0,.9,50,70);screen(m);
+    for(const [userX,distance]of [[0,0],[1000,1000]]) {
+      const pointer=transform({x:userX,y:85},m);svg.events.pointermove({clientX:pointer.x,clientY:pointer.y});
+      assert.equal(located.at(-1)[0].point.distance,distance);
+    }
+    svg.events.keydown({key:'Home',preventDefault(){}});assert.equal(located.at(-1)[0].point.distance,0);
+    svg.events.keydown({key:'ArrowRight',preventDefault(){}});assert.equal(located.at(-1)[0].point.distance,10);
+    screen(null);assert.doesNotThrow(()=>svg.events.pointermove({clientX:500,clientY:100}));
+    screen(matrix(0,0,0,0,0,0));assert.doesNotThrow(()=>svg.events.pointermove({clientX:500,clientY:100}));
+    assert.equal(located.at(-1)[0].point.distance,10,'missing/singular transforms cannot produce a bogus distance');
+    svg.events.pointerleave();assert.equal(cursor(),undefined);assert.deepEqual(located.at(-1),[]);
+  });
+});

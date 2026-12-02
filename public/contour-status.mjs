@@ -18,7 +18,7 @@ export function formatContourStatus(data) {
   const labels = {
     starting: 'starting preparation', downloading: `downloading${bytes ? ' ' + bytes : ''}`,
     preparing: 'preparing contours', assembling: 'assembling map',
-    ready: data.available ? 'ready · used by Readable' : 'finishing preparation',
+    ready: data.available ? 'ready · used by Default' : 'finishing preparation',
     error: data.nextRetryAt ? 'preparation paused · retrying automatically' : 'preparation paused',
     'waiting-space': 'waiting for free space',
   };
@@ -78,6 +78,8 @@ export function attachContourStatus({ element, panel, document: doc = globalThis
       if (!response.ok) throw new Error('Preparation status unavailable');
       const data = await response.json(), formatted = formatContourStatus(data);
       if (!visible() || request.signal.aborted) return;
+      element.title=formatted.text;
+      if(data.available)formatted.text=['error','waiting-space'].includes(data.phase)?'NSW contours ready · update paused (see Status)':data.phase==='ready'?'NSW contours ready':'NSW contours ready · update running (see Status)';
       draw(formatted);
       if (!data.available || !data.enabled) catalogReady = false;
       if (data.enabled && data.phase !== 'disabled' && data.available && (!catalogReady || data.revision !== catalogRevision)) {

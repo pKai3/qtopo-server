@@ -38,7 +38,7 @@ test('preparation formatting separates transferred bytes, prepared sheets and fi
   assert.equal(format(status({ phase: 'preparing' })).text, 'NSW 2 m: preparing contours · 42/343 prepared');
   assert.equal(format(status({ phase: 'assembling', completedSheets: 343 })).text, 'NSW 2 m: assembling map · 343/343 prepared');
   assert.equal(format(status({ phase: 'ready', available: false })).text, 'NSW 2 m: finishing preparation');
-  assert.equal(format(status({ phase: 'ready', available: true })).text, 'NSW 2 m: ready · used by Readable');
+  assert.equal(format(status({ phase: 'ready', available: true })).text, 'NSW 2 m: ready · used by Default');
   assert.equal(format(status({ totalBytes: 0, totalSheets: 0 })).text, 'NSW 2 m: downloading 8.1 GB · 42 prepared');
   assert.equal(format(status({ downloadedBytes: 8.1e6, totalBytes: 29.2e6 })).text, 'NSW 2 m: downloading 8.1 / 29.2 MB · 42/343 prepared');
   assert.equal(format(status({ available: true, phase: 'preparing' })).text, 'NSW 2 m update: preparing contours · 42/343 prepared');
@@ -118,7 +118,8 @@ test('a failed appearance refresh is retried while preparation remains ready', a
   assert.equal(view.element.textContent, 'NSW 2 m: ready · updating Appearance…');
   assert.equal(accepted, 0); await view.tick();
   assert.equal(attempts, 2); assert.equal(accepted, 1);
-  assert.equal(view.element.textContent, 'NSW 2 m: ready · used by Readable');
+  assert.equal(view.element.textContent, 'NSW contours ready');
+  assert.equal(view.element.title,'NSW 2 m: ready · used by Default');
 });
 
 test('a newly published revision refreshes the selected profile metadata once even when an older dataset was ready', async t => {

@@ -49,3 +49,19 @@ test('hillshade summary is compact and detailed metrics remain separate',async()
   const memory=Object.fromEntries(reliefDetails({...status,memory:{workingBytes:3*1024**3,limitBytes:6*1024**3,reservedBytes:2*1024**3,processingReserveBytes:256*1024**2,headroomBytes:512*1024**2}}));
   assert.equal(memory['Memory at last admission check'],'3.00 GiB / 6.00 GiB');assert.equal(memory['Worker growth reserved'],'2.00 GiB');
 });
+
+test('a stale Mosaic view polls only the retained relief status endpoint',async()=>{
+  const {attachReliefUpdates}=await modulePromise;
+  for(const profile of ['hillshade','hillshade-mosaic','hillshade-mosaic-overlay']) {
+    const timers=new Map(),requests=[],summary={textContent:''},values={replaceChildren(){}},doc={hidden:false,addEventListener(){},removeEventListener(){}};
+    const element={ownerDocument:{createElement:()=>({})},querySelector:selector=>selector==='.relief-summary'?summary:values};
+    let next=0;
+    const control=attachReliefUpdates({document:doc,element,getView:()=>({profile,provider:'qld'}),onProfiles:()=>{},
+      setTimer:(fn,delay)=>{const id=++next;timers.set(id,{fn,delay});return id;},clearTimer:id=>timers.delete(id),
+      fetchImpl:async url=>{requests.push(url);return {ok:true,json:async()=>url==='/api/providers'?{profiles:[]}:{enabled:true,ready:2}};}});
+    try {
+      const tick=[...timers.values()].find(timer=>timer.delay===1000);await tick.fn();
+      assert.deepEqual(requests,['/api/providers','/api/relief']);assert.equal(summary.textContent,'Shading ready');
+    } finally {control.destroy();}
+  }
+});

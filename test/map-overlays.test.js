@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {validateStyleMin}=require('@maplibre/maplibre-gl-style-spec');
+const {validateStyleMin,expression}=require('@maplibre/maplibre-gl-style-spec');
 function fakeMap(){
   const style={version:8,sources:{},layers:[{id:'labels',type:'symbol',source:'base'}]},added=[];
   return {style,added,getStyle:()=>style,getLayer:id=>style.layers.find(l=>l.id===id),getSource:id=>style.sources[id],
@@ -13,8 +13,8 @@ test('overlapping overlay publications keep unapplied changes and clear only rel
   const map=fakeMap(),calls=[],pending=[],controller=createMapOverlays(map),oldFetch=globalThis.fetch;
   map.refreshTiles=(...args)=>calls.push(args);
   globalThis.fetch=url=>new Promise(resolve=>pending.push({url,resolve}));t.after(()=>{globalThis.fetch=oldFetch;});
-  const profiles=n=>[{id:'hillshade-mosaic-overlay',relief:{qld:{revision:String(n),tiles:`/relief-auto-mosaic/qld/abc-${n}/{z}/{x}/{y}.png`,minzoom:12,maxzoom:17}}}];
-  await controller.update({profiles:profiles(1),hillshade:'mosaic',provider:'qld'});
+  const profiles=n=>[{id:'hillshade-overlay',relief:{qld:{revision:String(n),tiles:`/relief-auto/qld/abc-${n}/{z}/{x}/{y}.png`,minzoom:12,maxzoom:17}}}];
+  await controller.update({profiles:profiles(1),hillshade:'compute',provider:'qld',heatmap:false});
   const a=controller.update({profiles:profiles(2)}),b=controller.update({profiles:profiles(3)});
   assert.match(pending[0].url,/abc-1\/abc-2$/);assert.match(pending[1].url,/abc-1\/abc-3$/);
   const tiles=[{z:16,x:60512,y:38112},{z:16,x:60513,y:38112}];
@@ -29,7 +29,7 @@ test('normal basemaps create no hillshade sources; explicit overlays have indepe
   const {createMapOverlays,isBasemap}=await import('../public/map-overlays.mjs');
   const map=fakeMap(),controller=createMapOverlays(map),profiles=[{id:'readable'},{id:'hillshade-overlay',relief:{qld:{tiles:'/relief/{z}/{x}/{y}.png',minzoom:10,maxzoom:17,revision:'1'}}}];
   assert.equal(isBasemap(profiles[0]),true);assert.equal(isBasemap(profiles[1]),false);
-  await controller.update({profiles,provider:'qld'});assert.deepEqual(map.added,[]);
+  await controller.update({profiles,provider:'qld',heatmap:false});assert.deepEqual(map.added,[]);
   await controller.update({hillshade:'compute',hillshadeOpacity:.25,heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'purple',heatmapOpacity:.8});
   assert.equal(map.getLayer('qtopo-relief').paint['raster-opacity'],.25);
   assert.equal(map.getLayer('strava-heatmap').paint['raster-opacity'],.8);
@@ -39,7 +39,7 @@ test('normal basemaps create no hillshade sources; explicit overlays have indepe
   await controller.update({heatmapColor:'orange'});assert.match(map.getSource('strava-heatmap').tiles[0],/orange/);
   await controller.update({hillshade:'off',heatmap:false});assert.equal(map.getSource('qtopo-relief'),undefined);assert.equal(map.getSource('strava-heatmap'),undefined);
   await controller.update({hillshade:'light'});assert.ok(map.getSource('world-hillshade'));assert.equal(map.getSource('qtopo-relief'),undefined,'ready-made tiles do not use automatic DEM preparation');
-  const light=map.getSource('world-hillshade');assert.equal(light.maxzoom,13);assert.equal(light.tiles[0],'/overlays/hillshade/light-v1/{z}/{x}/{y}.png');
+  const light=map.getSource('world-hillshade');assert.equal(light.maxzoom,15);assert.equal(light.tiles[0],'/overlays/hillshade/light-v2/{z}/{x}/{y}.png');
   await controller.update({hillshade:'off'});assert.equal(map.getSource('world-hillshade'),undefined);
 });
 test('all documented activity and colour options have safe distinct URLs and persist in shared map links',async()=>{
@@ -50,13 +50,16 @@ test('all documented activity and colour options have safe distinct URLs and per
   const value=overlaySettings({hillshade:'light',hillshadeOpacity:.23,heatmap:true,heatmapOpacity:.42,heatmapColor:'hot',heatmapActivity:'sport_Hike'});
   const params=new URLSearchParams('profile=readable');overlaysToParams(params,value);assert.deepEqual(overlaysFromParams(params),value);assert.equal(params.get('profile'),'readable');
   const bad=overlaySettings({hillshade:'unknown',heatmapOpacity:Infinity,hillshadeOpacity:-2,heatmapActivity:'../x'});assert.equal(bad.hillshade,'off');assert.equal(bad.hillshadeOpacity,0);assert.equal(bad.heatmapActivity,'all');
+  assert.equal(overlaysFromParams(new URLSearchParams('hillshade=mosaic')).hillshade,'off','retired Mosaic links do not start a different DEM download');
 });
 test('active overlay copy URLs preserve activity and colour and select transparent hillshade endpoints',async()=>{
   const {overlayTileURL}=await import('../public/heatmap-options.mjs');
   const origin='https://topo.example';
   assert.equal(overlayTileURL('hillshade',{},origin),null);
-  assert.equal(overlayTileURL('strava',{},origin),null);
-  for(const [mode,path]of [['light','overlays/hillshade/light-v1'],['compute','ready/hillshade-overlay'],['mosaic','ready/hillshade-mosaic-overlay']])
+  assert.equal(overlayTileURL('hillshade',{hillshade:'mosaic'},origin),null);
+  assert.equal(overlayTileURL('strava',{heatmap:false},origin),null);
+  assert.equal(overlayTileURL('strava',{},origin),`${origin}/overlays/strava/all/orange/{z}/{x}/{y}.png`);
+  for(const [mode,path]of [['light','overlays/hillshade/light-v2'],['global-vector','overlays/hillshade/global-vector-v2'],['compute','ready/hillshade-overlay']])
     assert.equal(overlayTileURL('hillshade',{hillshade:mode},origin+'/'),`${origin}/${path}/{z}/{x}/{y}.png`);
   assert.equal(overlayTileURL('strava',{heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'orange'},origin),`${origin}/overlays/strava/sport_Hike/orange/{z}/{x}/{y}.png`);
 });
@@ -70,7 +73,7 @@ test('raster previews place cached labels above every overlay and retain them wh
   assert.match(map.style.sources.topo.tiles[0],/\?contours=abc&layers=base$/);
   assert.match(map.style.sources['topo-labels'].tiles[0],/\?contours=abc&layers=labels$/);
   const controller=createMapOverlays(map),profiles=[{id:'hillshade-overlay',relief:{qld:{tiles:'/relief/{z}/{x}/{y}.png',revision:'1',minzoom:10,maxzoom:17}}}];
-  for(const hillshade of ['light','compute','off']) {
+  for(const hillshade of ['light','global-vector','compute','off']) {
     await controller.update({profiles,provider:'qld',hillshade,heatmap:true});
     assert.equal(map.style.layers.at(-1).id,'topographic-labels','text, halos and icons stay above shading and Strava');
   }
@@ -125,4 +128,53 @@ test('loading-to-ready style diffs hide original contours even when MapLibre ret
   syncStudyContours(map,false);
   assert.equal(ready.layers.find(l=>l.id==='study-base-contours').layout.visibility,'visible');
   assert.equal(ready.layers.find(l=>l.id==='study-base-contours-outside-study').layout.visibility,'none');
+});
+
+test('local study contour exclusion preserves prepared NSW clipping and sparse provider query options',async()=>{
+  const {composeReviewStyle,withStudyContourExclusion}=await import('../tools/route-review/study-map.mjs');
+  const prepared=[152.5,-28.4999,153,-27.9999],local=[152.9,-28.4,153.1,-28.3];
+  const url=`http://localhost/vector/nsw/{z}/{x}/{y}.pbf?values=2&region=nsw&sparse=1&excludeContours=${prepared.join(',')}`;
+  const base={sources:{legacy:{type:'vector',tiles:[url]}},layers:[
+    {id:'contours',source:'legacy',type:'line','source-layer':'Contours'},
+    {id:'labels',source:'legacy',type:'symbol','source-layer':'Contours/label'},
+  ]},original=structuredClone(base),style=composeReviewStyle(base,undefined,{contourBounds:local});
+  const clippedSources=Object.entries(style.sources).filter(([id])=>id.endsWith('-outside-contours'));
+  assert.equal(clippedSources.length,1,'lines and labels use the same clipped source');
+  const [sourceId,source]=clippedSources[0],query=new URL(source.tiles[0]).searchParams;
+  assert.deepEqual(query.getAll('excludeContours'),[prepared.join(','),local.join(',')]);
+  assert.equal(query.get('region'),'nsw');assert.equal(query.get('sparse'),'1');assert.equal(query.get('values'),'2');
+  assert.equal(style.layers.filter(layer=>layer.source===sourceId).length,2);
+  assert.deepEqual(base,original,'composition does not mutate the shared basemap');
+  assert.equal(withStudyContourExclusion(url,prepared),url,'an identical prepared/study rectangle is requested only once');
+});
+
+test('Strava defaults to All/Orange and explicit Off survives URL and saved-settings round trips',async()=>{
+  const {overlaySettings,overlaysFromParams,overlaysToParams}=await import('../public/heatmap-options.mjs');
+  const defaults=overlaySettings();assert.equal(defaults.heatmap,true);assert.equal(defaults.heatmapActivity,'all');assert.equal(defaults.heatmapColor,'orange');
+  assert.deepEqual(overlaysFromParams(new URLSearchParams()),defaults);
+  const off=overlaySettings({heatmap:false,heatmapColor:'bluered'}),params=overlaysToParams(new URLSearchParams(),off);
+  assert.equal(params.get('strava'),'0');assert.deepEqual(overlaysFromParams(params),off);
+});
+
+test('Global vector hillshade switches cleanly, preserves labels and updates opacity without new tiles',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const spec=require('../public/vector-hillshade.json');
+  assert.deepEqual(validateStyleMin(spec),[]);
+  assert.equal(spec.layers.some(l=>l.type==='background'),false,'exported overlay stays transparent');
+  assert.equal(spec.layers[0].paint['fill-color'],'#000000');
+  const map=fakeMap(),controller=createMapOverlays(map);
+  await controller.update({hillshade:'light',heatmap:false});
+  await controller.update({hillshade:'global-vector',hillshadeOpacity:.7});
+  assert.equal(map.getSource('world-hillshade'),undefined);
+  const layer=map.getLayer('global-vector-hillshade'),count=map.added.length;
+  assert.equal(layer.paint['fill-opacity'][1],.7);assert.ok(map.style.layers.indexOf(layer)<map.style.layers.indexOf(map.getLayer('labels')));
+  await controller.update({hillshadeOpacity:.3});assert.equal(map.added.length,count);assert.equal(layer.paint['fill-opacity'][1],.3);
+  for(const slider of [0,.5,1]) {
+    await controller.update({hillshadeOpacity:slider});
+    const parsed=expression.createExpression(layer.paint['fill-opacity'],'layers[0].paint.fill-opacity');assert.equal(parsed.result,'success');
+    assert.equal(parsed.value.evaluate({zoom:12},{properties:{_symbol:0}}),slider*.4*.509804,'slider maximum is 40% of the original shading strength');
+  }
+  const exported=expression.createExpression(spec.layers[0].paint['fill-opacity'],'layers[0].paint.fill-opacity');assert.equal(exported.result,'success');
+  assert.equal(exported.value.evaluate({zoom:12},{properties:{_symbol:0}}),.4*.509804,'copied overlay uses the same capped maximum');
+  await controller.update({hillshade:'off'});assert.equal(map.getSource('global-vector-hillshade'),undefined);assert.equal(map.getLayer('global-vector-hillshade'),undefined);
 });

@@ -23,10 +23,26 @@ export function sectionEndpoints(c, section, recording) {
   return { start: recording.points[section.start].slice(0, 2), end: recording.points[section.end].slice(0, 2) };
 }
 
+// Default labels follow visit order; entering a custom name opts out until it
+// is cleared or changed back to "Stop N". Existing reviews need no new flag.
+export function waypointName(waypoint, index) {
+  const name=waypoint.name??'';
+  return !name.trim()||/^Stop\s+\d+$/i.test(name.trim())?`Stop ${index+1}`:name;
+}
+export function normalizeWaypointNames(section) {
+  let changed=false;
+  const waypoints=(section.waypoints||[]).map((waypoint,index)=>{
+    const name=waypointName(waypoint,index);
+    if(name===waypoint.name)return waypoint;
+    changed=true;return {...waypoint,name};
+  });
+  return changed?{...section,waypoints}:section;
+}
+
 // Overrides belong to the identities of two adjacent anchors, never a numeric
 // leg position that could silently change meaning after a waypoint edit.
 export function sectionLegs(section) {
-  const anchors = [{id:'start',name:'A'}, ...(section.waypoints || []).map((w,i)=>({id:`waypoint:${w.id}`,name:`${i+1} · ${w.name || 'Unnamed stop'}`})), {id:'end',name:'B'}];
+  const anchors = [{id:'start',name:'A'}, ...(section.waypoints || []).map((w,i)=>({id:`waypoint:${w.id}`,name:`${i+1} · ${waypointName(w,i)}`})), {id:'end',name:'B'}];
   return anchors.slice(1).map((to,index)=>({index,from:anchors[index].id,to:to.id,
     fromLabel:anchors[index].name,toLabel:to.name,
     straight:(section.straightLegs || []).some(leg=>leg.from===anchors[index].id && leg.to===to.id)}));
@@ -187,7 +203,7 @@ export function validateReview(value, manifest) {
         }
         selected.straightLegs=s.straightLegs.map(({from,to})=>({from,to}));
       }
-      return pruneStraightLegs(selected);
+      return normalizeWaypointNames(pruneStraightLegs(selected));
     }), routes: entry.routes.map(r => {
       if (!r || !text(r.id, 100) || !r.id || ids.has(r.id) || !text(r.name, 160) || !text(r.notes, 10000)
         || typeof r.draft !== 'boolean' || !Array.isArray(r.points) || r.points.length > MAX_POINTS || (!r.draft && r.points.length < 2)) throw new Error('Invalid alternative route');
@@ -252,14 +268,15 @@ export function restoreGeometryKeepingNotes(previous, current) {
     const now=current.segments.find(s=>s.id===section.id);
     if(!now)continue;
     section.notes=now.notes;section.name=now.name;
-    for(const waypoint of section.waypoints) {
+    for(const [index,waypoint] of section.waypoints.entries()) {
       const named=now.waypoints.find(w=>w.id===waypoint.id);
       if(named){
-        if(waypoint.autoSummit && named.name!==waypoint.name)waypoint.autoSummit.edited=true;
+        if(waypoint.autoSummit && waypointName(named,index)!==waypointName(waypoint,index))waypoint.autoSummit.edited=true;
         waypoint.name=named.name;
       }
     }
   }
+  restored.segments=restored.segments.map(normalizeWaypointNames);
   return restored;
 }
 
@@ -286,7 +303,7 @@ export function selectedGpx(entry, recording) {
   const waypoints=entry.segments.flatMap(s=>(s.waypoints||[]).map((w,i)=>{
     const mode=['free','gpx'].includes(w.positionMode)?w.positionMode:null;
     const extension=mode?`<extensions><qtopo:positionMode>${mode}</qtopo:positionMode>${mode==='gpx'&&w.gpxAnchor?`<qtopo:gpxAnchor afterIndex="${escapeXml(w.gpxAnchor.afterIndex)}" fraction="${escapeXml(w.gpxAnchor.fraction)}"/>`:''}</extensions>`:'';
-    return `<wpt lat="${w.point[1]}" lon="${w.point[0]}"><name>${escapeXml(w.name)}</name><desc>${escapeXml(`${s.name}: required stop ${i+1}${mode?' · '+(mode==='gpx'?'Snap to GPX':'Free'):''}`)}</desc>${extension}</wpt>`;
+    return `<wpt lat="${w.point[1]}" lon="${w.point[0]}"><name>${escapeXml(waypointName(w,i))}</name><desc>${escapeXml(`${s.name}: required stop ${i+1}${mode?' · '+(mode==='gpx'?'Snap to GPX':'Free'):''}`)}</desc>${extension}</wpt>`;
   }));
   const tracks = entry.segments.map(section => {
     const breaks = new Set(recording.gaps.map(g=>g.afterIndex));

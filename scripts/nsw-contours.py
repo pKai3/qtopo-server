@@ -2,6 +2,7 @@
 """Retain NSW derived 2 m contour sources and atomically publish complete MBTiles."""
 import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import errno
 import fcntl
@@ -446,17 +447,23 @@ class AssemblyProgress:
 
 
 class Importer:
-    def __init__(self, data_dir, catalog_path, min_free_bytes, threads=8):
-        if min_free_bytes < 0 or not 1 <= threads <= 64:
-            raise ImportFailure('Free-space threshold must be nonnegative and threads must be between 1 and 64.')
+    def __init__(self, data_dir, catalog_path, min_free_bytes, threads=8, download_workers=2):
+        if min_free_bytes < 0 or not 1 <= threads <= 64 or not 1 <= download_workers <= 4:
+            raise ImportFailure('Free-space threshold must be nonnegative, threads 1–64 and download workers 1–4.')
         self.root, self.catalog_path = Path(data_dir).absolute(), Path(catalog_path)
-        self.min_free, self.threads = min_free_bytes, threads
+        self.min_free, self.threads, self.download_workers = min_free_bytes, threads, download_workers
         self.stop = threading.Event()
         self.failure = None
+        self.state_lock = threading.RLock()
+        self.space = threading.Condition()
+        self.reservations = {}
+        self.activities = {}
         self.children = set()
         self.children_lock = threading.Lock()
         self.monitor_done = threading.Event()
-        self.state = {'phase': 'preparing', 'completedSheets': 0, 'totalSheets': 0, 'downloadedBytes': 0, 'totalBytes': 0, 'currentSheet': None}
+        self.state = {'phase': 'preparing', 'completedSheets': 0, 'totalSheets': 0, 'downloadedBytes': 0, 'totalBytes': 0, 'currentSheet': None,
+                      'downloadWorkers': download_workers, 'preparationWorkers': 1, 'preparationThreads': threads,
+                      'activeDownloads': 0, 'activeVerifications': 0, 'activePreparations': 0, 'activeSheets': []}
         self.last_status = 0
         self.root.mkdir(parents=True, exist_ok=True)
         for name in ('archives', 'prepared', 'published', 'work'):
@@ -474,14 +481,64 @@ class Importer:
             raise Interrupted('Preparation stopped; retained downloads and completed sheets will resume next time.')
         free = shutil.disk_usage(self.root).free
         if free < self.min_free + needed:
-            self.state.update(freeBytes=free, requiredFreeBytes=self.min_free + needed)
+            with self.state_lock:
+                self.state.update(freeBytes=free, requiredFreeBytes=self.min_free + needed)
             raise WaitingSpace(f'Waiting for disk space: need {self.min_free + needed} free bytes; have {free}.')
 
     def status(self, force=True, **changes):
-        self.state.update(changes)
-        if force or time.monotonic() - self.last_status >= 1:
-            atomic_json(self.root / 'status.json', {**self.state, 'updatedAt': utc_now()})
-            self.last_status = time.monotonic()
+        with self.state_lock:
+            self.state.update(changes)
+            if force or time.monotonic() - self.last_status >= 1:
+                atomic_json(self.root / 'status.json', {**self.state, 'updatedAt': utc_now()})
+                self.last_status = time.monotonic()
+
+    def activity(self, sheet, phase=None):
+        with self.state_lock:
+            if phase is None:
+                self.activities.pop(sheet['id'], None)
+            else:
+                self.activities[sheet['id']] = phase
+            active = [{'id': identifier, 'phase': stage} for identifier, stage in sorted(self.activities.items())]
+            preparing = [item for item in active if item['phase'] == 'preparing']
+            verifying = [item for item in active if item['phase'] == 'verifying']
+            downloading = [item for item in active if item['phase'] == 'downloading']
+            current = (preparing or verifying or downloading or active)
+            self.status(activeSheets=active, activePreparations=len(preparing), activeVerifications=len(verifying),
+                        activeDownloads=len(downloading), currentSheet=current[0]['id'] if current else None,
+                        **({'featuresPrepared': 0} if not preparing else {}),
+                        **({'phase': 'preparing' if preparing or verifying else 'downloading'} if current else {}))
+
+    def fail(self, error):
+        with self.space:
+            if self.failure is None:
+                self.failure = error if isinstance(error, ImportFailure) else ImportFailure(str(error))
+            self.space.notify_all()
+
+    @contextlib.contextmanager
+    def reserve_space(self, needed):
+        """Keep prefetch from using the active preparer's sorting/output allowance.
+
+        Reservations remain conservative until the operation finishes. Physical
+        free-space guards still run during every download, extraction and tool.
+        """
+        token = object()
+        with self.space:
+            while True:
+                self.guard()
+                reserved = sum(self.reservations.values())
+                free = shutil.disk_usage(self.root).free
+                if free >= self.min_free + reserved + needed:
+                    self.reservations[token] = needed
+                    break
+                if not reserved:
+                    self.guard(needed)
+                self.space.wait(timeout=.5)
+        try:
+            yield
+        finally:
+            with self.space:
+                self.reservations.pop(token, None)
+                self.space.notify_all()
 
     @contextlib.contextmanager
     def lock(self):
@@ -506,7 +563,7 @@ class Importer:
             try:
                 self.guard()
             except ImportFailure as error:
-                self.failure = error
+                self.fail(error)
                 for child in children:
                     self.terminate(child)
 
@@ -560,16 +617,33 @@ class Importer:
 
     def ensure_archive(self, sheet):
         destination = self.archive_path(sheet)
+        partial = destination.with_name(destination.name + '.part')
+        present = destination if regular_file(destination) else partial
+        remaining = max(0, sheet['bytes'] - (present.stat().st_size if regular_file(present) else 0))
+        try:
+            with self.reserve_space(remaining):
+                return self._ensure_archive(sheet)
+        except BaseException as error:
+            self.fail(error)
+            raise
+        finally:
+            self.activity(sheet)
+
+    def _ensure_archive(self, sheet):
+        destination = self.archive_path(sheet)
         manifest_path = destination.with_suffix('.json')
         def progress(count):
-            self.state['downloadedBytes'] += count
-            self.status(force=False)
-        self.status(phase='downloading', message='Retaining the official source archive.')
+            with self.state_lock:
+                self.state['downloadedBytes'] += count
+                self.status(force=False)
+        self.activity(sheet, 'downloading')
+        self.status(message='Retaining the official source archive.')
         source = download_archive(sheet, destination, self.guard, progress)
         saved = read_json(manifest_path) if manifest_path.exists() else None
         if source == destination and saved and saved.get('source') == source_identity(sheet) and saved.get('fingerprint') == fingerprint(source):
             return destination, saved
-        self.status(phase='preparing', message='Verifying every archive member and its checksum.')
+        self.activity(sheet, 'verifying')
+        self.status(message='Verifying every archive member and its checksum.')
         verified = verify_archive(source, sheet, self.guard)
         if source != destination:
             durable_replace(source, destination)
@@ -592,10 +666,20 @@ class Importer:
         return saved
 
     def prepare_sheet(self, sheet, archive, verified):
+        # One converter keeps the native-memory peak unchanged; downloads and
+        # CRC verification run ahead in a separate bounded pool.
+        with self.reserve_space(3 * verified['expandedBytes'] + sheet['bytes']):
+            self.activity(sheet, 'preparing')
+            try:
+                return self._prepare_sheet(sheet, archive, verified)
+            finally:
+                self.activity(sheet)
+
+    def _prepare_sheet(self, sheet, archive, verified):
         path, manifest = self.prepared_paths(sheet)
         # Expanded source plus sorting/output workspace, in addition to the user's free-space floor.
         self.guard(3 * verified['expandedBytes'] + sheet['bytes'])
-        self.status(phase='preparing', message='Preparing retained vector tiles for this map sheet.')
+        self.status(featuresPrepared=0, message='Preparing retained vector tiles for this map sheet.')
         with tempfile.TemporaryDirectory(prefix='sheet-', dir=self.root / 'work') as temporary:
             stage = Path(temporary)
             extract_shapefile(archive, sheet, stage, self.guard)
@@ -719,18 +803,37 @@ class Importer:
                 self.state['completedSheets'] = sum(item is not None for item in completed)
                 self.status(message='Resuming retained source archives and prepared sheets.')
                 prepared = []
-                for sheet, saved in zip(sheets, completed):
-                    self.guard()
-                    self.status(currentSheet=sheet['id'], featuresPrepared=0)
-                    archive, verified = self.ensure_archive(sheet)
-                    if saved is not None and saved.get('archiveSha256') != verified['sha256']:
-                        saved = None
-                        self.state['completedSheets'] -= 1
-                    if saved is None:
-                        saved = self.prepare_sheet(sheet, archive, verified)
-                        self.state['completedSheets'] += 1
-                    prepared.append(saved)
-                    self.status(message='Map sheet retained and ready for final assembly.')
+                with ThreadPoolExecutor(max_workers=self.download_workers, thread_name_prefix='nsw-archive') as pool:
+                    pending, next_sheet = {}, 0
+                    def fill():
+                        nonlocal next_sheet
+                        while next_sheet < len(sheets) and len(pending) < self.download_workers:
+                            self.guard()
+                            pending[next_sheet] = pool.submit(self.ensure_archive, sheets[next_sheet])
+                            next_sheet += 1
+                    try:
+                        fill()
+                        for index, (sheet, saved) in enumerate(zip(sheets, completed)):
+                            self.guard()
+                            archive, verified = pending.pop(index).result()
+                            # At most download_workers later archives are active
+                            # or waiting, even while the native converter runs.
+                            fill()
+                            if saved is not None and saved.get('archiveSha256') != verified['sha256']:
+                                saved = None
+                                with self.state_lock:
+                                    self.state['completedSheets'] -= 1
+                            if saved is None:
+                                saved = self.prepare_sheet(sheet, archive, verified)
+                                with self.state_lock:
+                                    self.state['completedSheets'] += 1
+                            prepared.append(saved)
+                            self.status(message='Map sheet retained and ready for final assembly.')
+                    except BaseException as error:
+                        self.fail(error)
+                        for future in pending.values():
+                            future.cancel()
+                        raise
                 result = self.publish(catalog, revision, prepared)
                 self.status(phase='ready', currentSheet=None, message='All selected NSW contour sheets are ready.')
                 return result
@@ -748,9 +851,10 @@ def main(argv=None):
     parser.add_argument('--catalog', required=True, type=Path)
     parser.add_argument('--min-free-bytes', required=True, type=int)
     parser.add_argument('--threads', type=int, default=8)
+    parser.add_argument('--download-workers', type=int, default=2)
     args = parser.parse_args(argv)
     try:
-        importer = Importer(args.data_dir, args.catalog, args.min_free_bytes, args.threads)
+        importer = Importer(args.data_dir, args.catalog, args.min_free_bytes, args.threads, args.download_workers)
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_args: importer.stop.set())
         try:

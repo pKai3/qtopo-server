@@ -142,7 +142,20 @@ test('2 m export edits survive sync and re-export while rendering uses the curre
   assert.notEqual(first.revision, current.revision);
   assert.deepEqual(current.style.sources[NSW_CONTOUR_SOURCE].tiles, [prepared('b').contourDataset.tiles]);
   assert.equal(current.style.layers.filter(layer => layer.source === NSW_CONTOUR_SOURCE).length, 5);
-  assert.ok(!current.style.layers.some(layer => ['Contours', 'Contours/label'].includes(layer['source-layer'])));
+  const legacy = layer => ['Contours', 'Contours/label'].includes(layer['source-layer']);
+  const originalContours = editable.styles.nsw.layers.filter(legacy), fallback = current.style.layers.filter(legacy);
+  assert.deepEqual(fallback.map(layer => ({ ...layer, source: originalContours.find(original => original.id === layer.id)?.source })), originalContours,
+    'editable native contour styling survives outside the prepared area');
+  const fallbackSources = [...new Set(fallback.map(layer => layer.source))];
+  assert.equal(fallbackSources.length, 1, 'native contour lines and labels share one fallback source');
+  for (const id of fallbackSources) {
+    const source = current.style.sources[id], original = current.style.sources[originalContours[0].source];
+    assert.deepEqual({ ...source, tiles: original.tiles }, original, 'the fallback retains native coverage and zoom metadata');
+    const url = new URL(source.tiles[0], 'http://local');
+    assert.deepEqual(url.searchParams.getAll('excludeContours'), [prepared('b').contourDataset.bounds.join(',')]);
+    url.searchParams.delete('excludeContours');
+    assert.equal(url.href, new URL(original.tiles[0], 'http://local').href);
+  }
   assert.equal(current.style.layers.find(layer => layer.type === 'background').paint['background-color'], '#eef0e8');
   assert.deepEqual((await cache.get(providers.qld, prepared('b'))).style, editable.styles.qld);
   assert.deepEqual(await main(['export', 'nsw-2m', '-'], config), editable, 'the new active dataset never enters the editable document');

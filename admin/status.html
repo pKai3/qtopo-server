@@ -20,9 +20,18 @@
     <p id="error" role="alert" hidden></p>
     <section class="cards" aria-label="Current activity">
       <article><h2>Render workers</h2><strong id="workers">—</strong><p id="workers-detail">Waiting for activity</p><div class="meter" aria-hidden="true"><i id="workers-meter"></i></div></article>
+      <article><h2>Vector processing</h2><strong id="vector-workers">—</strong><p id="vector-worker-detail">Regional clipping and contour masking</p></article>
       <article><h2>Served from cache</h2><strong id="hit-rate">—</strong><p id="cache-detail">Successful tile responses</p></article>
       <article><h2>Waiting work</h2><strong id="queued">—</strong><p id="queue-detail">Requested renders and prefetch</p></article>
       <article><h2>Upstream downloads</h2><strong id="downloads">—</strong><p id="download-detail">Government map resources</p></article>
+    </section>
+    <section id="contours-panel" class="panel queue-panel" aria-labelledby="contours-heading" hidden>
+      <h2 id="contours-heading">NSW contour preparation</h2>
+      <p id="contours-status">Waiting for preparation status.</p>
+      <p id="contours-availability" class="hint"></p>
+      <dl id="contours-progress"></dl>
+      <p id="contours-detail" class="hint" hidden></p>
+      <p id="contours-retry" class="hint" hidden></p>
     </section>
     <section class="panel queue-panel" aria-labelledby="queue-heading">
       <div class="queue-heading"><h2 id="queue-heading">Render queue</h2><div class="queue-controls"><label class="flyby-control"><input id="clients-toggle" type="checkbox"> Split by client</label><label class="flyby-control"><input id="flyby-toggle" type="checkbox" disabled> Tile flyby</label></div></div>

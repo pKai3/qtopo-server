@@ -131,7 +131,15 @@ export function createElevationChart({svg,legend,note,readout,onHover}) {
     svg.setAttribute('aria-label',`${series.map(s=>`${s.label}, ${((s.stats.actualLength??s.stats.length)/1000).toFixed(2)} kilometres`).join('; ')}. ${axis.aligned?'Aligned at shared waypoints. ':''}Elevation ${Math.round(bounds.min)} to ${Math.round(bounds.max)} metres. Use left and right arrows to inspect.`);
     hover(cursor===null?null:Math.min(cursor,bounds.length));
   }
-  svg.addEventListener('pointermove',event=>{if(bounds){const rect=svg.getBoundingClientRect();hover(Math.max(0,Math.min(bounds.length,((event.clientX-rect.left)*width/rect.width-left)/(width-left-right)*bounds.length)));}});
+  svg.addEventListener('pointermove',event=>{
+    if(!bounds)return;
+    // The viewBox can be letterboxed by preserveAspectRatio, and CSS/page zoom
+    // can scale its viewport. Bounding-rectangle ratios miss those transforms.
+    const matrix=svg.getScreenCTM();if(!matrix)return;
+    const pointer=svg.createSVGPoint();pointer.x=event.clientX;pointer.y=event.clientY;
+    const local=pointer.matrixTransform(matrix.inverse());
+    if(Number.isFinite(local.x))hover(Math.max(0,Math.min(bounds.length,(local.x-left)/(width-left-right)*bounds.length)));
+  });
   svg.addEventListener('pointerleave',()=>hover(null));
   svg.addEventListener('blur',()=>hover(null));
   svg.addEventListener('keydown',event=>{

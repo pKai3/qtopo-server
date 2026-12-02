@@ -1,13 +1,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {randomUUID,createHash} = require('node:crypto');
-const {spawn} = require('node:child_process');
+const {spawn,spawnSync} = require('node:child_process');
 
 const MAX_REQUEST_BYTES = 25 * 1024 ** 2;
 const ID = /^study-[a-f0-9-]{36}$/;
 const GiB = 1024 ** 3;
 const error = (message, statusCode=400) => Object.assign(new Error(message), {statusCode});
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const creationOrder=(a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||a.id.localeCompare(b.id);
 const point=p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&Math.abs(p[0])<=180&&Math.abs(p[1])<85.051129;
 const contains=(outer,inner)=>Array.isArray(outer)&&outer.length===4&&outer.every(Number.isFinite)
   &&outer[0]<=inner[0]+1e-7&&outer[1]<=inner[1]+1e-7&&outer[2]>=inner[2]-1e-7&&outer[3]>=inner[3]-1e-7;
@@ -19,6 +20,16 @@ function checkedWater(c) {
     &&water.queryLayers.every(layer=>layer?.complete===true&&Number.isInteger(layer.count)&&layer.count>=0
       &&Array.isArray(layer.objectIds)&&layer.objectIds.length===layer.count&&layer.objectIds.every(Number.isInteger)
       &&new Set(layer.objectIds).size===layer.count);
+}
+function explicitBounds(value,points=[]) {
+  if(!Array.isArray(value)||value.length!==4||!value.every(Number.isFinite)||value[0]>=value[2]||value[1]>=value[3]
+    ||value[0]<-180||value[2]>180||value[1]<=-85.051129||value[3]>=85.051129)throw error('Use a valid west, south, east, north terrain box');
+  if(points.some(p=>p[0]<=value[0]||p[0]>=value[2]||p[1]<=value[1]||p[1]>=value[3]))throw error('Terrain box must contain every required route point with room at its edges');
+  return [...value];
+}
+function plannedBounds(points,margin=500) {
+  const b=points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]);
+  const dy=margin/111195,dx=dy/Math.cos((b[1]+b[3])/2*Math.PI/180);return [b[0]-dx,b[1]-dy,b[2]+dx,b[3]+dy];
 }
 function sourceIdentity(c) {return c.kind==='endpoints'?digest(c.endpoints):c.recorded?.sourceSha256||c.files?.['full-route.json']?.sha256;}
 function hasTerrain(c,directory,points) {
@@ -34,7 +45,7 @@ function hasTerrain(c,directory,points) {
   });
 }
 function coverageRequest(value,snapshot) {
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['caseId','segments','marginMetres'].includes(k))
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['caseId','segments','marginMetres','bounds'].includes(k))
     ||typeof value.caseId!=='string'||!Array.isArray(value.segments)||!value.segments.length||value.segments.length>50)throw error('Invalid coverage request');
   const c=snapshot?.case,directory=snapshot?.directory;
   if(!c||c.id!==value.caseId||!directory)throw error('Study not found',404);
@@ -67,9 +78,11 @@ function coverageRequest(value,snapshot) {
       const p=recording.points[i].slice(0,2);if(!point(p))throw error('Invalid original recording coordinate',409);points.push(p);
     }
   }
+  const requestedBounds=value.bounds==null?null:explicitBounds(value.bounds,points),explicitChoice=Object.hasOwn(value,'bounds');
   const terrainReady=hasTerrain(c,directory,points),waterReady=checkedWater(c);
   let bounds=[...c.bounds];
-  if(!terrainReady) {
+  if(requestedBounds)bounds=[Math.min(c.bounds[0],requestedBounds[0]),Math.min(c.bounds[1],requestedBounds[1]),Math.max(c.bounds[2],requestedBounds[2]),Math.max(c.bounds[3],requestedBounds[3])];
+  else if(!terrainReady) {
     const pBounds=points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]);
     const latitude=(pBounds[1]+pBounds[3])/2,dy=marginMetres/111195,dx=dy/Math.cos(latitude*Math.PI/180);
     bounds=[Math.min(bounds[0],pBounds[0]-dx),Math.min(bounds[1],pBounds[1]-dy),Math.max(bounds[2],pBounds[2]+dx),Math.max(bounds[3],pBounds[3]+dy)];
@@ -77,9 +90,9 @@ function coverageRequest(value,snapshot) {
   }
   const identity=sourceIdentity(c);
   if(!identity)throw error('Study has no verified original source identity',409);
-  const request={mode:'coverage',targetCaseId:c.id,title:c.title,kind:endpoint?'endpoints':'recording',marginMetres,bounds,ranges:merged,requiredPoints:unique,sourceIdentity:identity};
-  const fingerprint=digest({caseId:c.id,sourceIdentity:identity,ranges:merged,requiredPoints:unique,marginMetres});
-  return {request,fingerprint,ready:terrainReady&&waterReady};
+  const request={mode:'coverage',targetCaseId:c.id,title:c.title,kind:endpoint?'endpoints':'recording',marginMetres,bounds,ranges:merged,requiredPoints:unique,sourceIdentity:identity,...(explicitChoice?{requestedBounds}:{})};
+  const fingerprint=digest({caseId:c.id,sourceIdentity:identity,ranges:merged,requiredPoints:unique,marginMetres,...(explicitChoice?{bounds:requestedBounds}:{})});
+  return {request,fingerprint,ready:terrainReady&&waterReady&&(!requestedBounds||contains(c.bounds,requestedBounds))&&(!explicitChoice||JSON.stringify(requestedBounds)===JSON.stringify(c.requestedBounds??null))};
 }
 function atomicJson(file, value) {
   const temporary = `${file}.${randomUUID()}.tmp`;
@@ -98,7 +111,7 @@ function directoryBytes(directory,seen=new Set()) {
   return total;
 }
 function validateRequest(value) {
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres'].includes(k)))throw error('Invalid study request');
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres','bounds'].includes(k)))throw error('Invalid study request');
   if(typeof value.title!=='string'||!value.title.trim()||value.title.length>160)throw error('Give the study a name of up to 160 characters');
   const recording=Object.hasOwn(value,'gpx'),endpoints=Object.hasOwn(value,'endpoints');
   if(recording===endpoints)throw error('Provide either a GPX recording or start and end coordinates');
@@ -112,7 +125,8 @@ function validateRequest(value) {
       Array.isArray(p[k])&&p[k].length===2&&p[k].every(Number.isFinite)&&Math.abs(p[k][0])<=180&&Math.abs(p[k][1])<85.051129))throw error('Start and end must be valid longitude, latitude coordinates');
     if(p.start[0]===p.end[0]&&p.start[1]===p.end[1])throw error('Choose different start and end coordinates');
   }
-  return {title:value.title.trim(),kind:recording?'recording':'endpoints',marginMetres,
+  const bounds=value.bounds==null?null:explicitBounds(value.bounds,recording?[]:[value.endpoints.start,...value.waypoints||[],value.endpoints.end]);
+  return {title:value.title.trim(),kind:recording?'recording':'endpoints',marginMetres,...(bounds?{bounds}:{}),
     ...(recording?{gpx:value.gpx}:{endpoints:{start:[...value.endpoints.start],end:[...value.endpoints.end]},...(value.waypoints?.length?{waypoints:value.waypoints.map(p=>[...p])}:{})})};
 }
 
@@ -162,19 +176,36 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     Object.assign(job,patch,{updatedAt:new Date().toISOString()});
     atomicJson(path.join(jobDir(job.id),'status.json'),job);
   }
+  function nextCreatedAt() {
+    const latest=Math.max(0,...[...jobs.values()].map(job=>Date.parse(job.createdAt)||0));
+    return new Date(Math.max(Date.now(),latest+1)).toISOString();
+  }
   function guard(extra=0) {
     const disk=statfs(root);
     if(Number(disk.bavail)*Number(disk.bsize)-extra<minFreeBytes)throw error('Study preparation is waiting for more free disk space',507);
     if(directoryBytes(root)+extra>maxRetainedBytes)throw error('Study storage limit reached; existing studies have been kept',507);
   }
   function safeProgress(job) {
-    if(!['running','error'].includes(job.state))return {};
+    if(!['running','error','ready'].includes(job.state))return {};
     try {
       const file=path.join(jobDir(job.id),'progress.json');
       if(fs.lstatSync(file).isSymbolicLink()||fs.statSync(file).size>128*1024)return {};
       const p=readJson(file),out={};
       if(typeof p.phase==='string')out.phase=clean(p.phase);
       if(typeof p.message==='string')out.message=clean(p.message);
+      if(p.display&&typeof p.display==='object') {
+        const display={};
+        if(Number.isInteger(p.display.workerLimit)&&p.display.workerLimit>=0)display.workerLimit=p.display.workerLimit;
+        for(const kind of ['contours','hillshade']) {
+          const value=p.display[kind];
+          if(!value||!['queued','building','ready','error'].includes(value.state))continue;
+          const item={state:value.state};
+          for(const key of ['completed','total','workers'])if(Number.isFinite(value[key])&&value[key]>=0)item[key]=value[key];
+          for(const key of ['stage','message'])if(typeof value[key]==='string')item[key]=clean(value[key]);
+          display[kind]=item;
+        }
+        out.display=display;
+      }
       for(const key of ['completed','total','downloadedBytes','activeDownloads','downloadWorkers','reused','retries','missingChunks'])if(Number.isFinite(p[key])&&p[key]>=0)out[key]=p[key];
       if(Array.isArray(p.chunks)&&p.chunks.length<=4096&&p.chunks.every(c=>Number.isInteger(c.id)&&c.id>=0
         &&['queued','downloading','ready','unavailable','error'].includes(c.state)&&Array.isArray(c.bounds)&&c.bounds.length===4
@@ -186,28 +217,41 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   function summary(job) {
     return {id:job.id,title:job.title,kind:job.kind,state:job.state,phase:job.phase,message:clean(job.message),
       ...(job.mode==='coverage'?{mode:'coverage',caseId:job.targetCaseId,requestFingerprint:job.fingerprint}:{}),
-      createdAt:job.createdAt,updatedAt:job.updatedAt,...(job.state==='running'?safeProgress(job):{}),...(job.state==='ready'?{caseId:job.targetCaseId||job.id,assetRevision:job.id}:{})};
+      createdAt:job.createdAt,updatedAt:job.updatedAt,...(job.state==='running'?safeProgress(job):{display:safeProgress(job).display}),...(job.state==='ready'||job.routingReady?{routingReady:true,caseId:job.targetCaseId||job.id,assetRevision:job.id,displayRevision:job.displayRevision}:{})};
   }
-  function publish(job,{restoring=false}={}) {
+  function publish(job,{restoring=false,requireInputProof=false}={}) {
     const output=path.join(jobDir(job.id),'output');
     const real=fs.realpathSync(output);
     if(real!==output)throw new Error('Unexpected study output link');
     const file=path.join(real,'case.json');
     if(fs.lstatSync(file).isSymbolicLink()||fs.statSync(file).size>4*1024**2)throw new Error('Invalid study case output');
     const c=readJson(file);
+    if(requireInputProof) {
+      const proof=c.studyInputFiles,requestBytes=fs.readFileSync(path.join(jobDir(job.id),'request.json'));
+      if(!proof||proof.request!==createHash('sha256').update(requestBytes).digest('hex'))throw new Error('Prepared inputs need worker validation before publication');
+      if(job.kind==='recording'&&job.mode!=='coverage'&&proof.gpx!==createHash('sha256').update(fs.readFileSync(path.join(jobDir(job.id),'original.gpx'))).digest('hex'))throw new Error('Prepared recording input changed');
+    }
     if(c.id!==(job.targetCaseId||job.id)||c.kind!==job.kind)throw new Error('Study output does not match its request');
     if((!restoring||job.waterRequired||job.mode==='coverage')&&!checkedWater(c))throw new Error('Prepared study is missing checked mapped water coverage for its terrain extent');
+    const displayRevision=createHash('sha256').update(JSON.stringify([c.files,c.display?.contours?.state,c.display?.hillshade?.state])).digest('hex');
+    if(job.published===displayRevision)return;
+    c.displayRevision=displayRevision;
+    const current=getCaseSnapshot(job.targetCaseId||job.id)?.case,currentJob=jobs.get(current?.assetRevision);
+    // Retrying an old display task must not restore its old terrain/area over
+    // a newer published study. Keep its completed output available for replay,
+    // without changing the current manifest, aliases or open tile databases.
+    const superseded=currentJob&&currentJob.id!==job.id&&creationOrder(currentJob,job)>0;
     if(job.mode==='coverage') {
-      const current=getCaseSnapshot(job.targetCaseId)?.case;
       const original=readJson(path.join(jobDir(job.id),'input-case.json')).case;
       if(!current||sourceIdentity(current)!==job.sourceIdentity||sourceIdentity(c)!==job.sourceIdentity
         ||(c.kind==='recording'&&(c.fullPointCount!==original.fullPointCount||c.files?.['full-route.json']?.sha256!==original.files?.['full-route.json']?.sha256))
         ||(c.kind==='endpoints'&&JSON.stringify(c.endpoints)!==JSON.stringify(original.endpoints)))throw new Error('Coverage output changed the original route identity');
-      if(!contains(c.bounds,current.bounds))throw new Error('A newer terrain region must be preserved; request coverage again');
+      if(!superseded&&!contains(c.bounds,current.bounds))throw new Error('A newer terrain region must be preserved; request coverage again');
       const value={...c,assetRevision:job.id};
       if(original.userStudy)value.userStudy=true;else delete value.userStudy;
-      onReady(value,output,{replace:true});
-    }else onReady({...c,userStudy:true,assetRevision:job.id},output);
+      if(!superseded)onReady(value,output,{replace:true});
+    }else if(!superseded)onReady({...c,userStudy:true,assetRevision:job.id},output,{replace:!!job.published});
+    job.published=displayRevision;set(job,{routingReady:true,displayRevision});
   }
   async function drain() {
     if(closed||active||!queue.length)return;
@@ -215,23 +259,35 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     if(deletedCase(job)||job.state!=='queued'){setImmediate(drain);return;}
     const controller=new AbortController();
     active={id:job.id,controller};
-    let timeout;
+    let timeout,publicationTimer;
     try {
       guard();
+      if(job.mode==='coverage'&&!fs.existsSync(path.join(jobDir(job.id),'output'))) {
+        const snapshot=getCaseSnapshot(job.targetCaseId),file=path.join(jobDir(job.id),'request.json'),request=readJson(file);
+        if(!snapshot||sourceIdentity(snapshot.case)!==request.sourceIdentity)throw new Error('Original study changed before queued coverage preparation');
+        const a=request.bounds,b=snapshot.case.bounds;request.bounds=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])];
+        atomicJson(file,request);atomicJson(path.join(jobDir(job.id),'input-case.json'),snapshot);
+      }
       set(job,{state:'running',phase:'preparing',message:'Preparing terrain…'});
       timeout=setTimeout(()=>controller.abort(),2*60*60*1000);timeout.unref?.();
+      // The Python worker publishes checked numeric terrain and water before
+      // building optional display layers. Register each completed asset once.
+      publicationTimer=setInterval(()=>{
+        if(closed||deletedCase(job)||controller.signal.aborted)return;
+        if(safeProgress(job).phase==='display')try{publish(job,{requireInputProof:true});}catch{/* Validate again at the next atomic publication. */}
+      },500);publicationTimer.unref?.();
       const code=await runner({jobDir:jobDir(job.id),basePack,workerScript,fetcherDir,studiesDir:root,maxRetainedBytes,minFreeBytes,signal:controller.signal});
       if(deletedCase(job))throw new Error('Study deleted. Restore it before retrying preparation.');
       if(controller.signal.reason?.studyDeleted)throw new Error('Preparation stopped when the study was deleted. Retry to continue.');
-      if(closed||controller.signal.aborted)throw new Error(closed?'Preparation was interrupted. Retry to continue.':'Preparation exceeded 30 minutes. Retry to continue.');
-      if(code!==0)throw new Error(safeProgress(job).message||'Terrain preparation failed. Retry to continue.');
+      if(closed||controller.signal.aborted)throw new Error(closed?'Preparation was interrupted. Retry to continue.':'Preparation exceeded two hours. Retry to continue.');
+      if(code!==0){try{publish(job,{requireInputProof:true});}catch{}throw new Error(safeProgress(job).message||'Terrain preparation failed. Retry to continue.');}
       guard();
       publish(job);
       set(job,{state:'ready',phase:'ready',message:'Terrain ready'});
     } catch(e) {
       set(job,{state:'error',phase:'error',message:deletedCase(job)?'Study deleted. Restore it before retrying preparation.':clean(e.message)});
     } finally {
-      clearTimeout(timeout);active=null;
+      clearTimeout(timeout);clearInterval(publicationTimer);active=null;
       if(!closed)setImmediate(drain);
     }
   }
@@ -256,10 +312,13 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   }
   // Coverage publications depend on the previous revision (or a newly created
   // study); replay their original creation order, never directory-name order.
-  saved.sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||a.id.localeCompare(b.id));
+  saved.sort(creationOrder);
   for(const job of saved) {
     if(job.state==='ready') {
       try{publish(job,{restoring:true});}catch(e){set(job,{state:'error',phase:'error',message:`Prepared study could not be loaded: ${clean(e.message)}`});}
+    }else if(fs.existsSync(path.join(jobDir(job.id),'output','case.json'))&&!deletedCase(job)) {
+      try{publish(job,{restoring:true,requireInputProof:true});if(job.state!=='error'){set(job,{state:'queued',phase:'display',message:'Resuming background display preparation'});queue.push(job.id);setImmediate(drain);}}
+      catch{set(job,{state:'error',phase:'error',message:'Preparation was interrupted. Retry to continue.'});}
     }else if(job.state!=='error')set(job,{state:'error',phase:'error',message:'Preparation was interrupted. Retry to continue.'});
   }
   return {
@@ -290,25 +349,36 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     get(id){const job=jobs.get(id);if(!job)throw error('Study not found',404);return summary(job);},
     draft(id) {
       const job=jobs.get(id);if(!job)throw error('Study not found',404);
-      if(deletedCase(job)||job.unreadable||job.mode==='coverage'||job.kind!=='endpoints'||job.state!=='error')throw error('Only failed endpoint studies can be edited here',409);
+      if(deletedCase(job)||job.unreadable||job.mode==='coverage'||job.state!=='error'||job.routingReady)throw error('Only failed unprepared studies can be edited here; use Edit area for prepared terrain',409);
       const request=readJson(path.join(jobDir(id),'request.json'));
-      return {title:request.title,endpoints:request.endpoints,waypoints:request.waypoints||[],marginMetres:request.marginMetres};
+      if(job.kind==='recording') {
+        const result=spawnSync('python3',[workerScript,'--job-dir',jobDir(id),'--describe'],{encoding:'utf8',timeout:10000,maxBuffer:25*1024**2,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}});
+        if(result.status!==0)throw error('The saved GPX could not be read for editing',409);
+        return JSON.parse(result.stdout);
+      }
+      const points=[request.endpoints.start,...request.waypoints||[],request.endpoints.end];
+      return {title:request.title,endpoints:request.endpoints,waypoints:request.waypoints||[],marginMetres:request.marginMetres,
+        ...(request.bounds?{bounds:request.bounds}:{}),planningBounds:request.bounds||plannedBounds(points,request.marginMetres)};
     },
     revise(id,value) {
       if(closed)throw error('Study preparation is stopping',503);
-      this.draft(id);
-      const input=validateRequest(value);if(input.kind!=='endpoints')throw error('Keep this study as an endpoint route');
+      const draft=this.draft(id),directory=jobDir(id),previous=readJson(path.join(directory,'request.json'));
+      const patchOnly=value&&typeof value==='object'&&Object.keys(value).every(k=>['bounds','marginMetres'].includes(k));
+      const source=patchOnly?{title:previous.title,marginMetres:previous.marginMetres,...(previous.bounds?{bounds:previous.bounds}:{}),
+        ...(previous.kind==='recording'?{gpx:fs.readFileSync(path.join(directory,'original.gpx'),'utf8')}:{endpoints:previous.endpoints,waypoints:previous.waypoints||[]}),...value}:value;
+      const input=validateRequest(source);if(input.kind!==previous.kind)throw error('Keep this study’s original route type');
+      if(input.kind==='recording'&&input.gpx!==fs.readFileSync(path.join(directory,'original.gpx'),'utf8'))throw error('Keep the original GPX when revising its terrain box');
+      if(input.kind==='recording'&&input.bounds)explicitBounds(input.bounds,draft.recording.points);
       guard();
-      const directory=jobDir(id),archive=path.join(directory,'revisions',randomUUID());fs.mkdirSync(archive,{recursive:true,mode:0o700});
+      const archive=path.join(directory,'revisions',randomUUID());fs.mkdirSync(archive,{recursive:true,mode:0o700});
       fs.copyFileSync(path.join(directory,'request.json'),path.join(archive,'request.json'));
       for(const name of ['output','terrain/download-budget.json','terrain/selection.json']) {
         const file=path.join(directory,name);
         if(fs.existsSync(file))fs.renameSync(file,path.join(archive,path.basename(name)));
       }
-      // Retain verified native chunks. The new request will reuse matching
-      // lattice windows; bounds-specific selection, ledger and output are archived.
-      atomicJson(path.join(directory,'request.json'),{id,...input});
-      const job=jobs.get(id);set(job,{title:input.title});
+      const {gpx,...request}=input;
+      atomicJson(path.join(directory,'request.json'),{id,...request});
+      const job=jobs.get(id);delete job.published;set(job,{title:input.title,routingReady:false,displayRevision:undefined});
       return this.retry(id);
     },
     create(value) {
@@ -316,7 +386,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const input=validateRequest(value);
       if([...jobs.values()].filter(j=>j.mode!=='coverage').length+initialCaseCount>=maxStudies)throw error('This viewer supports up to 50 studies',409);
       guard(input.gpx?Buffer.byteLength(input.gpx):4096);
-      const id=`study-${randomUUID()}`,directory=jobDir(id),now=new Date().toISOString();
+      const id=`study-${randomUUID()}`,directory=jobDir(id),now=nextCreatedAt();
       fs.mkdirSync(directory,{mode:0o700});
       const {gpx,...request}=input;
       if(gpx!==undefined)fs.writeFileSync(path.join(directory,'original.gpx'),gpx,{mode:0o600});
@@ -337,10 +407,10 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       // Section edits can arrive while one region is downloading. Finish that
       // publication before the browser asks again for its current selection.
       const activeCase=[...jobs.values()].find(j=>j.mode==='coverage'&&j.targetCaseId===value.caseId&&['queued','running'].includes(j.state));
-      if(activeCase)return response(activeCase);
+      if(activeCase&&!Object.hasOwn(value,'bounds'))return response(activeCase);
       if([...jobs.values()].filter(j=>j.mode==='coverage').length>=maxCoverageJobs)throw error('Coverage preparation history is full; existing files have been preserved',409);
       guard();
-      const id=`study-${randomUUID()}`,directory=jobDir(id),now=new Date().toISOString(),request={id,...planned.request};
+      const id=`study-${randomUUID()}`,directory=jobDir(id),now=nextCreatedAt(),request={id,...planned.request};
       fs.mkdirSync(directory,{mode:0o700});
       atomicJson(path.join(directory,'request.json'),request);
       atomicJson(path.join(directory,'input-case.json'),{case:snapshot.case,directory:snapshot.directory});
@@ -353,7 +423,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const job=jobs.get(id);if(!job)throw error('Study not found',404);
       if(deletedCase(job))throw error('Restore this deleted study before retrying',409);
       if(job.unreadable)throw error('This study needs its saved metadata repaired before retrying',409);
-      if(job.state!=='error')throw error('Only failed studies can be retried',409);
+      if(job.state!=='error'&&!Object.values(safeProgress(job).display||{}).some(v=>v?.state==='error'))throw error('Only failed preparations can be retried',409);
       guard();
       const progress=path.join(jobDir(id),'progress.json');
       if(fs.existsSync(progress))fs.unlinkSync(progress);

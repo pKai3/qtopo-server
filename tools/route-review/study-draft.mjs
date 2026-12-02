@@ -21,3 +21,27 @@ export function draftRequest(points) {
   if(Math.hypot(points[0][0]-points.at(-1)[0],points[0][1]-points.at(-1)[1])<1e-8)throw new Error('Choose different start and end positions.');
   return {endpoints:{start:[...points[0]],end:[...points.at(-1)]},...(points.length>2?{waypoints:points.slice(1,-1).map(p=>[...p])}:{})};
 }
+import { isEndpointCase, sectionEndpoints, recordingParts } from './core.mjs';
+
+
+// An area edit carries the existing route selections to the coverage API.
+// It never turns those selections into new route points or changes their IDs.
+export function studyAreaDraft(c,sections,recording) {
+  const endpoint=isEndpointCase(c),selected=sections.length?sections:!endpoint&&recording?.points.length>1?[{start:0,end:recording.points.length-1,waypoints:[]}]:[];
+  if(!selected.length)throw new Error('Choose a route or recording section before editing its terrain area.');
+  const requiredPoints=[],parts=[],segments=[];
+  for(const section of selected) {
+    const waypoints=(section.waypoints||[]).map(w=>w.point.slice(0,2));
+    if(endpoint) {
+      const ends=sectionEndpoints(c,section,null),endpoints={start:ends.start.slice(0,2),end:ends.end.slice(0,2)};
+      const line=[endpoints.start,...waypoints,endpoints.end];parts.push(line);requiredPoints.push(...line);segments.push({endpoints,waypoints});
+    }else {
+      if(!recording?.points)throw new Error('Wait for the original recording to load.');
+      const lines=recordingParts(recording.points,recording.gaps||[],section.start,section.end).map(part=>part.map(p=>p.slice(0,2)));
+      parts.push(...lines);requiredPoints.push(...recording.points.slice(section.start,section.end+1).map(p=>p.slice(0,2)),...waypoints);
+      segments.push({start:section.start,end:section.end,waypoints});
+    }
+  }
+  return {caseId:c.id,title:c.title,points:parts.flat(),parts,requiredPoints,bounds:[...(c.requestedBounds||c.bounds)],
+    nativeSpacingMetres:c.source?.nativeSpacingMetres||1,request:{caseId:c.id,segments,marginMetres:500}};
+}

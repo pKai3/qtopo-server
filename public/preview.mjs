@@ -13,12 +13,12 @@ export function createStateSelector(coverage) {
   const polygons = coverage.features.flatMap(({ geometry }) => geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates)
     .map(polygon => polygon.map(ring => ring.map(project)));
   return ({ lng, lat }) => {
-    const [x, y] = project([((lng + 180) % 360 + 360) % 360 - 180, lat]);
-    return polygons.some(([outer, ...holes]) => contains(outer, x, y) && !holes.some(hole => contains(hole, x, y))) ? 'nsw' : 'qld';
+    const longitude=((lng + 180) % 360 + 360) % 360 - 180;
+    const [x, y] = project([longitude, lat]);
+    if(polygons.some(([outer, ...holes]) => contains(outer, x, y) && !holes.some(hole => contains(hole, x, y))))return 'nsw';
+    return longitude>=137.8&&longitude<=162.7&&lat>=-29.2&&lat<=-9?'qld':'world';
   };
 }
-export function selectPreview(provider, mode, providers, center, selectState) {
-  const selected = provider.id === 'auto' && mode === 'vector'
-    ? providers.find(p => p.id === selectState(center)) : provider;
-  return { provider: selected, mode: selected.type === 'raster' ? 'raster' : mode };
+export function selectPreview(provider, mode) {
+  return { provider, mode: provider.type === 'raster' ? 'raster' : mode };
 }

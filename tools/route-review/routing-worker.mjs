@@ -5,7 +5,7 @@ self.onmessage = ({ data }) => {
   if (data?.type === 'init') {
     router = undefined;
     try {
-      router = createTerrainRouter(data.grid, data.buffer, {...data.settings,water:data.water,trails:data.trails,heatmap:data.heatmap});
+      router = createTerrainRouter(data.grid, data.buffer, {...data.settings,water:data.water,trails:data.trails,heatmap:data.heatmap,slopeCellsBuffer:data.slopeCellsBuffer});
       self.postMessage({ type: 'ready', assumptions: router.assumptions });
     } catch (error) {
       self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
@@ -15,7 +15,12 @@ self.onmessage = ({ data }) => {
       self.postMessage({ type: 'result', requestId: data.requestId, status: 'error', message: 'Terrain router has not been initialized.', assumptions: null });
       return;
     }
-    const result = router.route(data, progress => self.postMessage({ type: 'progress', requestId: data.requestId, progress }));
-    self.postMessage({ type: 'result', requestId: data.requestId, ...result });
+    const result = router.route(data, progress => self.postMessage({ type: 'progress', requestId: data.requestId, progress }),
+      data.streamLegs ? (legIndex,result) => self.postMessage({type:'leg',requestId:data.requestId,legIndex,result}) : undefined);
+    if(data.streamLegs&&result.status==='ok') {
+      // Every native point already crossed the worker boundary exactly once.
+      const {points,...summary}=result;
+      self.postMessage({type:'result',requestId:data.requestId,...summary,streamedLegs:true});
+    } else self.postMessage({ type: 'result', requestId: data.requestId, ...result });
   }
 };

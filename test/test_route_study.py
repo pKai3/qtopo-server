@@ -55,6 +55,17 @@ class TemporaryTest(unittest.TestCase):
 
 
 class InputTests(TemporaryTest):
+    def test_explicit_bounds_replace_margin_and_keep_all_route_points_inside(self):
+        value=request();value['bounds']=[-126.34,52.21,-126.31,52.23];value['marginMetres']=2000
+        self.assertEqual(study.study_spec(value)['bounds'],value['bounds'])
+        value['bounds'][0]=value['endpoints']['start'][0]
+        with self.assertRaisesRegex(ValueError,'every required route point'):study.study_spec(value)
+        value=request('recording');value['bounds']=[151,-29,153,-27]
+        full={'points':[[152,-28],[152.1,-28.1]],'gaps':[]}
+        self.assertEqual(study.study_spec(value,full)['bounds'],value['bounds'])
+        full['points'].append([154,-28])
+        with self.assertRaisesRegex(ValueError,'every required route point'):study.study_spec(value,full)
+
     def test_download_workers_follow_the_shared_map_configuration(self):
         self.assertEqual(study.download_workers({}),32)
         self.assertEqual(study.download_workers({'RELIEF_DOWNLOAD_CONCURRENCY':'16'}),16)
@@ -409,7 +420,8 @@ class ReuseTests(TemporaryTest):
         req['bounds'] = [req['bounds'][0]-.001,*req['bounds'][1:]]
         write_json(self.job/'request.json',req)
         checked=[]
-        def prepare(spec,target,stage,points):
+        def prepare(spec,target,stage,points,**options):
+            self.assertTrue(options.get("defer_display"))
             checked.extend(p for _,p in points)
             prepared=study.reuse_terrain(self.case,self.donor,spec,stage)
             prepared['bounds']=spec['bounds']; prepared['water']['coverageBounds']=spec['bounds']
@@ -425,7 +437,8 @@ class ReuseTests(TemporaryTest):
         req={**request(),'waypoints':[[-126.325,52.218]]}
         write_json(self.job/'request.json',req)
         checked=[]
-        def prepare(spec,target,stage,points):
+        def prepare(spec,target,stage,points,**options):
+            self.assertTrue(options.get("defer_display"))
             checked.extend(points)
             return study.reuse_terrain(self.case,self.donor,spec,stage)
         with patch.object(study,'existing_cases',return_value=[]),patch.object(study,'fetch_region',return_value=1),\

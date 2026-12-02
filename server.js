@@ -6,14 +6,17 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const L = require('./lib/logger');
 const { loadConfig } = require('./lib/config');
 const { createProfileCatalog } = require('./lib/profile-files');
-const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay, usesMosaicRelief } = require('./lib/profiles');
+const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay } = require('./lib/profiles');
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
 const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
 const { cachedRaster, httpError } = require('./lib/utils');
 const { seedStyles, createStyleCache, absoluteStyle, renderStyle } = require('./lib/styles');
 const { rasterLayers } = require('./lib/raster-layers');
-const { contourExclusion,clipContourTile } = require('./lib/vector-clip');
+const { contourExclusion } = require('./lib/vector-clip');
+const { regionCoverage,regionRevision } = require('./lib/vector-regions');
+const { createVectorTransformPool } = require('./lib/vector-transform');
+const { combinedGlyphRequest } = require('./lib/combined-style');
 const { createRenderer } = require('./lib/render');
 const { createCacheFiles } = require('./lib/cache-files');
 const { createCacheStorage } = require('./lib/cache-storage');
@@ -31,7 +34,6 @@ const { listenControl, socketPath } = require('./lib/local-control');
 const { createRequestFocus } = require('./lib/request-focus');
 const { mergeClientQueues } = require('./lib/client-queues');
 const { createRenderFlyby } = require('./lib/render-flyby');
-const { normalizeVectorValues } = require('./lib/vector-values');
 const { createNswContours } = require('./lib/nsw-contours');
 const { createRelief,EMPTY:EMPTY_RASTER } = require('./lib/relief');
 const { createReliefAuto, createReliefPool } = require('./lib/relief-auto');
@@ -41,6 +43,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const admin = createAdminAccess(config);
   process.umask(0o002);
   const providers = dependencies.providers || createProviders(config);
+  const automaticProvider={id:'auto',type:'vector',maxzoom:MAX_MAP_ZOOM,cacheId:regionRevision};
   await seedStyles(config, providers);
   const profileCatalog = createProfileCatalog(config, L);
   await profileCatalog.refresh(true);
@@ -57,18 +60,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     return fallback;
   });
   const automaticRelief=dependencies.automaticRelief||await openRelief(config);
-  const mosaicRelief=config.reliefQldSource==='mosaic'?automaticRelief:dependencies.mosaicRelief||await openRelief({...config,reliefQldSource:'mosaic',reliefUrlPrefix:'/relief-auto-mosaic'});
-  const reliefServices=[...new Set([automaticRelief,mosaicRelief])];
-  // Only the QLD source differs. NSW preparation and its cache are shared.
-  const terrainFor=(profile,provider)=>usesMosaicRelief(profile)&&provider==='qld'?mosaicRelief:automaticRelief;
   function currentProfile(id) {
     let profile = profileCatalog.get(id);
     if (usesRelief(profile?.id)) {
       const reliefDatasets = {...automaticRelief.datasets(relief.datasets)};
-      if(usesMosaicRelief(profile.id)) {
-        const qld=mosaicRelief.datasets(relief.datasets).qld;
-        if(qld)reliefDatasets.qld=qld;else delete reliefDatasets.qld;
-      }
       profile = { ...profile, reliefDatasets, prefetchToken:profile.token, token: hash(`${profile.token}/${JSON.stringify(reliefDatasets)}`) };
     }
     if (!usesNswContours(profile?.id)) return profile;
@@ -78,6 +73,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       : profile.id === 'nsw-2m' ? undefined : profile;
   }
   const styles = createStyleCache(config), requests = createRequestMetrics();
+  const vectorTransforms=dependencies.vectorTransforms||createVectorTransformPool({workers:config.vectorTransformWorkers,queueLimit:128});
   const startedAt = new Date().toISOString();
   for (const dir of [config.vectorDir, config.rasterDir, config.resourceDir]) await fs.mkdir(path.join(dir, 'v2'), { recursive: true });
   if (config.clearRaster) await fs.rm(path.join(config.rasterDir, 'v2'), { recursive: true, force: true });
@@ -88,8 +84,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const renderer = dependencies.renderer || createRenderer(config, undefined, flyby, {}, files);
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
   const nativeZoom = dependencies.nativeZoom || createTileIndex(config, cache, files);
-  const storage = dependencies.storage || createCacheStorage(config, L, { files, stores: reliefServices.map(s=>s.cacheStore).filter(Boolean) });
-  for(const service of reliefServices)service.attachStorage?.(storage);
+  const storage = dependencies.storage || createCacheStorage(config, L, { files, stores: [automaticRelief.cacheStore].filter(Boolean) });
+  automaticRelief.attachStorage?.(storage);
   files.written = size => storage.written?.(size);
   const app = express();
   const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
@@ -153,7 +149,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const profileTile = /^\/([a-z][a-z0-9-]*)\/(\d+)\/(\d+)\/(\d+)\.png$/;
   // Public map data can be used directly by Gaia and other browser clients.
   // Keep status/log endpoints outside this policy, and never enable credentials.
-  app.use(['/overlays', '/raster', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/relief-auto-mosaic', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
+  app.use(['/overlays', '/raster', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain, X-QTopo-Layers');
     if (req.method === 'OPTIONS') {
@@ -219,6 +215,11 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const p = providerFor(req, 'vector');
     const { z, x, y } = coordinates(req, p);
     const exclusion=contourExclusion(req.query.excludeContours);
+    const region=req.query.region;
+    if(region!==undefined&&!['qld','nsw','world'].includes(region))throw httpError('Invalid vector region',400);
+    if(region&&!regionCoverage({z,x,y},{buffer:1}).regions.includes(region)){
+      headers(res,3600);return res.status(204).end();
+    }
     if (p.tileMap && req.query.sparse === '1') {
       const availableZoom = await nativeZoom(p, { z, x, y });
       signal.throwIfAborted();
@@ -234,19 +235,50 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     signal.throwIfAborted();
     headers(res, result.empty ? Math.floor(config.emptyTTL / 1000) : 3600);
     if (result.empty) return res.status(204).end();
-    if (exclusion || (p.id === 'qld' && req.query.values === '2')) {
+    if (region || exclusion || (p.id === 'qld' && req.query.values === '2')) {
       let data = await fs.readFile(result.path);
       signal.throwIfAborted();
-      if(p.id==='qld'&&req.query.values==='2')data=normalizeVectorValues(data);
-      return res.type('application/x-protobuf').send(clipContourTile(data,exclusion,{z,x,y}));
+      data=await vectorTransforms.transform(data,{region,tile:{z,x,y},normalize:p.id==='qld'&&req.query.values==='2',exclusion},{signal});
+      signal.throwIfAborted();
+      if(data[0]===0x1f&&data[1]===0x8b)res.set('Content-Encoding','gzip');
+      return res.type('application/x-protobuf').send(data);
     }
     await sendFile(res, result.path, 'application/x-protobuf');
   });
+  const rasterFootprints = new Map();
+  function rasterFootprint(tile) {
+    const layout = metatileLayout(tile, config), key = `${tile.z}/${layout.x}/${layout.y}`;
+    if (rasterFootprints.has(key)) return rasterFootprints.get(key);
+    // renderBufferPx is measured in MapLibre's 512 logical pixels, independent
+    // of the output PNG density. Every sibling and the complete padded viewport
+    // must use the same regional source selection.
+    const logicalTileSize = 512, buffer = config.renderBufferPx / logicalTileSize;
+    const regions = [...new Set(layout.tiles.flatMap(t => regionCoverage(t, { buffer }).regions))];
+    const n = 2 ** tile.z, sourceTiles = [];
+    const left = Math.max(0, Math.floor(layout.x - layout.left / logicalTileSize));
+    const top = Math.max(0, Math.floor(layout.y - layout.top / logicalTileSize));
+    const right = Math.min(n - 1, Math.ceil(layout.x + (layout.width - layout.left) / logicalTileSize) - 1);
+    const bottom = Math.min(n - 1, Math.ceil(layout.y + (layout.height - layout.top) / logicalTileSize) - 1);
+    if (regions.includes('nsw')) for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) {
+      const candidate = { z: tile.z, x, y };
+      if (regionCoverage(candidate).regions.includes('nsw')) sourceTiles.push(candidate);
+    }
+    const footprint = { region: regions.length === 1 ? regions[0] : 'border', regions, nswTiles: sourceTiles };
+    rasterFootprints.set(key, footprint);
+    if (rasterFootprints.size > 128) rasterFootprints.delete(rasterFootprints.keys().next().value);
+    return footprint;
+  }
   async function styleForRaster(p, tile, profile) {
+    if(p.id==='auto') {
+      const footprint = rasterFootprint(tile);
+      const available = (await Promise.all(footprint.nswTiles.map(t => nativeZoom(providers.nsw, t)))).filter(z => z !== null);
+      const nswZoom = available.length ? Math.min(...available) : null;
+      return styles.getAuto(providers,profile,{nswZoom});
+    }
     const prepared = await styles.get(p, profile);
     const variant=p.tileMap && !isReliefOverlay(profile.id) ? prepared.atZoom(await nativeZoom(p, tile)) : prepared;
     if(variant.reliefSnapshot) {
-      const key=terrainFor(profile.id,p.id).renderKey?.(p.id,variant.reliefSnapshot,metatileLayout(tile,config));
+      const key=automaticRelief.renderKey?.(p.id,variant.reliefSnapshot,metatileLayout(tile,config));
       if(key)return variant.withReliefKey(key);
     }
     return variant;
@@ -254,7 +286,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const renderTag = priority => ['RDR', 'PREFETCH', 'PREFETCH-Z'][priority];
   async function rasterFile(p, tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
     interest?.signal?.throwIfAborted();
-    if(priority===PRIORITY.REQUEST && usesRelief(profile.id)) terrainFor(profile.id,p.id).requestMap(p.id,tile);
+    if(priority===PRIORITY.REQUEST && usesRelief(profile.id)) automaticRelief.requestMap(p.id,tile);
     const { style, revision } = await styleForRaster(p, tile, profile);
     interest?.signal?.throwIfAborted();
     const outPath = path.join(config.rasterDir, 'v2', p.id, revision, String(tile.z), String(tile.x), `${tile.y}.png`);
@@ -278,7 +310,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         // Sparse NSW coverage can change source zoom within a grid. Only save
         // siblings that use this exact style variant; never cache reduced detail
         // under another tile's higher-resolution revision.
-        const variants = p.tileMap ? await Promise.all(layout.tiles.map(t => styleForRaster(p, t, profile))) : layout.tiles.map(() => ({ revision }));
+        const variants = p.tileMap||p.id==='auto' ? await Promise.all(layout.tiles.map(t => styleForRaster(p, t, profile))) : layout.tiles.map(() => ({ revision }));
         const outputs = layout.tiles.filter((_, i) => variants[i].revision === revision).map(t => ({
           ...t, outPath: path.join(config.rasterDir, 'v2', p.id, revision, String(t.z), String(t.x), `${t.y}.png`),
         }));
@@ -331,7 +363,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
           const cancel=new AbortController(),signal=AbortSignal.any([lifetime.signal,cancel.signal]);
           const settled=await Promise.allSettled(terrainProviders.filter(p=>p?.type==='vector').map(async provider=>{
             try {
-              const release=await terrainFor(profile.id,provider.id).acquireMap(provider.id,tile,{signal});
+              const release=await automaticRelief.acquireMap(provider.id,tile,{signal});
               if(signal.aborted){release();signal.throwIfAborted();}
               terrainLeases.push(release);
             }catch(error){cancel.abort(error);throw error;}
@@ -345,7 +377,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         }
         activeRasterRequests++;
         const focus = requestFocus.observe(req.ip, tile), interest = { ...focus.forTile(tile), signal: lifetime.signal };
-        const finish = prefetch.begin(`${profile.id}@${profile.prefetchToken||profile.token}:${p?.id || 'auto'}:${layers}`, tile, focus);
+        const finish = prefetch.begin(`${profile.noHillshade?'default-no-hillshade':profile.id}@${profile.prefetchToken||profile.token}:${p?.id || 'auto'}:${layers}`, tile, focus);
         let success = false;
         try {
           const result = await (p ? rasterFile(p, tile, PRIORITY.REQUEST, 0, interest, profile) : automaticRasterFile(tile, PRIORITY.REQUEST, 0, interest, profile));
@@ -359,6 +391,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     } finally { lifetime.close(); for(const release of terrainLeases)release(); }
   }
   async function automaticRasterFile(tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
+    const footprint=rasterFootprint(tile);
+    if(footprint.region==='world'&&providers.world)return rasterFile(providers.world,tile,priority,rank,interest,profile);
+    if(footprint.region==='border'&&providers.world&&!usesRelief(profile.id))return rasterFile(automaticProvider,tile,priority,rank,interest,profile);
     const area = coverage(tile);
     if (priority === PRIORITY.REQUEST) L.log('AUTO', `${tile.z}/${tile.x}/${tile.y}: ${area.region === 'border' ? 'QLD + NSW border' : area.region.toUpperCase()} vectors`);
     if (area.region === 'qld') return rasterFile(providers.qld, tile, priority, rank, interest, profile);
@@ -386,18 +421,19 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x']);
     res.set('Cache-Control', 'no-cache').json({
       routing: routeReview?{href:'/routing/'}:null,
-      defaultProvider: config.defaultProvider, defaultProfile: config.defaultProfile === 'nsw-2m' && !contours.dataset ? 'readable' : config.defaultProfile,
+      defaultProvider: config.defaultProvider, defaultProfile: ['readable','classic','default-no-hillshade'].includes(config.defaultProfile)||(config.defaultProfile === 'nsw-2m' && !contours.dataset) ? 'default' : config.defaultProfile,
       profiles: available.filter(p => p.id !== 'mobile-3x' || !available.some(other => other.id === 'mobile')).map(p => {
-        const id = p.id === 'mobile-3x' ? 'mobile' : p.id;
-        return { id, name: id === 'mobile' ? 'Mobile' : p.name, aliases: p.id === 'mobile-3x' ? ['mobile-3x'] : [],
+        const id = p.id === 'mobile-3x' ? 'mobile' : p.id==='readable'?'default':p.id;
+        return { id, name: id === 'mobile' ? 'Mobile' : id==='default'?'Default':p.name, aliases: p.id === 'mobile-3x' ? ['mobile-3x'] : id==='default'?['readable','classic','default-no-hillshade']:[],
           hidden: hidden.has(id), factor: p.factor, refined: p.refined, raster: `${origin(req)}/${id}/{z}/{x}/{y}.png`,
+          ...(id==='default'?{rasterNoHillshade:`${origin(req)}/default-no-hillshade/{z}/{x}/{y}.png`}:{}),
           ...(p.contourDataset ? { contourRevision: p.contourDataset.revision } : {}),
           ...(p.reliefDatasets ? { relief: p.reliefDatasets } : {}),
-          ...(usesRelief(p.id)?{rasterReady:`${origin(req)}/ready/${id}/{z}/{x}/{y}.png`,overlay:isReliefOverlay(p.id),reliefSource:usesMosaicRelief(p.id)?'mosaic':'survey'}:{}) };
+          ...(usesRelief(p.id)?{rasterReady:`${origin(req)}/ready/${id}/{z}/{x}/{y}.png`,overlay:isReliefOverlay(p.id),reliefSource:'survey'}:{}) };
       }),
-      automatic: { raster: `${origin(req)}/raster/{z}/{x}/{y}.png`, tileSize: config.tilePx, maxzoom: Math.min(MAX_MAP_ZOOM, providers.qld.maxzoom), bounds: [137.8, -37.6, 162.7, -9], attribution: `${providers.qld.attribution}; ${providers.nsw.attribution}`,
+      automatic: { style:'/styles/auto.json', raster: `${origin(req)}/raster/{z}/{x}/{y}.png`, tileSize: config.tilePx, maxzoom: Math.min(MAX_MAP_ZOOM, providers.qld.maxzoom), bounds: [-180,-85.05112878,180,85.05112878], attribution: `${providers.qld.attribution}; ${providers.nsw.attribution}; ${providers.world?.attribution||'Esri'}`,
         renderGrid:{metatileSize:config.metatileSize,bufferPx:config.renderBufferPx} },
-      providers: Object.values(providers).map(p => ({
+      providers: Object.values(providers).filter(p=>!p.hidden).map(p => ({
         id: p.id, name: p.name, type: p.type, bounds: p.bounds, center: p.center, zoom: p.zoom,
         minzoom: p.minzoom, maxzoom: Math.min(MAX_MAP_ZOOM, p.maxzoom), tileSize: p.type === 'raster' ? 256 : config.tilePx,
         attribution: p.attribution, style: `/styles/${p.id}.json`,
@@ -410,6 +446,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.set('Cache-Control', 'no-store').json(contours.status());
   });
   async function style(req, res) {
+    if(req.params.provider==='auto') {
+      const prepared=await styles.getAuto(providers,await profileFor(req),{browser:true});
+      return res.set('Cache-Control','no-cache').json(absoluteStyle(prepared.style,origin(req)));
+    }
     const p = providerFor(req);
     const browserStyle = absoluteStyle((await styles.get(p, await profileFor(req))).style, origin(req));
     // Bypass previously cached raw Esri tiles without invalidating PNG caches.
@@ -421,9 +461,14 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       // their own complete pyramid. Keep this browser option out of native
       // rendering styles and their existing cache revisions.
       const tiles = `${origin(req)}/vector/${p.id}/{z}/{x}/{y}.pbf`;
-      if (source.type === 'vector' && source.tiles?.length === 1 && source.tiles[0] === tiles) {
+      if (source.type === 'vector' && source.tiles?.length && source.tiles.every(url => url.split('?')[0] === tiles)) {
         source.sparse = true;
-        source.tiles = [`${tiles}?sparse=1`];
+        source.tiles = source.tiles.map(url => {
+          const query = new URLSearchParams(url.split('?')[1] || ''); query.set('sparse', '1');
+          // Keep XYZ template braces intact and retain prepared/study contour
+          // exclusions when a native source is cloned for fallback coverage.
+          return `${tiles}?${query}`;
+        });
       }
     }
     res.set('Cache-Control', 'no-cache').json(browserStyle);
@@ -431,27 +476,31 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   app.get('/style.json', style);
   app.get('/styles/:provider.json', style);
   app.get('/styles/:profile/:provider.json', style);
-  app.get('/contours/nsw/:revision/:z/:x/:y.pbf', async (req, res) => {
+  app.get('/contours/nsw/:revision/:z/:x/:y.pbf', fileRequest(async (req, res, signal) => {
     const tile = parseTile(req.params, 22);
     if (!tile) throw httpError('Invalid contour tile coordinates', 400);
     const exclusion=contourExclusion(req.query.excludeContours);
+    const region=req.query.region;
+    if(region!==undefined&&region!=='nsw')throw httpError('Invalid contour region',400);
     const original = await contours.readTile(req.params.revision, tile);
     res.set('Cache-Control', 'public, max-age=31536000, immutable');
     if (!original) return res.status(204).end();
-    const data=clipContourTile(original,exclusion,tile);
+    const data=region||exclusion?await vectorTransforms.transform(original,{region,tile,exclusion},{signal}):original;
+    signal.throwIfAborted();
     res.type('application/x-protobuf');
     if (data[0] === 0x1f && data[1] === 0x8b) res.set('Content-Encoding', 'gzip');
     res.send(data);
+  }));
+  app.get('/api/relief', (req,res) => {
+    if (['hillshade-mosaic', 'hillshade-mosaic-overlay'].includes(req.query.profile)) throw httpError('Mosaic hillshade has been removed',404);
+    res.set('Cache-Control','no-store').json(automaticRelief.status());
   });
-  app.get('/api/relief', (req,res) => res.set('Cache-Control','no-store').json(terrainFor(req.query.profile,'qld').status()));
   app.get('/api/relief/changes/:provider/:from/:to', (req,res) => res.set('Cache-Control','no-store')
     .json(automaticRelief.changes?.(req.params.provider,req.params.from,req.params.to)||{tiles:null}));
-  app.get('/api/relief/mosaic/changes/:provider/:from/:to', (req,res) => res.set('Cache-Control','no-store')
-    .json(terrainFor('hillshade-mosaic',req.params.provider).changes?.(req.params.provider,req.params.from,req.params.to)||{tiles:null}));
-  for(const [prefix,profile] of [['relief-auto','hillshade'],['relief-auto-mosaic','hillshade-mosaic']])app.get(`/${prefix}/:provider/:snapshot/:z/:x/:y.png`, async (req,res) => {
+  app.get('/relief-auto/:provider/:snapshot/:z/:x/:y.png', async (req,res) => {
     const tile = parseTile(req.params, MAX_MAP_ZOOM);
     if (!tile) throw httpError('Invalid relief tile coordinates',400);
-    const result = await terrainFor(profile,req.params.provider).readTile(req.params.provider,req.params.snapshot,tile,
+    const result = await automaticRelief.readTile(req.params.provider,req.params.snapshot,tile,
       // Native metatile buffers are speculative. rasterFile already queues
       // the requested map footprint; browser source requests queue themselves.
       {base:req.query.base,priority:resourcePriority(req),enqueue:req.get('X-QTopo-Priority')==null,manual:relief});
@@ -467,12 +516,24 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.set('Cache-Control', result.immutable ? 'public, max-age=31536000, immutable' : 'no-store');
     res.type('image/png').send(result.data);
   });
-  app.get('/overlays/hillshade/light-v1/:z/:x/:y.png', fileRequest(async (req, res, signal) => {
+  app.get(['/overlays/hillshade/light-v1/:z/:x/:y.png','/overlays/hillshade/light-v2/:z/:x/:y.png'], fileRequest(async (req, res, signal) => {
     const tile = parseTile(req.params, MAX_MAP_ZOOM);
     if (!tile) throw httpError('Invalid Light hillshade tile', 400);
     const result = await lightHillshade.readTile(tile, holdFile);
     signal.throwIfAborted(); headers(res, (result.empty ? config.emptyTTL : LIGHT_HILLSHADE_TTL) / 1000);
     await sendFile(res, result.path, 'image/png');
+  }));
+  app.get('/overlays/hillshade/global-vector-v2/:z/:x/:y.png', fileRequest(async (req,res,signal) => {
+    const tile=parseTile(req.params,MAX_MAP_ZOOM);
+    if(!tile)throw httpError('Invalid global vector hillshade tile',400);
+    if(actions.cacheBusy)throw httpError('Rendered tiles are being cleared; please retry shortly.',503);
+    const profile={id:'global-vector-hillshade',name:'Global vector hillshade',factor:1,revision:2,noHillshade:true};
+    const interest={...requestFocus.observe(req.ip,tile).forTile(tile),signal};
+    activeRasterRequests++;
+    try {
+      const result=await rasterFile(providers['world-hillshade'],tile,PRIORITY.REQUEST,0,interest,profile);
+      signal.throwIfAborted();await deliverRaster(res,result,profile);
+    } finally {activeRasterRequests--;}
   }));
   const stravaTile=fileRequest(async(req,res,signal)=>{
     const tile=parseTile(req.params,15);if(!tile)throw httpError('Invalid heatmap tile',400);
@@ -529,15 +590,22 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   }
   app.use('/fonts', express.static(config.fontDir));
   app.get('/resources/:provider/fonts/:fontstack/:range.pbf', fileRequest(async (req, res, signal) => {
-    const p = providerFor(req, 'vector');
-    const { fontstack, range } = req.params;
+    const {range}=req.params;
+    let fontstack=req.params.fontstack,providerId=req.params.provider;
+    if(providerId==='auto') {
+      const resolved=fontstack==='Open Sans Regular,Arial Unicode MS Regular'?{provider:'local',fontstack}:combinedGlyphRequest(fontstack);
+      if(!resolved)throw httpError('Invalid combined font resource',400);
+      providerId=resolved.provider;fontstack=resolved.fontstack;
+    }
+    const p=providerId==='local'?null:providerFor({...req,params:{...req.params,provider:providerId}},'vector');
     const match = /^(\d+)-(\d+)$/.exec(range);
     if (!match || Number(match[1]) % 256 || Number(match[2]) !== Number(match[1]) + 255 || Number(match[2]) > 65535 || !/^[\p{L}\p{N} ,_-]{1,200}$/u.test(fontstack)) throw httpError('Invalid font resource', 400);
     // Review contour labels share the basemap's glyph URL. Their bundled font
     // is not present in the state publisher's font service.
-    if(fontstack==='Open Sans Regular,Arial Unicode MS Regular') {
+    if(providerId==='local'||fontstack==='Open Sans Regular,Arial Unicode MS Regular') {
       const bundled=path.join(config.fontDir,fontstack,`${range}.pbf`);
       if(await fs.stat(bundled).then(s=>s.isFile()).catch(()=>false)){headers(res);return sendFile(res,bundled,'application/x-protobuf');}
+      if(providerId==='local')throw httpError('Bundled font resource unavailable',404);
     }
     const url = `${p.resourceBase}/fonts/${encodeURIComponent(fontstack)}/${range}.pbf`;
     const file = path.join(config.resourceDir, 'v2', p.id, hash(url), `${range}.pbf`);
@@ -550,7 +618,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const p = providerFor(req, 'vector');
     const name = req.params.file;
     if (!/^sprite(@2x)?\.(png|json)$/.test(name)) throw httpError('Invalid sprite resource', 400);
-    const url = `${p.resourceBase}/sprites/${name}`;
+    const url = `${p.spriteBase||p.resourceBase+'/sprites'}/${name}`;
     const kind = name.endsWith('.png') ? 'image' : 'json';
     const file = path.join(config.resourceDir, 'v2', p.id, hash(url), name);
     await holdFile(file);
@@ -578,9 +646,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         renderMemoryGuard: config.renderMemoryGuard, renderMemoryHeadroomMb: config.renderMemoryHeadroomMb, renderMemoryHeadroomPercent: config.renderMemoryHeadroomPercent, renderMemoryInitialWorkerMb: config.renderMemoryInitialWorkerMb, renderWorkerMaxRssMb: config.renderWorkerMaxRssMb,
         requestReprioritize: config.requestReprioritize, requestPanThreshold: config.requestPanThreshold, prefetchPreempt: config.prefetchPreempt,
         requestTimeoutSeconds: config.requestTimeoutMs / 1000, cacheMaxBytes: config.cacheMaxBytes, cacheMinFreeBytes: config.cacheMinFreeBytes,
-        upstreamConcurrency: config.upstreamConcurrency, prefetchConcurrency: config.prefetchConcurrency, prefetchQueueLimit: config.prefetchQueueLimit, prefetchRadius: config.prefetchRadius, prefetchZoom: config.prefetchZoom },
-      providers: Object.keys(providers), renderer: renderStats, cache: cacheStats, prefetch: prefetch.stats,
-      requests: requests.stats, styles: styles.stats, contours: contours.status(), relief: automaticRelief.status(), reliefMosaic: mosaicRelief.status(),
+        upstreamConcurrency: config.upstreamConcurrency, vectorTransformWorkers:config.vectorTransformWorkers, prefetchConcurrency: config.prefetchConcurrency, prefetchQueueLimit: config.prefetchQueueLimit, prefetchRadius: config.prefetchRadius, prefetchZoom: config.prefetchZoom },
+      providers: Object.keys(providers), renderer: renderStats, vectorTransforms:vectorTransforms.stats, cache: cacheStats, prefetch: prefetch.stats,
+      requests: requests.stats, styles: styles.stats, contours: contours.status(), relief: automaticRelief.status(),
     };
   }
   app.use(['/status', '/status.html', '/status.js', '/status.css', '/readyz'], (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
@@ -629,12 +697,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   });
   const healthTimer = setInterval(status, 5000); healthTimer.unref();
   return { app, providers, actions, storage, start: () => {
-    for(const service of reliefServices)service.start(() => activeRasterRequests > 0 || renderer.stats?.queuedByPriority?.requested > 0 || renderer.stats?.activeByPriority?.requested > 0);
+    automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queuedByPriority?.requested > 0 || renderer.stats?.activeByPriority?.requested > 0);
     return contours.start();
   }, async close() {
     stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); cache.close?.();routeReview?.close();
     await storage.close(); // Finish structured-cache eviction before closing its index.
-    return Promise.all([contours.close(), relief.close(), ...reliefServices.map(s=>s.close())]);
+    return Promise.all([vectorTransforms.close(),contours.close(), relief.close(), automaticRelief.close()]);
   } };
 }
 async function main() {

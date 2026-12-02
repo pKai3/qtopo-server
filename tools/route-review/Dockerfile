@@ -7,11 +7,11 @@ ARG REVIEW_REVISION=development
 WORKDIR /usr/src/app
 COPY server.js ./server.js
 COPY lib/config.js ./lib/config.js
-COPY public/index.html public/viewer.js public/map-search.mjs public/navigation.css public/navigation.mjs ./public/
+COPY public/ ./public/
 COPY admin/status.html ./admin/status.html
 # Deliberately do not copy dem_arcgis.py, fetch-relief.py or lib/relief*.js:
 # the image supplies those, independently maintained by the DEM project.
-COPY scripts/route-review-server.js scripts/route-study-jobs.js scripts/prepare-route-study.py scripts/fetch-route-water.py scripts/add-review-water.py scripts/add-endpoint-review.py scripts/add-recording-review.py scripts/prepare-qld-review.py ./scripts/
+COPY scripts/route-review-server.js scripts/route-study-jobs.js scripts/prepare-route-study.py scripts/route_display.py scripts/fetch-route-water.py scripts/add-review-water.py scripts/add-endpoint-review.py scripts/add-recording-review.py scripts/prepare-qld-review.py ./scripts/
 COPY tools/route-review/ ./tools/route-review/
 ENV REVIEW_DATA_DIR=/review-data REVIEW_STUDIES_DIR=/review-studies \
     REVIEW_DEM_FETCHER_DIR=/usr/src/app/scripts TMPDIR=/review-studies/.tmp \

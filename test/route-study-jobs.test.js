@@ -30,6 +30,22 @@ test('new study requests require one valid source, bounded coordinates and margi
     {title:'x',gpx:22}])assert.throws(()=>validateRequest(bad));
 });
 
+test('explicit study bounds ignore automatic margin and failed GPX areas can be revised without replacing recordings',async t=>{
+  const bounds=[151.99,-28.01,152.01,-27.99];
+  assert.deepEqual(validateRequest({...endpoint,bounds,marginMetres:2000}).bounds,bounds);
+  assert.throws(()=>validateRequest({...endpoint,bounds:[152,-28.01,152.01,-27.99]}),/every required/);
+  const root=await directory(t);let calls=0;
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async()=>{calls++;return 1;}});t.after(()=>jobs.close());
+  const gpx='<gpx><trk><trkseg><trkpt lon="152" lat="-28"/><trkpt lon="152.001" lat="-28.001"/></trkseg></trk></gpx>';
+  const job=jobs.create({title:'GPX area',gpx});await until(()=>jobs.get(job.id).state==='error');
+  const draft=jobs.draft(job.id);assert.equal(draft.kind,'recording');assert.equal(draft.recording.points.length,2);
+  jobs.revise(job.id,{bounds});await until(()=>jobs.get(job.id).state==='error'&&calls===2);
+  assert.deepEqual(jobs.draft(job.id).planningBounds,bounds);
+  assert.equal(await fs.readFile(path.join(root,job.id,'original.gpx'),'utf8'),gpx);
+  jobs.revise(job.id,{bounds:null,marginMetres:100});await until(()=>jobs.get(job.id).state==='error'&&calls===3);
+  assert.equal(jobs.draft(job.id).bounds,undefined);assert.notDeepEqual(jobs.draft(job.id).planningBounds,bounds);
+});
+
 test('jobs run serially, publish only on success and reload completed output',async t=>{
   const root=await directory(t);let running=0,peak=0,releases=[],published=[];
   const runner=async({jobDir})=>{running++;peak=Math.max(peak,running);await new Promise(r=>releases.push(r));await fakeOutput(jobDir);running--;return 0;};
@@ -87,11 +103,11 @@ test('failed endpoint studies reopen and revise the same job while retaining che
   await fs.writeFile(path.join(terrain,'download-budget.json'),'old ledger');
   await fs.writeFile(path.join(terrain,'selection.json'),'old bounds');
   const draft=jobs.draft(job.id);assert.deepEqual(draft.waypoints,[[152.0005,-28.0002]]);
-  const revised={...draft,marginMetres:100};
+  const {planningBounds,...editable}=draft,revised={...editable,marginMetres:100};
   assert.equal(jobs.revise(job.id,revised).id,job.id);
   assert.throws(()=>jobs.revise(job.id,revised),/Only failed/);
   await until(()=>jobs.get(job.id).state==='error'&&calls===2);
-  assert.deepEqual(jobs.draft(job.id),revised);
+  const {planningBounds:updatedBounds,...updated}=jobs.draft(job.id);assert.deepEqual(updated,revised);assert.notDeepEqual(updatedBounds,planningBounds);
   assert.equal(await fs.readFile(path.join(terrain,'chunks','verified.tif'),'utf8'),'unchanged terrain');
   assert.equal(fss.existsSync(path.join(terrain,'download-budget.json')),false);
   assert.equal(fss.existsSync(path.join(terrain,'selection.json')),false);
@@ -228,6 +244,44 @@ test('coverage deduplicates failed requests and retries only on explicit request
   const ready=jobs.coverage(request);assert.equal(ready.state,'ready');assert.equal(ready.id,null);assert.equal(calls,2);
 });
 
+test('explicit area edits persist behind active coverage and rebase onto the completed terrain',async t=>{
+  const root=await directory(t),base=path.join(root,'base'),jobsDir=path.join(root,'jobs');await fs.mkdir(base);
+  const original=await terrainFixture(base,'route'),baseSnapshot={case:original,directory:path.join(base,'route')};
+  let snapshot=baseSnapshot,release,calls=0;
+  const chosen=[151.99,-28.02,152.08,-27.99],published=[];
+  const options={studiesDir:jobsDir,basePack:base,statfs:ampleDisk,getCaseSnapshot:()=>snapshot,
+    runner:async({jobDir})=>{
+      calls++;
+      if(calls===1)await new Promise(r=>release=r);
+      const request=JSON.parse(await fs.readFile(path.join(jobDir,'request.json'),'utf8'));
+      if(calls===2) {
+        assert.deepEqual(request.requestedBounds,chosen);
+        assert.deepEqual(request.bounds,published[0].bounds,'retain the region finished while this edit was queued');
+        const input=JSON.parse(await fs.readFile(path.join(jobDir,'input-case.json'),'utf8'));
+        assert.equal(input.case.assetRevision,published[0].assetRevision);
+        assert.equal(input.directory,snapshot.directory);
+      }
+      const output=path.join(jobDir,'output'),c=await terrainFixture(output,'route',{spacing:5000,water:true});
+      if(request.requestedBounds)c.requestedBounds=request.requestedBounds;
+      await fs.writeFile(path.join(output,'case.json'),JSON.stringify(c));return 0;
+    },onReady:(c,output)=>{snapshot={case:c,directory:path.join(output,c.id)};published.push(c);}};
+  const clock=Date.now();t.mock.method(Date,'now',()=>clock);
+  const jobs=createStudyJobs(options),body={caseId:'route',segments:[{start:0,end:2,waypoints:[]}]};
+  const a=jobs.coverage(body);await until(()=>release);
+  const b=jobs.coverage({...body,bounds:chosen});
+  assert.notEqual(b.id,a.id);assert.equal(b.state,'queued');assert.equal(b.requestMatched,true);
+  assert.equal(Date.parse(b.createdAt),Date.parse(a.createdAt)+1,'same-clock edits have an unambiguous persisted replay order');
+  assert.equal(jobs.coverage({...body,bounds:chosen}).id,b.id);
+  const persisted=JSON.parse(await fs.readFile(path.join(jobsDir,b.id,'request.json'),'utf8'));
+  assert.deepEqual(persisted.requestedBounds,chosen,'chosen box is durable before the earlier job completes');
+  release();await until(()=>jobs.get(b.id).state==='ready');
+  assert.equal(calls,2);assert.deepEqual(snapshot.case.requestedBounds,chosen);
+  assert.equal(jobs.coverage({...body,bounds:chosen}).id,null);
+  jobs.close();snapshot=baseSnapshot;
+  const restored=createStudyJobs(options);t.after(()=>restored.close());
+  assert.equal(restored.get(b.id).state,'ready');assert.deepEqual(snapshot.case.requestedBounds,chosen);assert.equal(calls,2);
+});
+
 test('retry keeps a complete output for worker identity validation instead of deleting or republishing it directly',async t=>{
   const root=await directory(t);let calls=0,published=0,original;
   const runner=async({jobDir})=>{
@@ -308,6 +362,98 @@ test('coverage publications preserve route identity, old revision URLs and repla
   const afterRestart=(await request('/data/manifest.json')).json();assert.equal(afterRestart.cases[0].assetRevision,b.id);assert.equal(afterRestart.cases.length,1);
   assert.equal((await request(`/data/route/revisions/${a.id}/contours/12/1/2.pbf`)).text,'tile revision 1');
   assert.equal((await request('/data/route/contours/12/1/2.pbf')).text,'tile revision 2');assert.equal(calls,2);
+});
+
+test('numeric routing publishes before display finishes and display refresh does not rehash the DEM',async t=>{
+  const root=await directory(t),base=path.join(root,'base'),studies=path.join(root,'jobs'),vendor=path.join(root,'vendor');
+  await fs.mkdir(base);await fs.mkdir(vendor);
+  await fs.writeFile(path.join(base,'manifest.json'),JSON.stringify({version:2,datasetId:'d'.repeat(64),cases:[]}));
+  for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendor,name),'fixture');
+  let release;const hashed=[];
+  const runner=async({jobDir})=>{
+    const request=JSON.parse(await fs.readFile(path.join(jobDir,'request.json'),'utf8')),output=path.join(jobDir,'output');
+    const c=await terrainFixture(output,request.id,{kind:'endpoints',water:true}),proofs={...c.files};
+    delete c.files['hillshade.png'];delete c.files['contours.mbtiles'];
+    c.display={contours:{state:'building',workers:6},hillshade:{state:'building',workers:2}};
+    c.studyInputFiles={request:createHash('sha256').update(await fs.readFile(path.join(jobDir,'request.json'))).digest('hex')};
+    await fs.writeFile(path.join(output,'case.json'),JSON.stringify(c));
+    await fs.writeFile(path.join(jobDir,'progress.json'),JSON.stringify({phase:'display',display:{...c.display,workerLimit:8,
+      contours:{...c.display.contours,message:`Tracing ${jobDir}/output/private-dem.tif`,internalPath:jobDir}}}));
+    await new Promise(r=>release=r);
+    c.files=proofs;c.display={contours:{state:'ready'},hillshade:{state:'ready'}};
+    await fs.writeFile(path.join(output,'case.json'),JSON.stringify(c));return 0;
+  };
+  const server=createReviewServer({dataDir:base,vendorDir:vendor,studiesDir:studies,studyStatfs:ampleDisk,studyRunner:runner,
+    hashAsset:file=>{hashed.push(file);return createHash('sha256').update(fss.readFileSync(file)).digest('hex');}});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  const created=await (await fetch(origin+'/api/studies',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(endpoint)})).json();
+  await until(async()=>{const manifest=await(await fetch(origin+'/data/manifest.json')).json();return manifest.cases.length===1;});
+  const early=await(await fetch(origin+'/data/manifest.json')).json();assert.equal(early.cases[0].display.contours.state,'building');
+  const running=await(await fetch(origin+`/api/studies/${created.id}`)).json();assert.equal(running.routingReady,true);assert.equal(running.state,'running');
+  assert.equal(running.display.workerLimit,8);assert.equal(running.display.contours.workers,6);
+  assert.ok(!JSON.stringify(running).includes(studies),'display status must not disclose private paths');
+  assert.equal(running.display.contours.internalPath,undefined);
+  assert.equal((await fetch(origin+`/data/${created.id}/hillshade.png`)).status,404);
+  release();await until(async()=>(await(await fetch(origin+`/api/studies/${created.id}`)).json()).state==='ready');
+  const ready=await(await fetch(origin+'/data/manifest.json')).json();assert.equal(ready.cases[0].assetRevision,early.cases[0].assetRevision);
+  assert.notEqual(ready.cases[0].displayRevision,early.cases[0].displayRevision);
+  assert.equal(hashed.filter(file=>file.endsWith('/elevation.f32')).length,1);
+  assert.equal((await fetch(origin+`/data/${created.id}/hillshade.png`)).status,200);
+});
+
+test('older display retries cannot replace newer area metadata or expanded terrain, including after restart',async t=>{
+  for(const mode of ['created','coverage'])await t.test(mode,async t=>{
+    const root=await directory(t),base=path.join(root,'base'),studies=path.join(root,'jobs'),vendor=path.join(root,'vendor');
+    await fs.mkdir(base);await fs.mkdir(vendor);
+    const initial=mode==='coverage'?await terrainFixture(base,'route',{kind:'endpoints',water:true}):null;
+    await fs.writeFile(path.join(base,'manifest.json'),JSON.stringify({version:2,datasetId:'e'.repeat(64),cases:initial?[initial]:[]}));
+    for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendor,name),'fixture');
+    let calls=0;
+    const runner=async({jobDir})=>{
+      const requestBytes=await fs.readFile(path.join(jobDir,'request.json')),request=JSON.parse(requestBytes),output=path.join(jobDir,'output');
+      const call=++calls,id=request.targetCaseId||request.id;
+      const c=call===3?JSON.parse(await fs.readFile(path.join(output,'case.json'),'utf8'))
+        :await terrainFixture(output,id,{kind:'endpoints',water:true,spacing:call===2&&mode==='created'?5000:1000});
+      if(call<3)c.requestedBounds=request.requestedBounds||request.bounds;
+      c.studyInputFiles={request:createHash('sha256').update(requestBytes).digest('hex')};
+      c.display={contours:{state:'ready'},hillshade:{state:call===1?'error':'ready'}};
+      if(call===1)delete c.files['hillshade.png'];
+      else {
+        const bytes=Buffer.from(call===2?'current shade':'finished old shade');
+        await fs.writeFile(path.join(output,id,'hillshade.png'),bytes);
+        c.files['hillshade.png']={bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+      }
+      await fs.writeFile(path.join(output,'case.json'),JSON.stringify(c));
+      await fs.writeFile(path.join(jobDir,'progress.json'),JSON.stringify({phase:'ready',display:c.display}));return 0;
+    };
+    const options={dataDir:base,vendorDir:vendor,studiesDir:studies,studyRunner:runner,studyStatfs:ampleDisk};
+    let server=createReviewServer(options),origin;
+    const listen=async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));origin=`http://127.0.0.1:${server.address().port}`;};
+    await listen();t.after(()=>new Promise(r=>server.close(r)));
+    const request=async(url,body)=>fetch(origin+url,body?{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+    const segments=[{endpoints:endpoint.endpoints,waypoints:[]}],oldBox=[151.99,-28.01,152.01,-27.99];
+    const first=await(await request(mode==='created'?'/api/studies':'/api/studies/coverage',mode==='created'
+      ?{...endpoint,bounds:oldBox}:{caseId:'route',segments,bounds:oldBox})).json();
+    const id=mode==='created'?first.id:'route';
+    await until(async()=>(await(await request(`/api/studies/${first.id}`)).json()).state==='ready');
+    const newBox=mode==='created'?[151.96,-28.03,152.06,-27.97]:[151.991,-28.009,152.009,-27.991];
+    const newer=await(await request('/api/studies/coverage',{caseId:id,segments,bounds:newBox})).json();
+    await until(async()=>(await(await request(`/api/studies/${newer.id}`)).json()).state==='ready');
+    const current=(await(await request('/data/manifest.json')).json()).cases[0];
+    assert.equal(current.assetRevision,newer.id);assert.deepEqual(current.requestedBounds,newBox);
+    assert.equal((await request(`/api/studies/${first.id}/retry`,{})).status,202);
+    await until(async()=>(await(await request(`/api/studies/${first.id}`)).json()).state==='ready'&&calls===3);
+    assert.deepEqual((await(await request('/data/manifest.json')).json()).cases[0],current);
+    assert.equal(await(await request(`/data/${id}/hillshade.png`)).text(),'current shade');
+    assert.equal((await request(`/data/${id}/contours/12/1/2.pbf`)).status,204);
+    const oldOutput=JSON.parse(await fs.readFile(path.join(studies,first.id,'output','case.json'),'utf8'));
+    assert.equal(oldOutput.display.hillshade.state,'ready','superseded work remains completed on disk');
+    await new Promise(r=>server.close(r));server=createReviewServer(options);await listen();
+    assert.deepEqual((await(await request('/data/manifest.json')).json()).cases[0],current);
+    assert.equal(await(await request(`/data/${id}/hillshade.png`)).text(),'current shade');
+    assert.equal(calls,3);
+  });
 });
 
 test('local API persists and publishes studies without exposing originals or allowing foreign writes',async t=>{

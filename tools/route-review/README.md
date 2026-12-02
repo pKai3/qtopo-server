@@ -144,9 +144,13 @@ The comparison table and collapsible elevation chart sample both paths every 5 m
 
 The full QTopo basemap stays beneath the study, including trails, place labels,
 and areas outside the prepared DEM. **Map layers** contains the basemap selector,
-**Off / Light / Compute / Mosaic** hillshade choices, Strava display filters and
-opacity sliders. Light uses Esri World Hillshade; Compute reuses prepared study
-shade where available. Display preferences do not affect the route calculation.
+**Off / Light / Global vector / Study DEM** hillshade choices, Strava display filters
+and opacity sliders. Light uses Esri World Hillshade raster tiles. Global vector
+uses World Hillshade v2 polygons, capped at 40% shadow strength when its slider is
+at 100%; its copied PNG URL is `/overlays/hillshade/global-vector-v2/{z}/{x}/{y}.png`.
+Study DEM reuses prepared study shade where available. Its 0–100% slider scales
+the image opacity from 0–70%: 50% on the slider applies 35% opacity. These shading
+choices do not stack. Display preferences do not affect the route calculation.
 Routing status and failures remain above the map; detailed settings and costs
 are collapsible. The elevation profile stays visible during recalculation.
 
@@ -183,7 +187,7 @@ For a deliberate crossing, put required stops on either side, expand **Straight-
 
 Sections, ordered waypoints, names, notes, drawings and routing settings autosave in this browser's local storage. Use the same browser and address. **Export review** gives JSON for backup or sharing. Import merges data, retaining conflicting edits separately; importing identical data again does not duplicate it. Explicit imported routing settings are applied to all sections; legacy reviews without settings keep the current settings. Known earlier packs migrate without changing their old saved reviews. Unrelated packs are rejected. Automatic attempts are recalculated, not stored as authoritative tracks in the review JSON.
 
-**Export sections GPX** retains original coordinates/elevations, separate tracks for each selected section and track segments at recording gaps. Required stops are separate GPX waypoints; they do not alter the original recording. **Export attempt GPX** exports the selected calculated path with a provisional-model description. **Export GPX** under alternatives exports the chosen drawing. Exports offer download and copy options.
+**Export sections GPX** retains original coordinates/elevations, separate tracks for each selected section and track segments at recording gaps. Required stops are separate GPX waypoints; they do not alter the original recording. **Export route GPX** beside the route status exports the selected complete calculated path with a provisional-model description and required stops. It stays disabled while any leg is unfinished. **Export GPX** under alternatives exports the chosen drawing. Exports offer download and copy options.
 
 Browser edits are not written to the server or automatically sent to an agent. Share the review JSON when ready to discuss your choices, and keep a backup before clearing browser data or changing machines.
 
@@ -195,3 +199,13 @@ python3 -m unittest discover -s test -p 'test_*review.py'
 ```
 
 Tests cover terrain registration/nodata, ground distance and profile sampling, original sections/gaps, review migration and merging, ordered waypoint persistence, exports, worker cancellation/cache behaviour, routing constraints and the server asset boundary. Private crops are verified during preparation and loading; real case routing and browser interactions are also checked during development.
+
+### Terrain area and background map products
+
+Before creating a study, review the proposed download rectangle. Drag any edge or corner, enter exact bounds, or reset to the automatic route margin. The rectangle must contain every required route point. The optional grayscale exterior highlights the selected area. **Edit terrain area** adjusts an existing or failed study without moving its points. Existing downloaded terrain is retained when a smaller selection is saved; expanding an area reuses checked source chunks.
+
+Routing always uses the vector basemap, including both states at a border and the global fallback elsewhere. **Map layers** chooses Basemap or Study DEM contours and Off, Light, Global vector or Study DEM hillshade, with independent opacity. Study DEM uses the prepared terrain image with a 70% opacity ceiling. Until a computed product is ready, basemap contours stay visible. The numeric routing grid and verified water publish first; contours and hillshade build concurrently in the background. `ROUTING_DISPLAY_WORKERS` controls their shared budget (8 by default: 6 contour and 2 hillshade workers). Progress and worker counts appear under Map layers. Failed display work can be retried without downloading the DEM again or invalidating a ready route.
+
+Completed routing legs appear as soon as each worker finishes. Unfinished legs remain connected by neutral dashed lines; progress reports completed legs and active workers. Verified completed legs remain visible if another leg fails, while whole-route totals and GPX export stay unavailable. Editing route geometry discards obsolete partial results.
+
+The Waypoints panel follows visit order: **A → required stops → B**. Automatic `Stop N` names follow their current positions after inserting, removing or reordering; custom names remain unchanged. New studies use a **Map points / GPX recording** toggle.

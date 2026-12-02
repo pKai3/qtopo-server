@@ -187,6 +187,7 @@ test('supervision resumes after low disk space, launches once and waits for shut
   assert.ok(launches[0].args.includes(f.config.nswContoursCatalog));
   assert.ok(launches[0].args.includes(f.root));
   assert.equal(launches[0].args[launches[0].args.indexOf('--min-free-bytes') + 1], '1234');
+  assert.equal(launches[0].args[launches[0].args.indexOf('--download-workers') + 1], '2');
   assert.equal(launches[0].options.env.TIPPECANOE_MAX_THREADS, '2');
   assert.equal(f.store.status().phase, 'waiting-space');
   assert.equal(f.store.status().completedSheets, 0, 'the old publication must not replace progress of a new preparation');
@@ -206,6 +207,27 @@ test('supervision resumes after low disk space, launches once and waits for shut
   await new Promise(resolve => setTimeout(resolve, 130));
   assert.equal(launches.length, 2, 'closing must cancel any later preparation');
   await assert.rejects(f.store.readTile(manifest.revision, TILE), { status: 503 });
+});
+
+test('parallel archive progress reports bounded actual activity without stale workers after exit', async t => {
+  let child;
+  const f=await fixture(t,true,()=>{
+    child=new EventEmitter();child.kill=()=>{child.emit('exit',0);return true;};return child;
+  });
+  await fs.mkdir(f.root,{recursive:true});
+  await fs.writeFile(f.config.nswContoursCatalog,JSON.stringify({sheets:[{bytes:100}]}));
+  await fs.writeFile(path.join(f.root,'status.json'),JSON.stringify({phase:'preparing',currentSheet:'A',activeDownloads:2,
+    activeVerifications:0,activePreparations:1,activeSheets:[{id:'A',phase:'preparing',path:'/private/A'},
+      {id:'B',phase:'downloading'},{id:'C',phase:'downloading'},{id:'/private/no',phase:'preparing'}]}));
+  await f.store.start();await f.store.refresh(true);
+  let status=f.store.status();
+  assert.equal(status.downloadWorkers,2);assert.equal(status.preparationWorkers,1);assert.equal(status.preparationThreads,2);
+  assert.equal(status.activeDownloads,2);assert.equal(status.activePreparations,1);
+  assert.deepEqual(status.activeSheets,[{id:'A',phase:'preparing'},{id:'B',phase:'downloading'},{id:'C',phase:'downloading'}]);
+  assert.doesNotMatch(JSON.stringify(status),/private|path/);
+  assert.match(f.logs.at(-1)[1],/workers: 2\/2 downloading, 0 verifying, 1\/1 preparing \(2 tool threads\)/);
+  child.emit('exit',1);await until(()=>f.store.status().nextRetryAt);
+  status=f.store.status();assert.equal(status.activeDownloads,0);assert.equal(status.activePreparations,0);assert.deepEqual(status.activeSheets,[]);
 });
 
 test('a failed importer launch schedules another attempt without requiring the retained directory to exist', async t => {

@@ -67,7 +67,7 @@ async function fixture(t) {
 test('Hillshade is optional, follows Readable and preserves both browser and native base maps before DEM preparation', async t => {
   const s = await fixture(t);
   const catalog = await (await fetch(s.url + '/api/providers')).json();
-  assert.equal(catalog.defaultProfile, 'readable');
+  assert.equal(catalog.defaultProfile, 'default');
   assert.equal(catalog.automatic.maxzoom, 18);
   assert.ok(catalog.profiles.some(p => p.id === 'hillshade'));
   for (const provider of ['qld', 'nsw']) {
@@ -81,7 +81,7 @@ test('Hillshade is optional, follows Readable and preserves both browser and nat
 
 test('transparent hillshade profiles contain only relief, bypass vector coverage and export an empty editable base',async t=>{
   const s=await fixture(t);
-  for(const id of ['hillshade-overlay','hillshade-mosaic-overlay']) {
+  for(const id of ['hillshade-overlay']) {
     const catalog=await (await fetch(s.url+'/api/providers')).json(),profile=catalog.profiles.find(p=>p.id===id);
     assert.equal(profile.overlay,true);assert.equal(profile.rasterReady,`${s.url}/ready/${id}/{z}/{x}/{y}.png`);
     for(const provider of ['qld','nsw']) {
@@ -98,7 +98,7 @@ test('transparent hillshade profiles contain only relief, bypass vector coverage
     assert.throws(()=>validateProfile(invalid),/editable base must be empty/);
   }
   await publish(s.root);await publish(s.root,'b','nsw');await s.relief.refresh(true);
-  for(const id of ['hillshade-overlay','hillshade-mosaic-overlay'])for(const provider of ['qld','nsw']) {
+  for(const id of ['hillshade-overlay'])for(const provider of ['qld','nsw']) {
     const style=await (await fetch(`${s.url}/styles/${id}/${provider}.json`)).json();
     assert.deepEqual(validateStyleMin(style),[]);assert.deepEqual(Object.keys(style.sources),[SOURCE]);
     assert.equal(style.layers.length,1);assert.equal(style.layers[0].source,SOURCE);assert.equal(style.layers[0].type,'raster');
@@ -177,8 +177,6 @@ test('Hillshade inherits live Readable edits, exports only its base and respects
   const base = { format: 1, id: 'readable', name: 'My Readable', styles: { qld: require('../styles/style.json'), nsw: require('../styles/nsw.style.json') } };
   await syncProfile(s.config, base); await catalog.refresh(true);
   const profile = catalog.get('hillshade'); assert.deepEqual(profile.styles, base.styles);
-  const mosaic=catalog.get('hillshade-mosaic');assert.deepEqual(mosaic.styles,base.styles);
-  assert.equal((await profileCLI(['export','hillshade-mosaic','-'],s.config)).styles.qld.sources[SOURCE],undefined);
   const exported = await profileCLI(['export', 'hillshade', '-'], s.config);
   assert.equal(exported.id, 'hillshade'); assert.equal(exported.styles.qld.sources[SOURCE], undefined);
   await syncProfile(s.config, { ...exported, name: 'My relief' });
@@ -186,7 +184,6 @@ test('Hillshade inherits live Readable edits, exports only its base and respects
   const token = catalog.get('hillshade').token;
   await syncProfile(s.config, { ...base, name: 'New base' }); await catalog.refresh(true);
   assert.equal(catalog.get('hillshade').token, token);
-  assert.notEqual(catalog.get('hillshade-mosaic').token,mosaic.token,'mosaic independently follows the edited Readable base');
   const malicious = structuredClone(base); malicious.styles.qld.layers.push({ id: SOURCE, type: 'background' });
   assert.throws(() => validateProfile(malicious), /reserved/);
   assert.throws(() => loadConfig({ RELIEF_DIR: '/data/raster/relief' }), /separate/);
@@ -194,4 +191,20 @@ test('Hillshade inherits live Readable edits, exports only its base and respects
   await publish(s.root, 'c', 'nsw'); await s.relief.refresh(true);
   const prepared = await createStyleCache(s.config).get(providers.nsw, { ...profile, reliefDatasets: s.relief.datasets });
   assert.equal(prepared.atZoom(null).style.sources[SOURCE].maxzoom, 17, 'DEM survives sparse NSW base branches');
+});
+
+test('retired Mosaic profile IDs cannot be imported or revived by retained profile files',async t=>{
+  const s=await fixture(t),catalog=createProfileCatalog(s.config);
+  const base={format:1,name:'Retained profile',styles:{qld:require('../styles/style.json'),nsw:require('../styles/nsw.style.json')}};
+  await fs.mkdir(s.config.profileDir,{recursive:true});
+  for(const id of ['hillshade-mosaic','hillshade-mosaic-overlay']) {
+    const document={...base,id},bytes=JSON.stringify(document),file=path.join(s.config.profileDir,`${id}.json`);
+    await fs.writeFile(file,bytes);await catalog.refresh(true);
+    assert.equal(catalog.get(id),undefined);assert.ok(catalog.list().every(p=>p.id!==id));
+    assert.throws(()=>validateProfile(document),/reserved/);
+    await assert.rejects(syncProfile(s.config,document),/reserved/);
+    await assert.rejects(profileCLI(['export',id,'-'],s.config),/Unknown/);
+    assert.equal(await fs.readFile(file,'utf8'),bytes,'retained user files are neither migrated nor deleted');
+  }
+  assert.ok(catalog.get('hillshade'));assert.ok(catalog.get('hillshade-overlay'));
 });

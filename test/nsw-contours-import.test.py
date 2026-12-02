@@ -190,6 +190,74 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(server.ranges, [])
 
 
+class SchedulingTests(unittest.TestCase):
+    def test_downloads_overlap_one_preparer_with_bounded_lookahead_and_ordered_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);catalog=root/'catalog.json'
+            sheets=[{'id':identifier,'zone':'56','name':identifier,'bytes':100,'etag':'"fixture"',
+                     'url':f'https://portal.spatial.nsw.gov.au/download/contours/56/{STEM}.zip',
+                     'bounds':[150,-34,151,-33]} for identifier in 'abcde']
+            catalog.write_text(json.dumps({'format':1,'sheets':sheets}))
+            importer=mod.Importer(root/'store',catalog,0,threads=8,download_workers=2)
+            first_pair=threading.Barrier(2);later_started={key:threading.Event() for key in 'bc'};release=threading.Event()
+            seen=[];converted=[];published=[];snapshots=[];mutex=threading.Lock()
+            def archive(sheet):
+                with mutex:seen.append(sheet['id'])
+                importer.activity(sheet,'downloading')
+                if sheet['id'] in 'ab':first_pair.wait(timeout=3)
+                if sheet['id'] in 'bc':
+                    later_started[sheet['id']].set()
+                    if not release.wait(timeout=3):raise AssertionError('Preparation did not overlap downloads')
+                with importer.state_lock:
+                    importer.state['downloadedBytes']+=sheet['bytes']
+                return importer.archive_path(sheet),{'expandedBytes':100,'sha256':sheet['id']}
+            def prepare(sheet,*_args):
+                converted.append(sheet['id'])
+                if sheet['id']=='a':
+                    self.assertTrue(all(event.wait(timeout=3) for event in later_started.values()))
+                    snapshots.append(mod.read_json(importer.root/'status.json'))
+                    self.assertEqual(set(seen),set('abc'),'prefetch must not run through the whole catalogue')
+                    release.set()
+                return {'id':sheet['id'],'archiveSha256':sheet['id']}
+            def publish(_catalog,revision,prepared):
+                published.extend(item['id'] for item in prepared)
+                return {'revision':revision,'sheets':len(prepared),'file':'fixture'}
+            with mock.patch.object(mod.shutil,'which',side_effect=lambda name:name), \
+                    mock.patch.object(importer,'_ensure_archive',side_effect=archive), \
+                    mock.patch.object(importer,'_prepare_sheet',side_effect=prepare),mock.patch.object(importer,'publish',side_effect=publish):
+                result=importer.run()
+            self.assertEqual(result['sheets'],5);self.assertEqual(converted,list('abcde'));self.assertEqual(published,list('abcde'))
+            self.assertEqual(snapshots[0]['activeDownloads'],2);self.assertEqual(snapshots[0]['activePreparations'],1)
+            self.assertEqual(snapshots[0]['preparationThreads'],8);self.assertEqual(snapshots[0]['currentSheet'],'a')
+            final=mod.read_json(importer.root/'status.json')
+            self.assertEqual(final['downloadedBytes'],500);self.assertEqual(final['completedSheets'],5)
+            self.assertEqual(final['activeSheets'],[]);self.assertEqual(importer.reservations,{})
+
+    def test_prefetch_respects_preparation_reservation_and_cancellation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            importer=mod.Importer(directory,'unused',100)
+            entered=threading.Event();started=threading.Event();failures=[]
+            def prefetch():
+                started.set()
+                try:
+                    with importer.reserve_space(400):entered.set()
+                except mod.ImportFailure as error:failures.append(error)
+            usage=shutil._ntuple_diskusage(1000,0,1000)
+            with mock.patch.object(mod.shutil,'disk_usage',return_value=usage):
+                with importer.reserve_space(600):
+                    worker=threading.Thread(target=prefetch);worker.start();self.assertTrue(started.wait(1))
+                    self.assertFalse(entered.wait(.05),'download cannot spend the active converter workspace')
+                    importer.guard()  # A reservation is not a physical-space deficit.
+                worker.join(timeout=2);self.assertFalse(worker.is_alive());self.assertTrue(entered.is_set());self.assertFalse(failures)
+                with self.assertRaises(mod.WaitingSpace),importer.reserve_space(901):pass
+                entered.clear();started.clear()
+                with importer.reserve_space(600):
+                    worker=threading.Thread(target=prefetch);worker.start();self.assertTrue(started.wait(1))
+                    importer.stop.set();worker.join(timeout=2)
+                    self.assertFalse(worker.is_alive());self.assertFalse(entered.is_set());self.assertIsInstance(failures[-1],mod.Interrupted)
+            self.assertEqual(importer.reservations,{})
+
+
 class ZipTests(unittest.TestCase):
     def check_zip(self, payload, stem=STEM):
         with tempfile.TemporaryDirectory() as directory:

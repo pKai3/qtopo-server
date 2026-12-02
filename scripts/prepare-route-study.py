@@ -20,6 +20,8 @@ import shutil
 import sys
 import tempfile
 import threading
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import route_display
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -89,6 +91,10 @@ def validate_request(request):
     margin = request.get('marginMetres', 500)
     if type(margin) is not int or not 100 <= margin <= 2000:
         raise ValueError('Terrain margin must be 100–2,000 metres')
+    if request.get('bounds') is not None:
+        terrain.validate_terrain_case({'id':request['id'],'title':request['title'],'bounds':request['bounds']})
+    if request.get('requestedBounds') is not None:
+        terrain.validate_terrain_case({'id':request['id'],'title':request['title'],'bounds':request['requestedBounds']})
     if request.get('mode') == 'coverage':
         terrain.validate_terrain_case({'id':request.get('targetCaseId'), 'title':request['title'], 'bounds':request.get('bounds')})
         if not isinstance(request.get('sourceIdentity'),str) or not re.fullmatch(r'[a-f0-9]{64}',request['sourceIdentity']):
@@ -171,6 +177,8 @@ def coverage_inputs(request,job_dir,base_pack,studies_dir):
         points.extend(original['endpoints'][key] for key in ('start','end'))
     if any(not valid_point(p) or not contains(spec['bounds'],[*p,*p]) for p in points):
         raise ValueError('Coverage bounds do not contain all requested route coordinates')
+    if request.get('requestedBounds') is not None:
+        assert_inside(request['requestedBounds'], request['requiredPoints'] + ([full['points'][i][:2] for i in sorted(indices)] if full else []))
     return original,directory,spec,full,points
 
 
@@ -226,6 +234,26 @@ def read_gpx(path):
     return {'points': points, 'gaps': gaps}
 
 
+def assert_inside(bounds, points):
+    w,s,e,n=bounds
+    if any(not (w < p[0] < e and s < p[1] < n) for p in points):
+        raise ValueError('Terrain box must contain every required route point with room at its edges')
+
+
+def describe_request(job_dir):
+    request=validate_request(json.loads((job_dir/'request.json').read_text()))
+    full=read_gpx(job_dir/'original.gpx') if request['kind']=='recording' else None
+    spec=study_spec(request,full)
+    result={key:request[key] for key in ('title','kind','endpoints','waypoints','marginMetres','bounds') if key in request}
+    result['planningBounds']=spec['bounds']
+    if full:result['recording']=full
+    selection=job_dir/'terrain/selection.json'
+    if selection.is_file():
+        try:result['nativeSpacingMetres']=json.loads(selection.read_text()).get('selection',{}).get('spacing')
+        except (ValueError,OSError):pass
+    return result
+
+
 def study_spec(request, full=None):
     validate_request(request)
     points = full['points'] if full else [request['endpoints']['start'], *request.get('waypoints',[]), request['endpoints']['end']]
@@ -234,7 +262,9 @@ def study_spec(request, full=None):
     margin = request.get('marginMetres', 500)
     dy = margin / 111195
     dx = dy / math.cos(math.radians((south+north)/2))
-    spec = {'id': request['id'], 'title': request['title'], 'bounds': [west-dx, south-dy, east+dx, north+dy]}
+    bounds = request.get('bounds') or [west-dx, south-dy, east+dx, north+dy]
+    assert_inside(bounds,points)
+    spec = {'id': request['id'], 'title': request['title'], 'bounds': bounds}
     if full:
         spec.update(suggestedSegments=[{'id': 'whole-route', 'name': 'Full GPX', 'start': 0, 'end': len(points)-1}])
     else:
@@ -346,16 +376,24 @@ def add_recording(case, spec, full, stage):
 
 def reuse_terrain(case, directory, spec, stage):
     keys = ('bounds', 'grid', 'source', 'contourIntervalMetres', 'contourMinZoom', 'contourMaxZoom',
-            'contourLevels', 'elevationRange', 'validFraction', 'water')
+            'contourLevels', 'elevationRange', 'validFraction', 'water', 'display')
     result = {**{key: copy.deepcopy(case[key]) for key in keys if key in case},
               'id': spec['id'], 'title': spec['title'], 'files': {}}
-    names = ('elevation.f32', 'hillshade.png', 'contours.mbtiles', *(['water.geojson'] if case.get('water') else []))
+    names = ('elevation.f32', *[name for name in ('hillshade.png','contours.mbtiles') if name in case['files']], *(['water.geojson'] if case.get('water') else []))
     for name in names:
         verify_asset(directory, name, case['files'][name])
     destination = stage / spec['id']; destination.mkdir()
     for name in names:
         copy_asset(directory/name, destination/name)
         result['files'][name] = copy.deepcopy(case['files'][name])
+    if any(name not in result['files'] for name in ('hillshade.png','contours.mbtiles')):
+        display_dem=directory/'display-dem.tif'
+        if not display_dem.is_file() or display_dem.is_symlink():raise ValueError('Prepared numeric terrain is missing its retained display DEM')
+        copy_asset(display_dem,destination/'display-dem.tif')
+        display=result.setdefault('display',{})
+        display['source']=route_display.proof(destination/'display-dem.tif')
+        for kind,name in [('hillshade','hillshade.png'),('contours','contours.mbtiles')]:
+            display[kind]={'state':'ready' if name in result['files'] else 'queued'}
     return result
 
 
@@ -1036,8 +1074,24 @@ def storage_guard(job_dir, studies_dir):
     return guard
 
 
+def finish_display(result, output, progress):
+    if result.get('display') and any(result['display'].get(kind, {}).get('state') != 'ready' for kind in ('contours', 'hillshade')):
+        # Publication contains checked DEM/water now. The server registers it
+        # while these independent display products are still being built.
+        progress('display', 'Routing ready · preparing display layers in the background', routingReady=True)
+        def update(kind, value):
+            atomic_json(output/'case.json', value)
+            progress('display', 'Routing ready · preparing display layers in the background', routingReady=True, display=value['display'])
+        route_display.build(result, output/result['id'], update)
+        atomic_json(output/'case.json', result)
+    progress('ready', 'Routing ready', routingReady=True, display=result.get('display', {}))
+    return result
+
+
 def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
-    request = validate_request(json.loads((job_dir/'request.json').read_text()))
+    request_bytes=(job_dir/'request.json').read_bytes()
+    request = validate_request(json.loads(request_bytes))
+    request_file_sha=hashlib.sha256(request_bytes).hexdigest()
     counters = {}
     progress_lock = threading.RLock()
     last_phase = None
@@ -1079,8 +1133,9 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             verify_asset(output/spec['id'],name,proof)
         if not result.get('water') or not contains(result['water'].get('coverageBounds',[]),result['bounds']):
             raise ValueError('Completed preparation is missing checked water coverage')
-        progress('ready','Terrain and water ready — recovered completed preparation')
-        return result
+        result['studyInputFiles']={'request':request_file_sha,**({'gpx':spec['sourceSha256']} if full and not coverage else {})}
+        atomic_json(output/'case.json',result)
+        return finish_display(result,output,progress)
     stage = job_dir/'preparing'
     if stage.exists():
         if stage.is_symlink():
@@ -1095,8 +1150,10 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             try:
                 if not supported_points(case,directory,points):
                     continue
-                for name in ('hillshade.png','contours.mbtiles',*(['water.geojson'] if case.get('water') else [])):
+                for name in (*[name for name in ('hillshade.png','contours.mbtiles') if name in case['files']],*(['water.geojson'] if case.get('water') else [])):
                     verify_asset(directory,name,case['files'][name])
+                if any(name not in case['files'] for name in ('hillshade.png','contours.mbtiles')) and not (directory/'display-dem.tif').is_file():
+                    raise ValueError('Prepared display source is unavailable')
             except (KeyError,ValueError,OSError) as error:
                 progress('planning','Skipping unusable prepared terrain: '+str(error))
                 continue
@@ -1108,14 +1165,14 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
         reusable=[original_dir.parent.parent/'terrain'] if coverage and original_dir.parent.name=='output' else []
         spacing = fetch_region(spec,target,fetcher_dir,progress,guard,points,reuse_dirs=reusable)
         spec['contourIntervalMetres'] = 1 if spacing <= 1 else 5
-        progress('preparation',f'Preparing {spec["contourIntervalMetres"]} m contours and hillshade…')
+        progress('preparation','Preparing the numeric routing grid…')
         if coverage:
-            result = terrain.prepare_terrain(spec,target,stage,enumerate(points))
+            result = terrain.prepare_terrain(spec,target,stage,enumerate(points),defer_display=True)
         elif not full and request.get('waypoints'):
             required=[('Start',points[0]),*((f'Waypoint {i}',p) for i,p in enumerate(points[1:-1],1)),('End',points[-1])]
-            result={**terrain.prepare_terrain(spec,target,stage,required),'kind':'endpoints','endpoints':spec['endpoints']}
+            result={**terrain.prepare_terrain(spec,target,stage,required,defer_display=True),'kind':'endpoints','endpoints':spec['endpoints']}
         else:
-            result = recording_tools.prepare_recording(spec,target,stage,full) if full else terrain.prepare_endpoint(spec,target,stage)
+            result = recording_tools.prepare_recording(spec,target,stage,full,defer_display=True) if full else terrain.prepare_endpoint(spec,target,stage,defer_display=True)
     if coverage:
         result = preserve_recording(original,original_dir,result,stage)
         result['kind'] = request['kind']
@@ -1123,15 +1180,20 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
         result['userStudy'] = True
         if request.get('waypoints'):
             result['initialWaypoints'] = copy.deepcopy(request['waypoints'])
-    result.update(planningBounds=spec['bounds'],marginMetres=request.get('marginMetres',500),studyRequestSha256=identity)
+    result.update(planningBounds=spec['bounds'],marginMetres=request.get('marginMetres',500),studyRequestSha256=identity,
+                  studyInputFiles={'request':request_file_sha,**({'gpx':spec['sourceSha256']} if full and not coverage else {})})
+    if 'requestedBounds' in request:
+        if request['requestedBounds'] is None:result.pop('requestedBounds',None)
+        else:result['requestedBounds']=request['requestedBounds']
+    elif not coverage and request.get('bounds') is not None:
+        result['requestedBounds']=request['bounds']
     if full and not coverage:
         result['recorded']['gapPolicy'] = 'Explicit GPX segment boundaries only; point spacing does not imply a missing recording.'
     result = water_tools.ensure_water(result,stage/spec['id'],job_dir/'water',progress,guard)
     terrain.write_json(stage/'case.json',result)
     guard()
     stage.rename(output)
-    progress('ready','Terrain and water ready — calculating route preview')
-    return result
+    return finish_display(result,output,progress)
 
 
 def prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
@@ -1149,12 +1211,17 @@ def prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--job-dir',type=Path,required=True)
-    parser.add_argument('--base-pack',type=Path,required=True)
+    parser.add_argument('--base-pack',type=Path)
+    parser.add_argument('--describe',action='store_true')
     parser.add_argument('--studies-dir',type=Path)
     parser.add_argument('--fetcher-dir',type=Path)
     args = parser.parse_args()
     try:
-        prepare(args.job_dir,args.base_pack,args.studies_dir,args.fetcher_dir)
+        if args.describe:
+            print(json.dumps(describe_request(args.job_dir),allow_nan=False))
+        else:
+            if args.base_pack is None:parser.error('--base-pack is required for preparation')
+            prepare(args.job_dir,args.base_pack,args.studies_dir,args.fetcher_dir)
     except Exception as error:
         print(str(error),file=sys.stderr,flush=True)
         raise SystemExit(1)

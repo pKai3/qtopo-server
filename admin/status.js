@@ -17,6 +17,51 @@ function rows(element, values, definition = false) {
   const cells = definition ? [...element.children] : [...element.querySelectorAll('td')];
   values.flat().forEach((value, index) => text(cells[index], value));
 }
+function renderContours(contours) {
+  $('contours-panel').hidden = !contours;
+  if (!contours) return;
+  const phases = { starting: 'Starting preparation', downloading: 'Downloading source archives',
+    preparing: 'Preparing map sheets', assembling: 'Assembling the complete map', ready: 'Ready',
+    'waiting-space': 'Paused · waiting for free disk space', error: 'Paused · preparation encountered an error',
+    disabled: 'Automatic NSW contour preparation is disabled' };
+  const phase = contours.enabled === false ? 'disabled' : contours.phase;
+  text($('contours-status'), Object.hasOwn(phases, phase) ? phases[phase] : 'Preparation status unavailable');
+  text($('contours-availability'), contours.available
+    ? phase === 'ready' ? 'Published contours are available on the map.' : 'Published contours remain available while this update is prepared.'
+    : phase === 'disabled' ? '' : 'The map will switch to these contours after preparation and final checks finish.');
+  $('contours-progress').hidden = phase === 'disabled';
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? number(value) : '—';
+  const amount = value => Number.isFinite(value) && value >= 0 ? bytes(value) : '—';
+  rows($('contours-progress'), [
+    ['Prepared sheets', `${count(contours.completedSheets)} / ${count(contours.totalSheets)}`],
+    ['Source downloaded', `${amount(contours.downloadedBytes)} / ${amount(contours.totalBytes)}`],
+    ['Active workers', `${count(contours.activeDownloads)} downloading · ${count(contours.activeVerifications)} verifying · ${count(contours.activePreparations)} preparing`],
+    ['Download / verification workers', count(contours.downloadWorkers)],
+    ['Preparation workers', `${count(contours.preparationWorkers)} × ${count(contours.preparationThreads)} threads`],
+  ], true);
+  const details = [];
+  const active = Array.isArray(contours.activeSheets) ? contours.activeSheets.slice(0, 5)
+    .filter(item => item && typeof item.id === 'string' && ['downloading', 'verifying', 'preparing'].includes(item.phase)) : [];
+  if (active.length) details.push(active.map(item => `${item.id.slice(0, 150)} (${item.phase})`).join(' · '));
+  else if (typeof contours.currentSheet === 'string') details.push(`Current sheet: ${contours.currentSheet.slice(0, 150)}`);
+  if (phase === 'assembling' && contours.assembly) {
+    const a = contours.assembly;
+    const stages = { 'checking-inputs': 'Checking input databases', merging: 'Merging tiles', validating: 'Validating merged map',
+      hashing: 'Checking map checksum', publishing: 'Publishing map', complete: 'Assembly complete' };
+    if (Object.hasOwn(stages, a.stage)) details.push(stages[a.stage]);
+    if (a.stage === 'checking-inputs') details.push(`${count(a.checkedFiles)} / ${count(a.totalFiles)} databases checked`);
+    if (a.stage === 'merging' && a.countersAvailable === true) details.push(`${count(a.inputTiles)} / ${count(a.totalInputTiles)} input tiles processed`);
+    if (Number.isFinite(a.etaSeconds) && a.etaSeconds > 0) details.push(`About ${number(Math.ceil(a.etaSeconds / 60))} min for this stage; later checks are additional`);
+  }
+  text($('contours-detail'), details.join(' · '));
+  $('contours-detail').hidden = phase === 'disabled' || !details.length;
+  const retryAt = typeof contours.nextRetryAt === 'string' ? new Date(contours.nextRetryAt) : null;
+  const retry = retryAt && Number.isFinite(retryAt.getTime()) && ['error', 'waiting-space'].includes(phase)
+    ? retryAt > new Date() ? `Automatic retry at ${retryAt.toLocaleString()}. Completed sheets and downloads are retained.`
+      : 'Automatic retry is due. Completed sheets and downloads are retained.' : '';
+  text($('contours-retry'), retry);
+  $('contours-retry').hidden = !retry;
+}
 function stack(id, counts, capacity) {
   const total = counts.requested + counts.neighbours + counts.zoom;
   const scale = Math.max(1, capacity, total);
@@ -108,7 +153,7 @@ async function refresh() {
     if (!response.ok && response.status !== 503) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     const r = data.renderer, c = data.cache, p = data.prefetch, q = data.requests, s = data.settings;
-    const busy = q.active || r.active || c.activeDownloads;
+    const busy = q.active || r.active || c.activeDownloads || (data.contours?.enabled && ['starting', 'downloading', 'preparing', 'assembling'].includes(data.contours.phase));
     $('activity').textContent = data.health?.ready === false ? 'Needs attention' : r.memory?.limited ? 'Memory limited' : busy ? 'Working' : r.queued || p.queued ? 'Waiting' : 'Idle';
     text($('updated'), `Updated ${new Date().toLocaleTimeString()}`);
     $('error').hidden = data.health?.ready !== false;
@@ -136,7 +181,11 @@ async function refresh() {
     $('queued').textContent = number(r.queued + p.queued);
     $('queue-detail').textContent = `${waiting.requested} requested · ${waiting.neighbours + waiting.zoom} prefetch`;
     $('downloads').textContent = `${c.activeDownloads} / ${s.upstreamConcurrency}`;
+    const vectors=data.vectorTransforms;
+    $('vector-workers').textContent=vectors?`${number(vectors.active)} / ${number(vectors.workers)}`:'—';
+    $('vector-worker-detail').textContent=vectors?`${number(vectors.queued)} queued · ${number(vectors.cacheHits)} reused transforms`:'Regional clipping and contour masking';
     $('download-detail').textContent = `${number(c.downloads.queued)} queued · ${number(c.errors)} errors since restart`;
+    renderContours(data.contours);
     const summaries = [
       ['Cached tile ready', q.cachedTimings.readyMs], ['Cached response', q.cachedTimings.responseMs],
       ['All tile responses', q.timings.responseMs], ['Requested render queue', r.requestedTimings?.queueMs], ['All render queue', r.timings.queueMs],

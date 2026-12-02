@@ -1,0 +1,278 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const source=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/review.mjs'),'utf8');
+
+// Execute the real view functions with small map/network doubles, so the test
+// exercises asynchronous publication without starting a browser or downloads.
+function functions(names,deps={}) {
+  const bodies=names.map(name=>{
+    const match=new RegExp(`^(?:async )?function ${name}\\(`,'m').exec(source);
+    assert.ok(match,`${name} exists`);
+    const following=/\n(?:async )?function [A-Za-z]/g;following.lastIndex=match.index+match[0].length;
+    const end=following.exec(source)?.index??source.length;
+    return source.slice(match.index,end);
+  });
+  return new Function(...Object.keys(deps),`${bodies.join('\n')}\nreturn {${names.join(',')}};`)(...Object.values(deps));
+}
+const makeCase=()=>({id:'study',kind:'endpoints',assetRevision:'old',bounds:[152,-29,153,-28],endpoints:{start:[152.1,-28.1],end:[152.9,-28.9]},
+  grid:{crs:'EPSG:3857',encoding:'float32-le',width:2,height:2,transform:[0,1,0,2,0,-1],nodata:-9999},
+  files:{'elevation.f32':{sha256:'dem',bytes:16},'water.geojson':{sha256:'water',bytes:80}}});
+
+test('Study DEM slider scales to 70% without changing stored ratios, image sources or other hillshade modes',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const {expression}=require('@maplibre/maplibre-gl-style-spec');
+  const image={type:'image',url:'blob:prepared'},relief={id:'relief',type:'raster',source:'relief',layout:{visibility:'none'},paint:{}};
+  const style={version:8,sources:{relief:image},layers:[relief,{id:'boundary',type:'line'}]},added=[];
+  const map={getStyle:()=>style,getSource:id=>style.sources[id],getLayer:id=>style.layers.find(l=>l.id===id),
+    addSource(id,value){style.sources[id]=value;added.push(id);},removeSource(id){delete style.sources[id];},
+    addLayer(layer,before){const i=style.layers.findIndex(l=>l.id===before);style.layers.splice(i<0?style.layers.length:i,0,layer);},
+    removeLayer(id){style.layers=style.layers.filter(l=>l.id!==id);},
+    setLayoutProperty(id,key,value){this.getLayer(id).layout[key]=value;},setPaintProperty(id,key,value){this.getLayer(id).paint[key]=value;}};
+  const overlayControls={value:{hillshade:'compute',hillshadeOpacity:1,heatmap:false}},overlays=createMapOverlays(map);
+  const {applyMapOverlays}=functions(['applyMapOverlays'],{map,overlays,overlayControls,notice:message=>assert.fail(message)});
+  for(const [ratio,effective]of [[0,0],[.25,.175],[.5,.35],[1,.7]]) {
+    overlayControls.value.hillshadeOpacity=ratio;await applyMapOverlays();
+    assert.equal(relief.paint['raster-opacity'],effective);
+    assert.equal(relief.layout.visibility,'visible');assert.equal(overlayControls.value.hillshadeOpacity,ratio);
+  }
+  assert.deepEqual(added,[],'opacity changes reuse the prepared image without creating sources');
+  overlayControls.value.hillshade='light';await applyMapOverlays();
+  assert.equal(relief.layout.visibility,'none');assert.equal(map.getLayer('world-hillshade').paint['raster-opacity'],1);
+  overlayControls.value.hillshade='global-vector';await applyMapOverlays();
+  assert.equal(relief.layout.visibility,'none');assert.equal(map.getLayer('world-hillshade'),undefined);
+  const parsed=expression.createExpression(map.getLayer('global-vector-hillshade').paint['fill-opacity'],'layers[0].paint.fill-opacity');
+  assert.equal(parsed.result,'success');assert.equal(parsed.value.evaluate({zoom:12},{properties:{_symbol:0}}),.4*.509804);
+  overlayControls.value.hillshade='compute';await applyMapOverlays();
+  assert.equal(relief.paint['raster-opacity'],.7);assert.equal(map.getLayer('global-vector-hillshade'),undefined);
+  assert.equal(map.getSource('relief'),image,'mode changes retain the same prepared image');
+  overlayControls.value.hillshade='off';await applyMapOverlays();assert.equal(relief.layout.visibility,'none');
+});
+
+test('completed-leg geometry updates only on leg, anchor, selection or map-source changes',async()=>{
+  const {routeAttemptFeatures}=await import('../tools/route-review/route-display.mjs');
+  const anchors=[[152,-28],[152.01,-28.01],[152.02,-28.02]],segment={id:'s',waypoints:[{point:anchors[1]}]};
+  const state={ready:true,selected:'section:s',c:{},data:{recording:null}},sources=new Map(),calls=[];
+  const install=id=>sources.set(id,{setData(data){this.data=data;calls.push(id);}});
+  ['attempts','overrides','attempts-pending'].forEach(install);
+  let result={status:'running',completedLegs:Array(2)},edited=false;
+  const {renderAttemptGeometry}=functions(['renderAttemptGeometry'],{state,currentEntry:()=>({segments:[segment]}),
+    attempts:{result:()=>result},sectionEndpoints:()=>({start:anchors[0],end:anchors[2]}),attemptBeingEdited:()=>edited,
+    map:{getSource:id=>sources.get(id)},routeAttemptFeatures,attemptGeometrySnapshot:undefined});
+  renderAttemptGeometry();assert.equal(sources.get('attempts-pending').data.features.length,2);
+  result={...result,progress:{expandedNodes:10000}};renderAttemptGeometry();assert.equal(calls.length,3,'search progress does not serialise the existing GeoJSON again');
+  const leg={status:'ok',points:[anchors[1],[152.015,-28.012],anchors[2]]};
+  result={...result,completedLegs:[undefined,leg]};renderAttemptGeometry();
+  assert.equal(calls.length,6);assert.deepEqual(sources.get('attempts').data.features[0].geometry.coordinates,leg.points);
+  assert.equal(sources.get('attempts-pending').data.features.length,1);
+  result={...result,status:'budget-exceeded'};renderAttemptGeometry();assert.equal(calls.length,6,'a failure preserves the already displayed verified leg');
+  install('attempts');renderAttemptGeometry();assert.equal(calls.length,9,'a style rebuild restores route sources');
+  edited=true;renderAttemptGeometry();assert.equal(sources.get('attempts').data.features.length,0);assert.equal(sources.get('attempts-pending').data.features.length,0);
+  edited=false;segment.waypoints[0].point=[152.011,-28.01];result={status:'queued'};renderAttemptGeometry();
+  assert.equal(sources.get('attempts').data.features.length,0,'changed stops never retain obsolete finished legs');
+  assert.deepEqual(sources.get('attempts-pending').data.features[0].geometry.coordinates[1],segment.waypoints[0].point);
+});
+
+test('route GPX export is visible in the status header and refuses incomplete or failed leg previews',()=>{
+  const html=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/index.html'),'utf8');
+  assert.equal((html.match(/id="export-attempt"/g)||[]).length,1);
+  const button=html.indexOf('id="export-attempt"');
+  assert.ok(button>html.indexOf('id="route-status"')&&button<html.indexOf('id="route-status-retry"'));
+  assert.match(html.slice(button,button+110),/disabled>Export route GPX/);
+  const start=source.indexOf("$('export-attempt').onclick=()=>{"),end=source.indexOf("\n$('remove-section')",start);
+  const control={},exports=[],s={id:'s',name:'Study',notes:'',waypoints:[]};let result={status:'running',completedLegs:[{status:'ok',points:[[1,2],[3,4]]}]};
+  const deps={$:()=>control,section:()=>s,attempts:{result:()=>result},state:{c:{id:'study',source:{title:'DEM'}},review:{routing:{}},data:{sample:()=>100}},
+    sourceResolution:()=> '1 m DEM',routeGpx:route=>route.points,showExport:(...args)=>exports.push(args),notice:message=>assert.fail(message)};
+  new Function(...Object.keys(deps),source.slice(start,end))(...Object.values(deps));
+  control.onclick();result={...result,status:'budget-exceeded'};control.onclick();assert.deepEqual(exports,[]);
+  result={status:'ok',points:[[1,2],[2,3],[3,4]]};control.onclick();assert.equal(exports.length,1);assert.deepEqual(exports[0][1],result.points);
+});
+
+test('the previous profile stays during partial routing and is replaced immediately by the completed route',()=>{
+  const s={id:'s',waypoints:[]},state={ready:true,c:{id:'study'},data:{recording:null,sample:()=>100}},updates=[],pending=[];
+  const first={length:100,profile:[]},second={length:140,profile:[]};
+  let result={status:'ok',points:[[0,0],[1,1]],stats:first};
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{checked:true});return controls.get(id);};
+  const {renderProfile}=functions(['renderProfile'],{state,section:()=>s,alternative:()=>null,attempts:{result:()=>result},
+    attemptBeingEdited:()=>false,preferenceMessage:()=>null,preparationStatus:()=>null,profileKey:undefined,$,
+    sourceResolution:()=> '1 m DEM',calculatedStats:value=>value.stats,recordingDistances:()=>[0,1],profileWithAnchors:value=>value,
+    elevationChart:{pending:message=>pending.push(message),update:(series,note,guides,axis)=>updates.push({series,note,guides,axis})}});
+  renderProfile();assert.equal(updates[0].series[0].stats,first);
+  result={status:'running',completedLegs:[{status:'ok',points:[[0,0],[.5,.5]]}]};
+  renderProfile();renderProfile();assert.equal(updates.length,1,'partial results retain the previous profile instead of redrawing incomplete totals');
+  assert.deepEqual(pending,['Recalculating…','Recalculating…']);
+  result={status:'ok',points:[[0,0],[1,1]],stats:second};renderProfile();
+  assert.equal(updates.length,2);assert.equal(updates[1].series[0].stats,second);
+  assert.equal(updates[1].guides.at(-1).distance,140,'completion replaces both the plotted series and its endpoint guide');
+});
+
+test('metadata-only area revisions retain numeric buffers and route results; real grid/water changes do not',()=>{
+  const before=makeCase(),next={...structuredClone(before),assetRevision:'new',requestedBounds:[152.01,-28.99,152.99,-28.01]},route={points:[[152.1,-28.1],[152.9,-28.9]]};
+  const data={buffer:new ArrayBuffer(16),route,shade:'blob:existing'},state={c:before,data},cache=new Map([['study@old',data]]);
+  const {retainNumericData,routingDataIdentity}=functions(['routingDataIdentity','retainNumericData'],{state,cache,caseDataKey:c=>`${c.id}@${c.assetRevision}`,coverageAssessment:null});
+  assert.equal(routingDataIdentity(before),routingDataIdentity(next));assert.equal(retainNumericData(next),true);
+  assert.equal(state.data,data);assert.equal(state.data.route,route);assert.equal(cache.get('study@new'),data);assert.equal(cache.has('study@old'),false);
+  const shifted=structuredClone(next);shifted.grid.transform[0]=1;assert.equal(retainNumericData(shifted),false);
+  const changedWater=structuredClone(next);changedWater.files['water.geojson'].sha256='new-water';assert.equal(retainNumericData(changedWater),false);
+});
+
+test('display-only validation preserves rendered waypoint references so later edits are saved',()=>{
+  const {preserveValidatedEntries}=functions(['preserveValidatedEntries']);
+  const old={cases:{study:{segments:[{waypoints:[{id:'one',name:'Before'}]}]}}},waypoint=old.cases.study.segments[0].waypoints[0];
+  const migrated=structuredClone(old);migrated.cases.new={segments:[]};
+  const review=preserveValidatedEntries(old,migrated);
+  waypoint.name='Typed after contours completed';assert.equal(review.cases.study.segments[0].waypoints[0].name,waypoint.name);
+  const changed=structuredClone(review);changed.cases.study.segments.push({waypoints:[]});
+  assert.notEqual(preserveValidatedEntries(review,changed).cases.study,review.cases.study,'actual migrations are retained');
+});
+
+function displayHarness({fetchAsset=async()=>new ArrayBuffer(32),data:initial={}}={}) {
+  const c=makeCase(),data={shade:null,shadeBytes:0,cacheBytes:16,...initial},state={c,data,ready:true,generation:1};
+  const cache=new Map([['study@old',data]]),sources=new Map(),routeLayer={id:'attempts'},layers=new Map([['attempts',routeLayer]]),created=[],revoked=[],updated=[];
+  const map={getSource:id=>sources.get(id),getLayer:id=>layers.get(id),addSource(id,s){sources.set(id,{...s,updateImage(value){updated.push(value);this.url=value.url;},setTiles(tiles){this.tiles=tiles;}});},addLayer(layer){layers.set(layer.id,layer);}};
+  const caseStyle=(c,data)=>({sources:{...(c.files['contours.mbtiles']?{contours:{tiles:[`/${c.assetRevision}/contours`]}}:{}),...(data.shade?{relief:{url:data.shade,coordinates:[]}}:{})},
+    layers:[...(data.shade?[{id:'relief'}]:[]),...(c.files['contours.mbtiles']?[{id:'contours'},{id:'contour-labels'}]:[]),routeLayer]});
+  const funcs=functions(['refreshDisplay'],{state,cache,map,caseStyle,fetchAsset,abort:{signal:{aborted:false}},caseDataKey:c=>`${c.id}@${c.assetRevision}`,
+    renderDisplayProgress(){},applyLayers(){},trimDataCache(){},$(){return {};},Blob,
+    URL:{createObjectURL(){const url=`blob:${created.length+1}`;created.push(url);return url;},revokeObjectURL(url){revoked.push(url);}}});
+  return {c,data,state,cache,map,layers,sources,created,revoked,updated,routeLayer,...funcs};
+}
+
+test('contours and hillshade arriving separately add only their display layers without replacing the route',async()=>{
+  const h=displayHarness();h.c.files['contours.mbtiles']={sha256:'contours'};
+  await h.refreshDisplay(h.c);assert.equal(h.layers.get('attempts'),h.routeLayer);assert.equal(h.layers.size,3);
+  h.c.files['hillshade.png']={sha256:'shade'};await h.refreshDisplay(h.c);
+  assert.equal(h.layers.get('attempts'),h.routeLayer);assert.equal(h.layers.size,4);assert.equal(h.created.length,1);
+  await h.refreshDisplay(h.c);assert.equal(h.created.length,1);assert.equal(h.sources.size,2);
+});
+
+test('an image completing after its case was evicted cannot retain an orphaned blob',async()=>{
+  let resolve;const h=displayHarness({fetchAsset:()=>new Promise(done=>{resolve=done;})});h.c.files['hillshade.png']={sha256:'shade'};
+  const loading=h.refreshDisplay(h.c);h.state.data={};h.state.generation++;h.cache.clear();resolve(new ArrayBuffer(32));await loading;
+  assert.deepEqual(h.created,[]);assert.equal(h.data.shade,null);
+});
+
+test('a replaced image updates its source, revokes the previous blob and accounts for replacement size',async()=>{
+  const h=displayHarness({data:{shade:'blob:old',installedShade:'blob:old',shadeKey:'old',shadeBytes:16,cacheBytes:1016}});
+  h.map.addSource('relief',{url:'blob:old'});h.layers.set('relief',{id:'relief'});h.c.files['hillshade.png']={sha256:'new'};
+  await h.refreshDisplay(h.c);
+  assert.deepEqual(h.revoked,['blob:old']);assert.equal(h.sources.get('relief').url,'blob:1');assert.equal(h.data.cacheBytes,1032);
+});
+
+test('failed or missing DEM contours never claim absent basemap contours are visible',()=>{
+  const controls={'show-contours':{checked:true},'contour-controls':{},'contour-detail':{}},state={ready:true,c:{display:{contours:{state:'error'}}},data:{basemap:null},interval:5};
+  const {contourDetail}=functions(['contourDetail'],{state,$:id=>controls[id],map:{getZoom:()=>15,getLayer:()=>null},visibleContourInterval:()=>5,syncStudyContours(){}});
+  contourDetail();assert.match(controls['contour-detail'].textContent,/preparation failed/);assert.match(controls['contour-detail'].textContent,/no contour layers/);
+  assert.doesNotMatch(controls['contour-detail'].textContent,/remain visible|remain enabled/);
+});
+
+test('combined basemap contours have one active source per region and local review fonts resolve explicitly',async()=>{
+  const {composeReviewStyle,syncStudyContours,downloadChunkLayers}=await import('../tools/route-review/study-map.mjs');
+  const base={version:8,glyphs:'/resources/auto/fonts/{fontstack}/{range}.pbf',metadata:{'qtopo:combined':true},sources:{},layers:[{id:'auto-background',type:'background'}]};
+  for(const region of ['qld','nsw','world']) {
+    base.sources[region]={type:'vector',tiles:[`/vector/${region==='world'?'world-contours':region}/{z}/{x}/{y}.pbf?region=${region}`]};
+    for(const kind of ['line','symbol'])base.layers.push({id:`${region}-contours-${kind}`,type:kind,source:region,'source-layer':'Contour',...(kind==='symbol'?{layout:{'text-field':'height','text-font':['local__Open Sans Regular']}}:{})});
+  }
+  const c={...makeCase(),source:{title:'Terrain'},files:{'contours.mbtiles':{sha256:'contours'}}},state={interval:5};
+  const empty=()=>({type:'FeatureCollection',features:[]}),feature=(geometry,properties={})=>({type:'Feature',geometry,properties});
+  const {caseStyle}=functions(['caseStyle'],{state,composeReviewStyle,downloadChunkLayers,font:['Open Sans Regular,Arial Unicode MS Regular'],
+    location:{origin:'http://localhost'},reviewPath:x=>x,caseAssetBase:c=>`/data/${c.id}/revisions/${c.assetRevision}`,empty,feature,
+    line:(coordinates,properties)=>feature({type:'LineString',coordinates},properties),ROUTE_COLORS:{trail:'#123',heatmap:'#234',bushbash:'#345'},OVERRIDE_COLOR:'#456',PENDING_ROUTE_COLOR:'#567'});
+  const style=caseStyle(c,{basemap:base,recording:null});
+  const map={getStyle:()=>style,setLayoutProperty(id,key,value){const layer=style.layers.find(l=>l.id===id);layer.layout={...layer.layout,[key]:value};}};
+  syncStudyContours(map,true);
+  for(const region of ['qld','nsw','world'])for(const kind of ['line','symbol']) {
+    assert.equal(style.layers.find(l=>l.id===`study-base-${region}-contours-${kind}`).layout.visibility,'none');
+    assert.equal(style.layers.find(l=>l.id===`study-base-${region}-contours-${kind}-outside-study`).layout.visibility,'visible');
+  }
+  assert.equal(Object.keys(style.sources).filter(id=>id.endsWith('-outside-contours')).length,3);
+  for(const id of ['contour-labels','end-labels','waypoint-labels']) {
+    const stack=style.layers.find(l=>l.id===id).layout['text-font'].join(',');
+    assert.deepEqual(require('../lib/combined-style').combinedGlyphRequest(stack),{provider:'local',fontstack:'Open Sans Regular,Arial Unicode MS Regular'});
+  }
+  syncStudyContours(map,false);
+  assert.equal(style.layers.filter(l=>l.metadata?.['qtopo:outside-contour']).every(l=>l.layout.visibility==='none'),true);
+});
+
+function numericLoadHarness({deferDigest=false, cached=false}={}) {
+  const c=makeCase();delete c.files['water.geojson'];c.files['elevation.f32']={bytes:16,sha256:'00'.repeat(32)};
+  const controller=new AbortController(),cache=new Map(),allocations=[],original=new ArrayBuffer(16);
+  const cachedData={buffer:original,recording:null,basemap:{name:'Previously loaded map'}};
+  if(cached)cache.set('study@old',cachedData);
+  let resolveDigest,resolveBasemap,markHashStarted;
+  const hashStarted=new Promise(resolve=>{markHashStarted=resolve;});
+  const basemapPromise=new Promise(resolve=>{resolveBasemap=resolve;});
+  const {loadData}=functions(['fetchAsset','loadData'],{
+    fetch:async()=>({ok:true,arrayBuffer:async()=>original}),
+    crypto:{subtle:{digest(){markHashStarted();return deferDigest?new Promise(resolve=>{resolveDigest=resolve;}):Promise.resolve(new Uint8Array(32).buffer);}}},
+    reviewPath:value=>value,caseAssetBase:c=>`/data/${c.id}`,caseDataKey:c=>`${c.id}@${c.assetRevision}`,
+    isEndpointCase:()=>true,loadBasemap:()=>basemapPromise,cache,elevationSampler:()=>()=>0,
+    findRecordedSummits:()=>[],globalThis:{crossOriginIsolated:true},
+    SharedArrayBuffer:function(bytes){allocations.push(bytes);return new SharedArrayBuffer(bytes);},
+  });
+  return {c,controller,cache,allocations,cachedData,basemapPromise,hashStarted,
+    load:()=>loadData(c,controller.signal,{basemapPromise}),
+    finishDigest:()=>resolveDigest(new Uint8Array(32).buffer),finishBasemap:()=>resolveBasemap({name:'Late map'}),};
+}
+
+test('cancelling a downloaded DEM during checksum prevents shared allocation and stale caching',async()=>{
+  const h=numericLoadHarness({deferDigest:true}),loading=h.load();
+  await h.hashStarted;h.controller.abort();h.finishDigest();h.finishBasemap();
+  await assert.rejects(loading,{name:'AbortError'});
+  assert.deepEqual(h.allocations,[],'an obsolete 250M-cell grid must not allocate a second 1GB buffer');
+  assert.equal(h.cache.size,0);
+});
+
+test('cancelling after numeric preparation while the basemap is pending never caches obsolete data',async()=>{
+  const h=numericLoadHarness(),loading=h.load();
+  await h.hashStarted;await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.allocations,[16]);
+  h.controller.abort();h.finishBasemap();await assert.rejects(loading,{name:'AbortError'});
+  assert.equal(h.cache.size,0,'late basemap completion cannot repopulate a cache already trimmed for another study');
+});
+
+test('cancelling a cached numeric load rejects a late basemap without changing the cached map',async()=>{
+  const h=numericLoadHarness({cached:true}),loading=h.load();
+  h.controller.abort();h.finishBasemap();await assert.rejects(loading,{name:'AbortError'});
+  assert.equal(h.cache.get('study@old'),h.cachedData);
+  assert.deepEqual(h.cachedData.basemap,{name:'Previously loaded map'});
+  assert.deepEqual(h.allocations,[]);
+});
+
+function basemapSelectionHarness({deferStyles=false}={}) {
+  const start=source.indexOf("$('routing-basemap').onchange=async()=>{"),end=source.indexOf('\nfunction renderBasemapCopyButtons(',start);
+  assert.ok(start>=0&&end>start);
+  const select={value:''},loads=new Map(),styles=[],styleLoads=[],notices=[],state={generation:1,ready:true,c:{},data:{}};
+  let nextStyleLoaded,applied=0;
+  const map={getCenter:()=>({lng:152,lat:-28}),once(_event,callback){nextStyleLoaded=callback;},
+    setStyle(style){styles.push(style);styleLoads.push(nextStyleLoaded);if(!deferStyles)nextStyleLoaded();}};
+  const deps={$:()=>select,renderBasemapCopyButtons(){},state,map,studyEditor:{previewing:false},overlayGeneration:0,
+    loadBasemap:()=>new Promise((resolve,reject)=>loads.set(select.value,{resolve,reject})),
+    caseStyle:(_case,data)=>data.basemap,applyLayers(){applied++;},notice:message=>notices.push(message)};
+  new Function(...Object.keys(deps),source.slice(start,end))(...Object.values(deps));
+  return {state,select,loads,styles,styleLoads,notices,get applied(){return applied;},change(value){select.value=value;return select.onchange();}};
+}
+
+test('late basemap responses cannot replace the newest selection or disagree with its copy menu',async()=>{
+  const h=basemapSelectionHarness(),first=h.change('first'),second=h.change('second');
+  h.loads.get('second').resolve({name:'second'});await second;
+  h.loads.get('first').resolve({name:'first'});await first;
+  assert.equal(h.select.value,'second');assert.equal(h.state.data.basemap.name,'second');
+  assert.deepEqual(h.styles,[{name:'second'}]);assert.equal(h.applied,1);assert.deepEqual(h.notices,[]);
+});
+
+test('an obsolete basemap failure cannot overwrite the current map status',async()=>{
+  const h=basemapSelectionHarness(),first=h.change('first'),second=h.change('second');
+  h.loads.get('second').resolve({name:'second'});await second;
+  h.loads.get('first').reject(new Error('Old profile failed'));await first;
+  assert.equal(h.state.data.basemap.name,'second');assert.deepEqual(h.notices,[]);
+});
+
+test('an older style-load completion cannot apply layers while a newer basemap is pending',async()=>{
+  const h=basemapSelectionHarness({deferStyles:true}),first=h.change('first');
+  h.loads.get('first').resolve({name:'first'});await new Promise(resolve=>setImmediate(resolve));
+  const second=h.change('second');h.loads.get('second').resolve({name:'second'});
+  await new Promise(resolve=>setImmediate(resolve));
+  h.styleLoads[0]();await first;assert.equal(h.applied,0);
+  h.styleLoads[1]();await second;assert.equal(h.applied,1);assert.equal(h.state.data.basemap.name,'second');
+});

@@ -148,7 +148,7 @@ def migration_history(previous, earlier=()):
     return ids, case_ids, suggestions
 
 
-def prepare_terrain(spec, terrain, destination, required_points):
+def prepare_terrain(spec, terrain, destination, required_points, *, defer_display=False):
     meta = json.loads((terrain / 'metadata.json').read_text())
     tif = terrain / 'elevation.tif'
     if sha(tif) != meta['crop']['sha256']:
@@ -230,36 +230,40 @@ def prepare_terrain(spec, terrain, destination, required_points):
         with (case_dir / 'elevation.f32').open('wb') as stream:
             values.tofile(stream)
         del values
-        print(f"{spec['title']}: {width} × {height} review cells, {spacing:g} m source; preparing {interval:g} m contours…", flush=True)
-        run('gdal_contour', '-q', '-i', interval, '-a', 'elevation', warped, tmp / 'contours.gpkg')
-        run('ogr2ogr', '-f', 'GeoJSONSeq', '-t_srs', 'EPSG:4326', '-lco', 'RS=NO', '-lco', 'COORDINATE_PRECISION=7', tmp / 'contours.geojsonl', tmp / 'contours.gpkg')
-        count=0
-        with (tmp / 'contours.ndjson').open('w') as stream, (tmp / 'contours.geojsonl').open() as contours:
-            for line in contours:
-                contour=json.loads(line)
-                elevation = contour['properties']['elevation']
-                contour['properties'] = {'elevation': elevation}
-                contour['tippecanoe'] = {'minzoom': next(level['minZoom'] for level in levels if elevation % level['intervalMetres'] == 0)}
-                stream.write(json.dumps(contour, separators=(',', ':')) + '\n')
-                count+=1
-        print(f"{spec['title']}: tiling {count:,} contour lines with 8 workers (z{minzoom}–{maxzoom})…",flush=True)
-        try:
-            subprocess.run(['tippecanoe', '-q', '-t', str(tmp), '-o', str(case_dir / 'contours.mbtiles'), '-l', 'contours', '-Z', str(minzoom), '-z', str(maxzoom),
-                            '--no-feature-limit', '--no-tile-size-limit', '--simplify-only-low-zooms', str(tmp / 'contours.ndjson')],
-                           env=dict(os.environ, TIPPECANOE_MAX_THREADS='8'), check=True, capture_output=True)
-        except subprocess.CalledProcessError as error:
-            print(error.stderr.decode(errors='replace'), file=sys.stderr, flush=True)
-            raise ValueError('Contour tiling failed; downloaded source data is saved for retry') from error
-        run('gdaldem', 'hillshade', warped, tmp / 'shade.tif', '-q', '-compute_edges', '-multidirectional', '-s', '1', '-z', scale)
-        run('gdal_translate', '-q', '-of', 'PNG', '-ot', 'Byte', '-scale', '0', '255', '125', '255', tmp / 'shade.tif', case_dir / 'hillshade.png')
-        for aux in case_dir.glob('*.aux.xml'):
-            aux.unlink()
+        if defer_display:
+            shutil.copyfile(warped, case_dir / 'display-dem.tif')
+        else:
+            print(f"{spec['title']}: {width} × {height} review cells, {spacing:g} m source; preparing {interval:g} m contours…", flush=True)
+            run('gdal_contour', '-q', '-i', interval, '-a', 'elevation', warped, tmp / 'contours.gpkg')
+            run('ogr2ogr', '-f', 'GeoJSONSeq', '-t_srs', 'EPSG:4326', '-lco', 'RS=NO', '-lco', 'COORDINATE_PRECISION=7', tmp / 'contours.geojsonl', tmp / 'contours.gpkg')
+            count=0
+            with (tmp / 'contours.ndjson').open('w') as stream, (tmp / 'contours.geojsonl').open() as contours:
+                for line in contours:
+                    contour=json.loads(line)
+                    elevation = contour['properties']['elevation']
+                    contour['properties'] = {'elevation': elevation}
+                    contour['tippecanoe'] = {'minzoom': next(level['minZoom'] for level in levels if elevation % level['intervalMetres'] == 0)}
+                    stream.write(json.dumps(contour, separators=(',', ':')) + '\n')
+                    count+=1
+            print(f"{spec['title']}: tiling {count:,} contour lines with 8 workers (z{minzoom}–{maxzoom})…",flush=True)
+            try:
+                subprocess.run(['tippecanoe', '-q', '-t', str(tmp), '-o', str(case_dir / 'contours.mbtiles'), '-l', 'contours', '-Z', str(minzoom), '-z', str(maxzoom),
+                                '--no-feature-limit', '--no-tile-size-limit', '--simplify-only-low-zooms', str(tmp / 'contours.ndjson')],
+                               env=dict(os.environ, TIPPECANOE_MAX_THREADS='8'), check=True, capture_output=True)
+            except subprocess.CalledProcessError as error:
+                print(error.stderr.decode(errors='replace'), file=sys.stderr, flush=True)
+                raise ValueError('Contour tiling failed; downloaded source data is saved for retry') from error
+            run('gdaldem', 'hillshade', warped, tmp / 'shade.tif', '-q', '-compute_edges', '-multidirectional', '-s', '1', '-z', scale)
+            run('gdal_translate', '-q', '-of', 'PNG', '-ot', 'Byte', '-scale', '0', '255', '125', '255', tmp / 'shade.tif', case_dir / 'hillshade.png')
+            for aux in case_dir.glob('*.aux.xml'):
+                aux.unlink()
     inverse = lambda x, y: [math.degrees(x / 6378137), math.degrees(math.atan(math.sinh(y / 6378137)))]
     west, south = inverse(gt[0], gt[3] + gt[5] * height)
     east, north = inverse(gt[0] + gt[1] * width, gt[3])
     files = {name: {'bytes': (case_dir / name).stat().st_size, 'sha256': sha(case_dir / name)}
-             for name in ['elevation.f32', 'hillshade.png', 'contours.mbtiles']}
+             for name in (['elevation.f32'] if defer_display else ['elevation.f32', 'hillshade.png', 'contours.mbtiles'])}
     return {'id': spec['id'], 'title': spec['title'],
+            **({'display': {'contours': {'state': 'queued'}, 'hillshade': {'state': 'queued'}, 'source': {'bytes': (case_dir/'display-dem.tif').stat().st_size, 'sha256': sha(case_dir/'display-dem.tif')}}} if defer_display else {}),
             'bounds': [west, south, east, north], 'contourIntervalMetres': interval, 'contourMinZoom': minzoom, 'contourMaxZoom': maxzoom,
             'contourLevels': levels,
             'grid': {'width': width, 'height': height, 'transform': gt, 'crs': 'EPSG:3857', 'nodata': -9999, 'encoding': 'float32-le'},
@@ -270,8 +274,8 @@ def prepare_terrain(spec, terrain, destination, required_points):
                        'processing': f'Original {spacing:g} m source crop retained separately. Bilinear reprojection to EPSG:3857 at approximately {spacing:g} ground metres per cell; no added terrain detail. Missing cells remain nodata. ' + source.get('coverage_note', '')}}
 
 
-def prepare_endpoint(spec, terrain, destination):
-    return {**prepare_terrain(spec, terrain, destination, spec['endpoints'].items()),
+def prepare_endpoint(spec, terrain, destination, **options):
+    return {**prepare_terrain(spec, terrain, destination, spec['endpoints'].items(), **options),
             'kind': 'endpoints', 'endpoints': spec['endpoints']}
 
 

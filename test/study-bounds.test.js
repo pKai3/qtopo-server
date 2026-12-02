@@ -1,0 +1,229 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const boundsModule=import('../tools/route-review/study-bounds.mjs');
+const route=[[152,-28],[152.01,-28.01],[152.02,-28.005]];
+
+test('automatic area includes the route margin and custom resizing changes only the chosen sides',async()=>{
+  const {automaticStudyBounds,resizeStudyBounds,validateStudyBounds,studyBoundsHandles}=await boundsModule;
+  const before=structuredClone(route),auto=automaticStudyBounds(route,500);
+  assert.ok(auto[0]<152&&auto[1]<-28.01&&auto[2]>152.02&&auto[3]>-28);
+  const west=resizeStudyBounds(auto,'w',[151.95,-27.5],route);
+  assert.deepEqual(west,[151.95,auto[1],auto[2],auto[3]]);
+  const corner=resizeStudyBounds(west,'ne',[152.1,-27.9],route);
+  assert.deepEqual(corner,[west[0],west[1],152.1,-27.9]);
+  assert.deepEqual(validateStudyBounds(corner,route),corner);
+  assert.deepEqual(route,before,'dragging an area never mutates the route');
+  assert.equal(studyBoundsHandles(corner).length,8);
+  assert.equal(automaticStudyBounds([],500),null);
+  assert.ok(automaticStudyBounds([route[0]],500),'the proposed area is visible from the first point');
+});
+
+test('handles cannot cross the required route envelope or invert the rectangle',async()=>{
+  const {automaticStudyBounds,resizeStudyBounds,validateStudyBounds,validStudyBounds}=await boundsModule;
+  let bounds=automaticStudyBounds(route,100);
+  for(const handle of ['nw','n','ne','e','se','s','sw','w']) {
+    const p=[handle.includes('w')?170:-170,handle.includes('s')?80:-80];
+    bounds=resizeStudyBounds(bounds,handle,p,route);
+    assert.equal(validStudyBounds(bounds),true);assert.doesNotThrow(()=>validateStudyBounds(bounds,route));
+  }
+  assert.throws(()=>validateStudyBounds([152,-28.02,152.03,-27.9],route),/every route point/,'strict interior excludes anchors on an edge');
+  assert.throws(()=>validateStudyBounds([153,-29,152,-28]),/west < east/);
+  assert.throws(()=>validateStudyBounds([-181,-29,152,-28]),/coordinate limits/);
+});
+
+test('moving a route point expands a custom area without discarding its other boundaries',async()=>{
+  const {includeRouteInBounds,automaticStudyBounds}=await boundsModule;
+  const custom=[151.9,-28.1,152.1,-27.9],extended=[...route,[152.2,-28]];
+  const updated=includeRouteInBounds(custom,extended);
+  assert.equal(updated[0],custom[0]);assert.equal(updated[1],custom[1]);assert.equal(updated[3],custom[3]);assert.ok(updated[2]>152.2);
+  assert.deepEqual(custom,[151.9,-28.1,152.1,-27.9]);
+  assert.notDeepEqual(automaticStudyBounds(route,500),custom,'Reset can derive the route footprint independently');
+});
+
+test('size feedback scales with native resolution and the exterior mask leaves the exact projected box clear',async()=>{
+  const {studyBoundsSize,outsideBoundsClip}=await boundsModule;
+  const box=[0,0,0.01,0.01],fine=studyBoundsSize(box,1),coarse=studyBoundsSize(box,5);
+  assert.ok(fine.width>1111&&fine.width<1113);assert.ok(fine.area>1.2e6&&fine.area<1.3e6);
+  assert.ok(fine.rawBytes/coarse.rawBytes>24&&fine.rawBytes/coarse.rawBytes<26);
+  const clip=outsideBoundsClip([1,2,3,4],([x,y])=>({x:x*10,y:y*10}),200,100);
+  assert.match(clip,/polygon\(evenodd,0px 0px,200px 0px,200px 100px,0px 100px/);
+  assert.match(clip,/10\.0px 40\.0px,30\.0px 40\.0px,30\.0px 20\.0px,10\.0px 20\.0px,10\.0px 40\.0px/);
+  assert.equal(outsideBoundsClip(null,()=>{},200,100),null);
+});
+
+const clipPoints=clip=>[...clip.matchAll(/(-?[\d.]+)px (-?[\d.]+)px/g)].map(match=>[Number(match[1]),Number(match[2])]);
+function pointInPolygon([x,y],ring) {
+  let inside=false;
+  for(let i=0,j=ring.length-1;i<ring.length;j=i++) {
+    const [ax,ay]=ring[i],[bx,by]=ring[j];
+    if((ay>y)!==(by>y)&&x<(bx-ax)*(y-ay)/(by-ay)+ax)inside=!inside;
+  }
+  return inside;
+}
+const masked=(clip,point)=>clip==='inset(0)'||!!clip&&pointInPolygon(point,clipPoints(clip));
+
+test('z15–18 interiors remove the exterior filter and high-zoom edge clips stay inside the viewport',async()=>{
+  const {outsideBoundsClip}=await boundsModule;
+  const bounds=[152.5,-28.5,153,-28],width=1300,height=800;
+  const mercator=lat=>(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2;
+  for(let zoom=15;zoom<=18;zoom++) {
+    const world=512*2**zoom;
+    const project=center=>([lon,lat])=>({x:width/2+(lon-center[0])*world/360,y:height/2+(mercator(lat)-mercator(center[1]))*world});
+    assert.equal(outsideBoundsClip(bounds,project([152.75,-28.25]),width,height),null,`z${zoom}: wholly covered viewport needs no filter`);
+    const edgeProject=project([bounds[0]+(width/2-200)*360/world,-28.25]);
+    const clip=outsideBoundsClip(bounds,edgeProject,width,height);
+    assert.ok(clip?.startsWith('polygon(evenodd,'));
+    assert.ok(clipPoints(clip).every(([x,y])=>x>=0&&x<=width&&y>=0&&y<=height),'CSS never receives enormous projected corners');
+    assert.equal(masked(clip,[100,400]),true);assert.equal(masked(clip,[700,400]),false);
+    assert.equal(outsideBoundsClip(bounds,project([151,-28.25]),width,height),'inset(0)',`z${zoom}: entirely outside can be fully grey`);
+  }
+});
+
+test('viewport clipping preserves rotated study edges and behaves with extremely distant corners',async()=>{
+  const {outsideBoundsClip}=await boundsModule,bounds=[0,0,1,1],width=200,height=100;
+  const projections=[
+    ([x,y])=>({x:50+(x+y)*100,y:50+(x-y)*100}),
+    ([x,y])=>({x:75+x*1e9,y:50+(y-.5)*1e9}),
+    ([x,y])=>({x:75+(x-y)*1e8,y:50+(x+y)*1e8}),
+  ];
+  for(const project of projections) {
+    const clip=outsideBoundsClip(bounds,project,width,height);
+    assert.ok(clip?.startsWith('polygon(evenodd,'));
+    assert.ok(clipPoints(clip).every(([x,y])=>x>=0&&x<=width&&y>=0&&y<=height));
+    const projected=[[0,1],[1,1],[1,0],[0,0]].map(p=>{const q=project(p);return [q.x,q.y];});
+    for(let x=7;x<width;x+=13)for(let y=3;y<height;y+=11) {
+      assert.equal(masked(clip,[x,y]),!pointInPolygon([x,y],projected),`correct mask at ${x},${y}`);
+    }
+  }
+  assert.equal(outsideBoundsClip(bounds,([x,y])=>({x:x*200,y:y*100}),width,height),null,'exact viewport coverage also removes the mask');
+  assert.equal(outsideBoundsClip(bounds,([x,y])=>({x:200+x*100,y:y*100}),width,height),'inset(0)','edge-only contact has no visible interior');
+  for(const [w,h]of [[0,100],[200,0],[Infinity,100],[200,NaN]])assert.equal(outsideBoundsClip(bounds,p=>({x:p[0],y:p[1]}),w,h),null);
+  assert.equal(outsideBoundsClip(bounds,()=>({x:NaN,y:0}),width,height),null,'invalid projection cannot cover the viewport with a stale mask');
+});
+
+test('existing-area drafts preserve all selected ranges, waypoints and recording gaps',async()=>{
+  const {studyAreaDraft}=await import('../tools/route-review/study-draft.mjs');
+  const c={id:'hike',title:'Hike',bounds:[151,-29,154,-27],requestedBounds:[151.8,-28.2,152.5,-27.8],source:{nativeSpacingMetres:2}};
+  const recording={points:[[152,-28],[152.1,-28],[152.2,-28],[152.3,-28],[152.4,-28]],gaps:[{afterIndex:1}]};
+  const sections=[{id:'a',start:0,end:2,notes:'Keep this',waypoints:[{id:'w',point:[152.15,-28.01]}]},{id:'b',start:3,end:4,waypoints:[]}];
+  const before=JSON.stringify({c,recording,sections}),draft=studyAreaDraft(c,sections,recording);
+  assert.equal(JSON.stringify({c,recording,sections}),before);
+  assert.deepEqual(draft.request.segments,[{start:0,end:2,waypoints:[[152.15,-28.01]]},{start:3,end:4,waypoints:[]}]);
+  assert.equal(draft.parts.some(p=>p.some(point=>point[0]===152.1)&&p.some(point=>point[0]===152.2)),false,'the preview never joins a GPX gap');
+  assert.ok(draft.requiredPoints.some(p=>p[0]===152.15));assert.deepEqual(draft.bounds,c.requestedBounds);
+});
+
+async function withEditor(run) {
+  const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
+  const saved={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
+  const elements=new Map(),requests=[],previews=[],ended=[];let responseJob;
+  const element=()=>({dataset:{},children:[],value:'',checked:false,files:[],append(...c){this.children.push(...c);},replaceChildren(...c){this.children=c;},setAttribute(){},focus(){},reset(){}});
+  const $=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);};
+  global.document={getElementById:$,createElement:element};global.setTimeout=()=>1;global.clearTimeout=()=>{};
+  global.fetch=async(url,options)=>{
+    const body=options?.body&&JSON.parse(options.body);requests.push({url,body});
+    return {ok:true,json:async()=>body?{id:'job-new',state:'queued',mode:String(url).endsWith('/coverage')?'coverage':undefined,caseId:'hike',requestedFingerprint:'current'}:{enabled:true,jobs:responseJob?[responseJob]:[]}};
+  };
+  const editor=createStudyEditor({onReady:async()=>{},onDraftEnd:async opts=>ended.push(opts),onDraftChange:(points,options)=>previews.push({points:structuredClone(points),options:structuredClone(options)})});
+  try{await editor.start();await run({editor,$,requests,previews,ended,setJob:job=>{responseJob=job;}});}
+  finally{for(const [k,v]of Object.entries(saved)){if(v===undefined)delete global[k];else global[k]=v;}}
+}
+
+test('new study bounds are previewed and resized locally before explicit creation',async()=>{
+  await withEditor(async({editor,$,requests,previews})=>{
+    await editor.open();editor.pick(route[0]);editor.pick(route.at(-1));
+    assert.ok(previews.at(-1).options.bounds);assert.equal(requests.filter(r=>r.body).length,0);
+    const custom=[151.9,-28.1,152.2,-27.9];editor.changeBounds(custom,{preview:true});
+    assert.equal($('study-bounds-mode').value,'custom');assert.equal(requests.filter(r=>r.body).length,0);
+    editor.changeBounds(custom);assert.deepEqual(previews.at(-1).options.bounds,custom);
+    $('study-title').value='New route';await $('study-form').onsubmit({preventDefault(){}});
+    const posted=requests.find(r=>r.body).body;
+    assert.deepEqual(posted.bounds,custom);assert.deepEqual(posted.endpoints,{start:route[0],end:route.at(-1)});
+  });
+});
+
+test('entering start and end coordinates commits points, previews their area and enables creation',async()=>{
+  await withEditor(async({editor,$,requests,previews})=>{
+    await editor.open();
+    const start=$('study-start'),end=$('study-end');
+    start.value='-28.282362, 152.732902';start.onchange({target:start});
+    assert.deepEqual(previews.at(-1).points,[[152.732902,-28.282362]]);
+    assert.ok(previews.at(-1).options.bounds,'one committed point already has a proposed terrain area');
+    assert.equal($('create-study').disabled,true,'an end is required');
+    end.value='-28.236865, 152.652391';end.onchange({target:end});
+    const expected=[[152.732902,-28.282362],[152.652391,-28.236865]];
+    assert.deepEqual(previews.at(-1).points,expected);assert.equal($('study-error').hidden,true);
+    assert.equal($('create-study').disabled,false);assert.doesNotMatch($('study-pick-help').textContent,/start A/);
+    assert.equal(requests.filter(request=>request.body).length,0,'typing previews locally without starting a download');
+    await $('study-form').onsubmit({preventDefault(){}});
+    assert.deepEqual(requests.find(request=>request.body).body.endpoints,{start:expected[0],end:expected[1]});
+  });
+});
+
+test('invalid coordinate commits keep the existing points and cannot create an incomplete study',async()=>{
+  await withEditor(async({editor,$,previews})=>{
+    await editor.open();
+    const end=$('study-end');end.value='-28.236865, 152.652391';end.onchange({target:end});
+    assert.match($('study-error').textContent,/start A first/);assert.equal($('create-study').disabled,true);
+    const start=$('study-start');start.value='-28.282362, 152.732902';start.onchange({target:start});
+    const before=structuredClone(previews.at(-1));
+    start.value='-28.282362, not longitude';start.onchange({target:start});
+    assert.match($('study-error').textContent,/decimal degrees/);assert.equal($('create-study').disabled,true);
+    assert.deepEqual(previews.at(-1),before,'invalid text cannot alter the selected route or bounds');
+  });
+});
+
+test('existing area expansion submits coverage without moving points, and reset uses the original route',async()=>{
+  const {studyAreaDraft}=await import('../tools/route-review/study-draft.mjs');
+  const c={id:'hike',title:'Existing',kind:'endpoints',bounds:[151.99,-28.02,152.03,-27.99],endpoints:{start:route[0],end:route.at(-1)}};
+  const sections=[{id:'original',name:'Keep',notes:'Keep notes',waypoints:[{id:'same-id',point:route[1]}]}],before=JSON.stringify(sections);
+  await withEditor(async({editor,$,requests,previews})=>{
+    await editor.openArea(studyAreaDraft(c,sections,null));editor.pick([154,-29]);
+    const expanded=[151.95,-28.1,152.1,-27.9];editor.changeBounds(expanded);
+    assert.deepEqual(previews.at(-1).points,route);assert.equal(JSON.stringify(sections),before);
+    $('study-reset-bounds').onclick();assert.equal($('study-bounds-mode').value,'auto');assert.notDeepEqual(previews.at(-1).options.bounds,expanded);
+    editor.changeBounds(expanded);await $('study-form').onsubmit({preventDefault(){}});
+    const posted=requests.find(r=>r.body);
+    assert.ok(posted.url.endsWith('/api/studies/coverage'));assert.deepEqual(posted.body.bounds,expanded);
+    assert.deepEqual(posted.body.segments[0],{endpoints:c.endpoints,waypoints:[route[1]]});assert.equal(JSON.stringify(sections),before);
+  });
+});
+
+test('a failed recording can change only its area and retain the original GPX without another file upload',async()=>{
+  await withEditor(async({editor,$,requests,previews})=>{
+    await editor.open({kind:'recording',title:'Saved GPX',recording:{points:route,gaps:[]},marginMetres:500},'failed-gpx');
+    assert.equal($('study-gpx').required,false);assert.equal($('study-recording-kept').hidden,false);
+    editor.changeBounds([151.9,-28.1,152.1,-27.9]);await $('study-form').onsubmit({preventDefault(){}});
+    const posted=requests.find(r=>r.body);
+    assert.ok(posted.url.endsWith('/failed-gpx/revise'));assert.deepEqual(posted.body,{bounds:[151.9,-28.1,152.1,-27.9],marginMetres:500});
+    assert.deepEqual(previews.at(-1).points,route);assert.equal(posted.body.gpx,undefined);
+  });
+});
+
+test('invalid manual bounds cannot submit the old box silently',async()=>{
+  await withEditor(async({editor,$,requests})=>{
+    await editor.open();editor.pick(route[0]);editor.pick(route.at(-1));
+    editor.changeBounds([152.005,-28.02,152.03,-27.9]);
+    assert.equal($('create-study').disabled,true);await $('study-form').onsubmit({preventDefault(){}});
+    assert.equal(requests.filter(r=>r.body).length,0);
+    $('study-reset-bounds').onclick();assert.equal($('create-study').disabled,false);
+  });
+});
+
+test('normal routing updates the exterior with the painted map frame and avoids redundant filter changes',async t=>{
+  const {createStudyMap}=await import('../tools/route-review/study-map.mjs');
+  const original=global.document,children=[],events={};let offset=0,writes=0,clipPath='';
+  global.document={createElement:()=>({style:{get clipPath(){return clipPath;},set clipPath(value){clipPath=value;writes++;}},classList:{toggle(){}},setAttribute(){}})};
+  t.after(()=>{global.document=original;});
+  const container={clientWidth:800,clientHeight:600,append:el=>children.push(el)};
+  const map={on:(event,fn)=>events[event]=fn,getContainer:()=>container,project:([x,y])=>({x:x*10+offset,y:y*10})};
+  const controller=createStudyMap({map});controller.setOutside([1,2,3,4],true);
+  assert.equal(children.length,1);assert.equal(children[0].hidden,false);const initial=children[0].style.clipPath;
+  offset=25;events.move?.();assert.equal(children[0].style.clipPath,initial,'a camera event cannot move the mask ahead of the canvas');
+  events.render();assert.notEqual(children[0].style.clipPath,initial);assert.equal(children.length,1);
+  const unchanged=writes;events.render();events.render();assert.equal(writes,unchanged,'tile-only frames do not reapply the same backdrop clip');
+  controller.setOutside([-100,-80,100,80],true);assert.equal(children[0].hidden,true,'entirely covered viewport has no backdrop filter');assert.equal(clipPath,'');
+  controller.setOutside([100,2,120,4],true);assert.equal(children[0].hidden,false);assert.equal(clipPath,'inset(0)','leaving terrain restores a bounded full-viewport mask');
+  controller.setOutside([1,2,3,4],false);assert.equal(children[0].hidden,true);
+  controller.setOutside(null,true);assert.equal(children[0].hidden,true,'no stale mask when a study is deselected');
+});

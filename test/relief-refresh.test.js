@@ -29,13 +29,29 @@ test('missing history refreshes only relief; an empty change set does no work',a
   assert.equal(calls.length,1);
 });
 
-test('mosaic refresh follows its own source and publication history',async()=>{
+test('retired Mosaic tiles are ignored instead of redirected or redownloaded by stale views',async()=>{
+  const {reliefTileURL,refreshReliefTiles,refreshRasterTiles}=await modulePromise,calls=[];
+  const old={tiles:'/relief-auto-mosaic/qld/m-1/{z}/{x}/{y}.png'},next={tiles:'/relief-auto-mosaic/qld/m-2/{z}/{x}/{y}.png'};
+  const legacyURL='http://localhost/relief-auto-mosaic/qld/m-1/17/22/33.png',surveyURL='http://localhost/relief-auto/qld/abc-1/17/22/33.png';
+  assert.equal(reliefTileURL(legacyURL,{qld:next},'http://localhost'),legacyURL);
+  assert.equal(reliefTileURL(legacyURL,{qld:after},'http://localhost'),legacyURL);
+  assert.equal(reliefTileURL(surveyURL,{qld:next},'http://localhost'),surveyURL,'a stale dataset cannot replace a current survey URL');
+  const map={getSource:()=>({}),refreshTiles:(...args)=>calls.push(args)},fetchImpl=async()=>assert.fail('retired sources must not fetch change history');
+  for(const [previous,current]of [[old,next],[old,undefined],[old,after],[before,next]]) {
+    await refreshReliefTiles({map,provider:'qld',before:previous,after:current,fetchImpl});
+    await refreshRasterTiles({map,provider:'qld',before:{qld:previous},after:{qld:current},requested:[{z:17,x:22,y:33}],fetchImpl});
+  }
+  assert.deepEqual(calls,[]);
+});
+
+test('published survey relief remains supported and changed manual coverage refreshes its own source',async()=>{
   const {reliefTileURL,refreshReliefTiles}=await modulePromise,calls=[];
-  const before={tiles:'/relief-auto-mosaic/qld/m-1/{z}/{x}/{y}.png'},after={tiles:'/relief-auto-mosaic/qld/m-2/{z}/{x}/{y}.png'};
-  assert.equal(reliefTileURL('http://localhost/relief-auto-mosaic/qld/m-1/17/22/33.png',{qld:after},'http://localhost'),'http://localhost/relief-auto-mosaic/qld/m-2/17/22/33.png');
-  await refreshReliefTiles({map:{getSource:()=>({}),refreshTiles:(...args)=>calls.push(args)},provider:'qld',before,after,fetchImpl:async url=>{
-    assert.equal(url,'/api/relief/mosaic/changes/qld/m-1/m-2');return {ok:true,json:async()=>({tiles:[{z:17,x:22,y:33}]})};
-  }});assert.deepEqual(calls,[['qtopo-relief',[{z:17,x:22,y:33}]]]);
+  const old={tiles:'/relief/qld/published-1/{z}/{x}/{y}.png'},next={tiles:'/relief/qld/published-2/{z}/{x}/{y}.png'};
+  assert.equal(reliefTileURL('http://localhost/relief/qld/published-1/17/22/33.png',{qld:next},'http://localhost'),
+    'http://localhost/relief/qld/published-2/17/22/33.png');
+  await refreshReliefTiles({map:{getSource:()=>({}),refreshTiles:(...args)=>calls.push(args)},provider:'qld',before:old,after:next,
+    fetchImpl:async()=>assert.fail('manual publications have no automatic change history')});
+  assert.deepEqual(calls,[['qtopo-relief',undefined]]);
 });
 
 test('PNG refresh ignores distant publications and includes metatile buffers, overzoom and both states',async()=>{

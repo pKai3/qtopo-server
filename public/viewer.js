@@ -10,9 +10,11 @@ import { reliefTileURL, refreshReliefTiles, refreshRasterTiles } from './relief-
 import { attachMapCoordinates } from './map-coordinates.mjs';
 import { updateNavigation } from './navigation.mjs';
 import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
+import {copyIcon} from './copy-icon.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
   const params = new URLSearchParams(location.search);
+  for(const [id,label]of [['copy-basemap-menu','Copy basemap URL'],['copy-live-url','Copy live hillshade URL']])copyIcon($(id),label);
   const groups = {
     Contours: /contour/i, Roads: /road|busway/i, Trails: /trail|path|aggregatedway/i,
     Reserves: /national.park|state.forest|nature.refuge|conservation|NPWSReserve/i,
@@ -24,7 +26,7 @@ import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
     const catalog = await response.json();
     updateNavigation(catalog);
     const initial = catalog.providers.find(p => p.id === catalog.defaultProvider);
-    catalog.providers.unshift({ ...catalog.automatic, id: 'auto', name: 'QLD + NSW — automatic', type: 'vector', center: initial.center, zoom: initial.zoom });
+    catalog.providers.unshift({ ...catalog.automatic, id: 'auto', name: 'Automatic regional maps', type: 'vector', center: initial.center, zoom: initial.zoom });
     let provider = catalog.providers.find(p => p.id === params.get('provider')) || catalog.providers[0];
     const findProfile = id => catalog.profiles.find(p => p.id === id || p.aliases?.includes(id));
     let profile = findProfile(params.get('profile')==='classic'?'readable':params.get('profile')) || findProfile(catalog.defaultProfile);
@@ -32,7 +34,9 @@ import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
     for (const p of catalog.profiles.filter(p => isBasemap(p)&&(!p.hidden || p === profile))) $('profile').add(new Option(p.name, p.id));
     $('profile').value = profile.id;
     let overlays;
-    const overlayControls=attachOverlayControls($('map-overlays'),{value:overlaysFromParams(params),onChange:()=>{if(selection)void switchStyle();}});
+    const initialOverlays=overlaysFromParams(params);
+    if(params.get('mode')==='raster'&&!params.has('hillshade'))Object.assign(initialOverlays,{hillshade:'light',hillshadeOpacity:.7});
+    const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,onChange:()=>{if(selection)void switchStyle();}});
     let selection, currentStyle, currentBase, shownRelief, reliefChanged=false, revision = 0, stateSelector;
     const requestedRasterTiles=new Map();
     for (const p of catalog.providers) $('provider').add(new Option(p.name, p.id));
@@ -42,6 +46,8 @@ import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
     function previewStyle({ provider: selected, mode }) {
       if (mode === 'vector') return `/styles/${profile.id}/${selected.id}.json`;
       let rasterURL = selected.id === 'auto' ? profile.raster : `${location.origin}/raster/${profile.id}/${selected.id}/{z}/{x}/{y}.png`;
+      // Internal previews compose their selected overlays independently.
+      if(profile.id==='default')rasterURL=rasterURL.replace('/default/','/default-no-hillshade/');
       if (profile.contourRevision && ['auto', 'nsw'].includes(selected.id)) rasterURL += `?contours=${profile.contourRevision}`;
       const relief = reliefKey(profile, selected.id);
       if (relief) rasterURL += `${rasterURL.includes('?') ? '&' : '?'}relief=${encodeURIComponent(relief)}`;
@@ -104,19 +110,20 @@ import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
       $('mode').value = selection.mode;
       $('mode-label').textContent = raster ? 'Raster' : 'Vector';
       $('mode').disabled = provider.type === 'raster';
+      for(const button of $('map-view-modes').children){button.setAttribute('aria-pressed',String(button.dataset.value===selection.mode));button.disabled=provider.type==='raster';}
       $('profile').disabled = provider.type === 'raster';
       $('relief-status').hidden = !hillshadeProfile(overlayControls.value.hillshade);
-      $('copy-url').textContent=profile.rasterReady?`Copy finished ${profile.name} URL for Gaia`:'Copy QLD + NSW tile URL';
+      $('copy-unshaded-url').hidden=!profile.rasterNoHillshade;
+      $('copy-url').textContent=profile.rasterNoHillshade?'Copy with Light hillshade · 70%':'Copy basemap URL';
       $('hillshade-delivery').hidden=!profile.rasterReady;
       $('hillshade-delivery').textContent=profile.overlay
         ? 'Transparent hillshade only. Add the Gaia link above your normal map; it waits for finished shading. Areas without elevation stay transparent.'
         : 'The browser updates as terrain arrives. The Gaia link waits for finished shading; areas without elevation use the normal map.';
       $('copy-live-url').hidden=!profile.rasterReady;
-      $('copy-live-url').textContent=`Copy live ${profile.name} tile URL`;
       $('layers').disabled = raster || profile.overlay;
       $('layers').style.opacity = raster || profile.overlay ? '0.45' : '1';
       $('tile-size').textContent = raster ? `${selected.tileSize} × ${selected.tileSize} raster tiles · ${selected.attribution}`
-        : `Interactive vectors · ${selected.name}${provider.id === 'auto' ? ' · selected by map centre' : ''} · ${selected.attribution}`;
+        : `Interactive vectors · ${selected.name} · ${selected.attribution}`;
       if(profile.overlay)$('tile-size').textContent=`Transparent hillshade only · ${raster?`${selected.tileSize} × ${selected.tileSize} PNG tiles`:'interactive preview'}`;
       $('status').textContent = ''; $('status').className = '';
       overlaysToParams(params,overlayControls.value);
@@ -133,14 +140,16 @@ import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
       for (const id of ['regions-outline', 'regions-label']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', $('regions').checked ? 'visible' : 'none');
     }
     async function switchStyle() {
-      const request = ++revision, selected = provider, mode = $('mode').value, center = map.getCenter();
+      const request = ++revision, selected = provider, mode = $('mode').value;
       try {
-        let selectState;
-        if (selected.id === 'auto' && mode === 'vector') {
-          selectState = await loadStateSelector();
-        }
+        // A hot-mounted preview or a cached catalog may still be served by the
+        // preceding backend. Do not request a combined endpoint it lacks.
+        const legacyState=selected.id==='auto'&&mode==='vector'&&!catalog.automatic.style?await loadStateSelector():null;
+        const compatible=legacyState
+          ? catalog.providers.find(p=>p.id===legacyState(map.getCenter()))||catalog.providers.find(p=>p.id==='qld')
+          : selected;
         if (request !== revision) return;
-        selection = selectPreview(selected, mode, catalog.providers, center, selectState);
+        selection = selectPreview(compatible, mode);
         const contours = ['auto', 'nsw'].includes(selection.provider.id) ? profile.contourRevision || '' : '';
         const split=selection.mode==='raster'&&splitRasterLabels(selection.provider,overlayControls.value);
         const base = `${selection.provider.id}/${selection.mode}/${profile.id}/${contours}/${split?'split':'full'}`;
@@ -175,25 +184,31 @@ import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
       overlays.moved();
       const source=selection?.mode==='raster'?'topo':'qtopo-relief';
       if(reliefChanged&&map.getSource(source)){map.refreshTiles(source);reliefChanged=false;}
-      if (provider.id === 'auto' && $('mode').value === 'vector') switchStyle();else void applyOverlays();
+      if(provider.id==='auto'&&$('mode').value==='vector'&&!catalog.automatic.style)void switchStyle();else void applyOverlays();
     });
     $('provider').addEventListener('change', () => {
       provider = catalog.providers.find(p => p.id === $('provider').value); switchStyle();
       const c = map.getCenter(), b = provider.bounds;
       if (c.lng < b[0] || c.lng > b[2] || c.lat < b[1] || c.lat > b[3]) map.flyTo({ center: provider.center, zoom: provider.zoom });
     });
-    $('mode').addEventListener('change', switchStyle);
+    for(const button of $('map-view-modes').children)button.onclick=()=>{$('mode').value=button.dataset.value;void switchStyle();};
     $('profile').addEventListener('change', () => { profile = catalog.profiles.find(p => p.id === $('profile').value); switchStyle(); });
     $('regions').addEventListener('change', showRegions);
     $('copy-url').addEventListener('click', async () => {
+      $('copy-url').closest('details').open=false;
       const url=profile.rasterReady||profile.raster;
-      try { await navigator.clipboard.writeText(url); $('status').textContent = profile.rasterReady?'Finished Hillshade URL copied. Tiles wait for terrain preparation.':`${profile.name} QLD + NSW tile URL copied.`; }
-      catch { window.prompt('Copy this QLD + NSW URL into Gaia or your GPS app:', url); }
+      try { await navigator.clipboard.writeText(url); $('status').textContent = profile.rasterReady?'Finished hillshade URL copied.':`${profile.name} basemap URL copied.`; }
+      catch { window.prompt('Copy basemap URL:', url); }
     });
     $('copy-live-url').addEventListener('click',async()=>{
       try{await navigator.clipboard.writeText(profile.raster);$('status').textContent=profile.overlay?'Live overlay URL copied. Tiles stay transparent while terrain prepares.':'Live Hillshade URL copied. Early tiles may contain the base map while terrain prepares.';}
       catch{window.prompt('Copy this live preview URL:',profile.raster);}
     });
+    $('copy-unshaded-url').onclick=async()=>{
+      $('copy-unshaded-url').closest('details').open=false;
+      try{await navigator.clipboard.writeText(profile.rasterNoHillshade);$('status').textContent='Basemap URL without hillshade copied.';}
+      catch{window.prompt('Copy basemap URL without hillshade:',profile.rasterNoHillshade);}
+    };
     await switchStyle();
     if (innerWidth < 600) $('map-controls').open = false;
     const updateProfiles = available => {

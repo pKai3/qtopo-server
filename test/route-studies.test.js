@@ -108,21 +108,22 @@ test('panning during basemap loading keeps the pending map, and closing a draft 
   const {createStudyMap}=await import('../tools/route-review/study-map.mjs');
   const originalFetch=global.fetch,requests=[],listeners=new Map(),once=new Map();
   const original={version:8,sources:{},layers:[{id:'original',type:'background'}]},errors=[];
-  let style=original,provider='nsw';
+  let style=original,provider='nsw',profile='default';
   const map={on:(event,fn)=>listeners.set(event,fn),once:(event,fn)=>once.set(event,fn),getStyle:()=>style,
     getCenter:()=>({lng:152.4,lat:-28.6}),getZoom:()=>14,getCanvas:()=>({style:{}}),getSource:()=>null,jumpTo(){},
     setStyle(value){style=value;queueMicrotask(()=>{const fn=once.get('style.load');once.delete('style.load');fn?.();});}};
   global.fetch=url=>new Promise(resolve=>requests.push({url,resolve}));
   const tick=()=>new Promise(resolve=>setImmediate(resolve));
   try{
-    const editor=createStudyMap({map,Marker:class{},onMove(){},onError:e=>errors.push(e),providerFor:async()=>provider});
+    const editor=createStudyMap({map,Marker:class{},onMove(){},onError:e=>errors.push(e),providerFor:async()=>provider,getProfile:()=>profile});
     await editor.begin(true);await tick();
-    assert.equal(requests.length,1);assert.equal(requests[0].url,'/styles/readable/nsw.json','use the shared state selector at the border');
+    assert.equal(requests.length,1);assert.equal(requests[0].url,'/styles/default/auto.json','one style includes both sides of the border');
     listeners.get('moveend')();await tick();
     assert.equal(requests.length,1,'panning within the state shares the pending style');
     requests[0].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'nsw-background',type:'background'}]})});await tick();
     assert.ok(style.layers.some(l=>l.id==='study-base-nsw-background'));
-    provider='qld';listeners.get('moveend')();await tick();assert.equal(requests.length,2);
+    provider='qld';listeners.get('moveend')();await tick();assert.equal(requests.length,1,'crossing the border does not reload the style');
+    profile='mobile';void editor.refreshBasemap();await tick();assert.equal(requests.length,2);
     await editor.end();
     requests[1].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'late-qld-background',type:'background'}]})});await tick();
     assert.deepEqual(style,original);assert.deepEqual(errors,[]);

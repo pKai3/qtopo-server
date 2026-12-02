@@ -79,57 +79,57 @@ last viewer disconnecting; history is bounded to 32 small images for 15 seconds.
 
 ## Maps and tile URLs
 
-Use **`/raster/{z}/{x}/{y}.png`** for the automatic QLD + NSW map, at zooms 0–18. Set the GPS source’s maximum zoom to 18; the browser uses the same limit. The server selects the QLD or NSW vector service by location, renders the selected vector data to PNG, and combines both renders within tiles that cross the state boundary. Output is always TILE_PX (1024 by default), with the same XYZ grid as before. Keep the tile-size setting that already works for QLD in your GPS app. The 1024px output is rendered directly from vectors at double pixel density, preserving the same geographic extent and label scale. If your container explicitly sets `TILE_PX=512`, change it to `1024` to use the higher resolution.
+Use **`/raster/{z}/{x}/{y}.png`** for the automatic regional map, with a global fallback, at zooms 0–18. Set the GPS source’s maximum zoom to 18; the browser uses the same limit. The server selects the QLD or NSW vector service by location, renders the selected vector data to PNG, and combines both renders within tiles that cross the state boundary. Output is always TILE_PX (1024 by default), with the same XYZ grid as before. Keep the tile-size setting that already works for QLD in your GPS app. The 1024px output is rendered directly from vectors at double pixel density, preserving the same geographic extent and label scale. If your container explicitly sets `TILE_PX=512`, change it to `1024` to use the higher resolution.
 
 NSW’s published tile index selects the available vector parent at high zooms, avoiding requests for nonexistent child tiles. The renderer draws those vectors at the requested zoom. Both states render directly at the configured output resolution; the automatic route does not use scanned map sheets. QLD-only tiles reuse the existing QLD cache without changing their pixels. Previously downloaded blank NSW tiles in a GPS app may need refreshing.
 
 ### Appearance profiles
 
-The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DEFAULT_PROFILE`, initially `readable`. Choose a **Basemap** in the viewer and use **Copy QLD + NSW tile URL** to add that profile as a separate Gaia source.
+The unqualified `/{z}/{x}/{y}.png` and `/raster/{z}/{x}/{y}.png` URLs follow `DEFAULT_PROFILE`, initially `readable`. Choose a **Basemap** in the viewer and use the adjacent copy icon to add it as a separate Gaia source. Hover or focus a copy icon for its action.
 
 | URL path | Appearance |
 |---|---|
-| `/readable/{z}/{x}/{y}.png` | Revised colours, water masking and icon-label placement, with prepared NSW 2 m contours when available |
+| `/default/{z}/{x}/{y}.png` | Default cartography with Light global hillshade at 70%, below labels; prepared NSW contours when available |
+| `/default-no-hillshade/{z}/{x}/{y}.png` | The same cartography without any hillshade |
+| `/readable/{z}/{x}/{y}.png` | Compatibility alias for Default |
 | `/hillshade/{z}/{x}/{y}.png` | Readable with subtle DEM terrain shading where prepared; ordinary Readable elsewhere |
 | `/ready/hillshade/{z}/{x}/{y}.png` | Same appearance; waits for completed terrain before delivering a PNG to Gaia or another external client |
-| `/hillshade-mosaic/{z}/{x}/{y}.png` | Mosaic Hillshade live preview, using the QLD elevation mosaic |
-| `/ready/hillshade-mosaic/{z}/{x}/{y}.png` | Mosaic Hillshade; waits for completed terrain before delivering the PNG |
 | `/ready/hillshade-overlay/{z}/{x}/{y}.png` | Transparent survey hillshade only, for layering over another map |
-| `/ready/hillshade-mosaic-overlay/{z}/{x}/{y}.png` | Transparent mosaic hillshade only, for layering over another map |
 | `/mobile/{z}/{x}/{y}.png` | Mobile sizing (formerly Mobile 3×) |
 | `/nsw-2m/{z}/{x}/{y}.png` | Readable with official NSW 2 m derived contours; available after preparation |
 
-`/mobile-3x/{z}/{x}/{y}.png` remains an alias to Mobile, using the same live style and rendered cache. Mobile 2× and the original enlarged variants are retired from the viewer choices; existing URLs remain compatible. Classic has been retired; old Classic links and tile URLs now resolve to Readable. Readable is the default on `/`.
+`/mobile-3x/{z}/{x}/{y}.png` remains an alias to Mobile, using the same live style and rendered cache. Mobile 2× and the original enlarged variants are retired from the viewer choices; existing URLs remain compatible. Classic has been retired; old Classic and Readable links now resolve to Default. Stored profile IDs and `DEFAULT_PROFILE=readable` remain compatible. The vector style is unshaded; default external raster tiles include exactly one Light overlay at 70%.
 
 These names always select the current recipe; no version suffix is required. QLD/NSW selection remains automatic. The PNG dimensions and XYZ geography stay the same. Readable, Mobile, Mobile 2×, Readable Light, Hiking Light, and the explicit NSW 2 m profile use the independent prepared contour source once available. Source data, fonts and sprites are shared; prepared styles, rendered tiles and prefetch groups are isolated by profile. Saved style files are never overwritten. Recipe changes get fresh server cache revisions without clearing any existing cache; Gaia's own saved/offline tiles still require a refresh or download to see changes.
 
 Readable and Mobile use softer land/contour colours and stronger text halos. Walking trails have dark green strokes and light outlines in both bundled and installed profiles. Maintained Readable and Mobile styles ship with the app, so fresh installs and local previews use the same defaults as the live map. Power lines are thin grey dashes at every display scale. In QLD, opaque water polygons cover waterway skeleton lines inside permanent water bodies while keeping external creek segments and drawing shorelines, roads and bridges above them. QLD point symbols that previously centred icon and text together let their label choose a clear side; the icon remains at its actual location. Existing custom label offsets are respected. NSW uses its own published ordering and collision rules, with larger features and revised water/contour colours. Pre-rendered NSW map sheets cannot be restyled.
 
-Advanced clients can request `/raster/{profile}/{provider}/{z}/{x}/{y}.png` or `/styles/{profile}/{provider}.json`. Legacy provider-specific routes follow the configured default. `/api/providers` lists profiles, aliases, retired-choice visibility and absolute tile templates; `/?profile=mobile&mode=raster` opens the Mobile preview.
+Advanced clients can request `/raster/{profile}/{provider}/{z}/{x}/{y}.png` or `/styles/{profile}/{provider}.json`. `/styles/default/auto.json` combines QLD, NSW and the global fallback in one vector style. Geometry is clipped at regional boundaries; labels from all sources sit above Strava. The global fallback uses Esri World Basemap v2 and World Contours v2, with its built-in hillshade removed. Selected shading is applied once. Legacy provider-specific routes follow the configured default. `/api/providers` lists profiles, aliases, retired-choice visibility and absolute tile templates; `/?profile=mobile&mode=raster` opens the Mobile preview.
 
 ### Optional DEM hillshade
 
-**Hillshade overlay** and **Mosaic Hillshade overlay** contain only translucent
+**Compute** uses the Hillshade overlay, containing only translucent
 black terrain shadows, with no background, contours, labels, roads or water
-fills. Choose either in Appearance and copy its finished Gaia URL to add above
-your existing map. Missing elevation is fully transparent. They share the same
-prepared DEMs, downloads and limits as their corresponding full-map appearances;
-no extra elevation copy or download is needed. They also use the usual PNG size,
+fills. Choose Compute under Hillshade and copy its finished Gaia URL to add above
+your existing map. Missing elevation is fully transparent. It shares the same
+prepared DEMs, downloads and limits as the full-map Hillshade appearance;
+no extra elevation copy or download is needed. It also uses the usual PNG size,
 automatic QLD/NSW boundary and z18 display limit.
 
-The finished URLs are `/ready/hillshade-overlay/{z}/{x}/{y}.png` and
-`/ready/hillshade-mosaic-overlay/{z}/{x}/{y}.png`. Omit `/ready` for live tiles
-that return immediately and stay transparent while terrain prepares. Both have
+The finished URL is `/ready/hillshade-overlay/{z}/{x}/{y}.png`.
+Omit `/ready` for live tiles that return immediately and stay transparent while terrain prepares. It has
 provider-specific variants, such as
-`/ready/hillshade-overlay/nsw/{z}/{x}/{y}.png`. In the browser, these appearances
+`/ready/hillshade-overlay/nsw/{z}/{x}/{y}.png`. These overlay tiles
 show shading alone and update as tiles arrive. They do not request vector tiles,
 glyphs, sprites or the NSW vector coverage index.
 
 The web viewer separates **Basemap** from independent overlays. Hillshade is
-**Off** by default, with **Light / Compute / Mosaic** segmented choices and an
-opacity slider. Ordinary Readable/Mobile viewing does not request hillshade.
+**Off** by default, with **Light / Global vector / Compute** segmented choices and an
+opacity slider. Internal vector and raster previews apply only the selected overlay; they request unshaded basemap pixels to avoid double hillshade. External Default raster tiles include Light at 70%. Mobile remains unshaded.
 Compute uses `/?profile=readable&hillshade=compute`; external clients can still
 use `/ready/hillshade/{z}/{x}/{y}.png`. `DEFAULT_PROFILE` remains `readable`.
+Older installations must remove `RELIEF_QLD_SOURCE=mosaic` before starting;
+that source option has been retired. Existing source and cache files are retained.
 
 **Light** uses Esri's [World Hillshade](https://services.arcgisonline.com/arcgis/rest/services/Elevation/World_Hillshade/MapServer)
 as ready-made tiles, without downloading DEMs or preparing terrain shading.
@@ -137,12 +137,19 @@ QTopo converts their brightness into transparent black shadows, preserving
 basemap colours in both vector and raster views. The opacity slider controls
 shadow strength. Source images and converted PNGs share the disposable resource
 cache; concurrent requests reuse the same download and conversion.
-It uses globally available zoom 13 tiles and enlarges them at closer zooms.
+It requests native tiles through zoom 15, falling back to a parent down to zoom 13 only when the service confirms no coverage. Timeouts and service errors are not mistaken for absent data.
 Source attribution is retained; these tiles are not stored as offline DEM data.
-Each active overlay has a **Copy tile URL** button. Hillshade URLs contain only
+Each active overlay has a **copy icon** with a tooltip. Hillshade URLs contain only
 transparent shading; Strava URLs retain the selected activity and palette.
 Set overlay opacity in the receiving map app. Light accepts zooms through 18
-by enlarging its zoom 13 source, matching the browser view.
+by enlarging its best available source, matching the browser view. The light-v1 URL remains compatible; light-v2 avoids stale cached zoom-13 previews.
+
+**Global vector** uses Esri World Hillshade v2 polygons as transparent black
+shadows. Its maximum strength is 40%: setting the slider to 100% applies 40%
+opacity, and lower settings scale proportionally. Vector viewers use the polygon
+tiles directly; its copy URL is `/overlays/hillshade/global-vector-v2/{z}/{x}/{y}.png`,
+with the same 40% cap. Light, Global vector and Compute are alternatives and never
+stack. Labels stay above the selected shading.
 
 **Strava heatmap** has **Off / All / Foot / Cycle / Water / Winter** controls,
 opacity, a specific activity filter and a colour palette. All 47 activity/group choices and six palettes from the
@@ -198,28 +205,6 @@ the separate [NSW 5 m elevation ImageServer](https://maps.six.nsw.gov.au/arcgis/
 Neither service guarantees usable elevation at every location. Survey masks,
 nonfinite samples and nodata remain transparent; no heights are invented.
 
-Choose **Mosaic** under Hillshade (`/?profile=readable&hillshade=mosaic`) to use the experimental
-[QLD elevation mosaic](https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/QldDem/ImageServer).
-Its live PNG link is `/hillshade-mosaic/{z}/{x}/{y}.png`; the finished Gaia link is
-`/ready/hillshade-mosaic/{z}/{x}/{y}.png`. Both also support the provider-specific
-URL forms above. The viewer's copy buttons follow the selected appearance.
-It combines 0.5/1 m LiDAR where available with 30 m SRTM and coastal bathymetry.
-It does not expose contributing raster IDs; provenance records mixed resolution
-without claiming a particular survey or statewide 1 m data. Mosaic preparation uses
-`relief/automatic-mosaic`, separate from the default survey index and raw sources
-in `relief/automatic`. Both appearances coexist in one server. They share the
-same total 16-download/four-processing pool, memory admission and map-cache
-budget; enabling both does not double those limits. NSW uses the same 5 m source
-and preparation for both appearances. Source revisions, QLD shading and rendered
-PNG caches remain isolated. The legacy `RELIEF_QLD_SOURCE=mosaic` setting still
-makes the original Hillshade link use mosaic data too; no duplicate worker/index
-is opened in that configuration. The default remains `survey`.
-
-`/api/relief?profile=hillshade-mosaic` reports mosaic preparation. The status
-response includes `sharedPool` counts across appearances; `/readyz` also includes
-`reliefMosaic`. To reset failed mosaic areas, prefix the retry command with
-`RELIEF_QLD_SOURCE=mosaic`.
-
 Automatic preparation groups demand into **fixed geographic blocks**, rather
 than downloading each display tile separately. Nearby requests share one block
 job, including requests at different zooms. At fine scales, one QLD block covers
@@ -234,9 +219,8 @@ native grid**, with nearest-neighbour sampling, an explicit QLD survey ID and
 lossless TIFF compression. The original survey CRS can differ from the service
 CRS; these are numeric service exports, not a claim of unchanged original survey
 files. The Scenic Rim 1 m survey has approximately 1.14 projected-metre cells.
-Web Mercator spacing and ground resolution are recorded separately. The
-experimental QLD mosaic and coarse-scale blocks remain explicitly labelled
-display resamples; mixed resolution is never advertised as native 1 m data.
+Web Mercator spacing and ground resolution are recorded separately. Coarse-scale
+blocks remain explicitly labelled display resamples, never native 1 m data.
 
 NSW detail blocks retain lossless Float32 exports on the service's aligned
 5 projected-metre grid, using bilinear interpolation. That Web Mercator grid
@@ -274,7 +258,7 @@ numeric validation but performs no hillshade generation. Completed validated
 Float32 blocks wait on disk for a processing slot; shading never holds a download
 slot or makes upstream requests. Each acquisition process makes one service
 request at a time, so the slot count is an upper bound on simultaneous HTTP
-transfers. Both survey and mosaic modes use exactly the same scheduler.
+transfers. QLD and NSW use the same scheduler and concurrency limits.
 
 These are concurrency ceilings. Memory admission also reserves room for active
 workers to grow, so “Waiting for memory” can appear before Docker's measured
@@ -287,8 +271,8 @@ remain visible while further work waits.
 
 Processing prioritizes explicitly requested tiles within each block, publishing
 small completed batches before the remaining tiles and other zoom levels finish.
-During foreground PNG rendering, one requested terrain processor can continue
-across the shared survey/mosaic pool. Additional processing and speculative
+During foreground PNG rendering, one requested terrain processor can continue.
+Additional processing and speculative
 terrain wait for map traffic to settle; memory admission still applies.
 The browser refreshes only the changed relief tiles using MapLibre's supported
 `refreshTiles` API, preserving the base style, labels, contours and existing
@@ -352,8 +336,8 @@ request for evicted shading receives a transparent, non-immutable cache miss. On
 affected Hillshade render footprints get new cache identities. Unrelated style revisions and manual publications are preserved. A missing or failed optional DEM
 never produces a blank base-map PNG or an unbounded upstream retry.
 
-`RELIEF_DIR` defaults to `/data/relief`. Only its `automatic` or
-`automatic-mosaic` subtree is managed as disposable cache; manual publications
+`RELIEF_DIR` defaults to `/data/relief`. Only its `automatic`
+subtree is managed as disposable cache; manual publications
 remain retained. To prepare
 a bounded local DEM publication, supply an input JSON like this (paths relative
 to that JSON, or absolute container paths):
@@ -493,7 +477,7 @@ The shorter `/{z}/{x}/{y}.png` URL is an alias for the same automatic raster sou
 
 Public map endpoints send CORS headers so Gaia and other browser clients can fetch tiles directly without a CORS proxy. Raw application logs require explicitly allowed client networks and hostnames. Web maintenance actions do not exist; CORS restrictions alone are not access control. Gaia's HTTPS website may still block an HTTP tile URL as mixed content: keep its **Route Through CORS Proxy** option enabled for that URL, or use an HTTPS reverse proxy for direct access. Leave **Reversed Y Coordinate** off; this server uses XYZ coordinates.
 
-In the browser, **Automatic + Interactive vector map** loads PBF tiles and renders them on your device. The map centre selects the QLD or NSW style using the same state boundary as the server. Panning across the border switches the displayed state after the pan, retaining the camera and layer preferences. This vector preview shows one state's style at a time; **Raster tiles / GPS preview** shows the combined, border-clipped PNGs used by Gaia. NSW map sheets are always raster and the URL and selector reflect that. The on-screen caption identifies the active vector state or raster tile resolution.
+In the browser, **Automatic + Vector** uses all regional sources together. Panning across the Queensland/NSW border keeps the same style and camera. Areas outside the declared regional footprints use the Esri global basemap and contours. Explicit provider previews remain available under Advanced previews.
 
 Additional endpoints:
 
@@ -696,3 +680,20 @@ Automatic state selection uses the shared QLD–NSW border from the [ABS ASGS 20
 Routing renders mapped trail/road travel in blue, Strava-guided travel in amber, and bushbashing in purple. Explicit straight-line overrides remain dashed. The **Leaving a trail** weight adds a one-off departure cost (default 100; 0 disables it), in addition to the cheaper distance/climb/descent cost on mapped trails. Route progress reports search steps and budget use, not a guessed completion percentage. Terrain expansion reuses verified matching source chunks on their original grid and downloads only missing windows.
 
 **Routing settings → Saved routing profiles** saves named sets of weights, slope limits, trail/Strava preferences and smoothing for a person or region. Profiles persist across studies in the same browser. Load to apply, Update to replace a saved snapshot, or export/import profiles independently of terrain data to share them with another browser. Review exports include the profile library as well.
+
+Routing display preparation uses `ROUTING_DISPLAY_WORKERS` (default 8, range 2–32), split between contours and hillshade. The default split is 6 contour workers and 2 hillshade workers. Routing becomes available after the numeric grid and verified water are published; optional display products finish in the background. Map layers reports their progress and worker counts.
+The routing viewer's **Study DEM** hillshade slider remains 0–100%, scaled to a maximum image opacity of 70% (50% on the slider applies 35%).
+
+Combined vector tiles are clipped in a bounded worker-thread pool, separate from HTTP handling and PNG render workers. `VECTOR_TRANSFORM_WORKERS` defaults to the lesser of 4 and available CPUs (range 1–16). The queue is limited to 128 requests and 64 MiB of inputs, with duplicate requests shared and a 32 MiB result cache. Status shows active and queued vector processing workers. Invalid geometry fails the tile request; it is never silently rendered across a regional boundary.
+
+The single basemap copy menu offers Default with Light at 70% or without hillshade.
+
+Routing controls use **Map layers / Waypoints / Routing settings** tabs. Map layers lists Basemap, Contours, Hillshade and Strava, with Strava initially All/Orange and saved choices preserved. Grey outside terrain area is available while routing as well as while editing the download rectangle. Strava colour is set only in Map layers; routing preferences choose which data influences route costs.
+
+Route search shares a 10-million-node budget across each section's waypoint legs. Up to four browser workers solve independent legs concurrently, limited by available memory; their numeric DEM and slope memo are shared. Routing pages enable cross-origin isolation for shared memory. The non-isolated fallback runs sequentially with the same total budget. Progress reports active workers, completed legs and budget use; an incomplete section never produces a partial route.
+
+NSW contour preparation overlaps archive downloads and verification with sheet conversion. `NSW_CONTOURS_DOWNLOAD_WORKERS` defaults to 2 (range 1–4), while one conversion uses eight native tool threads. Status reports configured and active workers. The previous complete contour publication remains available while its replacement prepares; native NSW contours remain outside the prepared extent.
+
+NSW parcel/property boundary lines are hidden in both vector and raster output; roads, state and park boundaries remain. Native NSW contours remain visible outside prepared 2 m coverage.
+
+Route legs render progressively, with dashed connectors for unfinished legs. **Export route GPX** is beside the route status and becomes available when the complete route is ready. Waypoint controls follow A → stops → B; automatic stop names follow their positions while custom names are preserved.

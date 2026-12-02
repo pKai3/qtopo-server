@@ -19,7 +19,7 @@ function hashFile(file) {
 }
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false }) {
+  studiesDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile }) {
   if(initializeEmpty) {
     fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
     const target=path.join(dataDir,'manifest.json');
@@ -36,6 +36,15 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   const files = new Map();
   const tileDatabases = new Map();
   const caseDirectories = new Map();
+  const verifiedHashes = new Map();
+  function checkedHash(file) {
+    const stamp=()=>{const s=fs.statSync(file,{bigint:true});return [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':');};
+    const before=stamp(),cached=verifiedHashes.get(file);
+    if(cached?.stamp===before)return cached.hash;
+    const hash=hashAsset(file);
+    if(stamp()!==before)throw new Error('Prepared asset changed during validation');
+    verifiedHashes.set(file,{stamp:before,hash});return hash;
+  }
   function add(url, root, name) {
     const base = fs.realpathSync(root), file = fs.realpathSync(path.join(base, name));
     if (!file.startsWith(base + path.sep) || !fs.statSync(file).isFile()) throw new Error('Review assets must remain within their directory');
@@ -46,9 +55,9 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');
-  for(const name of ['urls.mjs','qld-context.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
-  for(const name of ['study-draft.mjs','study-map.mjs','study-context.mjs','trails.mjs','heatmap.mjs','routing-mode.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
-  for(const name of ['map-search.mjs','preview.mjs','map-overlays.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css'])add(`/${name}`,path.join(ROOT,'public'),name);
+  for(const name of ['urls.mjs','qld-context.mjs','sidebar.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
+  for(const name of ['study-draft.mjs','study-map.mjs','study-context.mjs','trails.mjs','heatmap.mjs','routing-mode.mjs','study-bounds.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
+  for(const name of ['map-search.mjs','preview.mjs','map-overlays.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css','copy-icon.mjs','vector-hillshade.json'])add(`/${name}`,path.join(ROOT,'public'),name);
   add('/assets/icons/favicon.ico',path.join(ROOT,'assets/icons'),'favicon.ico');
   const ids = new Set();
   function registerCase(c, root, strict=false, replace=false) {
@@ -60,7 +69,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       if(strict) {
         const proof=c.files?.[name];
         if(!proof||!Number.isSafeInteger(proof.bytes)||proof.bytes<1||fs.statSync(file).size!==proof.bytes
-          ||!(/^[a-f0-9]{64}$/).test(proof.sha256)||hashFile(file)!==proof.sha256)throw new Error('Prepared study asset checksum mismatch');
+          ||!(/^[a-f0-9]{64}$/).test(proof.sha256)||checkedHash(file)!==proof.sha256)throw new Error('Prepared study asset checksum mismatch');
       }
       pendingFiles.set(`/data/${c.id}/${name}`,file);return file;
     }
@@ -91,18 +100,21 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         }))) throw new Error('Invalid endpoint case anchors or coverage bounds');
     if(c.water!==undefined) {
       if(c.water?.file!=='water.geojson'||!c.files?.['water.geojson'])throw new Error('Invalid mapped water asset');
-      const bytes=fs.readFileSync(asset('water.geojson'));
-      if(bytes.length!==c.files['water.geojson'].bytes||createHash('sha256').update(bytes).digest('hex')!==c.files['water.geojson'].sha256)throw new Error('Mapped water checksum mismatch');
+      const waterFile=asset('water.geojson');
+      if(fs.statSync(waterFile).size!==c.files['water.geojson'].bytes||checkedHash(waterFile)!==c.files['water.geojson'].sha256)throw new Error('Mapped water checksum mismatch');
     }
-    for (const name of ['elevation.f32', 'hillshade.png', ...(endpoint ? [] : ['recorded.geojson'])]) asset(name);
+    const deferred=name=>c.display&&['queued','building','error'].includes(c.display[name]?.state);
+    for (const name of ['elevation.f32', ...(!deferred('hillshade')?['hillshade.png']:[]), ...(endpoint ? [] : ['recorded.geojson'])]) asset(name);
     if (manifest.version >= 2) {
       if (!endpoint) asset('full-route.json');
+      if(!deferred('contours')) {
       const dbFile=asset('contours.mbtiles');
       pendingFiles.delete(`/data/${c.id}/contours.mbtiles`);
-      if (hashFile(dbFile) !== c.files['contours.mbtiles'].sha256) throw new Error('Contour tiles checksum mismatch');
+      if (checkedHash(dbFile) !== c.files['contours.mbtiles'].sha256) throw new Error('Contour tiles checksum mismatch');
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(dbFile, { readOnly: true });
       try{pendingDatabase={db,minzoom,maxzoom,query:db.prepare('SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?')};}catch(e){db.close();throw e;}
+      }
     } else asset('contours.geojson');
     // Aliases track the latest terrain. Revision URLs remain bound to the
     // earlier immutable assets while clients finish in-flight calculations.
@@ -111,6 +123,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       files.set(url,file);
       files.set(url.replace(`/data/${c.id}/`,`/data/${c.id}/revisions/${c.assetRevision}/`),file);
     }
+    if(!pendingDatabase)tileDatabases.delete(c.id);
     if(pendingDatabase) {
       const previous=tileDatabases.get(`${c.id}@${c.assetRevision}`);
       tileDatabases.set(c.id,pendingDatabase);tileDatabases.set(`${c.id}@${c.assetRevision}`,pendingDatabase);
@@ -131,6 +144,8 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://services.arcgisonline.com; worker-src 'self' blob:; connect-src 'self' blob: https://photon.komoot.io https://services.arcgisonline.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
     const fail = (code, message) => { res.writeHead(code, { 'Content-Type': 'text/plain' }); res.end(message); };

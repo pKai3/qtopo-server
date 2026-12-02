@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeVectorValues } = require('../lib/vector-values');
+const { normalizeVectorValues, fields, message, encode } = require('../lib/vector-values');
+const { qldUntypedTile, features } = require('./fixtures/qld-untyped-tile');
 
 async function fixture(empty = true) {
   const { PbfWriter, PbfReader } = await import('pbf');
@@ -50,7 +51,7 @@ test('truncated tile data fails rather than returning a corrupted tile', async (
   assert.throws(() => normalizeVectorValues(buffer.subarray(0, -1)), /Truncated/);
   assert.throws(() => normalizeVectorValues(Buffer.from([26, 128])), /Truncated/);
 });
-test('unknown-type QLD point features retain mountain markers without changing their coordinates', async () => {
+test('UNKNOWN and absent QLD types are restored from complete point and line geometry', async () => {
   const { PbfWriter, PbfReader } = await import('pbf');
   const { VectorTile } = await import('@mapbox/vector-tile');
   const writer = new PbfWriter();
@@ -68,7 +69,58 @@ test('unknown-type QLD point features retain mountain markers without changing t
   const layer = new VectorTile(new PbfReader(repaired)).layers.Mountain;
   assert.equal(layer.feature(0).type, 1);
   assert.equal(layer.feature(1).type, 1);
-  assert.equal(layer.feature(2).type, 0, 'do not guess the type of non-point geometry');
+  assert.equal(layer.feature(2).type, 2);
   assert.deepEqual(layer.feature(0).loadGeometry().map(line => line.map(p => [p.x, p.y])), [[[661, 576]]]);
   assert.strictEqual(normalizeVectorValues(repaired), repaired);
+});
+
+test('actual QLD geometry missing types retains points, contour labels, waterways and filled areas', async () => {
+  const { PbfReader } = await import('pbf'), { VectorTile } = await import('@mapbox/vector-tile');
+  const raw = qldUntypedTile(), repaired = normalizeVectorValues(raw);
+  const decoded = new VectorTile(new PbfReader(repaired));
+  for (const [i, [name, type, geometry]] of features.entries()) {
+    const layer = decoded.layers[name], feature = layer.feature(0);
+    assert.equal(layer.extent, 2048); assert.equal(layer.version, 2);
+    assert.equal(feature.type, type, name); assert.equal(feature.id, i + 1);
+    assert.deepEqual({ ...feature.properties }, { _name: name });
+    assert.ok(feature.loadGeometry().length);
+    const layerFields = fields(fields(repaired)[i].body), featureFields = fields(layerFields.find(f => f.key === 18).body);
+    assert.deepEqual(featureFields.find(f => f.key === 34).body, Buffer.from(geometry, 'base64'), `${name} geometry is untouched`);
+  }
+  assert.equal(decoded.layers['Watercourse (Large Scale)'].feature(0).loadGeometry().length, 3);
+  assert.strictEqual(normalizeVectorValues(repaired), repaired);
+});
+
+function geometryTile(commands, type, extra = Buffer.alloc(0)) {
+  const geometry = Buffer.concat(commands.map(encode));
+  return message(26, Buffer.concat([
+    message(10, Buffer.from('test')), Buffer.from([120, 2, 40, 16]),
+    message(18, Buffer.concat([type === undefined ? Buffer.alloc(0) : Buffer.from([24, type]), message(34, geometry), extra])),
+  ]));
+}
+
+test('type inference accepts multipoints, multipart lines and polygon rings only as complete command sequences', async () => {
+  const { PbfReader } = await import('pbf'), { VectorTile } = await import('@mapbox/vector-tile');
+  const line = [9, 2, 4, 10, 6, 8], ring = [9, 2, 4, 18, 6, 8, 2, 4, 15];
+  for (const [commands, expected] of [[[17, 2, 4, 6, 8], 1], [[...line, ...line], 2], [[...ring, ...ring], 3]]) {
+    const repaired = normalizeVectorValues(geometryTile(commands));
+    assert.equal(new VectorTile(new PbfReader(repaired)).layers.test.feature(0).type, expected);
+    assert.strictEqual(normalizeVectorValues(repaired), repaired);
+  }
+  for (const commands of [[], [1], [9, 2], [9, 2, 4, 2], [9, 2, 4, 10, 0, 0],
+    [9, 2, 4, 10, 6, 8, 15], [9, 2, 4, 18, 6, 8, 2, 4, 23],
+    [...ring, ...line], [...line, ...ring], [...line, 9, 2, 4], [17, 2, 4, 6, 8, 10, 2, 4],
+    [9, 2, 4, 11, 2, 4], [9, 2, 4, 0xffffffff]]) {
+    const raw = geometryTile(commands, 0);
+    assert.strictEqual(normalizeVectorValues(raw), raw, `ambiguous or incomplete commands ${commands}`);
+  }
+  for (const type of [1, 2, 3, 4]) {
+    const raw = geometryTile(line, type);
+    assert.strictEqual(normalizeVectorValues(raw), raw, 'an explicit nonzero type is never overwritten');
+  }
+  for (const extra of [Buffer.from([24, 0]), message(34, Buffer.from([9, 2, 4]))]) {
+    const raw = geometryTile(line, 0, extra);
+    assert.strictEqual(normalizeVectorValues(raw), raw, 'duplicate type or geometry fields are not guessed');
+  }
+  assert.throws(() => normalizeVectorValues(geometryTile([9, 2 ** 32, 0])), /geometry integer/);
 });

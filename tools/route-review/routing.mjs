@@ -7,7 +7,7 @@ import { createWaterBarrier } from './water.mjs';
 
 const MERCATOR = 6378137;
 const EARTH = 6371008.8;
-const MAX_EXPANDED = 10000000;
+export const MAX_EXPANDED = 10000000;
 const EPSILON = 1e-7;
 const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 const EXTRA_DIRECTIONS=[];
@@ -131,7 +131,11 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const spurCosts = new Float64Array(count).fill(NaN);
   // One byte per native interpolation cell; shared by search, connectors and
   // smoothing. Zero means unchecked, 1 allowed, 2 too steep, 3 missing data.
-  const slopeCells = new Uint8Array(width * height);
+  const sharedSlopeCells = typeof SharedArrayBuffer !== 'undefined' && options.slopeCellsBuffer instanceof SharedArrayBuffer;
+  if (options.slopeCellsBuffer !== undefined && (!sharedSlopeCells || options.slopeCellsBuffer.byteLength !== width * height)) throw new Error('Invalid shared slope-cell cache');
+  const slopeCells = sharedSlopeCells ? new Uint8Array(options.slopeCellsBuffer) : new Uint8Array(width * height);
+  const slopeMemo = (key, value) => value === undefined ? (sharedSlopeCells ? Atomics.load(slopeCells, key) : slopeCells[key])
+    : sharedSlopeCells ? Atomics.store(slopeCells, key, value) : (slopeCells[key] = value);
   // Arrival on a trail and arrival off trail are separate search states: the
   // next off-track edge has a departure cost only in the former. Collapsing
   // them by location would discard valid alternatives and break A*'s costs.
@@ -274,10 +278,10 @@ export function createTerrainRouter(grid, buffer, options = {}) {
 
   function slopeCell(col, row) {
     const key=row*width+col;
-    if(slopeCells[key])return slopeCells[key];
+    const cached = slopeMemo(key); if(cached)return cached;
     const right=Math.min(width-1,col+1),bottom=Math.min(height-1,row+1);
     const z00=read(col,row),z10=read(right,row),z01=read(col,bottom),z11=read(right,bottom);
-    if(![z00,z10,z01,z11].every(validElevation))return slopeCells[key]=3;
+    if(![z00,z10,z01,z11].every(validElevation))return slopeMemo(key,3);
     // A bilinear surface's two gradient components are linear in y and x.
     // Their squared magnitude is convex, so its maximum over the whole cell
     // occurs at a corner. Use the smallest ground metres/pixel in that cell.
@@ -285,7 +289,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     const scale=EARTH/MERCATOR/Math.cosh(farthestY/MERCATOR);
     const gx=Math.max(Math.abs(z10-z00),Math.abs(z11-z01))/(dx*scale);
     const gy=Math.max(Math.abs(z01-z00),Math.abs(z11-z10))/(-dy*scale);
-    return slopeCells[key]=Math.hypot(gx,gy)>maxGroundGrade*(1+1e-10)?2:1;
+    return slopeMemo(key,Math.hypot(gx,gy)>maxGroundGrade*(1+1e-10)?2:1);
   }
 
   function slopeAt(x,y) {
@@ -450,7 +454,19 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       const id=Math.floor(searchId/2),wasOnTrail=!!(searchId%2);
       if (g !== scores[searchId] || closed[searchId] === generation) continue;
       if (current.f >= best) break;
-      if (state.expanded >= state.maxExpanded) return { status: 'budget-exceeded', message: `The shared ${state.maxExpanded.toLocaleString('en-US')}-node search budget was reached before all required legs were solved. No partial route is returned.` };
+      if (state.sharedBudget && Atomics.load(state.sharedBudget, 2)) return { status: 'cancelled', message: 'Obsolete route search cancelled; no partial route is returned.' };
+      let admitted = false;
+      if (state.sharedBudget) {
+        // All concurrently routed legs spend from this one exact counter.
+        // CAS avoids overshooting the cap when workers reach it together.
+        let used = Atomics.load(state.sharedBudget, 0);
+        while (used < state.maxExpanded) {
+          const previous = Atomics.compareExchange(state.sharedBudget, 0, used, used + 1);
+          if (previous === used) { admitted = true; break; }
+          used = previous;
+        }
+      } else admitted = state.expanded < state.maxExpanded;
+      if (!admitted) return { status: 'budget-exceeded', message: `The shared ${state.maxExpanded.toLocaleString('en-US')}-node search budget was reached before all required legs were solved. No partial route is returned.` };
       closed[searchId] = generation;
       state.expanded++;
       const finalCost=ends.has(id)?g+ends.get(id)+departure(wasOnTrail,ends.trailEdges.has(id)):Infinity;
@@ -482,7 +498,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         seen[nextState]=generation;scores[nextState]=score;parents[nextState]=searchId;
         heap.push({id:nextState,g:score,f:score+heuristic(next)});
       }
-      if (state.expanded % 4096 === 0) progress?.({ expandedNodes: state.expanded, frontierNodes: heap.items.length });
+      if (state.expanded % 4096 === 0) progress?.({ expandedNodes: state.expanded,
+        ...(state.sharedBudget ? { sharedExpandedNodes: Atomics.load(state.sharedBudget, 0) } : {}), frontierNodes: heap.items.length });
     }
     if (bestNode < 0) return { status: 'no-route', message: `No route was found within the available DEM and coarse search lattice under the ${settings.maxSlopeDegrees}° ground / ${settings.maxRouteSlopeDegrees}° route-slope limits. Data gaps, mapped water or narrow passages may also disconnect the graph; this does not prove the terrain is impassable.` };
     const vertices = [];
@@ -491,7 +508,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     return { status: 'ok', vertices: [start, ...vertices, {...end,trailFromPrevious:ends.trailEdges.has(Math.floor(bestNode/2))}] };
   }
 
-  function route(request, onProgress) {
+  function route(request, onProgress, onLeg) {
     const state = { expanded: 0, maxExpanded:configuredMaxExpanded??MAX_EXPANDED };
     let requestAssumptions=assumptions;
     const result = (status, extra = {}) => ({ status, ...extra, assumptions:requestAssumptions, expandedNodes: state.expanded });
@@ -503,6 +520,13 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       if(!Array.isArray(straightLegs)||straightLegs.length!==waypoints.length+1||!Array.from(straightLegs).every(v=>typeof v==='boolean'))return result('error',{message:'Provide one explicit true/false straight-line choice for every ordered leg.'});
       const overriddenLegs=straightLegs.flatMap((enabled,index)=>enabled?[index]:[]);
       state.maxExpanded=configuredMaxExpanded??(straightLegs.every(Boolean)?0:MAX_EXPANDED);
+      if (request.sharedBudget !== undefined) {
+        if (typeof SharedArrayBuffer === 'undefined' || !(request.sharedBudget instanceof SharedArrayBuffer) || request.sharedBudget.byteLength !== 12) return result('error', { message: 'Invalid shared route-search budget.' });
+        state.sharedBudget = new Int32Array(request.sharedBudget);
+        const cap = Atomics.load(state.sharedBudget, 1), used = Atomics.load(state.sharedBudget, 0);
+        if (cap < 0 || cap > MAX_EXPANDED || used < 0 || used > cap || (configuredMaxExpanded !== undefined && cap !== configuredMaxExpanded)) return result('error', { message: 'Invalid shared route-search budget.' });
+        state.maxExpanded = cap;
+      }
       requestAssumptions={...assumptions,maxExpandedNodes:state.maxExpanded,
         ...(overriddenLegs.length?{straightOverrides:{...assumptions.straightOverrides,legIndices:overriddenLegs}}:{})};
       const anchors = [start, ...waypoints, end].map(anchor);
@@ -519,6 +543,14 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         return result('blocked-slope',{message:`Required anchor ${i+1} touches ground above the ${settings.maxSlopeDegrees}° slope limit. Move the anchor or change the limit; it has not been snapped automatically.`,anchorIndex:i,maxSlopeDegrees:settings.maxSlopeDegrees});
       }
       const vertices = [], waypointIndices = [0],overrides=[];
+      const metrics = { length: 0, ascent: 0, descent: 0, cost: 0,trailLength:0,trailDepartures:0,heatmapLength:0,heatmapDepartures:0,breakdown:{distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveTrail:0,leaveHeatmap:0,heatmapCenter:0} };
+      const travelSegments=[];
+      const addTravel=(segments,i,mode)=>{
+        const previous=segments.at(-1);
+        if(previous?.mode===mode)previous.endPointIndex=i;
+        else segments.push({startPointIndex:i-1,endPointIndex:i,mode});
+      };
+      let directLength=0;
       for (let i = 1; i < anchors.length; i++) {
         const progress = value => onProgress?.({ leg: i, legs: anchors.length - 1, maxExpandedNodes: state.maxExpanded, ...value });
         progress({ expandedNodes: state.expanded, frontierNodes: 0 });
@@ -526,36 +558,30 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         const leg = straight?{status:'ok',vertices:[anchors[i-1],anchors[i]]}:legRoute(anchors[i - 1], anchors[i], state, progress);
         if (leg.status !== 'ok') return result(leg.status, { message: leg.message, leg: i });
         const legVertices=!straight&&settings.smoothing?smoothTerrainRoute(leg.vertices,{evaluateEdge,interpolate,distance:(a,b)=>distance(a.coordinate,b.coordinate)}):leg.vertices;
-        const startPointIndex=Math.max(0,vertices.length-1);
-        vertices.push(...(vertices.length ? legVertices.slice(1) : legVertices));
-        waypointIndices.push(vertices.length - 1);
-        if(straight)overrides.push({legIndex:i-1,startPointIndex,endPointIndex:vertices.length-1,lengthMetres:distance(anchors[i-1].coordinate,anchors[i].coordinate)});
-      }
-      const metrics = { length: 0, ascent: 0, descent: 0, cost: 0,trailLength:0,trailDepartures:0,heatmapLength:0,heatmapDepartures:0,breakdown:{distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveTrail:0,leaveHeatmap:0,heatmapCenter:0} };
-      const directEdges=new Set(overrides.map(leg=>leg.endPointIndex));
-      const legStarts=new Set(waypointIndices.slice(0,-1));
-      const travelSegments=[];
-      function travel(i,mode){
-        const previous=travelSegments.at(-1);
-        if(previous?.mode===mode)previous.endPointIndex=i;
-        else travelSegments.push({startPointIndex:i-1,endPointIndex:i,mode});
-      }
-      let directLength=0;
-      // Recheck the returned polyline, not merely its selected graph nodes.
-      for (let i = 1; i < vertices.length; i++) {
-        if(directEdges.has(i)){directLength+=distance(vertices[i-1].coordinate,vertices[i].coordinate);travel(i,'override');continue;}
-        const edge = evaluateEdge(vertices[i - 1], vertices[i],!!vertices[i].trailFromPrevious);
-        if (!edge) return result('error', { message: 'Final DEM, ground-slope or water-barrier verification failed; no route is returned.' });
-        // Mapped geometry takes precedence over heat. Faint background heat
-        // below 10% average strength stays labelled as bushbash.
-        travel(i,vertices[i].trailFromPrevious?'trail':settings.useHeatmap&&edge.length>0&&edge.heatmapLength/edge.length>=HEATMAP_TRACE_THRESHOLD?'heatmap':'bushbash');
-        metrics.length += edge.length;
-        metrics.ascent += edge.ascent;
-        metrics.descent += edge.descent;
-        metrics.cost += edge.forward;metrics.trailLength+=edge.trailLength;metrics.heatmapLength+=edge.heatmapLength;metrics.heatmapDepartures+=edge.heatmapDepartures;
-        for(const [key,value]of Object.entries(edge.breakdown))metrics.breakdown[key]+=value;
-        const wasOnTrail=legStarts.has(i-1)?trails.onTrail(vertices[i-1].coordinate):!!vertices[i-1].trailFromPrevious;
-        if(wasOnTrail&&!vertices[i].trailFromPrevious){metrics.trailDepartures++;metrics.breakdown.leaveTrail+=weights.leaveTrail;metrics.cost+=weights.leaveTrail;}
+        const startPointIndex=Math.max(0,vertices.length-1),legTravel=[];
+        // Verify the final smoothed leg before exposing it. Later legs cannot
+        // change its geometry or costs, and a progress tick never carries it.
+        for(let j=1;j<legVertices.length;j++) {
+          const a=legVertices[j-1],b=legVertices[j];
+          let mode='override';
+          if(straight)directLength+=distance(a.coordinate,b.coordinate);
+          else {
+            const edge=evaluateEdge(a,b,!!b.trailFromPrevious);
+            if(!edge)return result('error',{message:'Final DEM, ground-slope or water-barrier verification failed; no route is returned.',leg:i});
+            mode=b.trailFromPrevious?'trail':settings.useHeatmap&&edge.length>0&&edge.heatmapLength/edge.length>=HEATMAP_TRACE_THRESHOLD?'heatmap':'bushbash';
+            metrics.length+=edge.length;metrics.ascent+=edge.ascent;metrics.descent+=edge.descent;
+            metrics.cost+=edge.forward;metrics.trailLength+=edge.trailLength;metrics.heatmapLength+=edge.heatmapLength;metrics.heatmapDepartures+=edge.heatmapDepartures;
+            for(const [key,value]of Object.entries(edge.breakdown))metrics.breakdown[key]+=value;
+            const wasOnTrail=j===1?trails.onTrail(a.coordinate):!!a.trailFromPrevious;
+            if(wasOnTrail&&!b.trailFromPrevious){metrics.trailDepartures++;metrics.breakdown.leaveTrail+=weights.leaveTrail;metrics.cost+=weights.leaveTrail;}
+          }
+          addTravel(travelSegments,startPointIndex+j,mode);addTravel(legTravel,j,mode);
+        }
+        for(let j=vertices.length?1:0;j<legVertices.length;j++)vertices.push(legVertices[j]);
+        waypointIndices.push(vertices.length-1);
+        const legOverrides=straight?[{legIndex:0,startPointIndex:0,endPointIndex:legVertices.length-1,lengthMetres:distance(anchors[i-1].coordinate,anchors[i].coordinate)}]:[];
+        if(straight)overrides.push({...legOverrides[0],legIndex:i-1,startPointIndex,endPointIndex:vertices.length-1});
+        onLeg?.(i-1,{status:'ok',points:legVertices.map(v=>[...v.coordinate]),travelSegments:legTravel,overrides:legOverrides});
       }
       if(metrics.length+directLength>MAX_ROUTE_METRES)return result('error',{message:'Review routes are limited to 500 km; no partial route is returned.'});
       return result('ok', { points: vertices.map(v => [...v.coordinate]), waypointIndices, overrides, travelSegments,
@@ -566,4 +592,68 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     }
   }
   return { route, assumptions };
+}
+
+export function createSharedRouteBudget(maxExpandedNodes = MAX_EXPANDED) {
+  if (typeof SharedArrayBuffer === 'undefined' || !Number.isInteger(maxExpandedNodes) || maxExpandedNodes < 0 || maxExpandedNodes > MAX_EXPANDED) throw new Error('Invalid shared route-search budget');
+  const buffer = new SharedArrayBuffer(12), view = new Int32Array(buffer);
+  Atomics.store(view, 1, maxExpandedNodes);
+  return buffer;
+}
+
+// Join independently verified single-leg results only after every leg succeeds.
+// Each leg's trail departure state resets at its anchor, exactly as route().
+export function mergeRouteLegResults(request, legs, { expandedNodes, workers = 1, assumptions } = {}) {
+  const results = Array.isArray(legs) ? legs : [];
+  const anchors = [request?.start, ...(Array.isArray(request?.waypoints) ? request.waypoints : []), request?.end];
+  const failure = (status, message, extra = {}) => ({ status, message, ...extra, assumptions: assumptions || results.find(Boolean)?.assumptions || null,
+    expandedNodes: expandedNodes ?? results.reduce((n, leg) => n + (leg?.expandedNodes || 0), 0) });
+  if (!Array.isArray(legs) || legs.length !== anchors.length - 1 || anchors.length > 102 || !anchors.every(validCoordinate)) return failure('error', 'Invalid ordered leg results; no partial route is returned.');
+  // A later leg may fail before earlier workers return. Report that actual
+  // failure, rather than treating an unfinished earlier slot as an error.
+  for (let i = 0; i < legs.length; i++) {
+    const leg = legs[i];
+    if (leg && leg.status !== 'ok') {
+      const anchorIndex = Number.isInteger(leg?.anchorIndex) ? i + leg.anchorIndex : undefined;
+      const message = anchorIndex === undefined ? leg?.message : leg?.message?.replace(/Required anchor \d+/, `Required anchor ${anchorIndex + 1}`);
+      return failure(leg?.status || 'error', message || 'A required leg failed; no partial route is returned.', { leg: i + 1,
+        ...(anchorIndex === undefined ? {} : { anchorIndex }), ...(leg?.maxSlopeDegrees === undefined ? {} : { maxSlopeDegrees: leg.maxSlopeDegrees }) });
+    }
+  }
+  for (let i = 0; i < legs.length; i++) {
+    const leg = legs[i];
+    if (!leg) return failure('error', 'A required leg has not finished; no partial route is returned.');
+    if (!Array.isArray(leg.points) || leg.points.length < 2 || !leg.points.every(validCoordinate)
+      || !leg.points[0].every((v, k) => v === anchors[i][k]) || !leg.points.at(-1).every((v, k) => v === anchors[i + 1][k])) return failure('error', 'A routed leg did not preserve its exact anchors; no partial route is returned.');
+  }
+  const points = [], waypointIndices = [0], overrides = [], travelSegments = [];
+  const metrics = { length: 0, ascent: 0, descent: 0, cost: 0, trailLength: 0, trailDepartures: 0, heatmapLength: 0, heatmapDepartures: 0,
+    breakdown: { distance: 0, ascent: 0, descent: 0, steepGrade: 0, crossSlope: 0, gully: 0, spur: 0, leaveTrail: 0, leaveHeatmap: 0, heatmapCenter: 0 } };
+  let length = 0;
+  for (let i = 0; i < legs.length; i++) {
+    const leg = legs[i], offset = Math.max(0, points.length - 1), verified = leg.verifiedTerrainMetrics || leg.metrics;
+    if (!verified || !Number.isFinite(leg.metrics?.length) || leg.metrics.length < 0
+      || ['length', 'ascent', 'descent', 'cost'].some(key => !Number.isFinite(verified[key]) || verified[key] < 0)
+      || Object.keys(metrics).some(key => key !== 'breakdown' && !Number.isFinite(verified[key] ?? 0))) return failure('error', 'A routed leg has invalid metrics; no partial route is returned.');
+    for (let pointIndex = points.length ? 1 : 0; pointIndex < leg.points.length; pointIndex++) points.push(leg.points[pointIndex]);
+    waypointIndices.push(points.length - 1); length += leg.metrics.length;
+    for (const key of Object.keys(metrics)) if (key !== 'breakdown') metrics[key] += verified[key] || 0;
+    for (const [key, value] of Object.entries(verified.breakdown || {})) {
+      if (!Number.isFinite(value)) return failure('error', 'A routed leg has invalid costs; no partial route is returned.');
+      metrics.breakdown[key] = (metrics.breakdown[key] || 0) + value;
+    }
+    for (const override of leg.overrides || []) overrides.push({ ...override, legIndex: i, startPointIndex: offset + override.startPointIndex, endPointIndex: offset + override.endPointIndex });
+    for (const segment of leg.travelSegments || []) {
+      const current = { ...segment, startPointIndex: offset + segment.startPointIndex, endPointIndex: offset + segment.endPointIndex }, previous = travelSegments.at(-1);
+      if (previous?.mode === current.mode && previous.endPointIndex === current.startPointIndex) previous.endPointIndex = current.endPointIndex;
+      else travelSegments.push(current);
+    }
+  }
+  if (length > MAX_ROUTE_METRES) return failure('error', 'Review routes are limited to 500 km; no partial route is returned.');
+  const base = assumptions || legs[0].assumptions, totalExpanded = expandedNodes ?? legs.reduce((sum, leg) => sum + (leg.expandedNodes || 0), 0);
+  return { status: 'ok', points, waypointIndices, overrides, travelSegments, expandedNodes: totalExpanded,
+    assumptions: { ...base, straightOverrides: { ...base?.straightOverrides, legIndices: overrides.map(leg => leg.legIndex) },
+      execution: { mode: 'parallel-waypoint-legs', workers, sharedSearchBudget: true } },
+    metrics: overrides.length ? { length, ascent: null, descent: null, cost: null } : metrics,
+    ...(overrides.length ? { verifiedTerrainMetrics: metrics } : {}) };
 }
