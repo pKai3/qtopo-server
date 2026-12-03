@@ -18,12 +18,14 @@ const valid=b=>Array.isArray(b)&&b.length===4&&b.every(Number.isFinite)&&b[0]<b[
 const contains=(a,b)=>a[0]<=b[0]&&a[1]<=b[1]&&a[2]>=b[2]&&a[3]>=b[3];
 
 export function studyElevationPlan(bounds,choice,supportedFetchProviders=[]) {
-  const area=valid(bounds),available=datasets.filter(dataset=>supportedFetchProviders.includes(dataset.id)
-    &&(!area||!dataset.bounds||contains(dataset.bounds,bounds)));
-  if(!['auto','mapterhorn'].includes(choice))return {message:'Choose an elevation dataset.',available};
-  if(choice==='auto'&&!area)return {message:'Set the route or area to see the planned Automatic dataset.',available};
+  const hasBounds=valid(bounds),available=hasBounds?datasets.filter(dataset=>supportedFetchProviders.includes(dataset.id)
+    &&(!dataset.bounds||contains(dataset.bounds,bounds))):[];
+  const choices=available.length?[{id:'auto',name:'Automatic · regional first'},...(available.some(dataset=>dataset.id==='mapterhorn')?[{id:'mapterhorn',name:'Mapterhorn · global'}]:[])]:[];
+  const result={hasBounds,available,choices};
+  if(!hasBounds)return {...result,message:'Set route bounds first by placing A and B or importing a GPX recording.'};
+  if(!available.length)return {...result,message:'No downloadable elevation dataset is configured for this area.'};
+  if(!choices.some(item=>item.id===choice))return {...result,message:'Choose an elevation dataset.'};
   const dataset=choice==='mapterhorn'?available.find(dataset=>dataset.id==='mapterhorn'):available[0];
-  if(!dataset)return {message:'No downloadable elevation dataset is configured for this area.',available};
   const overlap=choice==='auto'&&dataset.id==='qld'&&available.some(item=>item.id==='nsw');
-  return {id:dataset.id,message:`Planned: ${dataset.name}. ${overlap?'Survey coverage checked during preparation; NSW elevation may be used here.':dataset.note}`,available};
+  return {...result,id:dataset.id,message:`Planned: ${dataset.name}. ${overlap?'Survey coverage checked during preparation; NSW elevation may be used here.':dataset.note}`};
 }

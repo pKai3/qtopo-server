@@ -18,6 +18,7 @@ import time
 import urllib.error
 
 import dem_arcgis
+from study_source_pool import pool_for_environment, source_acquired_at
 
 SOURCE_ID = 'mapterhorn'
 TILES = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'
@@ -100,6 +101,10 @@ def decode_tile(job):
     x, y, encoded, spacing = job
     encoded = Path(encoded)
     output = encoded.with_suffix('.tif')
+    shared_pool=pool_for_environment()
+    identity={'kind':'mapterhorn-decoded-v1','sourceSha256':sha(encoded),'x':x,'y':y,'spacing':spacing}
+    if shared_pool and shared_pool.checkout(identity,output):
+        return str(output)
     temporary = encoded.with_suffix('.part.tif')
     image = tile = None
     try:
@@ -116,6 +121,8 @@ def decode_tile(job):
         tile.GetRasterBand(1).WriteRaster(0, 0, TILE_SIZE, TILE_SIZE, values.tobytes(), buf_type=gdal.GDT_Float32)
         tile = image = None
         temporary.replace(output)
+        if shared_pool:
+            shared_pool.publish(identity,output)
         return str(output)
     finally:
         tile = image = None
@@ -188,6 +195,7 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
             progress('download','Reusing checked Mapterhorn elevation tiles…',completed=len(cached),total=len(cached),reused=len(cached),activeDownloads=0,downloadWorkers=download_workers,unit='tiles',chunks=cached)
             return old
     tiles_dir=directory/'tiles'; tiles_dir.mkdir(exist_ok=True)
+    shared_pool=pool_for_environment()
     budget=DownloadBudget(max_download_bytes)
     reused=0
     chunks=[];last_report=0
@@ -209,6 +217,14 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
         if encoded.is_file() and proof_file.is_file():
             proof=json.loads(proof_file.read_text())
             valid=encoded.stat().st_size<=TILE_BYTES and proof.get('url')==url and proof.get('sha256')==sha(encoded) and proof.get('bytes')==encoded.stat().st_size
+        shared_record=shared_pool.describe({'kind':'mapterhorn-tile','url':url}) if not valid and shared_pool else None
+        if not valid and shared_record and shared_pool.checkout({'kind':'mapterhorn-tile','url':url},encoded,expected_record=shared_record):
+            if encoded.stat().st_size>TILE_BYTES:
+                raise ValueError('Shared Mapterhorn tile exceeds its byte limit')
+            proof={'url':url,'sha256':sha(encoded),'bytes':encoded.stat().st_size,
+                   'retrievedAt':dt.datetime.now(dt.timezone.utc).isoformat()}
+            proof['sourceModifiedAt']=shared_record['createdAt'] if shared_record['sha256']==proof['sha256'] else 0
+            proof_file.write_text(json.dumps(proof)+'\n');valid=True
         if valid:
             with report_lock:reused+=1
         else:
@@ -291,6 +307,9 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
             except Exception:
                 for future in futures:future.cancel()
                 raise
+    if shared_pool:
+        for x,y,encoded,proof in acquired:
+            shared_pool.publish({'kind':'mapterhorn-tile','url':proof['url']},encoded,proof['sha256'],acquired_at=source_acquired_at(proof))
     progress('processing','Assembling Mapterhorn elevation grid…',completed=completed,total=len(jobs),
              processingWorkers=1,unit='tiles',activeDownloads=0,downloadWorkers=download_workers)
     vrt=gdal.BuildVRT(str(directory/'tiles.vrt'),decoded)

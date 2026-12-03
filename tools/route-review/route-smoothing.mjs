@@ -63,11 +63,12 @@ function limitDisplacement(original, proposed, maximum, interpolate, distance) {
  * never mutated. Work is O(vertices * passes), with at most eight passes.
  */
 export function smoothRouteLeg(vertices, {
-  evaluateEdge, interpolate, distance, maxDisplacementMetres = 2, passes = 2,
+  evaluateEdge, interpolate, distance, maxDisplacementMetres = 2, passes = 2, averagingFraction = 0.5,
 } = {}) {
   if (!Array.isArray(vertices)) throw new TypeError('Route vertices must be an array');
   if (!Number.isFinite(maxDisplacementMetres) || maxDisplacementMetres < 0
-      || !Number.isInteger(passes) || passes < 0 || passes > 8) {
+      || !Number.isInteger(passes) || passes < 0 || passes > 8
+      || !Number.isFinite(averagingFraction) || averagingFraction < 0 || averagingFraction > 0.5) {
     throw new RangeError('Smoothing needs a nonnegative displacement and 0–8 passes');
   }
   const result = vertices.slice();
@@ -93,7 +94,7 @@ export function smoothRouteLeg(vertices, {
       const a = result[i - 1], current = result[i], b = result[i + 1];
       if (alreadyStraight(a, current, b)) continue;
       const midpoint = interpolate(a, b, 0.5);
-      const proposed = interpolate(current, midpoint, 0.5);
+      const proposed = interpolate(current, midpoint, averagingFraction);
       const candidate = limitDisplacement(vertices[i], proposed, maxDisplacementMetres, interpolate, distance);
       if (!candidate) continue;
       const displacement = distance(vertices[i], candidate), movement = distance(current, candidate);
@@ -123,12 +124,15 @@ export function smoothRouteLeg(vertices, {
 
 // Keep mapped trail edges exact while smoothing every intervening off-trail
 // run. Previously one trail edge disabled smoothing for the entire waypoint leg.
-export function smoothTerrainRoute(vertices, options) {
+export function smoothTerrainRoute(vertices, options={}) {
+  const strength=options.strength??1;
+  if(!Number.isFinite(strength)||strength<0||strength>1)throw new RangeError('Smoothing strength must be between 0 and 1');
+  if(strength===0)return vertices.slice();
   const result=vertices.slice();let start=0;
   for(let i=1;i<=vertices.length;i++) {
     if(i<vertices.length&&!vertices[i].trailFromPrevious)continue;
     if(i-start>2)result.splice(start,i-start,...smoothRouteLeg(vertices.slice(start,i),{
-      ...options,passes:6,maxDisplacementMetres:4,
+      ...options,passes:6,maxDisplacementMetres:4*strength,averagingFraction:.5*strength,
     }));
     start=i;
   }

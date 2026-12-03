@@ -52,8 +52,8 @@ while World Imagery and the rest of the map remain usable.
 ```env
 COPERNICUS_INSTANCE_ID=your-configuration-instance-uuid
 COPERNICUS_LAYER=TRUE-COLOR
-COPERNICUS_MAX_CLOUD=20
-# Optional default date range; blank means newest suitable imagery in the last 90 days.
+COPERNICUS_MAX_CLOUD=5
+# Optional default date range; blank selects newest qualifying imagery across the full archive.
 COPERNICUS_TIME=
 # Optional explicit list instead of automatic capabilities discovery.
 # COPERNICUS_LAYERS=[{"id":"TRUE-COLOR","label":"True colour"},{"id":"NDVI","label":"Vegetation"}]
@@ -66,14 +66,17 @@ preferred default is absent, a True Color layer is preferred, then the first
 available layer.
 
 The map controls select a layer, date range and maximum cloud cover. Supply
-both dates, or use **Latest** (both blank) for the newest qualifying imagery in
-the last **90 UTC calendar days**, including today. Latest sends an explicit
-rolling date range, overriding any narrow absolute dates saved in the layer's
-dashboard configuration. It does not search the entire archive. If no suitable
-scene exists in that period, select a wider date range or raise the cloud limit.
-The installed imagery URL fixes a shared UTC-hour cutoff. Latest is resolved
+both dates, or use **Clear dates** (both blank) for the newest imagery meeting the
+cloud limit across the **full available archive**, through today. Clear dates sends
+an explicit range from 2015-01-01 (before Sentinel-2 acquisitions began) through
+the current UTC day, overriding any narrow absolute dates saved in the layer's
+dashboard configuration. Older eligible scenes remain available when recent
+ones do not meet the requested cloud limit; the limit is never relaxed. The
+default maximum scene cloud cover is **5%**. Explicit dates and saved cloud
+limits remain unchanged.
+The installed imagery URL fixes a shared UTC-hour cutoff. Automatic selection is resolved
 against that cutoff, so adjacent tiles and capture-date checks use the same
-time window; refreshing the map catalog makes newer acquisitions eligible.
+archive cutoff; refreshing the map catalog makes newer acquisitions eligible.
 For example,
 `COPERNICUS_TIME=2026-06-01/2026-08-31` sets a default summer range; individual
 map selections can override it. The service chooses the newest qualifying
@@ -109,8 +112,9 @@ and green (`index = channel / 127.5 - 1`), SCL in blue, and validity in alpha.
 Opaque SCL 4/5/6 pixels provide numeric indices. Opaque SCL 11 pixels represent
 observed snow/ice only; their red and green channels are not indices. Transparent
 pixels represent unknown, cloud, shadow or missing data and are never treated
-as dry ground. Mapped glaciers suppress the satellite water penalty, and
-observed snow/ice does not become a water penalty.
+as dry ground. Observed SCL snow/ice does not become a water penalty. Historical mapped
+glacier outlines never suppress detected water or its margin, so newly exposed
+meltwater lakes remain part of water avoidance.
 
 The study is covered completely using 256-pixel Mercator tiles at zoom 13, or
 zoom 12 when necessary to stay within 64 tiles. Larger areas require a smaller
@@ -151,7 +155,7 @@ accept a browser-supplied evalscript or arbitrary upstream URL.
 Copernicus uses fixed-origin WMS 1.3.0 requests in EPSG:3857, 256-pixel PNGs,
 zoom 6–16, and the instance's configured processing. Higher map zooms enlarge
 the final source zoom; this does not imply finer satellite measurements. Layer,
-dates (including UTC day rollover for Latest), cloud filter and instance each
+dates (including UTC day rollover for automatic selection), cloud filter and instance each
 contribute to the cache identity. Requests
 are bounded and validated; upstream errors and XML error documents are not
 saved as imagery. The instance ID is omitted from request logging.

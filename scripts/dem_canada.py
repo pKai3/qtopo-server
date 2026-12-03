@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 
 import dem_arcgis
+from study_source_pool import pool_for_environment
 
 MIB = 1024 ** 2
 MAX_RANGE_BYTES = 10 * MIB
@@ -83,6 +84,7 @@ class RangeReader:
         self.downloaded, self.requests, self.reused_bytes = 0, [], 0
         self.lock = threading.RLock()
         self.version = None
+        self.source_pool = pool_for_environment()
 
     def _body(self, response, limit, record):
         length = response.headers.get('Content-Length')
@@ -148,6 +150,7 @@ class RangeReader:
             if size > MAX_RANGE_BYTES: raise CanadaDEMError('MRDEM byte range exceeds 10 MiB; use a smaller terrain window')
             relative = Path(self.key)/f'{start}-{end}.bin'
             file = self.directory/relative
+            identity={'kind':'mrdem-range-v1','version':self.version,'start':start,'end':end}
             for root in [self.directory, *self.reuse_dirs]:
                 candidate = root/relative
                 try:
@@ -159,8 +162,17 @@ class RangeReader:
                         try: os.link(candidate, file)
                         except OSError: shutil.copyfile(candidate, file)
                         _json(file.with_suffix('.json'), proof)
+                    if self.source_pool:
+                        self.source_pool.publish(identity,file,proof['sha256'])
                     return file.read_bytes()
                 except (OSError, ValueError): pass
+            if self.source_pool and self.source_pool.checkout(identity,file):
+                data=file.read_bytes()
+                if len(data)!=size:
+                    raise CanadaDEMError('Shared MRDEM range has the wrong byte length')
+                _json(file.with_suffix('.json'), {'sha256':hashlib.sha256(data).hexdigest(),'bytes':size})
+                self.reused_bytes+=size
+                return data
             if size > self.limit-self.downloaded: raise CanadaDEMError('MRDEM download byte budget exhausted')
             self.guard(size)
             record = {'kind': 'range', 'start': start, 'end': end, 'body_bytes': 0, 'complete': False}; self.requests.append(record)
@@ -180,6 +192,8 @@ class RangeReader:
             file.parent.mkdir(parents=True, exist_ok=True)
             temporary = file.with_suffix('.tmp'); temporary.write_bytes(data); temporary.replace(file)
             _json(file.with_suffix('.json'), {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': size})
+            if self.source_pool:
+                self.source_pool.publish(identity,file,hashlib.sha256(data).hexdigest())
             record['complete'] = True
             return data
 

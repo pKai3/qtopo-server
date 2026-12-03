@@ -660,6 +660,22 @@ class ReuseTests(TemporaryTest):
 
 @unittest.skipUnless(shutil.which('gdalinfo') and shutil.which('gdal_translate'),'GDAL CLI fixture checks')
 class NumericTests(TemporaryTest):
+    def test_shared_survey_chunk_reuses_orphan_and_keeps_exact_grid_identity(self):
+        directory=self.root/'first';bbox=[152,-28,152.001,-27.999]
+        file=make_tif(directory,[100,101,102,103],[2,2],[0,1,0,2,0,-1])
+        meta={'source':{'id':'qld','native_spacing_metres':1,'survey':{'raster_id':503}},
+              'request':{'bbox_epsg4326':bbox},'crop':{'sha256':study.terrain.sha(file),'size':[2,2],
+              'geotransform':[0,1,0,2,0,-1],'nodata':-9999,'band_type':'Float32'}}
+        selection={'provider':'qld','rasterId':503,'spacing':1}
+        with patch.dict(os.environ,{'QTOPO_STUDY_CACHE_DIR':str(self.root/'pool')}):
+            pool=study.pool_for_environment();study.share_chunk(pool,meta,directory,bbox,selection)
+            obj=next((self.root/'pool'/'objects').glob('*.blob'))
+            shutil.rmtree(directory);self.assertEqual(obj.stat().st_nlink,1)
+            result=study.reuse_shared_chunk(pool,self.root/'second',bbox,selection)
+            self.assertTrue(result[2]);self.assertEqual(result[0],meta)
+            self.assertEqual((result[1]/'elevation.tif').stat().st_ino,obj.stat().st_ino)
+            self.assertIsNone(study.reuse_shared_chunk(pool,self.root/'wrong',bbox,{**selection,'rasterId':504}))
+
     def record(self,index,values,size,gt):
         directory = self.root/str(index)
         file = make_tif(directory,values,size,gt)

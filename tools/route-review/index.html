@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="./overlay-controls.css">
   <link rel="stylesheet" href="./map-shell.css">
   <link rel="stylesheet" href="./navigation.css">
+  <link rel="stylesheet" href="/shared-map-extras.css">
 </head>
 <body class="routing-page">
   <div id="map-toolbar" class="map-toolbar">
@@ -28,40 +29,45 @@
   <main>
     <aside id="map-panel" aria-label="Terrain and route controls">
       <section id="study-editor" hidden>
+        <div id="draft-study-picker" hidden><label class="study-field">Existing study<select id="draft-case-select"><option value="">Choose an existing study…</option></select></label></div>
         <form id="study-form">
           <div class="section-title"><h2 id="study-editor-title">New route study</h2><button type="button" id="close-study" class="text-button">Cancel</button></div>
-          <label class="study-field">Elevation dataset<select id="study-dem-source" required aria-describedby="study-dem-plan study-dem-links study-dem-grid" title="Automatic uses regional elevation where available, then Mapterhorn. Mapterhorn's underlying resolution varies by location."><option value="" disabled>Choose an elevation dataset…</option><option value="auto">Automatic · regional first</option><option value="mapterhorn">Mapterhorn · global</option></select></label>
-          <p id="study-dem-plan" class="fine" role="status">Choose an elevation dataset.</p>
-          <div id="study-dem-links" class="fine"></div>
-          <p id="study-dem-grid" class="fine" hidden></p>
           <div id="study-geometry-fields">
-          <label class="study-field">Study name<input id="study-title" maxlength="160" required placeholder="Ridge traverse"></label>
-          <div class="study-field"><span id="study-kind-label">Start with</span><div id="study-kind" class="overlay-segments" role="group" aria-labelledby="study-kind-label"><button id="study-kind-endpoints" type="button" aria-pressed="true">Map points</button><button id="study-kind-recording" type="button" aria-pressed="false">GPX recording</button></div></div>
-          <div id="study-gpx-fields" hidden><label id="study-gpx-upload" class="study-field">GPX file<input id="study-gpx" type="file" accept=".gpx,application/gpx+xml"></label><p id="study-recording-kept" class="fine" hidden></p><p class="fine">The full recording is kept. Select sections and edit required stops after it opens.</p></div>
+          <label class="study-field study-inline-field">Name<input id="study-title" maxlength="160" required placeholder="Ridge traverse"></label>
+          <div class="study-field study-inline-field"><span id="study-kind-label">Points</span><div id="study-kind" class="overlay-segments" role="group" aria-labelledby="study-kind-label"><button id="study-kind-endpoints" type="button" aria-pressed="true">Map points</button><button id="study-kind-recording" type="button" aria-pressed="false">GPX recording</button></div></div>
+          <div id="study-gpx-fields" hidden><label id="study-gpx-upload" class="study-field" title="The full recording is kept. Select sections and edit required stops after it opens.">GPX file<input id="study-gpx" type="file" accept=".gpx,application/gpx+xml"></label><p id="study-recording-kept" class="fine" hidden></p></div>
           <div id="study-endpoint-fields">
             <p id="study-pick-help" class="fine" role="status">Click the map for start A.</p>
             <ol id="study-points" aria-label="New route points"></ol>
-            <div class="edit-actions"><button type="button" id="undo-study-point">Undo point</button><button type="button" id="study-append">Pick points on map</button></div>
+            <div class="edit-actions"><button type="button" id="undo-study-point">Undo</button><button type="button" id="study-append">Pick on map</button></div>
             <button type="button" id="study-use-search" class="text-button" hidden>Add search result as next point</button>
-            <details class="study-coordinates"><summary>Enter coordinates</summary>
-              <label class="study-field">Start A · latitude, longitude<input id="study-start" placeholder="−28.28, 152.69"></label>
-              <label class="study-field">End B · latitude, longitude<input id="study-end" placeholder="−28.27, 152.71"></label>
-            </details>
+            <details class="study-coordinates"><summary>Enter coordinates</summary><div class="study-field-pair">
+              <label class="study-field">Start A<input id="study-start" aria-label="Start A · latitude, longitude" placeholder="Latitude, longitude"></label>
+              <label class="study-field">End B<input id="study-end" aria-label="End B · latitude, longitude" placeholder="Latitude, longitude"></label>
+            </div></details>
           </div>
           </div>
-          <label class="study-field">Terrain area<select id="study-bounds-mode"><option value="auto">Fit route automatically</option><option value="custom">Custom rectangle</option></select></label>
-          <label class="study-field">Terrain around the route<select id="study-margin"><option value="100">100 m margin</option><option value="250">250 m margin</option><option value="500" selected>500 m margin</option><option value="1000">1 km margin</option><option value="2000">2 km margin</option></select></label>
-          <div class="edit-actions"><button type="button" id="study-reset-bounds">Reset around route</button><button type="button" id="study-fit-bounds">Fit area ↗</button></div>
+          <div class="study-field-pair study-area-fields">
+          <label class="study-field">Terrain area<select id="study-bounds-mode" title="Fit the route with a margin, or drag the box sides and corners to define a custom area."><option value="auto">Fit route</option><option value="custom">Custom rectangle</option></select></label>
+          <label class="study-field">Margin<select id="study-margin" title="Extra terrain around the route when the area fits automatically."><option value="100">100 m</option><option value="250">250 m</option><option value="500" selected>500 m</option><option value="1000">1 km</option><option value="2000">2 km</option></select></label>
+          </div>
+          <div class="edit-actions"><button type="button" id="study-reset-bounds" title="Reset the terrain box around every route point using the selected margin.">Reset area</button><button type="button" id="study-fit-bounds">Fit area ↗</button></div>
+          <details class="study-coordinates study-area-details"><summary>Area details</summary>
           <p id="study-area-help" class="fine">Drag the area’s sides or corners before downloading.</p>
-          <details class="study-coordinates"><summary>Area coordinates</summary><div class="study-bounds-coordinates">
+          <div class="study-bounds-coordinates">
             <label>West · longitude<input id="study-bounds-west" type="number" min="-180" max="180" step="any"></label>
             <label>East · longitude<input id="study-bounds-east" type="number" min="-180" max="180" step="any"></label>
             <label>South · latitude<input id="study-bounds-south" type="number" min="-85.051128" max="85.051128" step="any"></label>
             <label>North · latitude<input id="study-bounds-north" type="number" min="-85.051128" max="85.051128" step="any"></label>
-          </div></details>
+          </div>
           <label class="compact-check study-grey-control"><input id="study-grey-outside" type="checkbox" checked>Grey outside selected area</label>
-          <p id="study-footprint" class="fine" role="status"></p>
-          <p id="study-fetch-help" class="fine">Terrain downloads automatically when needed.</p>
+          <p id="study-footprint" class="fine" role="status"></p></details>
+          <label class="study-field">Elevation dataset<select id="study-dem-source" required disabled aria-describedby="study-dem-plan study-dem-links study-dem-grid" title="Automatic uses regional elevation where available, then Mapterhorn. Mapterhorn's underlying resolution varies by location."><option value="" disabled selected>Set route bounds first</option></select></label>
+          <p id="study-dem-plan" class="fine" role="status">Set route bounds first.</p>
+          <details class="study-coordinates study-source-details"><summary>Source details</summary>
+          <div id="study-dem-links" class="fine"></div>
+          <p id="study-dem-grid" class="fine" hidden></p>
+          <p id="study-fetch-help" class="fine">Terrain downloads automatically when needed.</p></details>
           <p id="study-error" class="study-error" role="alert" hidden></p>
           <button id="create-study" class="primary" type="submit" disabled>Create and preview route</button>
         </form>
@@ -95,18 +101,20 @@
         </div>
         <div id="sidebar-panel-layers" class="sidebar-panel" role="tabpanel" data-sidebar-panel="layers" aria-labelledby="sidebar-tab-layers" tabindex="0" hidden>
       <details class="layers-section compact-panel sidebar-section" open><summary>Map layers</summary>
+        <div class="map-view-controls"><label class="study-field" id="map-view-label">Map view</label><div id="map-view-modes" class="overlay-segments" role="group" aria-labelledby="map-view-label"><button type="button" data-value="vector" aria-pressed="true">Vector</button><button type="button" data-value="raster" aria-pressed="false">Raster</button></div></div>
         <label class="study-field" for="routing-map-source">Map source</label>
         <select id="routing-map-source" disabled><option value="auto">Automatic regional maps</option></select>
         <div class="basemap-heading"><label class="study-field" for="routing-basemap">Basemap</label><details class="basemap-copy-menu"><summary id="routing-copy-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="routing-copy-basemap" type="button" disabled>Copy basemap URL</button><button id="routing-copy-vector-shade" type="button" hidden>Copy with vector hillshade</button><button id="routing-copy-computed-shade" type="button" hidden>Copy with computed hillshade</button><button id="routing-copy-unshaded" type="button" hidden>Copy without hillshade</button></div></details></div>
         <select id="routing-basemap"><option value="default">Default</option></select>
-        <label class="compact-check study-grey-control"><input id="grey-outside" type="checkbox" checked>Grey basemap outside terrain area</label>
+        <div data-routing-only><label class="compact-check study-grey-control"><input id="grey-outside" type="checkbox" checked>Grey basemap outside terrain area</label>
         <div class="section-title"><h2>Contours</h2><button id="fit" class="text-button" disabled>Fit terrain ↗</button><button id="fit-recording" class="text-button" disabled>Full route ↗</button></div>
         <div id="contour-source" class="overlay-segments" role="group" aria-label="Contours inside study"><button type="button" data-value="base" aria-pressed="false">Basemap contours</button><button type="button" data-value="dem" aria-pressed="true">Study DEM contours</button></div>
         <div id="contour-controls"><div class="contour-control"><span>Contour interval</span><div class="overlay-segments" role="group" aria-label="Contour interval"><button data-interval="auto" aria-pressed="true" title="Show the finest contours available at this zoom">Auto</button><button data-interval="1" aria-pressed="false">1 m</button><button data-interval="5" aria-pressed="false">5 m</button><button data-interval="10" aria-pressed="false">10 m</button></div></div>
         <label class="overlay-opacity">Contour opacity<input id="contour-opacity" type="range" min="0" max="100" value="100"><output id="contour-opacity-value">100%</output></label></div>
-        <p id="contour-detail" class="fine"></p>
+        <p id="contour-detail" class="fine"></p></div>
         <div id="routing-map-overlays" role="group" aria-label="Overlays"></div>
-        <div id="routing-relief-status" class="fine" hidden></div>
+        <div id="routing-relief-status" class="fine" data-routing-only hidden></div>
+        <div id="shared-map-extras"></div>
         <input id="show-contours" type="checkbox" hidden checked>
         <p id="context-detail" class="fine" hidden></p><button id="retry-context" class="text-button" hidden>Retry map layers</button>
       </details>
@@ -188,14 +196,14 @@
             <div class="weight-row consideration-weight consideration-card" title="Blocks route segments steeper than this angle. Switchbacks can reduce route slope. Mapped trails and strong Strava traces can bypass this limit."><label class="consideration-heading" for="max-route-slope">Maximum route slope (°)</label><input id="max-route-slope-slider" type="range" min="1" max="89" step="1" value="30" aria-label="Maximum route slope slider"><input id="max-route-slope" type="number" min="1" max="89" step="1" value="30"></div>
             <div class="weight-row consideration-weight consideration-card" title="Blocks hillsides steeper than this angle in any direction. Switchbacks do not change it. Mapped trails and strong Strava traces can bypass this limit; blocked anchors get marked local exits."><label class="consideration-heading" for="max-slope">Maximum ground slope (°)</label><input id="max-slope-slider" type="range" min="1" max="89" step="1" value="45" aria-label="Maximum ground slope slider"><input id="max-slope" type="number" min="1" max="89" step="1" value="45"></div>
           </div>
-        <details class="weight-panel" open><summary title="Choose which factors add to or reduce route cost. The router minimizes their combined cost; these values are not walking speeds.">Routing considerations</summary><div id="weight-controls"></div><details id="routing-environment-dates" class="routing-environment-dates" hidden>
+        <details class="weight-panel" open><summary class="consideration-summary" title="Choose which factors add to or reduce route cost. The router minimizes their combined cost; these values are not walking speeds.">Routing considerations<label class="consideration-display consideration-master" title="Show or hide all routing overlays. Individual eye settings and route calculations are unchanged."><input id="consider-show-all" type="checkbox" checked aria-label="Show all routing overlays on map"><span class="sr-only">Show all routing overlays</span></label></summary><div id="weight-controls"></div><details id="routing-environment-dates" class="routing-environment-dates" hidden>
           <summary title="Choose imagery dates and cloud cover for all satellite routing considerations. Shared with the Copernicus map imagery. Changing dates reloads satellite costs and recalculates the route.">Satellite dates for routing</summary>
           <div class="environment-date-content">
           <div class="environment-date-inputs"><label>From<input id="routing-environment-from" type="date"></label><label>To<input id="routing-environment-to" type="date"></label></div>
-          <label class="environment-cloud" title="Maximum cloud percentage across each satellite scene, not just this study. Cloud and missing pixels remain unknown and receive a bounded cost.">Maximum scene cloud cover (%)<input id="routing-environment-cloud" type="number" min="0" max="100" step="1" value="20"></label>
-          <div class="environment-date-actions"><button id="routing-environment-apply" type="button">Apply dates</button><button id="routing-environment-latest" type="button" title="Use imagery from the latest 90 days.">Latest</button></div>
+          <label class="environment-cloud" title="Maximum cloud percentage across each satellite scene, not just this study. Cloud and missing pixels remain unknown and receive a bounded cost.">Maximum scene cloud cover (%)<input id="routing-environment-cloud" type="number" min="0" max="100" step="1" value="5"></label>
+          <div class="environment-date-actions"><button id="routing-environment-apply" type="button">Apply</button><button id="routing-environment-latest" type="button" title="Clear the date restriction and use the newest imagery meeting the current cloud limit.">Clear dates</button></div>
           <p id="routing-environment-date-error" class="fine error" role="status"></p>
-        <p id="routing-environment-status" class="fine" role="status" hidden></p></div></details><label class="compact-check smoothing-control" title="Softens off-track route bends while preserving anchors and required stops. Each moved segment is checked against terrain, water and route cost; marked anchor exits stay unchanged."><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><button id="reset-weights" class="text-button">Reset routing settings</button></details>
+        <p id="routing-environment-status" class="fine" role="status" hidden></p></div></details><div class="smoothing-settings consideration-card" title="Strength s = percentage / 100. Up to six passes move bends toward their neighbours by 0.5 × s, capped at 4 × s metres from the raw route. Every moved edge must pass terrain, water and cost checks; anchors, trail/road edges and local exits stay fixed."><label class="compact-check"><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><div class="consideration-margin"><input id="smooth-strength-slider" type="range" min="0" max="100" step="1" value="100" aria-label="Route smoothing strength (%) slider"><input id="smooth-strength" type="number" min="0" max="100" step="1" value="100" aria-label="Route smoothing strength (%)"></div></div><button id="reset-weights" class="text-button">Reset routing settings</button></details>
         </details>
           <details class="cost-panel"><summary>Route comparison</summary>
             <p id="attempt-summary" class="fine">Loading selected sections…</p>

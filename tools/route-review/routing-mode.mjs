@@ -19,7 +19,7 @@ export function routingOverlaySettings(overlays,settings) {
 }
 // Disabled sources never cross the worker boundary, even if already downloaded.
 export function routingPreferenceData(data,settings={}) {
-  return {trails:settings.useTrails!==false?data.trails:null,heatmap:settings.useHeatmap===true?data.heatmap:null,
+  return {intermittentWater:settings.useIntermittentWater!==false?data.intermittentWater:null,streams:settings.useStreamCrossings===true?data.streams:null,trails:settings.useTrails!==false?data.trails:null,heatmap:settings.useHeatmap===true?data.heatmap:null,
     vegetation:settings.useVegetation===true?data.vegetation:null,
     glaciers:settings.useGlaciers===true||settings.useCopernicusWater===true?data.glaciers:null,
     copernicus:settings.useCopernicusWater===true||settings.useCopernicusVegetation===true||settings.useCopernicusSnow===true?data.copernicus:null};

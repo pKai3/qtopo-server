@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import route_display
 import dem_canada
 import dem_mapterhorn
+from study_source_pool import pool_for_environment, chunk_provenance, source_acquired_at
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -625,6 +626,32 @@ def chunk_identity(bbox, provider, raster_id, spacing):
     return (provider,raster_id,spacing,*(round(v,9) for v in bbox))
 
 
+def shared_chunk_identity(bbox, provider, raster_id, spacing):
+    return {'kind':'arcgis-survey-chunk-v1','grid':list(chunk_identity(bbox,provider,raster_id,spacing))}
+
+
+def reuse_shared_chunk(pool, target, bbox, selection):
+    identity=shared_chunk_identity(bbox,selection['provider'],selection['rasterId'],selection['spacing'])
+    record=pool.describe(identity)
+    if not record or not isinstance(record.get('metadata'),dict):
+        return None
+    with tempfile.TemporaryDirectory(prefix='.shared-chunk-',dir=target.parent) as temporary:
+        stage=Path(temporary)
+        if not pool.checkout(identity,stage/'elevation.tif',expected_record=record):
+            return None
+        meta=copy.deepcopy(record['metadata'])
+        atomic_json(stage/'metadata.json',meta)
+        checked=checked_chunk(stage,bbox,selection['provider'],selection['rasterId'],selection['spacing'])
+        stage.rename(target)
+    return checked,target,True
+
+
+def share_chunk(pool, meta, target, bbox, selection):
+    if pool:
+        pool.publish(shared_chunk_identity(bbox,selection['provider'],selection['rasterId'],selection['spacing']),
+                     target/'elevation.tif',meta['crop']['sha256'],metadata=chunk_provenance(meta),acquired_at=source_acquired_at(meta))
+
+
 def retained_chunks(directories):
     entries=[]
     for directory in directories:
@@ -924,11 +951,14 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_di
 
     def fetch_one(label, bbox, selection, on_download=lambda:None):
         provider, raster_id, spacing = selection['provider'], selection['rasterId'], selection['spacing']
+        shared_pool=pool_for_environment()
         target = chunks/str(label)
         is_probe=str(label).startswith('probe')
         if target.exists():
             try:
-                return checked_chunk(target,bbox,provider,raster_id,spacing),target,True
+                meta=checked_chunk(target,bbox,provider,raster_id,spacing)
+                share_chunk(shared_pool,meta,target,bbox,selection)
+                return meta,target,True
             except (ValueError, KeyError, OSError):
                 if is_probe and (target/'metadata.json').is_file():
                     bbox=aligned_probe_bounds(json.loads((target/'metadata.json').read_text()),bbox)
@@ -936,9 +966,16 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_di
         entry=retained_by_key.get(chunk_identity(bbox,provider,raster_id,spacing))
         if entry and entry[1]!=target:
             try:
-                return reuse_chunk(entry,target,bbox,selection)
+                result=reuse_chunk(entry,target,bbox,selection)
+                if result:
+                    share_chunk(shared_pool,result[0],target,bbox,selection)
+                return result
             except (ValueError,KeyError,OSError):
                 pass  # A corrupt retained file is never trusted or published.
+        if shared_pool:
+            result=reuse_shared_chunk(shared_pool,target,bbox,selection)
+            if result:
+                return result
         on_download()
         last,resource_retry = None,preferred_resource.is_set()
         for attempt in range(CHUNK_ATTEMPTS):
@@ -957,6 +994,7 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_di
                         atomic_json(attempt_dir/'metadata.json',meta)
                 meta = checked_chunk(attempt_dir,bbox,provider,raster_id,spacing)
                 attempt_dir.rename(target)
+                share_chunk(shared_pool,meta,target,bbox,selection)
                 return meta,target,False
             except Exception as error:
                 last = error

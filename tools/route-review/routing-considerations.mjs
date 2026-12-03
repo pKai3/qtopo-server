@@ -2,6 +2,8 @@ import {WEIGHT_FIELDS,WATER_BUFFER_METERS} from './routing-config.mjs';
 
 const sources={
   water:{flag:'useWater',label:'Mapped water',availability:'water',display:'water'},
+  intermittentWater:{flag:'useIntermittentWater',label:'Intermittent water',availability:'intermittentWater',display:'intermittentWater'},
+  streamCrossings:{flag:'useStreamCrossings',label:'Stream crossings',availability:'streams',display:'streams'},
   vegetation:{flag:'useVegetation',label:'Mapped vegetation',availability:'vegetation',display:'vegetation'},
   copernicusSnow:{flag:'useCopernicusSnow',label:'Satellite snow / ice',availability:'satellite',display:'satelliteSnow'},
   trailCost:{flag:'useTrails',label:'Mapped trails',availability:'trails',display:'trails'},
@@ -27,7 +29,7 @@ export function excludeUnavailableConsiderations(value,availability={}) {
     warnings:[...groups.values()].map(({labels,hint})=>`${labels.join(', ')} switched off. ${hint}`)};
 }
 const fieldGroups=[
-  {id:'water',label:'Water & glaciers',fields:['water','copernicusWater','glaciers','copernicusSnow']},
+  {id:'water',label:'Water & glaciers',fields:['water','copernicusWater','intermittentWater','streamCrossings','glaciers','copernicusSnow']},
   {id:'vegetation',label:'Vegetation',fields:['vegetation','copernicusVegetation']},
   {id:'activity',label:'Trails & activity',fields:['trailCost','heatmapCost'],details:['leaveTrail','leaveHeatmap','heatmapCenter']},
   {id:'terrain',label:'Terrain',fields:['distance','ascent','descent','crossSlope','spur','gully','steepGrade']},
@@ -77,6 +79,19 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
     row.append(label,slider,number);card.append(row);margins.push({row,number,slider,key,flag,availabilityKey});
   }
+  let roads,trailVegetation;
+  function addTrailOptions(card) {
+    const label=element('label','compact-check consideration-trail-options');
+    roads=input('checkbox','consider-includeRoads');label.append(roads,'Include roads');
+    label.title='Include published road lines with the trail cost multiplier and retained vegetation setting. Road access is not verified.';
+    roads.onchange=()=>commit({...settings,includeRoads:roads.checked},roads);card.append(label);
+    const row=element('div','consideration-margin'),caption=element('label'),number=input('number','consider-trailVegetationPercent'),slider=input('range','consider-slider-trailVegetationPercent');
+    row.title='Vegetation cost on trails and included roads = normal vegetation cost × retained percentage / 100 × (1 − Strava strength). Applies to mapped and satellite vegetation. 0% removes vegetation cost; 100% retains it all before any Strava reduction.';
+    caption.htmlFor=number.id;caption.textContent='Vegetation retained (%)';
+    for(const control of [number,slider]){Object.assign(control,{min:0,max:100,step:1});control.setAttribute('aria-label',`Trail vegetation cost retained (%)${control===slider?' slider':''}`);control.title=row.title;}
+    const apply=control=>{const value=control.value===''?NaN:Number(control.value);if(!Number.isFinite(value)||value<0||value>100){onError('Trail vegetation retained must be between 0 and 100 percent');return;}commit({...settings,trailVegetationPercent:value},control);};
+    number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);row.append(caption,slider,number);card.append(row);trailVegetation={number,slider};
+  }
   function addField(parent,key) {
     const field=WEIGHT_FIELDS.find(field=>field.key===key),source=sources[key],labelText=source?.label||field.label;
     const row=element('div','weight-row consideration-weight consideration-card'+(['heatmapCost','leaveHeatmap','heatmapCenter','copernicusWater','copernicusVegetation','copernicusSnow'].includes(key)?' consideration-right':'')),heading=element('div','consideration-heading'),label=element('label'),number=input('number',`weight-${field.key}`),slider=input('range',`weight-slider-${field.key}`),help=element('span','sr-only'),status=element('span','weight-help consideration-status');
@@ -89,7 +104,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     status.id=`weight-status-${field.key}`;status.hidden=true;
     for(const control of [number,slider]) {
       control.min=field.min;control.max=field.max;control.step=field.step;
-      control.setAttribute('aria-label',`${labelText} ${['water','copernicusWater'].includes(key)?'avoidance (%)':source?'strength':'weight'}${control===slider?' slider':''}`);
+      control.setAttribute('aria-label',`${labelText} ${['water','intermittentWater','copernicusWater'].includes(key)?'avoidance (%)':source&&key!=='streamCrossings'?'strength':'weight'}${control===slider?' slider':''}`);
       control.setAttribute('aria-describedby',`${help.id} ${status.id}`);
     }
     if(toggle) {
@@ -108,7 +123,9 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
     row.append(heading,slider,number,help);
     row.append(status);
+    if(key==='trailCost')addTrailOptions(row);
     if(key==='water')addMargin(row,'waterBufferMeters',source.flag,'Shoreline clearance');
+    if(key==='intermittentWater')addMargin(row,'intermittentWaterBufferMeters',source.flag,'Avoidance margin',source.availability);
     if(key==='copernicusWater')addMargin(row,'satelliteWaterBufferMeters',source.flag,'Avoidance margin',source.availability);
     parent.append(row);rows.push({field,source,row,number,slider,toggle,status});
   }
@@ -126,6 +143,8 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
   }
   function update(value,available={},displayValue={}) {
     settings=value;availability=available;display=displayValue;
+    roads.checked=settings.includeRoads===true;roads.disabled=settings.useTrails!==true||availability.trails?.available===false;
+    for(const control of Object.values(trailVegetation)){control.value=settings.trailVegetationPercent??0;control.disabled=roads.disabled;}
     for(const {field,source,row,number,slider,toggle,status} of rows) {
       const value=settings.weights[field.key];if(value>0)remembered.set(field.key,value);
       const checked=source?settings[source.flag]===true:field.min===0?value>0:true;

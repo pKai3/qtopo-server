@@ -42,7 +42,7 @@ test('routing factors are grouped ahead of activity details without losing exist
   const descendants=node=>[node,...(node.children||[]).flatMap(child=>typeof child==='object'?descendants(child):[])];
   const groupIds=group=>new Set(descendants(group).map(node=>node.id).filter(Boolean));
   const water=groupIds(groups[0]),vegetation=groupIds(groups[1]),activity=groupIds(groups[2]),terrain=groupIds(groups[3]);
-  for(const id of ['consider-useWater','consider-glaciers','consider-copernicusWater','consider-waterBufferMeters','consider-satelliteWaterBufferMeters'])assert.ok(water.has(id),id);
+  for(const id of ['consider-useWater','consider-glaciers','consider-copernicusWater','consider-streamCrossings','consider-show-streams','consider-waterBufferMeters','consider-satelliteWaterBufferMeters'])assert.ok(water.has(id),id);
   assert.ok(vegetation.has('consider-copernicusVegetation'));
   for(const id of ['consider-trailCost','consider-heatmapCost','consider-leaveTrail','consider-leaveHeatmap','consider-heatmapCenter'])assert.ok(activity.has(id),id);
   assert.ok(terrain.has('weight-distance'));assert.ok(terrain.has('consider-ascent'));
@@ -146,4 +146,52 @@ test('water avoidance has a 0–100% scale and does not enable satellite data by
   assert.equal(h.settings.weights.copernicusWater,99);assert.equal(Number.isFinite(h.settings.weights.copernicusWater),true);
   const count=h.changes.length;h.input('weight-copernicusWater','101');assert.equal(h.changes.length,count);assert.match(h.errors.at(-1),/between 0 and 100/);
   h.input('weight-copernicusWater','0');assert.equal(h.settings.weights.copernicusWater,0,'zero remains an explicit allowed weight');
+});
+
+test('roads and retained vegetation are independent options that survive trail toggles and profile normalization',async()=>{
+  const h=await harness();assert.equal(h.settings.includeRoads,false);assert.equal(h.settings.trailVegetationPercent,0);
+  h.toggle('consider-includeRoads',true);h.input('consider-slider-trailVegetationPercent','65');
+  assert.equal(h.settings.includeRoads,true);assert.equal(h.settings.trailVegetationPercent,65);
+  h.toggle('consider-trailCost',false);assert.equal(h.nodes.get('consider-includeRoads').disabled,true);assert.equal(h.nodes.get('consider-trailVegetationPercent').disabled,true);
+  h.toggle('consider-trailCost',true);assert.equal(h.nodes.get('consider-includeRoads').checked,true);assert.equal(h.nodes.get('consider-trailVegetationPercent').value,65);
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  assert.deepEqual(routingSettings(JSON.parse(JSON.stringify(h.settings))),h.settings);
+  for(const bad of [-1,101,'50',NaN])assert.throws(()=>routingSettings({...h.settings,trailVegetationPercent:bad}),/between 0 and 100/);
+  assert.throws(()=>routingSettings({...h.settings,includeRoads:'yes'}),/Invalid routing consideration/);
+  const before=h.changes.length;h.input('consider-trailVegetationPercent','101');assert.equal(h.changes.length,before);
+});
+
+test('stream crossings keep an independent weight and eye, and unsupported coverage switches off cleanly',async()=>{
+  const h=await harness();
+  assert.equal(h.settings.useStreamCrossings,false);assert.equal(h.settings.weights.streamCrossings,100);
+  assert.equal(h.nodes.get('weight-streamCrossings').disabled,true);assert.equal(h.nodes.get('consider-show-streams').disabled,true);
+  h.toggle('consider-streamCrossings',true);h.input('weight-slider-streamCrossings','350');
+  assert.equal(h.settings.useStreamCrossings,true);assert.equal(h.settings.weights.streamCrossings,350);
+  const settings=h.settings,count=h.changes.length;
+  h.toggle('consider-show-streams',false);assert.equal(h.settings,settings);assert.equal(h.changes.length,count);
+  assert.deepEqual(h.displayChanges.at(-1),{key:'streams',value:false});
+  h.toggle('consider-streamCrossings',false);h.toggle('consider-streamCrossings',true);
+  assert.equal(h.settings.weights.streamCrossings,350);assert.equal(h.nodes.get('consider-show-streams').checked,false);
+  h.update(h.settings,{streams:{available:false,hint:'Streams are unavailable for this basemap.'}});
+  h.toggle('consider-streamCrossings',true);assert.equal(h.settings.useStreamCrossings,false);assert.match(h.errors.at(-1),/Stream crossings switched off/);
+  assert.equal(h.nodes.get('weight-streamCrossings').max,2000);assert.equal(h.nodes.get('weight-streamCrossings').step,25);
+  assert.match(h.nodes.get('weight-help-streamCrossings').textContent,/Cost = weight ×.*stream crossings/);
+});
+
+test('intermittent water has independent avoidance, margin and visibility; unsupported selection warns without failing',async()=>{
+  const h=await harness(),number=h.nodes.get('weight-intermittentWater');
+  assert.equal(h.settings.useIntermittentWater,true);assert.equal(number.value,100);
+  assert.match(number.attributes['aria-label'],/Intermittent water avoidance \(%\)/);
+  h.input('weight-slider-intermittentWater','60');h.input('consider-slider-intermittentWaterBufferMeters','25');
+  assert.equal(h.settings.weights.intermittentWater,60);assert.equal(h.settings.intermittentWaterBufferMeters,25);
+  assert.equal(h.settings.weights.water,100);assert.equal(h.settings.waterBufferMeters,0);
+  const before=h.settings,count=h.changes.length;
+  h.toggle('consider-show-intermittentWater',false);assert.equal(h.settings,before);assert.equal(h.changes.length,count);
+  h.toggle('consider-intermittentWater',false);assert.equal(number.disabled,true);
+  h.toggle('consider-intermittentWater',true);assert.equal(number.value,60);assert.equal(h.nodes.get('consider-intermittentWaterBufferMeters').value,25);
+  assert.equal(h.nodes.get('consider-show-intermittentWater').checked,false);
+  h.update(h.settings,{intermittentWater:{available:false,hint:'Only available for the Canadian basemap.'}});
+  h.toggle('consider-intermittentWater',true);assert.equal(h.settings.useIntermittentWater,false);
+  assert.match(h.errors.at(-1),/Intermittent water switched off.*Canadian/);
+  assert.equal(h.settings.weights.intermittentWater,60);assert.equal(h.settings.intermittentWaterBufferMeters,25);
 });

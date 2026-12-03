@@ -9,12 +9,14 @@ import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-stat
 import { reliefTileURL, refreshReliefTiles, refreshRasterTiles } from './relief-refresh.mjs';
 import { attachMapCoordinates } from './map-coordinates.mjs';
 import { updateNavigation } from './navigation.mjs';
+import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
 import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
 import {copyIcon} from './copy-icon.mjs';
 import {attachMapShell} from './map-shell.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachMapTerrain} from './map-terrain.mjs';
+import {automaticPreviewProvider} from './preview.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
   let activeMap;
@@ -79,7 +81,7 @@ import {attachMapTerrain} from './map-terrain.mjs';
     }
     // Resolve the actual camera after MapLibre restores the shared URL hash.
     // Start empty so automatic vector mode never briefly requests PNG tiles.
-    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, hash: true, maxZoom: catalog.automatic.maxzoom, attributionControl:false,
+    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, ...navigationCamera(), hash: true, maxZoom:24,minZoom:0, attributionControl:false,
       transformRequest(url,type) {
         if(type!=='Tile')return {url};
         const regional=regionalTileURL(url,map.getZoom());
@@ -101,6 +103,7 @@ import {attachMapTerrain} from './map-terrain.mjs';
         return {url};
       } });
     activeMap=map;
+    attachMapNavigation(map);
     map.on('remove',()=>satelliteWatcher?.stop());
     attachRegionalTileRefresh(map);
     let heatmapNotice='';
@@ -148,7 +151,7 @@ import {attachMapTerrain} from './map-terrain.mjs';
       $('relief-status').hidden = selected.bakedHillshade || !hillshadeProfile(overlayControls.value.hillshade);
       $('copy-unshaded-url').hidden=provider.type==='raster'||!profile.rasterNoHillshade;
       $('copy-vector-shade-url').hidden=provider.type==='raster'||!vectorHillshadeCopyProfile(catalog.profiles,profile);
-      $('copy-computed-shade-url').hidden=!computedHillshadeCopyURL(profile,provider);
+      $('copy-computed-shade-url').hidden=!computedHillshadeCopyURL(profile,selection?.provider||provider);
       $('copy-url').textContent=provider.type==='raster'?'Copy basemap URL':basemapCopyLabel(profile);
       $('hillshade-delivery').hidden=provider.type==='raster'||!profile.rasterReady;
       $('hillshade-delivery').textContent=profile.overlay
@@ -176,10 +179,11 @@ import {attachMapTerrain} from './map-terrain.mjs';
       try {
         // A hot-mounted preview or a cached catalog may still be served by the
         // preceding backend. Do not request a combined endpoint it lacks.
-        const legacyState=selected.id==='auto'&&mode==='vector'&&!catalog.automatic.style?await loadStateSelector():null;
+        const regional=automaticPreviewProvider(selected,catalog.providers,map.getCenter());
+        const legacyState=regional.id==='auto'&&mode==='vector'&&!catalog.automatic.style?await loadStateSelector():null;
         const compatible=legacyState
           ? catalog.providers.find(p=>p.id===legacyState(map.getCenter()))||catalog.providers.find(p=>p.id==='qld')
-          : selected;
+          : regional;
         if (request !== revision) return;
         selection = selectPreview(compatible, mode);
         const contours = ['auto', 'nsw'].includes(selection.provider.id) ? profile.contourRevision || '' : '';
@@ -216,7 +220,7 @@ import {attachMapTerrain} from './map-terrain.mjs';
       overlays.moved();
       const source=selection?.mode==='raster'?'topo':'qtopo-relief';
       if(reliefChanged&&map.getSource(source)){map.refreshTiles(source);reliefChanged=false;}
-      if(provider.id==='auto'&&$('mode').value==='vector'&&!catalog.automatic.style)void switchStyle();else void applyOverlays();
+      if(provider.id==='auto')void switchStyle();else void applyOverlays();
     });
     $('provider').addEventListener('change', () => {
       provider = catalog.providers.find(p => p.id === $('provider').value); switchStyle();
@@ -235,7 +239,7 @@ import {attachMapTerrain} from './map-terrain.mjs';
     $('regions').addEventListener('change', showRegions);
     $('copy-url').addEventListener('click', async () => {
       $('copy-url').closest('details').open=false;
-      const url=basemapRasterExportURL(profile,provider,location.origin);
+      const url=basemapRasterExportURL(profile,selection?.provider||provider,location.origin);
       try { await navigator.clipboard.writeText(url); $('status').textContent = provider.type==='raster'?`${provider.name} basemap URL copied.`:profile.rasterReady?'Finished hillshade URL copied.':`${profile.name} basemap URL copied.`; }
       catch { window.prompt('Copy basemap URL:', url); }
     });
@@ -245,7 +249,7 @@ import {attachMapTerrain} from './map-terrain.mjs';
     });
     $('copy-unshaded-url').onclick=async()=>{
       $('copy-unshaded-url').closest('details').open=false;
-      const url=basemapRasterExportURL(profile,provider,location.origin,{unshaded:true});
+      const url=basemapRasterExportURL(profile,selection?.provider||provider,location.origin,{unshaded:true});
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL without hillshade copied.';}
       catch{window.prompt('Copy basemap URL without hillshade:',url);}
     };
@@ -253,13 +257,13 @@ import {attachMapTerrain} from './map-terrain.mjs';
       $('copy-vector-shade-url').closest('details').open=false;
       const copied=vectorHillshadeCopyProfile(catalog.profiles,profile);
       if(!copied||provider.type==='raster')return;
-      const url=basemapRasterExportURL(copied,provider,location.origin);
+      const url=basemapRasterExportURL(copied,selection?.provider||provider,location.origin);
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with vector hillshade copied.';}
       catch{window.prompt('Copy basemap URL with vector hillshade:',url);}
     };
     $('copy-computed-shade-url').onclick=async()=>{
       $('copy-computed-shade-url').closest('details').open=false;
-      const url=computedHillshadeCopyURL(profile,provider);if(!url)return;
+      const url=computedHillshadeCopyURL(profile,selection?.provider||provider);if(!url)return;
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with computed hillshade copied. It waits for finished terrain shading.';}
       catch{window.prompt('Copy basemap URL with computed hillshade:',url);}
     };

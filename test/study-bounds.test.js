@@ -113,7 +113,7 @@ test('existing-area drafts preserve all selected ranges, waypoints and recording
   assert.ok(draft.requiredPoints.some(p=>p[0]===152.15));assert.deepEqual(draft.bounds,c.requestedBounds);
 });
 
-async function withEditor(run) {
+async function withEditor(run,{providers=['qld','nsw','canada-mrdem-30','mapterhorn']}={}) {
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const saved={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
   const elements=new Map(),requests=[],previews=[],ended=[],preparations=[];let responseJob;
@@ -122,7 +122,7 @@ async function withEditor(run) {
   global.document={getElementById:$,createElement:element};global.setTimeout=()=>1;global.clearTimeout=()=>{};
   global.fetch=async(url,options)=>{
     const body=options?.body&&JSON.parse(options.body);requests.push({url,body});
-    return {ok:true,json:async()=>body?{id:'job-new',state:'queued',mode:String(url).endsWith('/coverage')?'coverage':undefined,caseId:'hike',requestedFingerprint:'current'}:{enabled:true,supportedFetchProviders:['qld','nsw','canada-mrdem-30','mapterhorn'],jobs:responseJob?[responseJob]:[]}};
+    return {ok:true,json:async()=>body?{id:'job-new',state:'queued',mode:String(url).endsWith('/coverage')?'coverage':undefined,caseId:'hike',requestedFingerprint:'current'}:{enabled:true,supportedFetchProviders:providers,jobs:responseJob?[responseJob]:[]}};
   };
   const editor=createStudyEditor({onReady:async()=>{},onPreparation:job=>preparations.push(job),onDraftEnd:async opts=>ended.push(opts),onDraftChange:(points,options)=>previews.push({points:structuredClone(points),options:structuredClone(options)})});
   try{await editor.start();await run({editor,$,requests,previews,ended,preparations,setJob:job=>{responseJob=job;}});}
@@ -163,23 +163,24 @@ test('planned elevation and official dataset links update in an existing area wi
   });
 });
 
-test('the source resolution comparison is visible before a new study chooses Automatic or Mapterhorn',async()=>{
+test('elevation choices wait for route bounds and show only regional sources for the complete area',async()=>{
   await withEditor(async({editor,$,requests})=>{
-    await editor.open();
-    assert.equal($('study-dem-source').value,'');
-    const count=requests.length;
-    for(const choice of ['', 'auto', 'mapterhorn']) {
-      $('study-dem-source').value=choice;$('study-dem-source').onchange();
-      const comparison=$('study-dem-links');assert.equal(comparison.hidden,false);
-      assert.match(comparison.children[0].textContent,/Horizontal source resolution · coverage unconfirmed/);
-      const rows=comparison.children.slice(1).map(row=>row.children.map(child=>child.textContent).join(''));
-      assert.ok(rows.some(text=>/NRCan MRDEM30 · 30 m/.test(text)));
-      assert.ok(rows.some(text=>/Queensland elevation surveys · 1 m public surveys; availability checked/.test(text)));
-      assert.ok(rows.some(text=>/NSW elevation · nominal 5 m/.test(text)));
-      assert.ok(rows.some(text=>/Mapterhorn · varies by location; 30 m global baseline, finer local data/.test(text)));
-      assert.equal($('study-dem-grid').hidden,true,'a new study has no previously downloaded grid to report');
-    }
-    assert.equal(requests.length,count,'fixed resolution notes need no discovery or terrain requests');
+    await editor.open();const count=requests.length;
+    assert.equal($('study-dem-source').disabled,true);assert.equal($('study-dem-links').hidden,true);
+    assert.match($('study-dem-source').children[0].textContent,/Set route bounds first/);
+    editor.pick([152,-28]);assert.equal($('study-dem-source').disabled,true,'A alone is not a route');
+    editor.pick([152.1,-27.9]);assert.equal($('study-dem-source').disabled,false);
+    assert.deepEqual($('study-dem-source').children.map(option=>option.value),['','auto','mapterhorn']);
+    const names=()=>$('study-dem-links').children.slice(1).map(row=>row.children[0].textContent);
+    assert.deepEqual(names(),['Queensland elevation surveys','Mapterhorn']);
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
+    assert.match($('study-dem-plan').textContent,/Queensland/);
+    editor.changeBounds([137,-28.1,152.2,-27.8],{preview:true});
+    assert.deepEqual(names(),['Mapterhorn']);assert.match($('study-dem-plan').textContent,/Planned: Mapterhorn/);
+    $('undo-study-point').onclick();
+    assert.equal($('study-dem-source').disabled,true);assert.equal($('study-dem-source').value,'');
+    assert.equal($('study-dem-links').hidden,true);
+    assert.equal(requests.length,count,'bounds and choices update without discovery or download requests');
   });
 });
 
@@ -225,13 +226,13 @@ test('Automatic retains a known Queensland spacing only for its matching regiona
 test('entering start and end coordinates commits points, previews their area and enables creation',async()=>{
   await withEditor(async({editor,$,requests,previews})=>{
     await editor.open();
-    $('study-dem-source').value='auto';$('study-dem-source').onchange();
     const start=$('study-start'),end=$('study-end');
     start.value='-28.282362, 152.732902';start.onchange({target:start});
     assert.deepEqual(previews.at(-1).points,[[152.732902,-28.282362]]);
     assert.ok(previews.at(-1).options.bounds,'one committed point already has a proposed terrain area');
     assert.equal($('create-study').disabled,true,'an end is required');
     end.value='-28.236865, 152.652391';end.onchange({target:end});
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
     const expected=[[152.732902,-28.282362],[152.652391,-28.236865]];
     assert.deepEqual(previews.at(-1).points,expected);assert.equal($('study-error').hidden,true);
     assert.equal($('create-study').disabled,false);assert.doesNotMatch($('study-pick-help').textContent,/start A/);
@@ -311,7 +312,8 @@ test('invalid manual bounds cannot submit the old box silently',async()=>{
     editor.changeBounds([152.005,-28.02,152.03,-27.9]);
     assert.equal($('create-study').disabled,true);await $('study-form').onsubmit({preventDefault(){}});
     assert.equal(requests.filter(r=>r.body).length,0);
-    $('study-reset-bounds').onclick();assert.equal($('create-study').disabled,false);
+    $('study-reset-bounds').onclick();assert.equal($('study-dem-source').disabled,false);assert.equal($('study-dem-source').value,'');
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();assert.equal($('create-study').disabled,false);
   });
 });
 
@@ -357,4 +359,30 @@ test('new study clears the old shading immediately and waits for A and B, while 
   controller.update([[11,21]],options);assert.equal(exterior.hidden,true,'undoing B removes the mask again');
   controller.update([],{...options,areaOnly:true});assert.equal(exterior.hidden,false,'editing an existing terrain area needs no new anchors');
   const closing=controller.end();assert.equal(exterior.hidden,false);assert.equal(exterior.style.clipPath,oldClip);loaded();await closing;
+});
+
+
+test('an elevation selection clears when resizing leaves its configured regional coverage',async()=>{
+  await withEditor(async({editor,$})=>{
+    await editor.open();editor.pick([152,-28]);editor.pick([152.1,-27.9]);
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();assert.equal($('create-study').disabled,false);
+    editor.changeBounds([137,-28.1,152.2,-27.8]);
+    assert.equal($('study-dem-source').value,'');assert.equal($('study-dem-source').disabled,true);
+    assert.equal($('create-study').disabled,true);assert.match($('study-dem-plan').textContent,/No downloadable/);
+    $('study-reset-bounds').onclick();assert.equal($('study-dem-source').disabled,false);
+    assert.equal($('study-dem-source').value,'','returning to covered bounds does not silently reinstate a discarded choice');
+  },{providers:['qld']});
+});
+
+test('an imported GPX enables elevation choices from its route bounds without clicking A and B',async()=>{
+  const savedParser=global.DOMParser;
+  const points=[[-126.33,52.1],[-126.32,52.11]];
+  global.DOMParser=class {parseFromString(){return {documentElement:{localName:'gpx'},querySelector:()=>null,getElementsByTagNameNS:()=>[{getElementsByTagNameNS:()=>points.map(([lon,lat])=>({getAttribute:key=>key==='lon'?String(lon):String(lat)}))}]};}};
+  try{await withEditor(async({editor,$})=>{
+    await editor.open();$('study-kind-recording').onclick();assert.equal($('study-dem-source').disabled,true);
+    $('study-gpx').files=[{name:'Track.gpx',size:20,text:async()=>'<gpx></gpx>'}];await $('study-gpx').onchange();
+    assert.equal($('study-dem-source').disabled,false);
+    assert.deepEqual($('study-dem-links').children.slice(1).map(row=>row.children[0].textContent),['NRCan MRDEM30','Mapterhorn']);
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();assert.equal($('create-study').disabled,false);
+  });}finally{if(savedParser===undefined)delete global.DOMParser;else global.DOMParser=savedParser;}
 });

@@ -73,4 +73,9 @@
 #route-status-warning[hidden] { display:none; }
 .swatch.anchor-escape { background:none;border-top:3px dashed #c76516; }
 .swatch.override { background:none;border-top:3px dashed #a34268; }
-.swatch.pending { background:none;border-top:3px dashed #7550b3; }
+.swatch.pending { background:none;border-top:3px dashed #8426d4; }
+
+.consideration-summary{position:relative;padding-right:32px}
+.consideration-master{position:absolute;right:0;top:0;margin:0}
+
+.smoothing-settings{margin:12px 0;max-width:240px}

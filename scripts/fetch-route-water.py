@@ -31,6 +31,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from study_source_pool import pool_for_environment, source_acquired_at
 
 _SPEC = importlib.util.spec_from_file_location('water_review', Path(__file__).with_name('add-review-water.py'))
 water_review = importlib.util.module_from_spec(_SPEC)
@@ -211,6 +214,7 @@ class RegionalClient:
         self.downloaded,self.reused,self.requests,self.started = 0,0,[],time.monotonic()
         self.lock=threading.RLock(); self.reserved=0; self.active=0; self.completed=0; self.total=0; self.last_report=0
         self.unit='layers'; self.chunks=[]
+        self.source_pool=pool_for_environment()
 
     def _save(self):
         atomic_json(self.directory/'requests.json',{'downloadedBytes':self.downloaded,'reusedBytes':self.reused,'requests':self.requests})
@@ -232,6 +236,19 @@ class RegionalClient:
         The normal index/geometry validators still check every retained byte.
         """
         with self.lock:
+            if self.source_pool:
+                identity={'kind':'basemap-source','url':url}
+                shared=self.source_pool.describe(identity)
+                if shared and 0<shared['bytes']<=MAX_RESPONSE_BYTES:
+                    if len(self.requests)>=self.max_requests or self.downloaded+self.reused+self.reserved+shared['bytes']>MAX_DOWNLOAD_BYTES:
+                        raise WaterError('Water inputs exceeded their bounded size/request limit')
+                    self.guard(0)
+                    target=self.directory/f'response-{len(self.requests):04d}.bin'
+                    if self.source_pool.checkout(identity,target,max_age_seconds=ttl_hours*3600,expected_record=shared):
+                        self.requests.append({'url':url,'retrievedAt':now(),'bytes':shared['bytes'],'complete':True,
+                            'file':target.name,'sha256':shared['sha256'],'cache':'shared-study-source','sourceModifiedAt':shared['createdAt']})
+                        self.reused+=shared['bytes'];self._save()
+                        return target
             try:
                 fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
             except OSError:
@@ -711,6 +728,20 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard):
             'limitations':LIMITATIONS+'The same permanent inland-water polygon classes displayed by CBMT at zoom 16, including liquid-waste areas and water inside island holes. Intermittent water, line-only streams, wetlands, glaciers and background/ocean fills are excluded. A complete published tile with no selected inland-water polygon is not proof of dry land.',
             'processing':'Every requested zoom-16 cell resolves through the retained official sparse tile index; all native parent tiles are fetched, checksummed and decoded. Original water rings are topology-checked, clipped to their native tile footprint and study extent, and unioned with GEOS. Island holes retained. No simplification, inferred water, rasterization or geometry repair.'}
         atomic_json(directory/'metadata.json',meta)
+        if client.source_pool:
+            # Publish only after the native index/tiles have passed complete
+            # coverage and geometry validation. Both retained names share bytes.
+            known={CBMT_INDEX,*(tile['url'] for tile in plan['tiles'])}
+            acquired={response['url']:source_acquired_at(response) for response in client.requests if response.get('complete')}
+            for response in client.requests:
+                if response.get('complete') and response['url'] in known:
+                    client.source_pool.publish({'kind':'basemap-source','url':response['url']},directory/response['file'],response['sha256'],
+                                               acquired_at=source_acquired_at(response))
+            client.source_pool.publish({'kind':'basemap-source','url':CBMT_INDEX},directory/'index.json',coverage['index']['sha256'],
+                                       acquired_at=acquired.get(CBMT_INDEX,0))
+            for tile in plan['tiles']:
+                client.source_pool.publish({'kind':'basemap-source','url':tile['url']},directory/tile['file'],
+                                           acquired_at=acquired.get(tile['url'],0))
         return directory,meta
     except Exception as error:
         atomic_json(directory/'error.json',{'state':'error','message':str(error),'downloadedBytes':client.downloaded,'retrievedAt':now()});raise

@@ -118,3 +118,22 @@ test('upstream downloads are bounded and reserve capacity for foreground request
   release(); await Promise.all([...background, foreground]);
   assert.ok(cache.stats.peakDownloads <= 4);
 });
+
+test('interactive metadata takes the next free download slot and promotes an existing queued request',async t=>{
+  const dir=await setup(t),seen=[],release=new Map();
+  const cache=createCache({concurrency:1,fetchImpl:async url=>{seen.push(url);await new Promise(resolve=>release.set(url,resolve));return pbf();}});
+  t.after(()=>{for(const resolve of release.values())resolve();cache.close();});
+  const opts=name=>({file:path.join(dir,name+'.pbf'),url:'https://example.test/'+name});
+  const active=cache.get(opts('active'));
+  const until=async predicate=>{for(let i=0;i<100&&!predicate();i++)await new Promise(resolve=>setTimeout(resolve,2));assert.ok(predicate());};
+  await until(()=>seen.length===1);
+  const ordinary=cache.get(opts('ordinary')),metadata=cache.get(opts('metadata'));
+  await until(()=>cache.stats.downloads.queued===2);
+  const promoted=cache.get({...opts('metadata'),interactive:true});
+  release.get(opts('active').url)();await active;await until(()=>seen.length===2);
+  assert.equal(seen[1],opts('metadata').url,'a queued metadata lookup precedes ordinary viewport tiles');
+  assert.equal(cache.stats.peakDownloads,1,'priority does not create extra workers');
+  release.get(opts('metadata').url)();await Promise.all([metadata,promoted]);await until(()=>seen.length===3);
+  release.get(opts('ordinary').url)();await ordinary;
+  assert.equal(seen.filter(url=>url===opts('metadata').url).length,1,'promotion retains request deduplication');
+});

@@ -27,9 +27,23 @@ test('mapped trails remove both vegetation costs; Strava discounts them continuo
   const base={weights:{...plain,vegetation:2,copernicusVegetation:3},vegetation,copernicus,useVegetation:true,useCopernicusVegetation:true,useTrails:false};
   const score=options=>createTerrainRouter(s.grid,s.buffer,{...base,...options}).scorePolyline({points:[s.start,s.end]});
   const normal=score({});near(normal.metrics.breakdown.vegetation,normal.metrics.length*2);near(normal.metrics.breakdown.copernicusVegetation,normal.metrics.length*3);
+  const roads={...trails,features:trails.features.map(f=>({...f,properties:{kind:'road'}}))};
+  near(score({useTrails:true,trails:roads}).metrics.trailLength,0);
+  assert.ok(score({useTrails:true,includeRoads:true,trails:roads}).metrics.trailLength>430);
+  near(score({useTrails:true,includeRoads:true,trails:roads,trailVegetationPercent:65}).metrics.breakdown.vegetation,normal.metrics.breakdown.vegetation*.65);
   const onTrail=score({useTrails:true,trails});assert.ok(onTrail.metrics.trailLength>430);near(onTrail.metrics.breakdown.vegetation,0);near(onTrail.metrics.breakdown.copernicusVegetation,0);
+  for(const retained of [0,25,65,100]) {
+    const result=score({useTrails:true,trails,trailVegetationPercent:retained});
+    near(result.metrics.breakdown.vegetation,normal.metrics.breakdown.vegetation*retained/100);
+    near(result.metrics.breakdown.copernicusVegetation,normal.metrics.breakdown.copernicusVegetation*retained/100);
+    const router=createTerrainRouter(s.grid,s.buffer,{...base,useTrails:true,trails,trailVegetationPercent:retained}),route=router.route(s);
+    assert.equal(route.status,'ok');near(router.scorePolyline({points:route.points}).metrics.cost,route.metrics.cost);
+  }
   for(const alpha of [0,64,128,255]) {
     const heatmap={z:15,minX:16384,minY:16384,columns:1,rows:1,tileSize:512,data:new Uint8Array(512*512).fill(alpha)};
+    const combined=score({useTrails:true,trails,trailVegetationPercent:60,useHeatmap:true,heatmap});
+    near(combined.metrics.breakdown.vegetation,normal.metrics.breakdown.vegetation*.6*(1-alpha/255));
+    near(combined.metrics.breakdown.copernicusVegetation,normal.metrics.breakdown.copernicusVegetation*.6*(1-alpha/255));
     const result=score({useHeatmap:true,heatmap});
     near(result.metrics.breakdown.vegetation,normal.metrics.breakdown.vegetation*(1-alpha/255));
     near(result.metrics.breakdown.copernicusVegetation,normal.metrics.breakdown.copernicusVegetation*(1-alpha/255));
@@ -37,6 +51,7 @@ test('mapped trails remove both vegetation costs; Strava discounts them continuo
     assert.equal(route.status,'ok');near(router.scorePolyline({points:route.points}).metrics.cost,route.metrics.cost);
   }
   const unknown=satellite(()=>[0,0,9,255]);
+  near(score({useTrails:true,trails,copernicus:unknown,trailVegetationPercent:60}).metrics.breakdown.copernicusUnknown,normal.metrics.length*.5*3*.6);
   near(score({useTrails:true,trails,copernicus:unknown}).metrics.breakdown.copernicusUnknown,0);
   const water=score({useTrails:true,trails,useCopernicusWater:true,copernicus:satellite(()=>[255,255,6,255])});
   near(water.metrics.breakdown.copernicusWater,water.metrics.length*100);near(water.metrics.breakdown.copernicusVegetation,0);
@@ -120,15 +135,17 @@ test('unknown imagery receives its own finite cost and cannot provide a free clo
   assert.equal(detour.status,'ok');assert.ok(detour.metrics.copernicusUnknownLength<.01);
 });
 
-test('mapped glaciers suppress satellite water independently of glacier costs, snow is distinct, and mapped lakes stay hard',async()=>{
+test('historical glacier outlines retain satellite water penalties and barriers while current SCL snow remains excluded',async()=>{
   const {createTerrainRouter}=await engine,s=scene(),glaciers=polygons([rectangle(190,-620,700,-190)]),copernicus=satellite(()=>[255,0,6,255]);
   const base={weights:plain,useTrails:false,useCopernicusWater:true,copernicus};
   const lake=createTerrainRouter(s.grid,s.buffer,base).scorePolyline({points:[s.start,s.end]});
   near(lake.metrics.breakdown.copernicusWater,lake.metrics.length*100);
   const ice=createTerrainRouter(s.grid,s.buffer,{...base,glaciers,useGlaciers:true}).route(s);
-  assert.equal(ice.status,'ok');near(ice.metrics.breakdown.copernicusWater,0);near(ice.metrics.breakdown.glaciers,ice.metrics.length);
+  assert.equal(ice.status,'ok');near(ice.metrics.breakdown.copernicusWater,ice.metrics.length*100);near(ice.metrics.breakdown.glaciers,ice.metrics.length);
   const noGlacierCost=createTerrainRouter(s.grid,s.buffer,{...base,glaciers,useGlaciers:false}).route(s);
-  near(noGlacierCost.metrics.breakdown.copernicusWater,0);near(noGlacierCost.metrics.breakdown.glaciers,0);
+  near(noGlacierCost.metrics.breakdown.copernicusWater,noGlacierCost.metrics.length*100);near(noGlacierCost.metrics.breakdown.glaciers,0);
+  const exposedLake=satellite(x=>x>439&&x<461?[255,0,6,255]:[0,0,5,255]);
+  for(const useGlaciers of [false,true])assert.equal(createTerrainRouter(s.grid,s.buffer,{...base,copernicus:exposedLake,glaciers,useGlaciers,weights:{...plain,copernicusWater:100},satelliteWaterBufferMeters:20}).route(s).status,'no-route','100% water remains a barrier inside old glacier outlines');
   const mappedLake=polygons([rectangle(439,-620,441,-190)]);
   assert.equal(createTerrainRouter(s.grid,s.buffer,{...base,glaciers,useGlaciers:true,water:mappedLake}).route(s).status,'no-route');
   const snow=createTerrainRouter(s.grid,s.buffer,{...base,copernicus:satellite(()=>[255,255,11,255]),useCopernicusVegetation:true}).scorePolyline({points:[s.start,s.end]});
@@ -138,7 +155,7 @@ test('mapped glaciers suppress satellite water independently of glacier costs, s
   // Masks apply per crossed pixel interval, not by a whole-edge midpoint.
   const partial=polygons([rectangle(225,-420,445,-390)]);
   const mixed=createTerrainRouter(s.grid,s.buffer,{...base,glaciers:partial}).scorePolyline({points:[s.start,s.end]});
-  near(mixed.metrics.breakdown.copernicusWater,mixed.metrics.length*50,.001);
+  near(mixed.metrics.breakdown.copernicusWater,mixed.metrics.length*100,.001);
 });
 
 test('trail and heat discounts remove vegetation but preserve water and ice costs and hard constraints',async()=>{
@@ -147,7 +164,7 @@ test('trail and heat discounts remove vegetation but preserve water and ice cost
   const options={weights:plain,glaciers,copernicus,useGlaciers:true,useCopernicusWater:true,useCopernicusVegetation:true};
   const route=createTerrainRouter(s.grid,s.buffer,{...options,trails}).route(s);assert.equal(route.status,'ok');
   near(route.metrics.breakdown.distance,route.metrics.length*.2);
-  near(route.metrics.breakdown.glaciers,route.metrics.length);near(route.metrics.breakdown.copernicusWater,0);near(route.metrics.breakdown.copernicusVegetation,0);
+  near(route.metrics.breakdown.glaciers,route.metrics.length);near(route.metrics.breakdown.copernicusWater,route.metrics.length*100);near(route.metrics.breakdown.copernicusVegetation,0);
   const heatmap={z:15,minX:16384,minY:16384,columns:1,rows:1,tileSize:512,data:new Uint8Array(512**2).fill(255)};
   const hot=createTerrainRouter(s.grid,s.buffer,{...options,useTrails:false,useHeatmap:true,heatmap}).scorePolyline({points:[s.start,s.end]});
   near(hot.metrics.breakdown.distance,hot.metrics.length*.35);near(hot.metrics.breakdown.glaciers,hot.metrics.length);
@@ -379,7 +396,7 @@ test('hard satellite water checks thin pixels during search and smoothing, with 
   assert.equal(escape.anchorEscapes.length,1);assert.equal(escape.anchorEscapes[0].reason,'water');
   assert.ok(escape.anchorEscapes[0].length>50&&escape.anchorEscapes[0].length<110);
   const ice=polygons([rectangle(190,-620,700,-190)]);
-  assert.equal(createTerrainRouter(s.grid,s.buffer,{...options,copernicus:satellite(()=>[255,0,6,255]),glaciers:ice}).route(s).status,'ok','mapped ice still masks satellite water');
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{...options,copernicus:satellite(()=>[255,0,6,255]),glaciers:ice}).route(s).status,'blocked-water','old mapped ice does not suppress detected satellite water');
   assert.equal(createTerrainRouter(s.grid,s.buffer,{...options,copernicus:satellite(()=>[255,255,11,255])}).route(s).status,'ok','SCL snow/ice is not hard water');
 });
 

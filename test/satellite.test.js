@@ -56,10 +56,13 @@ test('numeric satellite tiles pin a safe spectral recipe, mask coverage and exac
 test('Copernicus configuration is opt-in, validates setup and keeps instance IDs out of the public catalog',()=>{
   const defaults=loadConfig({});
   assert.equal(satelliteCatalog(defaults)[1].available,false);
+  assert.equal(defaults.copernicus.maxCloudCover,5);
+  assert.equal(satelliteCatalog({})[1].defaults.cloudCover,5,'catalog fallback agrees with the installation default');
+  for(const value of ['0','20'])assert.equal(loadConfig({COPERNICUS_MAX_CLOUD:value}).copernicus.maxCloudCover,Number(value),'explicit installation limits are preserved');
   const config=loadConfig({COPERNICUS_INSTANCE_ID:INSTANCE,COPERNICUS_TIME:'2026-06-01/2026-08-31',COPERNICUS_LAYERS:'["TRUE-COLOR",{"id":"NDVI","label":"Vegetation"}]'});
   const catalog=satelliteCatalog(config,'http://localhost');
-  assert.equal(catalog[0].maxzoom,23);assert.equal(catalog[1].defaultLayer,'TRUE-COLOR');
-  assert.deepEqual(catalog[1].defaults,{from:'2026-06-01',to:'2026-08-31',cloudCover:20});
+  assert.equal(catalog[0].maxzoom,17);assert.equal(catalog[1].defaultLayer,'TRUE-COLOR');
+  assert.deepEqual(catalog[1].defaults,{from:'2026-06-01',to:'2026-08-31',cloudCover:5});
   assert.equal(JSON.stringify(catalog).includes(INSTANCE),false);
   assert.equal(satelliteCatalog(loadConfig({COPERNICUS_INSTANCE_ID:INSTANCE}), '', [{id:'AGRICULTURE',label:'Agriculture'},{id:'TRUE_COLOR',label:'Natural colour'}])[1].defaultLayer,'TRUE_COLOR','the standard Simple L2A spelling still defaults to natural colour');
   for(const [key,value] of [['COPERNICUS_INSTANCE_ID','https://bad.invalid'],['COPERNICUS_LAYER','TRUE-COLOR,NDVI'],['COPERNICUS_TIME','2026-02-30/2026-03-10'],['COPERNICUS_TIME','2026-09-01/2026-01-01'],['COPERNICUS_MAX_CLOUD','101'],['COPERNICUS_LAYERS','["NDVI","NDVI"]'],['COPERNICUS_LAYERS','{}']])assert.throws(()=>loadConfig({[key]:value}),new RegExp(key));
@@ -123,11 +126,17 @@ test('satellite transport discovers layers, bounds requests, isolates recipes an
   assert.equal(url.searchParams.get('LAYERS'),'NDVI');assert.equal(url.searchParams.get('MAXCC'),'15');assert.equal(url.searchParams.get('CRS'),'EPSG:3857');
   assert.deepEqual(url.searchParams.get('BBOX').split(',').map(Number),mercatorBounds(tile));
   const another=await source.readTile('copernicus',tile,undefined,{...query,cloudCover:'30'});assert.notEqual(another.path,result.path);
-  const latest=await source.readTile('copernicus',tile);assert.equal(new URL(seen.at(-1)).searchParams.get('TIME'),'2026-09-05/2026-12-03');
-  clock=new Date('2026-12-04T00:00:01Z');const nextDay=await source.readTile('copernicus',tile);assert.notEqual(nextDay.path,latest.path);assert.equal(new URL(seen.at(-1)).searchParams.get('TIME'),'2026-09-06/2026-12-04');
+  const latest=await source.readTile('copernicus',tile);url=new URL(seen.at(-1));
+  assert.equal(url.searchParams.get('TIME'),'2015-01-01/2026-12-03');
+  assert.equal(url.searchParams.get('MAXCC'),'5');assert.equal(url.searchParams.get('PRIORITY'),'mostRecent','automatic selection retains newest eligible imagery rather than choosing the least cloudy scene across all time');
+  clock=new Date('2026-12-04T00:00:01Z');const nextDay=await source.readTile('copernicus',tile);assert.notEqual(nextDay.path,latest.path);assert.equal(new URL(seen.at(-1)).searchParams.get('TIME'),'2015-01-01/2026-12-04');
   for(const query of [{layer:'SECRET'},{layer:['NDVI','TRUE-COLOR']},{from:'2026-01-01'},{from:'2026-02-30',to:'2026-03-01'},{from:'2026-12-01',to:'2026-01-01'},{cloudCover:'Infinity'},{cloudCover:['20','30']}])await assert.rejects(source.readTile('copernicus',tile,undefined,query),error=>error.status===400);
   await assert.rejects(source.readTile('copernicus',{...tile,z:17}),/coordinates/);
   const world=await source.readTile('world-imagery',tile);assert.equal(world.contentType,'image/jpeg');assert.equal(seen.at(-1),`https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/12/1360/2020`);
+  await source.readTile('world-imagery',{...tile,z:17});
+  const requests=seen.length;
+  await assert.rejects(source.readTile('world-imagery',{...tile,z:18}),/coordinates/);
+  assert.equal(seen.length,requests,'unsupported zooms never reach upstream');
   assert.equal(logs.join('\n').includes(INSTANCE),false,'instance authentication must not be logged');
   const errorTile={...tile,x:2021};status=401;await assert.rejects(source.readTile('copernicus',errorTile),/401/);
   status=200;body=Buffer.from('<ServiceException>wrong layer</ServiceException>');await assert.rejects(source.readTile('copernicus',errorTile),/PNG or JPEG/);
@@ -135,11 +144,11 @@ test('satellite transport discovers layers, bounds requests, isolates recipes an
   const unconfigured=createSatelliteTiles({...config,copernicus:{instanceId:''}},cache);await assert.rejects(unconfigured.readTile('copernicus',tile),error=>error.status===503);
 });
 
-test('Latest overrides configured dates with a bounded UTC range while explicit historical dates are preserved',()=>{
+test('automatic selection searches the full archive through today while explicit historical dates are preserved',()=>{
   const settings={layer:'TRUE_COLOR',time:'2024-07-01/2024-08-31',maxCloudCover:20},now=new Date('2026-12-03T01:00:00+10:00');
-  assert.deepEqual(imagerySelection(settings,{from:'',to:''},now),{layer:'TRUE_COLOR',from:'2026-09-04',to:'2026-12-02',cloudCover:20});
+  assert.deepEqual(imagerySelection(settings,{from:'',to:''},now),{layer:'TRUE_COLOR',from:'2015-01-01',to:'2026-12-02',cloudCover:20});
   assert.equal(imagerySelection(settings,{},now).from,'2024-07-01','omitted query dates use the server default');
-  assert.equal(imagerySelection(settings,{from:'2023-01-01',to:'2023-01-31'},now).from,'2023-01-01');
+  assert.deepEqual(imagerySelection(settings,{from:'2023-01-01',to:'2023-01-31',cloudCover:0},now),{layer:'TRUE_COLOR',from:'2023-01-01',to:'2023-01-31',cloudCover:0});
 });
 
 test('acquisition metadata distinguishes absent imagery, unknown dates and valid scene dates without publishing upstream paths',()=>{
@@ -199,7 +208,7 @@ test('catalog cutoffs are stable within an hour and pin Latest image and metadat
   const source=createSatelliteTiles(config,cache,{now:()=>new Date('2026-12-03T00:29:00Z')});
   const asOf=new URL(a.tiles[0],'http://localhost').searchParams.get('asOf');
   await source.readTile('copernicus',{z:13,x:1221,y:2697},undefined,{from:'',to:'',asOf});
-  assert.equal(requested.searchParams.get('TIME'),'2026-09-04/2026-12-02T23:00:00.000Z','rollover cannot change the dates of an installed rendering recipe');
+  assert.equal(requested.searchParams.get('TIME'),'2015-01-01/2026-12-02T23:00:00.000Z','rollover cannot change the dates of an installed rendering recipe');
 });
 
 test('Copernicus requests unbranded tiles with fresh browser and server cache identities while retaining attribution',async()=>{
@@ -233,6 +242,36 @@ test('slow capabilities do not block the map catalog and populate it once ready'
   const source=createSatelliteTiles({...loadConfig({COPERNICUS_INSTANCE_ID:INSTANCE}),resourceDir:root},cache,{catalogTimeoutMs:10});
   const pending=await source.catalog();assert.equal(pending[0].available,true);assert.equal(pending[1].available,false);assert.equal(pending[1].pending,true);
   release();let ready;
-  for(let i=0;i<20;i++){ready=await source.catalog();if(ready[1].available)break;await new Promise(resolve=>setTimeout(resolve,5));}
+  for(let i=0;i<100;i++){ready=await source.catalog();if(ready[1].available&&!ready[1].pending)break;await new Promise(resolve=>setTimeout(resolve,10));}
   assert.equal(ready[1].available,true);assert.equal(ready[1].pending,undefined);assert.equal(requests,1);assert.equal(ready[1].layers.length,2);
+});
+
+test('centre date metadata and pixel verification bypass queued viewport tiles without waiting for the whole map',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-satellite-date-priority-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const seen=[],release=[];let blocked=false;
+  const cache=createCache({concurrency:1,fetchImpl:async url=>{
+    const params=new URL(url).searchParams,request=params.get('REQUEST'),time=params.get('TIME');
+    const kind=request==='GetFeatureInfo'?'metadata':time==='2024-08-28/2024-08-28'?'verification':'image';
+    seen.push(kind);if(blocked)await new Promise(resolve=>release.push(resolve));
+    return new Response(kind==='metadata'?JSON.stringify({type:'FeatureCollection',features:[{properties:{date:'2024-08-28',time:'19:40:20.981',out4:'1'}}]}):PNG);
+  }});t.after(()=>{for(const resolve of release)resolve();cache.close();});
+  const satellite=createSatelliteTiles({...loadConfig({COPERNICUS_INSTANCE_ID:INSTANCE,COPERNICUS_LAYERS:'["TRUE-COLOR"]'}),resourceDir:root},cache,{now:()=>new Date('2026-12-03T00:29:00Z')});
+  const tile={z:13,x:1221,y:2697},query={layer:'TRUE-COLOR',from:'2024-07-01',to:'2024-08-31',cloudCover:'20',asOf:'2026-12-03T00:00:00.000Z',i:'128',j:'128'};
+  await satellite.readTile('copernicus',tile,undefined,query);seen.length=0;blocked=true;
+  const until=async predicate=>{for(let i=0;i<200&&!predicate();i++)await new Promise(resolve=>setTimeout(resolve,2));assert.ok(predicate());};
+  const viewport=Array.from({length:6},(_,i)=>satellite.readTile('copernicus',{...tile,x:tile.x+i+1},undefined,query));
+  await until(()=>cache.stats.downloads.queued===5);
+  let date;const lookup=satellite.readAcquisition(tile,undefined,query).then(value=>{date=value;return value;});
+  await until(()=>cache.stats.downloads.queued===6);
+  release.shift()();await until(()=>seen.length===2);
+  assert.equal(seen[1],'metadata','date lookup gets the first free slot before queued viewport imagery');
+  release.shift()();
+  await until(()=>seen.length===3);
+  // The queue may start one waiting image while the metadata result is decoded.
+  if(seen[2]==='image'){await until(()=>cache.stats.downloads.queued===5);release.shift()();await until(()=>seen.length===4);}
+  assert.equal(seen.at(-1),'verification');release.shift()();await lookup;
+  assert.equal(date.status,'ready');assert.deepEqual(date.dates,['2024-08-28']);
+  assert.ok(seen.filter(kind=>kind==='image').length<6,'the verified centre date is ready before unrelated tiles finish');
+  blocked=false;for(const resolve of release.splice(0))resolve();await Promise.all(viewport);
+  assert.equal(cache.stats.peakDownloads,1);
 });

@@ -29,6 +29,14 @@ export function selectPreview(provider, mode) {
   return { provider, mode: provider.type === 'raster' ? 'raster' : mode };
 }
 
+// Match routing's Canadian map region. The combined automatic style contains
+// Australian regional maps and a world fallback, so Canada needs its own style.
+export function automaticPreviewProvider(provider, providers, {lng,lat}) {
+  const longitude=((lng+180)%360+360)%360-180;
+  return provider.id==='auto'&&longitude>=-141&&longitude<=-52&&lat>=41&&lat<=84
+    ?providers.find(item=>item.id==='canada')||provider:provider;
+}
+
 export function previewProviders(providers, mode) {
   return providers.filter(provider => mode === 'raster' || provider.type !== 'raster');
 }

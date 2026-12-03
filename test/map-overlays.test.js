@@ -77,7 +77,7 @@ test('satellite imagery blends above regional fills while contours, routes and l
   const sources=[{id:'world-imagery',label:'World Imagery',available:true,tiles:['/satellite/world-imagery/{z}/{x}/{y}.jpg'],tileSize:256,maxzoom:23,attribution:'Esri'},
     {id:'copernicus',label:'Copernicus',available:false,tiles:[]}];
   await controller.update({satellite:'world-imagery',satelliteSources:sources,satelliteOpacity:.45,heatmap:false});
-  const source=map.getSource('satellite-imagery');assert.equal(source.maxzoom,23);assert.equal(source.attribution,'Esri');
+  const source=map.getSource('satellite-imagery');assert.equal(source.maxzoom,17);assert.equal(source.attribution,'Esri');
   assert.deepEqual(map.style.layers.map(layer=>layer.id),['land','regional-land','satellite-imagery','contours','roads','labels','route']);
   assert.equal(map.getLayer('satellite-imagery').paint['raster-opacity'],.45);
   let moves=0;const moveLayer=map.moveLayer;map.moveLayer=function(...args){moves++;return moveLayer.apply(this,args);};
@@ -286,7 +286,8 @@ test('active overlay copy URLs preserve activity and colour and select transpare
   assert.equal(overlayTileURL('hillshade',{},origin),null);
   assert.equal(overlayTileURL('hillshade',{hillshade:'mosaic'},origin),null);
   assert.equal(overlayTileURL('strava',{heatmap:false},origin),null);
-  assert.equal(overlayTileURL('strava',{},origin),`${origin}/overlays/strava/all/orange/{z}/{x}/{y}.png`);
+  assert.equal(overlayTileURL('strava',{},origin),null);
+  assert.equal(overlayTileURL('strava',{heatmap:true},origin),`${origin}/overlays/strava/all/orange/{z}/{x}/{y}.png`);
   for(const [mode,path]of [['light','overlays/hillshade/light-v3'],['global-vector','overlays/hillshade/global-vector-v3'],['compute','ready/hillshade-overlay']])
     assert.equal(overlayTileURL('hillshade',{hillshade:mode},origin+'/'),`${origin}/${path}/{z}/{x}/{y}.png`);
   assert.equal(overlayTileURL('strava',{heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'orange'},origin),`${origin}/overlays/strava/sport_Hike/orange/{z}/{x}/{y}.png`);
@@ -397,12 +398,17 @@ test('local study contour exclusion preserves prepared NSW clipping and sparse p
   assert.equal(withStudyContourExclusion(url,prepared),url,'an identical prepared/study rectangle is requested only once');
 });
 
-test('Strava defaults to All/Orange and explicit Off survives URL and saved-settings round trips',async()=>{
+test('Strava defaults off while explicit choices survive URL and saved-settings round trips',async()=>{
   const {overlaySettings,overlaysFromParams,overlaysToParams}=await import('../public/heatmap-options.mjs');
-  const defaults=overlaySettings();assert.equal(defaults.heatmap,true);assert.equal(defaults.heatmapActivity,'all');assert.equal(defaults.heatmapColor,'orange');
+  const defaults=overlaySettings();assert.equal(defaults.heatmap,false);assert.equal(defaults.heatmapActivity,'all');assert.equal(defaults.heatmapColor,'orange');
   assert.deepEqual(overlaysFromParams(new URLSearchParams()),defaults);
-  const off=overlaySettings({heatmap:false,heatmapColor:'bluered'}),params=overlaysToParams(new URLSearchParams(),off);
-  assert.equal(params.get('strava'),'0');assert.deepEqual(overlaysFromParams(params),off);
+  for(const heatmap of [false,true]) {
+    const saved=overlaySettings({heatmap,heatmapColor:'bluered'}),params=overlaysToParams(new URLSearchParams(),saved);
+    assert.equal(params.get('strava'),heatmap?'1':'0');assert.deepEqual(overlaysFromParams(params),saved);
+    assert.deepEqual(overlaySettings(JSON.parse(JSON.stringify(saved))),saved);
+  }
+  const {createMapOverlays}=await import('../public/map-overlays.mjs'),map=fakeMap();
+  await createMapOverlays(map).update();assert.equal(map.getSource('strava-heatmap'),undefined,'a clean display never requests Strava tiles');
 });
 
 test('Global vector hillshade switches cleanly, preserves labels and updates opacity without new tiles',async()=>{

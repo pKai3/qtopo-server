@@ -43,7 +43,7 @@ export function isCopernicusDate(value) {
 }
 export function copernicusDateError(from,to) {
   if(!from&&!to)return '';
-  if(!from||!to)return 'Choose both dates, or use Latest.';
+  if(!from||!to)return 'Choose both dates, or use Clear dates.';
   if(!isCopernicusDate(from)||!isCopernicusDate(to))return 'Enter valid imagery dates.';
   return from>to?'From must be on or before To.':'';
 }
@@ -53,7 +53,7 @@ export function satelliteSettings(value,source) {
   return {...settings,copernicusLayer:settings.copernicusLayer||source.defaultLayer||'',
     copernicusFrom:inheritDates?(isCopernicusDate(defaults.from)?defaults.from:''):settings.copernicusFrom||'',
     copernicusTo:inheritDates?(isCopernicusDate(defaults.to)?defaults.to:''):settings.copernicusTo||'',
-    copernicusCloudCover:settings.copernicusCloudCover??(Number.isFinite(defaults.cloudCover)?Math.max(0,Math.min(100,Math.round(defaults.cloudCover))):20)};
+    copernicusCloudCover:settings.copernicusCloudCover??(Number.isFinite(defaults.cloudCover)?Math.max(0,Math.min(100,Math.round(defaults.cloudCover))):5)};
 }
 export function satelliteTileURLs(source,value) {
   if(!source?.available||!source.tiles?.length)return [];
@@ -76,7 +76,7 @@ export function overlayTileURL(kind,value,origin=globalThis.location?.origin||''
 }
 // Null inherits the installation's imagery defaults; empty dates explicitly
 // select Latest and must survive saved settings and shared links.
-export const DEFAULT_OVERLAYS=Object.freeze({satellite:'off',satelliteOpacity:0.7,copernicusLayer:'',copernicusFrom:null,copernicusTo:null,copernicusCloudCover:null,hillshade:'off',hillshadeOpacity:0.6,heatmap:true,heatmapOpacity:0.7,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapView:'original'});
+export const DEFAULT_OVERLAYS=Object.freeze({satellite:'off',satelliteOpacity:0.7,copernicusLayer:'',copernicusFrom:null,copernicusTo:null,copernicusCloudCover:null,hillshade:'off',hillshadeOpacity:0.6,heatmap:false,heatmapOpacity:0.7,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapView:'original'});
 export function overlaySettings(value={}) {
   const opacity=(key)=>Number.isFinite(value[key])?Math.max(0,Math.min(1,value[key])):DEFAULT_OVERLAYS[key];
   return {satellite:['world-imagery','copernicus'].includes(value.satellite)?value.satellite:'off',satelliteOpacity:opacity('satelliteOpacity'),

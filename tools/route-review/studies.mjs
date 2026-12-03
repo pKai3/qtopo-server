@@ -52,7 +52,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   const $=id=>document.getElementById(id),panel=$('study-editor');
   let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false,active=false,preparing=false,editingId=null;
   let points=[],gpxPoints=[],gpxParts=[],history=[],pickIndex=null,searchResult=null,librarySignature,gpxRevision=0;
-  let boundsMode='auto',customBounds=null,areaContext=null,failedRecording=false,nativeSpacing=null,nativeSource=null,pendingArea=null,boundsInputError=false,studyKind='endpoints';
+  let elevationChoice='',elevationOptionsKey='',boundsMode='auto',customBounds=null,areaContext=null,failedRecording=false,nativeSpacing=null,nativeSource=null,pendingArea=null,boundsInputError=false,studyKind='endpoints';
   const deletedIds=new Set(),removing=new Map();let pollRevision=0,selectionRevision=0,latestJobs=[],retryingCleanup=false,supportedFetchProviders=[];
   async function api(url,body) {
     const response=await fetch(reviewPath(url),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -76,6 +76,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   }
   function renderBounds() {
     const bounds=selectedBounds(),plan=renderElevationPlan(bounds),spacing=estimatedStudySpacing(plan.id,nativeSpacing,nativeSource),size=studyBoundsSize(bounds,spacing||1);
+    $('create-study').disabled=busy||!enabled||boundsInputError||!$('study-dem-source').value||requiredPoints().length<2;
     $('study-bounds-mode').value=boundsMode;$('study-bounds-mode').disabled=busy;$('study-margin').disabled=boundsMode==='custom'||busy;
     $('study-reset-bounds').disabled=!bounds||busy;$('study-fit-bounds').disabled=!bounds;
     for(const [i,key]of ['west','south','east','north'].entries()){$(`study-bounds-${key}`).value=bounds?bounds[i].toFixed(6):'';$(`study-bounds-${key}`).disabled=!bounds||busy;}
@@ -84,7 +85,15 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       :'Drag the sides or corners before downloading. The box keeps every route point and stop inside; custom bounds add no extra margin.';
   }
   function renderElevationPlan(bounds=selectedBounds()) {
-    const plan=studyElevationPlan(bounds,$('study-dem-source').value,supportedFetchProviders);
+    const source=$('study-dem-source');
+    let plan=studyElevationPlan(requiredPoints().length>=2?bounds:null,elevationChoice,supportedFetchProviders);
+    if(!plan.choices.some(choice=>choice.id===elevationChoice)){elevationChoice='';plan=studyElevationPlan(requiredPoints().length>=2?bounds:null,elevationChoice,supportedFetchProviders);}
+    const placeholder=document.createElement('option');placeholder.value='';placeholder.disabled=true;
+    placeholder.textContent=plan.hasBounds?(plan.choices.length?'Choose an elevation dataset…':'No dataset available for this area'):'Set route bounds first';
+    const optionsKey=JSON.stringify([placeholder.textContent,plan.choices]);
+    if(elevationOptionsKey!==optionsKey){elevationOptionsKey=optionsKey;source.replaceChildren(placeholder,...plan.choices.map(choice=>{const option=document.createElement('option');option.value=choice.id;option.textContent=choice.name;return option;}));}
+    source.value=elevationChoice;source.disabled=busy||!plan.choices.length;
+    source.title=plan.hasBounds?'Choose elevation for the selected terrain area.':'Set route bounds first by placing A and B or importing a GPX recording.';
     $('study-dem-plan').textContent=plan.message;
     const links=$('study-dem-links');links.replaceChildren();links.hidden=!plan.available.length;
     const heading=document.createElement('div');heading.textContent='Horizontal source resolution · coverage unconfirmed';links.append(heading);
@@ -104,7 +113,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   function changeBounds(bounds,{preview=false}={}) {
     if(!active||busy)return;
     try{customBounds=validateStudyBounds(bounds,requiredPoints());boundsMode='custom';boundsInputError=false;setError('');renderBounds();$('create-study').disabled=busy||!enabled||!$('study-dem-source').value||requiredPoints().length<2;if(!preview)emitDraft();}
-    catch(error){boundsInputError=true;$('create-study').disabled=true;setError(error.message);}
+    catch(error){boundsInputError=true;renderElevationPlan(null);$('create-study').disabled=true;setError(error.message);}
   }
   function coordinateInputsValid() {
     try {
@@ -125,10 +134,10 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     $('study-recording-kept').hidden=!failedRecording;$('study-recording-kept').textContent=`Original recording retained · ${gpxPoints.length.toLocaleString()} points. Only the terrain area will change.`;
     renderBounds();
     $('create-study').disabled=busy||!enabled||boundsInputError||!$('study-dem-source').value||requiredPoints().length<2;
-    $('study-dem-source').disabled=busy;
     $('undo-study-point').disabled=!history.length;
     $('study-pick-help').textContent=pickIndex!==null?`Click to replace ${draftLabel(pickIndex,points.length)}.`
-      :points.length===0?'Click the map for start A.':points.length===1?'Now click an end B.':'Keep clicking to extend B; previous endpoints become required stops. Drag a marker to adjust it.';
+      :points.length===0?'Click the map for start A.':points.length===1?'Now click an end B.':'Drag points to adjust; click to extend the route.';
+    $('study-append').title='Keep clicking to extend B; previous endpoints become required stops. Drag a marker to adjust it.';
     $('study-use-search').hidden=!searchResult;
     $('study-use-search').textContent=pickIndex!==null?'Use search result for this point':'Add search result as next point';
     if(!preserveCoordinates) {
@@ -154,14 +163,16 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     }catch(e){setError(e.message);return false;}
   }
   function pick(point) {if(!active)return false;if(!isRecording()&&!areaContext)edit(pickIndex===null?{type:'append',point}:{type:'move',index:pickIndex,point});return true;}
-  async function close({job,restore=true}={}) {
+  async function close({job,restore=true,cancelled=false,keepPreparation=false}={}) {
     const selection=++selectionRevision;
-    if(!active&&!preparing)return;
+    if(!active&&!preparing){if(!keepPreparation)onPreparation(null);return;}
     active=false;gpxRevision++;panel.hidden=true;preparing=!!job;
     if(!job){pending=null;pendingArea=null;}
-    await onDraftEnd({preparing,restore});
+    const ending=onDraftEnd({preparing,restore,...(cancelled?{cancelled:true}:{})});
+    if(job)onPreparation(job);else if(!keepPreparation)onPreparation(null);
+    await ending;
     if(selection!==selectionRevision)return;
-    if(job)onPreparation(job);else onPreparation(null);$('new-study').disabled=!enabled;
+    $('new-study').disabled=!enabled;
   }
   async function forgetCase(id) {
     if(deletedIds.has(id))return;
@@ -242,6 +253,11 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       for(const id of result.deletedCaseIds||[])await forgetCase(id);
       if(revision!==pollRevision)return;
       const jobs=(result.jobs||[]).filter(job=>!deletedIds.has(job.caseId||job.id));latestJobs=jobs;
+      // Publish progress before manifest/coverage work, and keep the last stage
+      // if an older in-flight list response does not contain a newly created job.
+      const preparingJob=preparing&&jobs.find(job=>job.id===pending);
+      if(preparingJob)onPreparation(preparingJob.state==='ready'||preparingJob.routingReady
+        ?{...preparingJob,state:'running',phase:'loading',message:preparingJob.mode==='coverage'?'Loading prepared terrain…':'Opening study…'}:preparingJob);
       const attention=jobs.filter(studyNeedsAttention),running=attention.filter(j=>['queued','running'].includes(j.state)||Object.values(j.display||{}).some(item=>['queued','running'].includes(item?.state)));
       const cleanup=result.deletionCleanup||{},cleaning=cleanup.pending>0||cleanup.failed>0;
       $('study-job-list').replaceChildren(...attention.slice().reverse().map(show));$('study-jobs').hidden=!attention.length&&!cleaning;
@@ -254,7 +270,6 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       if(revision!==pollRevision)return;
       try{await onCoverageJobs(jobs);}catch(error){jobError(error.message);}
       if(revision!==pollRevision)return;
-      if(preparing)onPreparation(jobs.find(j=>j.id===pending)||null);
       const areaReady=pendingArea&&jobs.find(j=>j.id===pending&&(j.state==='ready'||j.routingReady));
       if(areaReady&&!active) {
         const area=pendingArea,areaId=pending,selection=selectionRevision;
@@ -262,8 +277,11 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
         const finish=async job=>{
           pendingArea=null;pending=null;
           const closedSelection=selectionRevision+1;
-          await close();
-          if(revision===pollRevision&&selectionRevision===closedSelection&&!active&&!deletedIds.has(job.caseId))await onCoverageReady(job);
+          await close({keepPreparation:true});
+          if(revision===pollRevision&&selectionRevision===closedSelection&&!active&&!deletedIds.has(job.caseId)) {
+            try{await onCoverageReady(job);}
+            finally{if(selectionRevision===closedSelection&&!active)onPreparation(null);}
+          }
         };
         await onCoverageReady(areaReady);
         if(current()) {
@@ -277,7 +295,16 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
         }
       }
       const ready=pending&&jobs.find(j=>j.id===pending&&(j.state==='ready'||j.routingReady)&&j.mode!=='coverage');
-      if(ready){pending=null;if(!active){const selection=selectionRevision;preparing=false;onPreparation(null);await onDraftEnd({restore:false});if(revision!==pollRevision||deletedIds.has(ready.caseId||ready.id))return;if(selection===selectionRevision)await onReady(ready.caseId||ready.id);}}
+      if(ready){pending=null;if(!active){
+        const selection=selectionRevision;preparing=false;
+        onPreparation({...ready,state:'running',phase:'loading',message:'Opening study…'});
+        await onDraftEnd({restore:false});
+        if(revision!==pollRevision||deletedIds.has(ready.caseId||ready.id))return;
+        if(selection===selectionRevision) {
+          try{await onReady(ready.caseId||ready.id);}
+          finally{if(selection===selectionRevision&&!active)onPreparation(null);}
+        }
+      }}
       if(revision!==pollRevision)return;
       timer=setTimeout(refresh,running.length||cleanup.pending>0?1000:10000);
     }catch(error){if(revision===pollRevision){jobError(error.message);timer=setTimeout(refresh,10000);}}
@@ -295,12 +322,13 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   async function open(request=null,id=null,area=null) {
     if(active||!enabled)return;
     selectionRevision++;
+    onPreparation(null);
     if(preparing){preparing=false;onPreparation(null);await onDraftEnd({restore:true});}
     active=true;gpxRevision++;points=[];gpxPoints=[];gpxParts=[];history=[];pickIndex=null;editingId=id;setError('');$('study-form').reset();
     areaContext=area;failedRecording=request?.kind==='recording';pendingArea=null;boundsMode='auto';customBounds=null;boundsInputError=false;
     nativeSpacing=area?.nativeSpacingMetres||request?.nativeSpacingMetres||null;
     nativeSource=area?.sourceId||request?.sourceId||null;
-    $('study-dem-source').value=area?.demSource||request?.demSource||(area||request?'auto':'');
+    elevationChoice=area?.demSource||request?.demSource||(area||request?'auto':'');
     studyKind=failedRecording?'recording':'endpoints';$('study-margin').value=String(request?.marginMetres||500);$('study-grey-outside').checked=true;
     if(request) {
       $('study-title').value=request.title;
@@ -320,9 +348,9 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     try{await api('/api/studies/cleanup',{});await refresh();}catch(error){jobError(error.message);}
     finally{retryingCleanup=false;$('retry-study-cleanup').disabled=false;}
   };
-  $('close-study').onclick=()=>close();
+  $('close-study').onclick=()=>close({cancelled:true});
   $('study-margin').onchange=()=>renderDraft();
-  $('study-dem-source').onchange=()=>renderDraft();
+  $('study-dem-source').onchange=()=>{elevationChoice=$('study-dem-source').value;renderDraft({preserveCoordinates:true});};
   $('study-bounds-mode').onchange=()=>{boundsInputError=false;setError('');boundsMode=$('study-bounds-mode').value;if(boundsMode==='custom')customBounds=automaticStudyBounds(requiredPoints(),Number($('study-margin').value));else customBounds=null;renderDraft();};
   $('study-reset-bounds').onclick=()=>{boundsMode='auto';customBounds=null;boundsInputError=false;setError('');renderDraft({fit:true});};
   $('study-fit-bounds').onclick=()=>emitDraft({fit:true});
@@ -384,28 +412,37 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     if(!['auto','mapterhorn'].includes($('study-dem-source').value)){setError('Choose an elevation dataset.');$('study-dem-source').focus();return;}
     if(!isRecording()&&!areaContext&&!coordinateInputsValid()){setError('Enter valid start and end coordinates before creating the study.');$('create-study').disabled=true;return;}
     busy=true;setError('');renderDraft();
+    const selection=selectionRevision,current=()=>selection===selectionRevision&&active;
+    const report=message=>{if(current())onPreparation({id:'study-request',title:areaContext?.title||$('study-title').value.trim()||'New study',state:'running',phase:'request',message});};
+    report('Checking study request and available storage…');
     try {
       const bounds=validateStudyBounds(selectedBounds(),requiredPoints());
       if(areaContext) {
         const request={...structuredClone(areaContext.request),bounds,demSource:$('study-dem-source').value},created=await api('/api/studies/coverage',request);
-        if(created.state==='ready'){await close();await onCoverageReady(created);}
+        if(!current())return;
+        if(created.state==='ready'){
+          report('Opening prepared terrain…');const closedSelection=selectionRevision+1;
+          await close({keepPreparation:true});
+          if(closedSelection===selectionRevision&&!active)try{await onCoverageReady(created);}finally{if(closedSelection===selectionRevision&&!active)onPreparation(null);}
+        }
         else {pending=created.id;pendingArea={request,fingerprint:created.requestedFingerprint};await close({job:created});$('study-jobs').open=true;await refresh();}
         return;
       }
       const body={title:$('study-title').value.trim(),marginMetres:Number($('study-margin').value)};
       if($('study-dem-source').value==='mapterhorn')body.demSource='mapterhorn';
       if(failedRecording) {
-        const created=await api(`/api/studies/${editingId}/revise`,{bounds:boundsMode==='custom'?bounds:null,marginMetres:body.marginMetres,demSource:$('study-dem-source').value});pending=created.id||created.job?.id;
+        const created=await api(`/api/studies/${editingId}/revise`,{bounds:boundsMode==='custom'?bounds:null,marginMetres:body.marginMetres,demSource:$('study-dem-source').value});if(!current())return;pending=created.id||created.job?.id;
         await close({job:created.job||created});$('study-jobs').open=true;await refresh();return;
       } else if(isRecording()) {
         const file=$('study-gpx').files[0];if(!file)throw new Error('Choose a GPX file');
         if(file.size>24*1024**2)throw new Error('GPX files can be up to 24 MiB');
-        body.gpx=await file.text();
+        report('Reading GPX recording…');body.gpx=await file.text();if(!current())return;
+        report('Sending recording and checking available storage…');
       } else Object.assign(body,draftRequest(points));
       if(boundsMode==='custom')body.bounds=bounds;
-      const created=await api(editingId?`/api/studies/${editingId}/revise`:'/api/studies',body);pending=created.id||created.job?.id;
+      const created=await api(editingId?`/api/studies/${editingId}/revise`:'/api/studies',body);if(!current())return;pending=created.id||created.job?.id;
       await close({job:created.job||created});$('study-jobs').open=true;await refresh();
-    }catch(error){setError(error.message);}finally{busy=false;renderDraft();}
+    }catch(error){if(current()){setError(error.message);onPreparation(null);}}finally{busy=false;renderDraft();}
   };
   return {start:refresh,open,openArea:area=>open(null,null,area),changeBounds,get active(){return active;},get previewing(){return active||preparing;},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,

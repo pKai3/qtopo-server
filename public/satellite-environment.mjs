@@ -10,9 +10,9 @@ function recipeSelection(settings={},source) {
     ||!input.layer||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(input.layer))throw unavailable();
   let from=settings.from??'',to=settings.to??'';
   if(typeof from!=='string'||typeof to!=='string'||!!from!==!!to||from&&(!validDate(from)||!validDate(to)||from>to))throw new Error('Choose a valid Copernicus date range with both start and end dates.');
-  if(!from){to=asOf.slice(0,10);from=new Date(Date.parse(to+'T00:00:00Z')-89*86400000).toISOString().slice(0,10);}
+  if(!from){from='2015-01-01';to=asOf.slice(0,10);}
   if(from>asOf.slice(0,10))throw new Error('Copernicus routing dates must not start after the imagery cutoff.');
-  const cloudCover=Number(settings.cloudCover??20);
+  const cloudCover=Number(settings.cloudCover??5);
   if(settings.cloudCover===''||!Number.isFinite(cloudCover)||cloudCover<0||cloudCover>100)throw new Error('Copernicus cloud cover must be between 0 and 100.');
   return {template,recipe:RECIPE,layer:input.layer,from,to,cloudCover,asOf,revision};
 }
@@ -61,7 +61,7 @@ function pixelCounts(pixels,tile,projectedBounds) {
   return {valid,snow,validPixels,snowPixels,totalPixels:Math.max(0,x1-x0)*Math.max(0,y1-y0)};
 }
 
-export async function fetchRoutingEnvironment(bounds,{source,from='',to='',cloudCover=20,signal,onProgress=()=>{},fetchImpl=fetch,decodePixels=decodeImage}={}) {
+export async function fetchRoutingEnvironment(bounds,{source,from='',to='',cloudCover=5,signal,onProgress=()=>{},fetchImpl=fetch,decodePixels=decodeImage}={}) {
   const selection=recipeSelection({from,to,cloudCover},source),identity=routingEnvironmentIdentity({from,to,cloudCover},source);
   const plan=routingEnvironmentTiles(bounds),result=Array(plan.tiles.length),hashes=Array(plan.tiles.length),controller=new AbortController();
   let next=0,done=0,validPixels=0,snowPixels=0,totalPixels=0;

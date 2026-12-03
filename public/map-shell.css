@@ -29,3 +29,10 @@
   .maplibregl-ctrl-attrib-inner{max-height:min(96px,25dvh);overflow-y:auto;overscroll-behavior:contain}
 }
 @media(prefers-reduced-motion:reduce){#map-panel,#map-panel-toggle{transition:none}}
+
+.map-copy-notice{position:absolute;z-index:25;left:50%;top:16%;transform:translateX(-50%);padding:8px 12px;border:1px solid #c4d0c0;border-radius:8px;background:#fffefbf5;color:#285b45;box-shadow:0 2px 12px #20352e24;font:14px system-ui,sans-serif;pointer-events:none;white-space:nowrap}
+.map-coordinates-copied .map-coordinate-value{font-weight:700}
+.map-copy-wave{position:absolute;z-index:5;width:28px;height:28px;margin:-14px 0 0 -14px;border:2px solid #248860;border-radius:50%;box-shadow:0 0 0 2px #ffffffc9;pointer-events:none;animation:map-copy-wave .65s ease-out both}
+.map-copy-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none}
+@keyframes map-copy-wave{from{opacity:.95;transform:scale(.2)}to{opacity:0;transform:scale(1.6)}}
+@media(prefers-reduced-motion:reduce){.map-copy-wave{display:none;animation:none}}

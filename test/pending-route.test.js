@@ -48,3 +48,9 @@ test('reduced motion stays dashed and static; hidden pages, style changes and ma
   h.events.get('remove')();assert.equal(h.frames.size,0);assert.equal(h.events.size,0);assert.equal(h.document.events.size,0);assert.equal(h.motion.events.size,0);
   h.control.setPending(true);assert.equal(h.frames.size,0,'a removed map cannot restart');
 });
+
+test('the live search prefix animates even when there is no remaining straight connector',async()=>{
+  const h=await fixture();h.layers.clear();h.layers.add('attempts-provisional');h.layers.add('attempts-provisional-halo');
+  h.control.setPending(true);h.tick(0);h.tick(60);
+  assert.equal(h.paint.length,4);assert.equal(h.paint[0].id,'attempts-provisional');assert.notDeepEqual(h.paint[0].value,h.paint[2].value);h.control.destroy();
+});

@@ -1,0 +1,85 @@
+// Keep the exact camera in share links and in-page Map/Routing transitions.
+export function navigationCamera(location=globalThis.location) {
+  const raw=new URLSearchParams(location?.search).get('view');
+  if(!raw){
+    const fields=String(location?.hash||'').replace(/^#/,'').split('/');
+    if(fields.length<3||fields.length>5||fields.some(value=>!value.trim()||!Number.isFinite(Number(value))))return null;
+    const [zoom,lat,lng,bearing=0,pitch=0]=fields.map(Number);
+    return navigationCamera({search:'?view='+[lng,lat,zoom,bearing,pitch].join(',')});
+  }
+  const values=raw.split(',');
+  if(values.length!==5||values.some(value=>!value.trim()||!Number.isFinite(Number(value))))return null;
+  const [lng,lat,zoom,bearing,pitch]=values.map(Number);
+  if(Math.abs(lng)>180||Math.abs(lat)>85.05112878||zoom<0||zoom>24||Math.abs(bearing)>360||pitch<0||pitch>85)return null;
+  return {center:[lng,lat],zoom,bearing,pitch};
+}
+
+export function mapNavigationURL(map,href,{location=globalThis.location,newStudy=false}={}) {
+  const {lng,lat}=map.getCenter(),url=new URL(href,location.href);
+  const view=[lng>=-180&&lng<=180?lng:((lng+180)%360+360)%360-180,lat,map.getZoom(),map.getBearing(),map.getPitch()].join(',');
+  url.hash='';url.searchParams.set('view',view);url.searchParams.set('terrain',map.getPitch()>0?'mapterhorn':'off');
+  if(newStudy&&url.pathname==='/routing/')url.searchParams.set('new','1');else url.searchParams.delete('new');
+  return url.pathname+url.search;
+}
+
+export function attachMapNavigation(map,{document=globalThis.document,location=globalThis.location,window=globalThis.window,history=globalThis.history,onNavigate,onError=()=>{}}={}) {
+  const links=[...document.querySelectorAll('.app-navigation a')].filter(link=>{
+    const url=new URL(link.href,location.href);
+    return url.origin===location.origin&&['/','/routing/'].includes(url.pathname);
+  });
+  const mode=()=>location.pathname==='/'?'map':'routing';
+  let stopped=false,pending=Promise.resolve();
+  const target=(next,newStudy)=>{
+    const url=new URL(location.href);url.pathname=next==='map'?'/':'/routing/';
+    return mapNavigationURL(map,url.href,{location,newStudy});
+  };
+  const update=()=>{
+    if(onNavigate)history.replaceState(history.state,'',mapNavigationURL(map,location.href,{location,newStudy:new URL(location.href).searchParams.get('new')==='1'}));
+    for(const link of links){
+      const next=new URL(link.href,location.href).pathname==='/'?'map':'routing';
+      link.href=target(next,mode()==='map'&&next==='routing');
+      if(onNavigate){if(next===mode())link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
+    }
+  };
+  // Serialize transitions so a rapid click cannot reopen an older draft after
+  // the user has already returned to Map. The map and its tile cache stay owned
+  // by the shared application; this module only changes history and controls.
+  const navigate=(next,{newStudy=next==='routing',replace=false,pop=false}={})=>{
+    if(!['map','routing'].includes(next))return Promise.reject(new Error('Unknown map view'));
+    const work=async()=>{
+      if(stopped)return;
+      if(!pop&&next===mode())return;
+      const before=location.href;
+      if(!onNavigate){location.assign(target(next,newStudy));return;}
+      if(!pop)history[replace?'replaceState':'pushState']({qtopoMode:next},'',target(next,newStudy));
+      try{await onNavigate({mode:next,newStudy:next==='routing'&&newStudy});}
+      catch(error){if(!pop)history.replaceState(null,'',before);update();throw error;}
+      update();
+    };
+    const result=pending.then(work);pending=result.catch(()=>{});return result;
+  };
+  const click=event=>{
+    if(!onNavigate||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+    const link=event.currentTarget;
+    if(link.target&&link.target!=='_self'||link.hasAttribute('download'))return;
+    event.preventDefault();
+    const next=new URL(link.href,location.href).pathname==='/'?'map':'routing';
+    void navigate(next).catch(onError);
+  };
+  const pop=()=>{
+    if(!onNavigate||!['/','/routing/'].includes(location.pathname))return;
+    void navigate(mode(),{pop:true,newStudy:mode()==='routing'}).catch(onError);
+  };
+  map.on('moveend',update);
+  for(const link of links){link.addEventListener('pointerdown',update);link.addEventListener('click',click);}
+  if(onNavigate)window?.addEventListener('popstate',pop);
+  update();
+  const remove=()=>{
+    stopped=true;map.off('moveend',update);
+    for(const link of links){link.removeEventListener('pointerdown',update);link.removeEventListener('click',click);}
+    window?.removeEventListener('popstate',pop);map.off('remove',remove);
+  };
+  remove.navigate=navigate;
+  map.on('remove',remove);
+  return remove;
+}

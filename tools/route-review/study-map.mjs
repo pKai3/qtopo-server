@@ -73,7 +73,8 @@ export function syncStudyContours(map, localVisible) {
     // loading basemap predates the clipped copy, so test the actual paired
     // layer instead of the old has-outside-contours metadata flag.
     const m=layer.metadata,visible=m['qtopo:outside-contour']?localVisible:!localVisible||!outsideIds.has(layer.id+'-outside-study');
-    map.setLayoutProperty(layer.id,'visibility',visible?m['qtopo:base-visibility']:'none');
+    const visibility=visible?m['qtopo:base-visibility']:'none';
+    if(map.getLayoutProperty?.(layer.id,'visibility')!==visibility)map.setLayoutProperty(layer.id,'visibility',visibility);
   }
 }
 export function composeDraftStyle(base,review={version:8,sources:{},layers:[]}) {
@@ -94,7 +95,7 @@ const cursorSvg='<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" 
 export const PICK_CURSOR=`url("data:image/svg+xml,${encodeURIComponent(cursorSvg)}") 18 18, crosshair`;
 
 export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,providerFor=studyMapProvider,getProfile=()=>'readable',getSource=()=>'auto',loadBasemap}) {
-  let active=false,integrated=false,original,camera,provider,revision=0,selectionRevision=0,controller,points=[],markers=[],options={},chunks=[];
+  let active=false,integrated=false,preserveMap=false,original,camera,provider,revision=0,selectionRevision=0,controller,points=[],markers=[],options={},chunks=[];
   const styles=new Map();
   const boundMarkers=new Map();let exterior,draggingBounds=null,outside={};
   function drawExterior() {
@@ -183,7 +184,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
       }
       if(!active||current!==revision)return;
       const loaded=new Promise(resolve=>map.once('style.load',resolve));
-      map.setStyle(composeDraftStyle(base,original),{diff:false});await loaded;
+      map.setStyle(preserveMap?composeReviewStyle(base,map.getStyle()):composeDraftStyle(base,original),{diff:true});await loaded;
       if(active&&current===revision)draw();
     }catch(error){if(active&&(current===undefined?selection===selectionRevision:current===revision)&&error.name!=='AbortError'){provider=undefined;onError(error.message);}}
   }
@@ -191,10 +192,17 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
   return {
     setOutside(bounds,greyOutside){outside={bounds,greyOutside};if(active)options={...options,greyOutside};drawExterior();},
     refreshBasemap:()=>basemap(true),
-    async begin(useQtopo) {
-      integrated=useQtopo;original=map.getStyle();camera={center:map.getCenter(),zoom:map.getZoom()};active=true;points=[];chunks=[];options={};provider=undefined;
+    async begin(useQtopo,{preserveMap:retain=false}={}) {
+      preserveMap=retain;integrated=useQtopo;original=map.getStyle();camera={center:map.getCenter(),zoom:map.getZoom()};active=true;points=[];chunks=[];options={};provider=undefined;
       drawExterior();
-      const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(composeDraftStyle(null,original),{diff:false});await loaded;
+      if(preserveMap) {
+        const draft=composeDraftStyle(null),center=map.getCenter();
+        for(const [id,source]of Object.entries(draft.sources))if(!map.getSource(id))map.addSource(id,source);
+        for(const layer of draft.layers)if(layer.source&&!map.getLayer(layer.id))map.addLayer(layer);
+        provider=getSource()==='auto'?(studyMapProvider([center.lng,center.lat])==='canada'?'canada':'auto'):getSource();
+        draw();return;
+      }
+      const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(composeDraftStyle(null,original),{diff:true});await loaded;
       draw();void basemap(true);
     },
     update(value,opts){points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&(opts.bounds||points.length>1)){const box=opts.bounds||points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15,duration:600});}},
@@ -203,6 +211,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     async end({restore=true,isCurrent=()=>true}={}) {
       active=false;revision++;selectionRevision++;controller?.abort();for(const marker of markers)marker.remove();markers=[];clearBounds();map.getCanvas().style.cursor='';
       if(!original||!restore)return;
+      if(preserveMap){if(isCurrent())map.jumpTo(camera);return;}
       const ending=revision,restoreCamera=camera;
       if(integrated&&loadBasemap) {
         let choice,base;
@@ -214,7 +223,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
         }while(choice!==`${getProfile()}/${getSource()}`);
         original=composeReviewStyle(base,original,{contourBounds:outside.bounds});
       }
-      const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(original,{diff:false});await loaded;
+      const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(original,{diff:true});await loaded;
       if(ending===revision&&!active&&isCurrent())map.jumpTo(restoreCamera);
     },
   };

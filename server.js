@@ -28,6 +28,9 @@ const { composedGlyphResource } = require('./lib/glyphs');
 const { createRenderer } = require('./lib/render');
 const { createCacheFiles } = require('./lib/cache-files');
 const { createCacheStorage } = require('./lib/cache-storage');
+const { createDataStorage } = require('./lib/data-storage');
+const { createCachePins, studyTileIntersects } = require('./lib/cache-pins');
+const { createStudySourceCache } = require('./lib/study-source-cache');
 const { createRequestLifetime } = require('./lib/request-lifetime');
 const { readiness } = require('./lib/readiness');
 const { coverage, boundaryRevision } = require('./lib/coverage');
@@ -87,7 +90,21 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const startedAt = new Date().toISOString();
   for (const dir of [config.vectorDir, config.rasterDir, config.resourceDir]) await fs.mkdir(path.join(dir, 'v2'), { recursive: true });
   if (config.clearRaster) await fs.rm(path.join(config.rasterDir, 'v2'), { recursive: true, force: true });
-  const files = createCacheFiles(), fileScopes = new AsyncLocalStorage();
+  let cachePins, storage, storageCheckQueued=false, storageCheckAgain=false, storageClosing=false;
+  function storageChanged() {
+    storageCheckAgain=true;
+    if(storageCheckQueued||storageClosing||!storage)return;
+    storageCheckQueued=true;
+    setImmediate(async()=>{
+      try {
+        // First settle an older scan; then scan the released/adopted files.
+        await storage.check?.();
+        while(storageCheckAgain&&!storageClosing){storageCheckAgain=false;await storage.check?.();}
+      }catch{ /* The storage controller exposes failed checks in readiness. */ }
+      finally{storageCheckQueued=false;}
+    });
+  }
+  const files = createCacheFiles({ isPinned: file => cachePins?.has(file) }), fileScopes = new AsyncLocalStorage();
   const cache = dependencies.cache || createCache({ timeoutMs: config.upstreamTimeoutMs, emptyTTL: config.emptyTTL, concurrency: config.upstreamConcurrency, logger: L, files });
   const heatmapTiles = createHeatmapTiles(config, cache, files);
   const lightHillshade = createLightHillshade(config, cache, files, dependencies.lightHillshadeTransform);
@@ -108,29 +125,45 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const renderer = dependencies.renderer || createRenderer(config, undefined, flyby, {}, files);
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
   const nativeZoom = dependencies.nativeZoom || createTileIndex(config, cache, files);
-  const storage = dependencies.storage || createCacheStorage(config, L, { files, stores: [automaticRelief.cacheStore].filter(Boolean) });
-  automaticRelief.attachStorage?.(storage);
-  files.written = size => storage.written?.(size);
   const app = express();
   const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
     dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,
-    studiesDir:config.routeStudiesDir,fetcherDir:config.routeFetcherDir,
+    studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,
     maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,
+    onStudyDeleted: id => {cachePins?.release(id);storageChanged();}, onStorageChanged: storageChanged,
   }):null;
+  if (routeReview) cachePins = await createCachePins({ studiesDir: config.routeStudiesDir,
+    roots: { vector: path.join(config.vectorDir, 'v2'), raster: path.join(config.rasterDir, 'v2'), resources: path.join(config.resourceDir, 'v2') },
+    liveStudyIds: routeReview.cacheStudyIds, isLiveStudy: routeReview.isLiveStudy });
+  const studySourceCache = createStudySourceCache(config.routeStudyCacheDir || path.join(path.dirname(config.routeStudiesDir), 'study-cache'), { ttl: config.resourceTTL });
+  const cacheStores = [automaticRelief.cacheStore, studySourceCache].filter(Boolean);
+  storage = dependencies.storage || createCacheStorage(config, L, { files, stores: cacheStores });
+  if(storageCheckAgain)storageChanged();
+  const dataStorage = dependencies.dataStorage || createDataStorage(config, { managedRoots: cacheStores.map(store => store.root) });
+  automaticRelief.attachStorage?.(storage);
+  files.written = size => storage.written?.(size);
   const interruptedResponses = new WeakSet();
   app.set('trust proxy', admin.trustProxy);
   let activeRasterRequests = 0;
   let stopping = false, healthSignature;
-  async function withFiles(work) {
+  function requestStudy(req) {
+    const id=req.headers['x-qtopo-study'];
+    if(typeof id!=='string'||!routeReview?.isLiveStudy(id))return null;
+    if(['z','x','y'].every(key=>req.params[key]!==undefined)&&!studyTileIntersects(routeReview.cacheStudyBounds(id),req.params))return null;
+    return id;
+  }
+  async function withFiles(work, studyId) {
     const scope = files.scope();
-    try { return await fileScopes.run(scope, work); }
+    const context = { async hold(file) { await scope.hold(file); if (studyId) await cachePins?.pin(studyId, file); } };
+    try { return await fileScopes.run(context, work); }
     finally { scope.close(); }
   }
   const holdFile = file => fileScopes.getStore()?.hold(file);
   function fileRequest(handler) {
     return async (req, res) => {
       const lifetime = createRequestLifetime(req, res, config.requestTimeoutMs);
-      try { await lifetime.wait(withFiles(() => handler(req, res, lifetime.signal))); }
+      res.vary('X-QTopo-Study');
+      try { await lifetime.wait(withFiles(() => handler(req, res, lifetime.signal), requestStudy(req))); }
       finally { lifetime.close(); }
     };
   }
@@ -381,6 +414,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     await serveRaster(req, res);
   }
   async function serveRaster(req, res, p) {
+    res.vary('X-QTopo-Study');
     // Listen before style discovery can yield: the client may disconnect while
     // the live catalog is being read, before any rendering has started.
     const measured = requests.begin();
@@ -426,7 +460,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
           await deliverRaster(res, result, profile);
           success = true;
         } finally { activeRasterRequests--; finish(success); }
-      }));
+      }, requestStudy(req)));
     } finally { lifetime.close(); for(const release of terrainLeases)release(); }
   }
   async function automaticRasterFile(tile, priority = PRIORITY.REQUEST, rank = 0, interest, profile = profileCatalog.get(config.defaultProfile)) {
@@ -666,6 +700,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     signal.throwIfAborted();headers(res,3600);res.json(plan);
   }));
   if(routeReview)app.get('/api/routing/trails/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
+    if(Object.keys(req.query).some(key=>key!=='roads')||(req.query.roads!==undefined&&!['0','1'].includes(req.query.roads)))throw httpError('Invalid roads option',400);
     const p=providerFor(req,'vector');let tile=coordinates(req,p);
     if(tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid routing trail zoom',400);
     if(p.tileMap) {
@@ -674,8 +709,44 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       if(z<tile.z)tile={z,x:Math.floor(tile.x/2**(tile.z-z)),y:Math.floor(tile.y/2**(tile.z-z))};
     }
     const result=await vectorTile(p,tile);signal.throwIfAborted();
-    const data=result.empty?{type:'FeatureCollection',features:[]}:await require('./lib/routing-trails').decodeTrails(await fs.readFile(result.path),p.id,tile);
+    const data=result.empty?{type:'FeatureCollection',features:[]}:await require('./lib/routing-trails').decodeTrails(await fs.readFile(result.path),p.id,tile,{includeRoads:req.query.roads==='1'});
     signal.throwIfAborted();headers(res,result.empty?Math.floor(config.emptyTTL/1000):3600);res.json(data);
+  }));
+  if(routeReview)app.get('/api/routing/streams/:provider/plan',fileRequest(async(req,res,signal)=>{
+    const p=providerFor(req,'vector');
+    if(!['qld','nsw','canada'].includes(p.id))throw httpError('Unknown routing stream provider',404);
+    if(typeof req.query.bounds!=='string'||req.query.bounds.length>160||!req.query.bounds.split(',').every(value=>value.trim()!==''))throw httpError('Invalid stream bounds',400);
+    const plan=await require('./lib/routing-trails').planTrailTiles(req.query.bounds.split(',').map(Number),p,nativeZoom,{signal});
+    signal.throwIfAborted();headers(res,3600);res.json(plan);
+  }));
+  if(routeReview)app.get('/api/routing/streams/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
+    if(Object.keys(req.query).length)throw httpError('Invalid stream tile options',400);
+    const p=providerFor(req,'vector');if(!['qld','nsw','canada'].includes(p.id))throw httpError('Unknown routing stream provider',404);let tile=coordinates(req,p);
+    if(tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid routing stream zoom',400);
+    if(p.tileMap) {
+      const z=await nativeZoom(p,tile);signal.throwIfAborted();
+      if(z===null)return res.json({type:'FeatureCollection',features:[]});
+      if(z<tile.z)tile={z,x:Math.floor(tile.x/2**(tile.z-z)),y:Math.floor(tile.y/2**(tile.z-z))};
+    }
+    const result=await vectorTile(p,tile);signal.throwIfAborted();
+    const data=result.empty?{type:'FeatureCollection',features:[]}:await require('./lib/routing-streams').decodeStreams(await fs.readFile(result.path),p.id,tile);
+    signal.throwIfAborted();headers(res,result.empty?Math.floor(config.emptyTTL/1000):3600);res.json(data);
+  }));
+  if(routeReview)app.get('/api/routing/intermittent-water/:provider/plan',fileRequest(async(req,res,signal)=>{
+    const p=providerFor(req,'vector'),{intermittentWaterBounds,planIntermittentWaterTiles}=require('./lib/routing-intermittent-water');
+    const bounds=intermittentWaterBounds(req.query.bounds),plan=await planIntermittentWaterTiles(bounds,p,nativeZoom,{signal});
+    signal.throwIfAborted();headers(res,3600);res.json(plan);
+  }));
+  if(routeReview)app.get('/api/routing/intermittent-water/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
+    const p=providerFor(req,'vector'),tile=coordinates(req,p),{intermittentWaterBounds,decodeIntermittentWater}=require('./lib/routing-intermittent-water');
+    if(p.id!=='canada')throw httpError('Mapped intermittent water is unavailable for this basemap',404);
+    const bounds=intermittentWaterBounds(req.query.bounds);
+    if(tile.z>16)throw httpError('Invalid intermittent-water zoom',400);
+    if(await nativeZoom(p,tile)!==tile.z)throw httpError('Intermittent-water coverage changed; reload and retry',409);
+    const result=await vectorTile(p,tile);signal.throwIfAborted();
+    if(result.empty)throw httpError('Mapped intermittent-water tile is unavailable',422);
+    const data=await decodeIntermittentWater(await fs.readFile(result.path),tile,bounds);
+    signal.throwIfAborted();headers(res,3600);res.json(data);
   }));
   if(routeReview)app.get('/api/routing/vegetation/:provider/plan',fileRequest(async(req,res,signal)=>{
     const p=providerFor(req,'vector'),{vegetationBounds,planVegetationTiles}=require('./lib/routing-vegetation');
@@ -777,7 +848,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       healthSignature = signature;
     }
     return {
-      status: health.status, health, storage: storageStats, startedAt, version: require('./package.json').version,
+      status: health.status, health, storage: storageStats, dataStorage: dataStorage.stats, startedAt, version: require('./package.json').version,
       revision: process.env.BUILD_REVISION || 'development',
       settings: { defaultProfile: config.defaultProfile, tilePx: config.tilePx, metatileSize: config.metatileSize, renderBufferPx: config.renderBufferPx, pngCompression: config.pngCompression, renderConcurrency: config.renderConcurrency, renderQueueLimit: config.renderQueueLimit,
         renderMemoryGuard: config.renderMemoryGuard, renderMemoryHeadroomMb: config.renderMemoryHeadroomMb, renderMemoryHeadroomPercent: config.renderMemoryHeadroomPercent, renderMemoryInitialWorkerMb: config.renderMemoryInitialWorkerMb, renderWorkerMaxRssMb: config.renderWorkerMaxRssMb,
@@ -814,6 +885,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.set('Cache-Control', 'no-store').json(flyby.read(Number(after), session));
   });
   if(routeReview) {
+    app.get('/',routeReview.handle);
     app.get(/^\/routing$/,(_req,res)=>res.redirect(302,'/routing/'));
     app.use('/routing',routeReview.handle);
   }
@@ -837,8 +909,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queuedByPriority?.requested > 0 || renderer.stats?.activeByPriority?.requested > 0);
     return contours.start();
   }, async close() {
-    stopping = true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); heatmapTiles.close(); cache.close?.();routeReview?.close();
+    stopping = true; storageClosing=true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); heatmapTiles.close(); cache.close?.();routeReview?.close();
+    await dataStorage.close();
     await storage.close(); // Finish structured-cache eviction before closing its index.
+    cachePins?.close();
     return Promise.all([vectorTransforms.close(),contours.close(), relief.close(), automaticRelief.close()]);
   } };
 }

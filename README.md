@@ -481,6 +481,8 @@ Release images prepare the **complete statewide NSW 2 m contour catalogue** by d
 
 The local development preview is deliberately limited to **Mount Lindesay** (**167.6 MB / 159.8 MiB** of source data) using a read-only mounted one-sheet catalogue that overrides the image catalogue. This local restriction does not change the release default. For another limited preview, mount a selected catalogue and set `NSW_CONTOURS_CATALOG` to its container path, or mount it over the default catalogue path. Removing the override restores statewide selection. `assets/nsw-contours-statewide-catalog.json` remains an equivalent full-catalogue alias for existing configurations. Each start queues only the selected catalogue; old progress records do not requeue other sheets. Previously downloaded archives, prepared sheets and publication revisions remain retained when the selection changes.
 
+A completed statewide dataset can retain **roughly 100 GB (93 GiB)**: about 29 GB of source ZIPs, 35 GB of prepared per-sheet tiles and 35 GB of merged tiles used by the map. These are separate products, not three references to the same files. Allow additional temporary working space during preparation. `CACHE_MAX_GIB` limits only the disposable cache; it is **not a cap on the entire persistent data folder**. Routing studies have their own retained-data limit. Saved studies protect the cache tiles used within their terrain bounds and their verified source downloads. Those protected bytes can exceed `CACHE_MAX_GIB`; the ordinary cache pool retains its separate budget. Deleting the last study using a tile releases its protection without immediately deleting the tile, making it eligible for normal cache cleanup. The physical free-space floor still applies. Changing catalogues or processing recipes can also retain older contour versions.
+
 All source packages and prepared tiles remain under `NSW_CONTOURS_DIR`, normally `/data/contours/nsw` on the persistent data mount. This is retained map data, separate from the disposable **10 GiB cache**. It is never removed by cache expiry, the cache-clearing command or a container restart. Keep this directory outside `vector`, `raster` and `resources`; a separate disk can be mounted here if desired. The importer respects `CACHE_MIN_FREE_GIB` (5 GiB by default) on its own filesystem, reserves working space before preparing a sheet, and waits when space is insufficient. It does not delete source packages to free space.
 
 Interrupted downloads resume with checked byte ranges and pinned source versions. Complete archives receive CRC and SHA-256 checks. Each prepared sheet is saved before moving to the next; a restart reuses completed work. Preparation runs one sheet at a time with eight processing threads by default and reduced CPU priority. Temporary network failures or insufficient space retry automatically after 60 seconds. Container logs report stage changes and a `[CONTOURS]` progress line every 30 seconds while preparation is running, including downloaded GB, prepared sheets, the current sheet and time since startup. `/api/contours` and the compact line beneath **Appearance** also report public progress.
@@ -537,7 +539,7 @@ The shorter `/{z}/{x}/{y}.png` URL is an alias for the same automatic raster sou
 
 Public map endpoints send CORS headers so Gaia and other browser clients can fetch tiles directly without a CORS proxy. Raw application logs require explicitly allowed client networks and hostnames. Web maintenance actions do not exist; CORS restrictions alone are not access control. Gaia's HTTPS website may still block an HTTP tile URL as mixed content: keep its **Route Through CORS Proxy** option enabled for that URL, or use an HTTPS reverse proxy for direct access. Leave **Reversed Y Coordinate** off; this server uses XYZ coordinates.
 
-In the browser, **Automatic + Vector** uses all regional sources together. Panning across the Queensland/NSW border keeps the same style and camera. Areas outside the declared regional footprints use the Esri global basemap and contours. Explicit provider previews remain available under Advanced previews.
+In the browser, **Automatic + Vector** uses all regional sources together. Panning across the Queensland/NSW border keeps the same style and camera. Areas outside the declared regional footprints use the Esri global basemap and contours. In the Canadian map region, Automatic selects Canada Topographic in both browser preview modes; copying its basemap URL uses that Canadian source. Explicit provider previews remain available under Advanced previews.
 
 Additional endpoints:
 
@@ -564,11 +566,12 @@ Additional endpoints:
 | COPERNICUS_INSTANCE_ID | empty (disabled) | CDSE configuration instance UUID for satellite imagery; kept server-side |
 | COPERNICUS_LAYER | TRUE-COLOR | Preferred default configured layer ID; also recognizes TRUE_COLOR, then falls back to the first available layer |
 | COPERNICUS_LAYERS | empty (discover) | Optional JSON array of layer IDs or `{id,label}` objects instead of automatic GetCapabilities discovery |
-| COPERNICUS_TIME | empty (latest 90 days) | Optional default date range `YYYY-MM-DD/YYYY-MM-DD`; adjustable in map controls |
-| COPERNICUS_MAX_CLOUD | 20 | Default maximum scene cloud coverage, 0–100%; adjustable in map controls |
+| COPERNICUS_TIME | empty (full archive) | Optional default date range `YYYY-MM-DD/YYYY-MM-DD`; blank selects newest qualifying imagery without a recent-date cutoff |
+| COPERNICUS_MAX_CLOUD | 5 | Default maximum scene cloud coverage, 0–100%; adjustable in map controls |
 | REVIEW_DATA_DIR | empty | Optional existing terrain pack to serve; otherwise initialize an empty library in `/data/routing/base` |
 | REVIEW_STUDIES_DIR | /data/routing/studies | Retained GPX originals, prepared terrain, mapped water, job progress and deletion index; originals are not HTTP assets |
 | REVIEW_STUDIES_MAX_BYTES | 21474836480 | Stop new preparation at 20 GiB retained routing data; does not delete originals |
+| QTOPO_STUDY_CACHE_DIR | /data/routing/study-cache | Shared verified source downloads; must share a filesystem with studies for hardlink retention, and remain outside the study directories |
 | REVIEW_STUDIES_MIN_FREE_BYTES | 5368709120 | Keep 5 GiB free when preparing studies |
 | TRUSTED_PROXIES | empty (none trusted) | Exact reverse-proxy IPs/CIDRs allowed to supply client addresses and HTTPS forwarding headers; never use the whole Docker or LAN subnet |
 | DATA_DIR | /data | Data root |
@@ -611,15 +614,15 @@ Additional endpoints:
 | RENDER_TIMEOUT_SECONDS | 60 | Worker deadline, maximum 300 |
 | REQUEST_TIMEOUT_SECONDS | 120 | Total tile-request deadline, including discovery, queue/memory waiting and delivery; 1–900 seconds. A timeout returns an uncached, retryable 504 if delivery has not started. |
 | UPSTREAM_TIMEOUT_SECONDS | 20 | Download deadline, maximum 120 |
-| CACHE_MAX_GIB | 10 | Maximum combined managed cache size across vector/v2, raster/v2, resources/v2 and automatic terrain data. Oldest unused files are removed when exceeded. 0 disables this limit. |
+| CACHE_MAX_GIB | 10 | Maximum ordinary unpinned cache size across vector/v2, raster/v2, resources/v2, automatic terrain and shared study source downloads. Study-protected tiles are outside this budget; unreferenced tiles return to normal cleanup. Oldest unused files are removed when exceeded. 0 disables this limit. |
 | CACHE_MIN_FREE_GIB | 5 | Minimum free space on each filesystem containing a managed cache. Cleanup can run even below the maximum cache size. 0 disables this limit. |
 | CACHE_CHECK_INTERVAL_SECONDS | 30 | Free-space check interval; 1–3600 seconds. Completed writes also trigger a cache-size check when needed. |
 | UPSTREAM_CONCURRENCY | 16 | Maximum concurrent upstream downloads, 1–64; prefetch may use up to half, leaving capacity for requested resources when possible |
 | RASTER_TTL_HOURS | 72 | Raster cache lifetime; 0 keeps successful tiles indefinitely |
 | VECTOR_TTL_HOURS | 168 | Vector cache lifetime; 0 keeps successful tiles indefinitely |
-| RESOURCE_TTL_HOURS | 168 | Glyph/sprite cache lifetime |
+| RESOURCE_TTL_HOURS | 168 | Resource cache lifetime, including glyphs, sprites, imagery and generated imagery metadata |
 | EMPTY_TILE_TTL_MINUTES | 30 | Retry genuinely missing upstream tiles after this delay |
-| CLEANUP_INTERVAL_MINUTES | 15 | Cache cleanup interval; 0 disables cleanup |
+| CLEANUP_INTERVAL_MINUTES | 15 | Scheduled cache-expiry interval; 0 disables scheduled expiry, while cache-budget and free-space cleanup continue |
 | CLEANER_INTERVAL_HOURS | — | Legacy cleanup setting, used if the minutes setting is absent |
 | CLEAR_RASTER_ON_BOOT | unset | Set 1 to clear only the new v2 raster cache |
 | PUID / PGID | unset | Optional runtime user/group |

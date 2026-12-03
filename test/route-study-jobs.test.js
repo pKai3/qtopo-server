@@ -41,6 +41,33 @@ test('Canadian acquisition is available without the optional Australian fetcher'
   assert.deepEqual(jobs.list().supportedFetchProviders,['canada-mrdem-30','mapterhorn']);
 });
 
+test('study source cache reaches the worker and live pin owners exclude permanently deleted jobs',async t=>{
+  const root=await directory(t),studyCacheDir=path.join(root,'shared-sources');let received;
+  const jobs=createStudyJobs({studiesDir:path.join(root,'studies'),basePack:root,studyCacheDir,statfs:ampleDisk,
+    runner:async options=>{received=options.studyCacheDir;return 1;}});t.after(()=>jobs.close());
+  const job=jobs.create(endpoint);
+  assert.equal(jobs.isLiveCacheStudy(job.id),true);assert.deepEqual(jobs.cacheStudyIds(),[job.id]);
+  await until(()=>jobs.get(job.id).state==='error');assert.equal(received,studyCacheDir);
+  await jobs.remove({caseId:job.id});
+  assert.equal(jobs.isLiveCacheStudy(job.id),false);assert.deepEqual(jobs.cacheStudyIds(),[]);
+});
+
+test('deletion retains raw source inputs after workers settle and before removing study files',async t=>{
+  const root=await directory(t),events=[];let fail=true;
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async()=>{events.push('worker');return 1;},
+    retainSources:async({jobDir,studyCacheDir})=>{
+      assert.equal(path.dirname(jobDir),await fs.realpath(root));assert.ok(studyCacheDir.endsWith('study-cache'));
+      await fs.access(path.join(jobDir,'request.json'));events.push('retain');if(fail)throw new Error('pool unavailable');
+    }});t.after(()=>jobs.close());
+  const job=jobs.create(endpoint);await until(()=>jobs.get(job.id).state==='error');
+  await assert.rejects(jobs.remove({caseId:job.id}),/file cleanup failed/);
+  await fs.access(path.join(root,job.id,'request.json'));
+  assert.deepEqual(events,['worker','retain']);
+  fail=false;await jobs.remove({caseId:job.id});
+  await assert.rejects(fs.access(path.join(root,job.id)),{code:'ENOENT'});
+  assert.deepEqual(events,['worker','retain','retain']);
+});
+
 test('explicit study bounds ignore automatic margin and failed GPX areas can be revised without replacing recordings',async t=>{
   const bounds=[151.99,-28.01,152.01,-27.99];
   assert.deepEqual(validateRequest({...endpoint,bounds,marginMetres:2000}).bounds,bounds);
@@ -266,7 +293,7 @@ test('legacy hidden studies stay non-restorable without startup purging, while e
   assert.deepEqual(published,[],'a ready job awaiting cleanup is never replayed into the manifest');
   assert.equal(resumed.list().jobs.length,0,'the deletion journal hides even a partially removed revision whose request is gone');
   assert.throws(()=>resumed.get(revision),/not found/);
-  await until(()=>!fss.existsSync(path.join(root,revision)));
+  await until(()=>!fss.existsSync(path.join(root,revision))&&resumed.list().deletionCleanup.pending===0);
   assert.deepEqual(resumed.list().deletionCleanup,{pending:0,failed:0});assert.equal(resumed.list().jobs.length,0);
 });
 

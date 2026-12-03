@@ -79,7 +79,13 @@
         <h3>This session</h3><dl id="session"></dl><p class="hint">PNG data sent totals PNG sizes from successful HTTP responses handed to the operating system. It does not confirm receipt or display in Gaia. Cached responses count even while other tiles are rendering.</p>
       </section>
     </div>
-    <section class="panel"><h2>Cache storage</h2><p id="storage-status">Checking disk space.</p><dl id="storage"></dl></section>
+    <section class="panel storage-panel"><h2>Storage</h2>
+      <p class="hint">The cache limit applies to disposable tiles. Tiles used by saved studies are protected and can exceed that limit. Retained NSW datasets and saved routing studies are outside that limit.</p>
+      <div class="storage-columns"><div><h3>Managed cache</h3><p id="storage-status">Checking disk space.</p><dl id="storage"></dl></div>
+      <div><h3>Retained data</h3><dl id="data-storage"></dl><p id="data-storage-status" class="hint">Measuring retained files in the background.</p></div></div>
+      <p id="storage-total" class="storage-total"></p>
+      <p class="hint">Tracked storage estimates file sizes, not the complete appdata folder or filesystem allocation. Other files and linked directories are excluded. Retained-data measurements refresh about every five minutes.</p>
+    </section>
     <section class="panel settings"><h2>Running configuration</h2><dl id="settings"></dl><p class="hint">Counters reset on restart. This page is read-only.</p></section>
     <details id="logs-panel" class="panel logs" hidden>
       <summary>Application log</summary>
