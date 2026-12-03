@@ -108,20 +108,34 @@ test('terrain factors restore their previous strength and sliders keep DOM ident
   const before=h.changes.length;h.input('weight-distance','0');assert.equal(h.changes.length,before);assert.match(h.errors.at(-1),/Distance/);
 });
 
-test('unavailable environmental data explains setup and allows saved opt-ins to be disabled without silently changing them',async()=>{
-  const h=await harness(),availability={glaciers:{available:false,hint:'Prepare terrain again to gather glacier data.'},satellite:{available:false,hint:'Configure Copernicus.'}};
+test('selecting unavailable data warns and returns the toggle to off without changing its weight',async()=>{
+  const h=await harness(),availability={glaciers:{available:false,hint:'Mapped glacier outlines are not available for this study.'},satellite:{available:false,hint:'Configure Copernicus.'}};
   h.update(h.settings,availability);
-  assert.equal(h.nodes.get('consider-glaciers').disabled,true);assert.equal(h.nodes.get('consider-copernicusWater').disabled,true);
-  assert.match(h.nodes.get('weight-status-glaciers').textContent,/Prepare terrain again/);
-  assert.match(h.nodes.get('weight-status-copernicusVegetation').textContent,/Configure Copernicus/);
-  h.update({...h.settings,useCopernicusWater:true},availability);
-  assert.equal(h.nodes.get('consider-copernicusWater').checked,true);assert.equal(h.nodes.get('consider-copernicusWater').disabled,false);
-  assert.equal(h.nodes.get('weight-copernicusWater').disabled,true);assert.equal(h.settings.useCopernicusWater,true);
-  h.toggle('consider-copernicusWater',false);assert.equal(h.settings.useCopernicusWater,false);
+  h.toggle('consider-glaciers',true);
+  assert.equal(h.nodes.get('consider-glaciers').checked,false);assert.equal(h.settings.useGlaciers,false);
+  assert.equal(h.settings.weights.glaciers,1);assert.match(h.errors.at(-1),/Glaciers switched off.*not available/);
+  assert.equal(h.nodes.get('weight-status-glaciers').hidden,true,'availability help belongs in the tooltip, not a permanent paragraph');
+  h.toggle('consider-copernicusWater',true);
+  assert.equal(h.nodes.get('consider-copernicusWater').checked,false);assert.equal(h.settings.useCopernicusWater,false);
+  assert.equal(h.nodes.get('weight-copernicusWater').disabled,true);assert.match(h.errors.at(-1),/Satellite water switched off.*Configure Copernicus/);
   h.update(h.settings,{glaciers:{available:true},satellite:{available:true}});
   assert.equal(h.nodes.get('consider-copernicusVegetation').disabled,false);
   h.toggle('consider-copernicusVegetation',true);h.input('weight-slider-copernicusVegetation','2.5');
   assert.equal(h.settings.useCopernicusVegetation,true);assert.equal(h.settings.weights.copernicusVegetation,2.5);
+});
+
+test('saved profiles drop confirmed unavailable layers while preserving weights, pending sources and valid empty coverage',async()=>{
+  const {excludeUnavailableConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
+  const h=await harness(),value={...h.settings,useGlaciers:true,useVegetation:true,useCopernicusWater:true,useCopernicusSnow:true};
+  const result=excludeUnavailableConsiderations(value,{glaciers:{available:false,hint:'No glacier data for this study.'},vegetation:{available:true},satellite:{available:false,pending:true}});
+  assert.equal(result.settings.useGlaciers,false);assert.equal(value.useGlaciers,true,'the saved profile itself is unchanged');
+  assert.equal(result.settings.weights,value.weights);assert.equal(result.settings.useVegetation,true,'available empty coverage remains a valid input');
+  assert.equal(result.settings.useCopernicusWater,true);assert.equal(result.settings.useCopernicusSnow,true);
+  assert.equal(result.warnings.length,1);assert.match(result.warnings[0],/Glaciers switched off/);
+  assert.equal(excludeUnavailableConsiderations(value,{}).settings,value,'unresolved metadata is not absence');
+  const missing=excludeUnavailableConsiderations(value,{satellite:{available:false,hint:'Configure Copernicus.'}});
+  assert.equal(missing.settings.useCopernicusWater,false);assert.equal(missing.settings.useCopernicusSnow,false);
+  assert.equal(missing.warnings.length,1,'related satellite settings share one warning');
 });
 
 test('water avoidance has a 0–100% scale and does not enable satellite data by itself',async()=>{

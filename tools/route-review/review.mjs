@@ -38,7 +38,7 @@ import {attachMapTerrain} from '../map-terrain.mjs';
 import {attachRoutingLayout,routingFitPadding} from './routing-layout.mjs';
 import {routingDisplaySettings} from './display-settings.mjs';
 import {createRoutingEvidenceDisplay,evidenceDisplaySettings} from './routing-evidence-display.mjs';
-import {createRoutingConsiderations} from './routing-considerations.mjs';
+import {createRoutingConsiderations,excludeUnavailableConsiderations} from './routing-considerations.mjs';
 import {loadCopernicusInput,releaseCopernicusInput,satelliteRoutingEnabled,copernicusInputSettings} from './routing-input.mjs';
 
 const $ = id => document.getElementById(id);
@@ -220,6 +220,7 @@ function setLiveSearchPreview() {
 
 function updateAttempts(retry = false) {
   if (!state.ready||drag) return;
+  if(enforceRoutingAvailability())renderWeightControls();
   if(state.assetRefresh){attempts.reset();recordedScores.reset();return;}
   const key=`${caseDataKey(state.c)}:${JSON.stringify(coverageRequest(state.c,currentEntry().segments))}`;
   if(coverageAssessment?.cacheKey!==key)coverageAssessment={...coveragePlan(state.c,currentEntry().segments,state.data),cacheKey:key};
@@ -285,11 +286,13 @@ function saveProfileLibrary(message) {
 }
 function applyRoutingSettings(value) {
   const previous=state.review.routing;
-  state.review.routing=routingSettings(value);
+  const available=excludeUnavailableConsiderations(routingSettings(value),routingConsiderationAvailability());
+  state.review.routing=available.settings;
   for(const [flag,key]of [['useWater','water'],['useGlaciers','glaciers'],['useVegetation','vegetation'],['useTrails','trails'],['useCopernicusWater','satelliteWater'],['useCopernicusVegetation','satelliteVegetation'],['useCopernicusSnow','satelliteSnow']])if(state.review.routing[flag]&&!previous?.[flag])evidenceDisplay[key]=true;
   try{localStorage.setItem('qtopo-routing-evidence-display',JSON.stringify(evidenceDisplay));}catch{}
   showRoutingHeatmap(previous?.useHeatmap!==state.review.routing.useHeatmap?state.review.routing.useHeatmap:overlayControls.value.heatmap);
   renderWeightControls();save();updateAttempts();renderAttempts();
+  if(available.warnings.length)notice(available.warnings.join(' '),false,true);
 }
 $('routing-profile').onchange=()=>{
   renderRoutingProfiles($('routing-profile').value);
@@ -486,13 +489,14 @@ function loadRoutePreferences() {
     data[kind+'Status']='loading';
     const onProgress=(done,total)=>{if(data[kind+'Key']!==key)return;data[kind+'Progress']=`${done}/${total} tiles`;if(state.data===data&&state.ready)renderAttempts();};
     const load=kind!=='heatmap'?(state.manifest.application?.qtopo?providerFor([(c.bounds[0]+c.bounds[2])/2,(c.bounds[1]+c.bounds[3])/2]):Promise.resolve(null)).then(provider=>{
-      if(!provider){if(kind==='vegetation')throw new Error('Mapped vegetation is unavailable for this basemap.');return empty();}
+      data.routingProvider=provider;data.routingProviderKnown=true;
+      if(!['qld','nsw','canada'].includes(provider))throw new Error(`Mapped ${kind} is unavailable for this basemap.`);
       return (kind==='vegetation'?fetchVegetation:fetchTrails)(c.bounds,provider,{onProgress});
     }):processedHeatmap?.heatmapFor(caseDataKey(c),settings.heatmapActivity,settings.heatmapSource,settings.heatmapRevision)
       ||fetchHeatmap(c.bounds,{onProgress,activity:settings.heatmapActivity,source:settings.heatmapSource,revision:settings.heatmapRevision});
     data[kind+'Promise']=load;
     load.then(value=>{if(data[kind+'Key']!==key)return;data[kind]=value;data[kind+'Status']='ready';data.preferenceRevision++;if(kind==='vegetation')data.cacheBytes+=value.cacheBytes||0;}).catch(error=>{if(data[kind+'Key']!==key)return;data[kind+'Status']='error';data[kind+'Error']=error.message;})
-      .finally(()=>{if(state.data===data&&state.ready){updateAttempts();renderAttempts();}});
+      .finally(()=>{if(state.data===data&&state.ready){renderWeightControls();updateAttempts();renderAttempts();}});
   }
   loadCopernicusInput(data,{bounds:c.bounds,settings,selection:copernicusInputSettings(overlayControls?.value),
     source:overlayCatalog?.satelliteSources?.find(source=>source.id==='copernicus'),
@@ -912,8 +916,8 @@ async function selectCase(id) {
     if (generation !== state.generation) return;
     state.ready = true;
     trimDataCache();
-    renderCaseDetails(c,data);
-    applyLayers(); updateAttempts(); renderRoutes();void refreshDisplay(c);context.end();renderStudyLoading();notice('');
+    notice('');renderCaseDetails(c,data);
+    applyLayers(); updateAttempts(); renderRoutes();void refreshDisplay(c);context.end();renderStudyLoading();
     try { localStorage.setItem('qtopo-review-last-case', c.id); } catch { /* Optional preference. */ }
   } catch (error) {
     if (error.name !== 'AbortError' && generation === state.generation) renderStudyLoading(error.message,true);
@@ -1108,7 +1112,29 @@ function renderAttempts() {
   const w=state.review.routing.weights;
   $('attempt-weights').textContent=`Current cost starts with ${w.distance} × distance + ${w.ascent} × ascent + ${w.descent} × descent. Off-track weights: sidehilling ${w.crossSlope}, spur preference ${w.spur}, gullies ${w.gully}, steep grades ${w.steepGrade}. Spur shape looks 12, 32 and 64 m to each side of a point. ${state.review.routing.smoothing?'Smoothing moves off-track points at most 4 m, while preserving required stops and mapped trails.':'Smoothing is off.'} Each section has one shared 10,000,000-node search budget across all terrain legs. Up to four workers calculate waypoint legs concurrently, bounded by available memory; straight overrides need no search budget. Progress shows active workers, completed legs and budget use, not an estimated completion percentage. These starting weights have not been fitted to your hikes.`;
 }
+function routingConsiderationAvailability() {
+  const c=state.c,data=state.data,satellite=overlayCatalog?.satelliteSources?.find(source=>source.id==='copernicus');
+  const supported=data?.routingProviderKnown?['qld','nsw','canada'].includes(data.routingProvider):state.manifest?.application?.qtopo===false?false:undefined;
+  // A configured service whose discovery is pending or failed is not an
+  // absent layer. Preserve its selections so a retry can recover them.
+  const satellitePending=!overlayCatalog||satellite?.pending||satellite?.refreshFailed||satellite?.available===false&&!!satellite.acquisitionUrl;
+  return {
+    water:{available:c?!!c.water:undefined,hint:'Mapped water data is not available for this study.'},
+    vegetation:{available:supported,hint:'Mapped vegetation is not supported by this study’s basemap.'},
+    trails:{available:supported,hint:'Mapped trails are not supported by this study’s basemap.'},
+    glaciers:{available:c?!!c.glaciers:undefined,hint:c?'Mapped glacier outlines are not available for this study.':'Choose a prepared study to use glacier data.'},
+    heatmap:{available:overlayCatalog?(overlayCatalog.heatmapSources||[{id:'global'}]).some(source=>source.id===state.review.routing.heatmapSource):undefined,hint:'The selected Strava routing source is not configured.'},
+    satellite:{available:satellitePending?undefined:!!(satellite?.available&&satellite?.routingEnvironment?.available),hint:satellite?.setupHint||'Configure Copernicus imagery to use satellite routing data.'},
+  };
+}
+function enforceRoutingAvailability() {
+  if(!state.review)return false;
+  const result=excludeUnavailableConsiderations(state.review.routing,routingConsiderationAvailability());
+  if(!result.warnings.length)return false;
+  state.review.routing=result.settings;save();notice(result.warnings.join(' '),false,true);return true;
+}
 function renderWeightControls() {
+  enforceRoutingAvailability();
   renderRoutingHeatmapSources();
   for(const button of $('routing-mode').children)button.setAttribute('aria-pressed',String(button.dataset.mode===routingMode(state.review.routing).id));
   $('routing-heatmap-activity').value=state.review.routing.heatmapActivity;$('routing-heatmap-options').hidden=!state.review.routing.useHeatmap;
@@ -1127,18 +1153,13 @@ function renderWeightControls() {
     };
     limit.onchange=()=>apply(limit);slider.oninput=()=>apply(slider);
   }
-  considerationControls??=createRoutingConsiderations($('weight-controls'),{sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onDisplayChange:(key,value)=>{
+  considerationControls??=createRoutingConsiderations($('weight-controls'),{sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onUnavailable:message=>notice(message,false,true),onDisplayChange:(key,value)=>{
     if(key==='heatmap'){showRoutingHeatmap(value);renderWeightControls();return;}
     evidenceDisplay=evidenceDisplaySettings({...evidenceDisplay,[key]:value});
     try{localStorage.setItem('qtopo-routing-evidence-display',JSON.stringify(evidenceDisplay));}catch{}
     renderWeightControls();syncRoutingEvidence();
   }});
-  const satellite=overlayCatalog?.satelliteSources?.find(source=>source.id==='copernicus');
-  considerationControls.update(state.review.routing,{
-    vegetation:{available:state.manifest.application?.qtopo===true,hint:'Mapped vegetation needs a supported QTopo basemap.'},
-    glaciers:{available:!!state.c?.glaciers,hint:state.c?'Prepare terrain again to gather glacier data.':'Choose a prepared study to use glacier data.'},
-    satellite:{available:!!(satellite?.available&&satellite?.routingEnvironment?.available),hint:satellite?.setupHint||'Configure Copernicus imagery to use satellite routing data.'},
-  },{...evidenceDisplay,heatmap:overlayControls?.value.heatmap===true});
+  considerationControls.update(state.review.routing,routingConsiderationAvailability(),{...evidenceDisplay,heatmap:overlayControls?.value.heatmap===true});
   $('smooth-attempt').checked=state.review.routing.smoothing;
   renderRoutingEnvironmentStatus();
 }
