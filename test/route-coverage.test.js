@@ -155,3 +155,15 @@ test('a failed revision load pauses until explicit retry instead of polling the 
   coordinator.update(p,{retry:true});await new Promise(resolve=>setImmediate(resolve));
   assert.equal(loads,2);assert.equal(coordinator.status(),null);
 });
+
+test('moved GPX anchors retain coverage for the original recording as well as their new positions',async()=>{
+  const {coveragePlan}=await helpers;
+  const moved={...s,endpoints:{start:[151.5,-28],end:[155,-28]}};
+  const plan=coveragePlan(c,[moved],data);
+  assert.equal(plan.missingTerrain,true);
+  assert.deepEqual(plan.request.segments[0],{start:0,end:1,endpoints:moved.endpoints,waypoints:[]});
+  moved.endpoints.end[0]=153;
+  assert.equal(plan.request.segments[0].endpoints.end[0],155);
+  const sparse={recording:{points:[[151,-28],[155,-28],[153,-28]]},sample:data.sample};
+  assert.equal(coveragePlan(c,[{...moved,end:2}],sparse).missingTerrain,true,'moving anchors must not hide missing elevation on the GPX comparison');
+});

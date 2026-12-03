@@ -47,16 +47,19 @@ test('lake detour and every smoothed edge stay out of water even at minimum terr
   assert.equal(result.status,'ok');assert.ok(result.metrics.length>55);
   assert.ok(result.points.some(p=>Math.abs(R*Math.asinh(Math.tan(p[1]*Math.PI/180))-32)>12));
   for(let i=1;i<result.points.length;i++)assert.equal(barrier.segmentBlocked(result.points[i-1],result.points[i]),false);
-  assert.match(result.assumptions.water,/hard vector barrier/);
+  assert.match(result.assumptions.water,/Ordinary edges cannot cross water/);
 });
 
-test('water anchors fail explicitly without snapping or returning a partial route',async()=>{
+test('water anchors retain their position with marked local escape connectors',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(),router=createTerrainRouter(s.grid,s.buffer,{water:water([rectangle(20,20,44,44)])});
   for(const [request,index] of [[{start:ll(30,30),end:ll(56,32)},0],
     [{start:ll(8,32),end:ll(30,30)},1],[{start:ll(8,32),end:ll(56,32),waypoints:[ll(30,30)]},1],
     [{start:ll(30,30),end:ll(30,30)},0],[{start:ll(20,32),end:ll(56,32)},0]]) {
-    const result=router.route(request);assert.equal(result.status,'blocked-water');assert.equal(result.anchorIndex,index);
-    assert.equal(result.points,undefined);assert.equal(result.expandedNodes,0);
+    const result=router.route(request);assert.equal(result.status,'ok',result.message);
+    assert.deepEqual(result.points[0],request.start);assert.deepEqual(result.points.at(-1),request.end);
+    assert.ok(result.anchorEscapes.some(e=>e.anchorIndex===index&&e.reason==='water'));
+    assert.ok(result.warnings.some(w=>w.anchorIndex===index&&w.kind==='anchor-escape'));
+    assert.ok(result.travelSegments.some(s=>s.mode==='anchor-escape'));
   }
 });
 
@@ -68,7 +71,7 @@ test('invalid supplied water fails closed instead of silently becoming land',asy
   assert.match(createTerrainRouter(s.grid,s.buffer).assumptions.water,/not supplied/);
 });
 
-test('worker receives water and refuses a required stop in the lake',async()=>{
+test('worker receives water and marks the escape from a required lake stop',async()=>{
   const previous=global.self,messages=[];global.self={postMessage:v=>messages.push(v)};
   try {
     await import('../tools/route-review/routing-worker.mjs');
@@ -76,7 +79,8 @@ test('worker receives water and refuses a required stop in the lake',async()=>{
     self.onmessage({data:{type:'init',grid:s.grid,buffer:s.buffer,water:water([rectangle(20,20,44,44)])}});
     assert.equal(messages.at(-1).type,'ready');
     self.onmessage({data:{type:'route',requestId:'wet-stop',start:ll(8,32),end:ll(56,32),waypoints:[ll(30,30)]}});
-    assert.equal(messages.at(-1).status,'blocked-water');assert.equal(messages.at(-1).requestId,'wet-stop');
+    assert.equal(messages.at(-1).status,'ok');assert.equal(messages.at(-1).requestId,'wet-stop');
+    assert.equal(messages.at(-1).anchorEscapes[0].anchorIndex,1);
   } finally {if(previous===undefined)delete global.self;else global.self=previous;}
 });
 

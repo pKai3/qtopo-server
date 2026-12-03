@@ -35,12 +35,14 @@ test('a straight override crosses water only on its chosen leg, with exact endpo
   assert.equal(router.route(request).status,'no-route','override never changes the router water barrier or normal edge cache');
 });
 
-test('wet or unsupported anchors require every adjacent leg to be explicitly straight',async()=>{
+test('wet anchors can escape locally; unsupported anchors still require adjoining straight overrides',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(),router=createTerrainRouter(s.grid,s.buffer,{water:water(strip(19,21))});
   const request={start:ll(8,32),end:ll(56,32),waypoints:[ll(20,32)]};
   for(const modes of [[false,true],[true,false],[false,false]]){
     const result=router.route({...request,straightLegs:modes});
-    assert.equal(result.status,'blocked-water');assert.equal(result.anchorIndex,1);assert.equal(result.points,undefined);
+    assert.ok(['ok','no-route'].includes(result.status),'a local exit does not remove the river barrier between opposite banks');
+    if(result.status==='ok'){assert.ok(result.anchorEscapes.some(escape=>escape.anchorIndex===1));
+      assert.ok(result.points.some(point=>point[0]===request.waypoints[0][0]&&point[1]===request.waypoints[0][1]));}
   }
   const allowed=router.route({...request,straightLegs:[true,true]});
   assert.equal(allowed.status,'ok');assert.equal(allowed.expandedNodes,0);assert.equal(allowed.overrides.length,2);

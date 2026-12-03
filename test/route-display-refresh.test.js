@@ -6,7 +6,7 @@ const source=fs.readFileSync(require('node:path').join(__dirname,'../tools/route
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={releaseCopernicusInput(){},...deps};
+  deps={releaseCopernicusInput(){},syncRoutingEvidence(){},syncRouteLegend(){},...deps};
   const bodies=names.map(name=>{
     const match=new RegExp(`^(?:async )?function ${name}\\(`,'m').exec(source);
     assert.ok(match,`${name} exists`);
@@ -19,6 +19,20 @@ function functions(names,deps={}) {
 const makeCase=()=>({id:'study',kind:'endpoints',assetRevision:'old',bounds:[152,-29,153,-28],endpoints:{start:[152.1,-28.1],end:[152.9,-28.9]},
   grid:{crs:'EPSG:3857',encoding:'float32-le',width:2,height:2,transform:[0,1,0,2,0,-1],nodata:-9999},
   files:{'elevation.f32':{sha256:'dem',bytes:16},'water.geojson':{sha256:'water',bytes:80}}});
+
+test('route legend follows actual route modes, recording visibility and zero opacity',()=>{
+  const items=['full','section','gaps','drawn','trail','heatmap','bushbash','override','anchor-escape','pending'].map(routeKey=>({dataset:{routeKey},hidden:false}));
+  const controls={'show-recorded':{checked:false},'show-attempts':{checked:true}},layerOpacities={'show-attempts':{value:1}};
+  const state={ready:true,data:{recording:{points:[[0,0],[1,1]],gaps:[]}}};
+  const entry={segments:[],routes:[]},attemptGeometrySnapshot={modes:new Set(['bushbash','anchor-escape']),pending:false};
+  const view=functions(['syncRouteLegend'],{state,$:id=>controls[id],layerOpacities,attemptGeometrySnapshot,currentEntry:()=>entry,document:{querySelectorAll:()=>items}});
+  const shown=()=>items.filter(item=>!item.hidden).map(item=>item.dataset.routeKey);
+  view.syncRouteLegend();assert.deepEqual(shown(),['bushbash','anchor-escape']);
+  controls['show-recorded'].checked=true;view.syncRouteLegend();assert.deepEqual(shown(),['full','bushbash','anchor-escape']);
+  entry.segments.push({});state.data.recording.gaps.push({});attemptGeometrySnapshot.pending=true;
+  layerOpacities['show-attempts'].value=0;view.syncRouteLegend();assert.deepEqual(shown(),['full','section','gaps']);
+  state.ready=false;view.syncRouteLegend();assert.deepEqual(shown(),[]);
+});
 
 test('startup enables study creation before the initial elevation download finishes',async()=>{
   const tail=source.slice(source.indexOf("  await new Promise(resolve=>map.once('load',resolve));"),source.lastIndexOf('\n}\nstart().catch'));
@@ -176,7 +190,7 @@ test('a completed DEM uses the latest basemap even when choices change during st
   assert.deepEqual(styles,[{name:'latest'}]);assert.equal(data.basemap.name,'latest');
 });
 
-test('routing source and activity handlers recalculate without changing independent map display choices',async()=>{
+test('routing source and activity handlers sync map display without changing visibility or styling',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
   const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{replaceChildren(...children){this.children=children;}});return controls.get(id);};
@@ -186,7 +200,7 @@ test('routing source and activity handlers recalculate without changing independ
   let saves=0,recalculations=0,paints=0;
   const overlayCatalog={heatmapSources:[{id:'global',name:'Global heatmap',revision:''},{id:'combined',name:'Global + personal heatmaps',revision:'b'.repeat(24)},{id:'personal',name:'Personal heatmap',revision}]};
   const {applyRoutingSettings,renderRoutingHeatmapSources}=functions(['applyRoutingSettings','showRoutingHeatmap','renderRoutingHeatmapSources'],{
-    $,state,routingSettings,routingOverlaySettings,overlayControls,overlayCatalog,Option:function(text,value){this.textContent=text;this.value=value;},
+    evidenceDisplay:{},$,state,routingSettings,routingOverlaySettings,overlayControls,overlayCatalog,Option:function(text,value){this.textContent=text;this.value=value;},
     document:{addEventListener(){}},localStorage:{setItem(){}},renderWeightControls(){},renderAttempts(){},
     save(){saves++;},updateAttempts(){recalculations++;},applyMapOverlays(){paints++;},
   });
@@ -199,11 +213,12 @@ test('routing source and activity handlers recalculate without changing independ
   assert.equal(state.review.routing.heatmapSource,'combined');assert.equal(state.review.routing.heatmapRevision,'b'.repeat(24));
   $('routing-heatmap-activity').onchange({target:{value:'sport_Hike'}});
   assert.equal(state.review.routing.heatmapActivity,'sport_Hike');
-  assert.equal(saves,3);assert.equal(recalculations,3);assert.equal(paints,0);
-  assert.deepEqual(overlayControls.value,display,'routing edits preserve source, activity, visibility and styling');
+  assert.equal(saves,3);assert.equal(recalculations,3);assert.equal(paints,3);
+  const shared={...display,heatmapSource:'combined',heatmapRevision:'b'.repeat(24),heatmapActivity:'sport_Hike'};
+  assert.deepEqual(overlayControls.value,shared,'routing edits share source/activity and preserve visibility/styling');
   applyRoutingSettings({...state.review.routing,useHeatmap:false});
   applyRoutingSettings({...state.review.routing,useHeatmap:true});
-  assert.deepEqual(overlayControls.value,{...display,heatmap:true},'mode and profile changes may show heat without replacing display choices');
+  assert.deepEqual(overlayControls.value,{...shared,heatmap:true},'enabling Strava shows the shared heatmap');
   assert.equal(state.review.routing.heatmapSource,'combined');
   overlayCatalog.heatmapSources[1].revision='c'.repeat(24);renderRoutingHeatmapSources();
   assert.equal(state.review.routing.heatmapRevision,'c'.repeat(24),'a restored combined selection adopts the current member revision');
@@ -355,22 +370,13 @@ test('completed-leg geometry updates only on leg, anchor, selection or map-sourc
   for(const item of sources.values())assert.equal(item.data.features.length,0,'leaving a study immediately clears all route geometry');
 });
 
-test('live preview defaults on and remembers an explicit off preference separately from route costs',()=>{
+test('live preview stays enabled without an obsolete display preference',()=>{
   const html=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/index.html'),'utf8');
-  const input=html.match(/<input id="live-search-preview"[^>]*>/)?.[0];
-  assert.ok(input);assert.match(input,/checked/);assert.ok(html.indexOf(input)>html.indexOf('id="routing-settings"'));
-  const control={},calls=[],writes=[];
-  const {setLiveSearchPreview}=functions(['setLiveSearchPreview'],{$:()=>control,attempts:{setSearchPreview:value=>calls.push(value)},
-    localStorage:{setItem:(...value)=>writes.push(value)}});
-  setLiveSearchPreview(true,false);assert.equal(control.checked,true);assert.deepEqual(calls,[true]);assert.deepEqual(writes,[]);
-  setLiveSearchPreview(false);assert.equal(control.checked,false);assert.deepEqual(writes,[['qtopo-review-live-search-preview','false']]);
-  const restore=source.match(/^  try\{setLiveSearchPreview\(localStorage\.getItem\('qtopo-review-live-search-preview'\).*$/m)[0];
-  for(const saved of [null,'true','false','unavailable']) {
-    const localStorage={getItem(){if(saved==='unavailable')throw new Error('Storage unavailable');return saved;}};
-    new Function('localStorage','setLiveSearchPreview',restore)(localStorage,setLiveSearchPreview);
-    assert.equal(control.checked,saved!=='false');
-  }
-  assert.equal(writes.length,1,'restoring the default does not overwrite the saved choice');
+  assert.doesNotMatch(html,/id="live-search-preview"/);
+  const calls=[];
+  const {setLiveSearchPreview}=functions(['setLiveSearchPreview'],{attempts:{setSearchPreview:value=>calls.push(value)}});
+  setLiveSearchPreview();assert.deepEqual(calls,[true]);
+  assert.doesNotMatch(source,/localStorage.getItem\('qtopo-review-live-search-preview'/);
 });
 
 test('map A and B retain orange identity for endpoint, GPX and drawn routes',()=>{
@@ -393,7 +399,8 @@ test('route GPX export is visible in the status header and refuses incomplete or
   assert.equal((html.match(/id="export-attempt"/g)||[]).length,1);
   const button=html.indexOf('id="export-attempt"');
   assert.ok(button>html.indexOf('id="route-status"')&&button<html.indexOf('id="route-status-retry"'));
-  assert.match(html.slice(button,button+110),/disabled>Export route GPX/);
+  assert.match(html.slice(button,html.indexOf('</button>',button)),/disabled><span id="route-status-spinner".*Export route GPX/);
+  assert.ok(!html.includes('id="route-settings-jump"'));
   const start=source.indexOf("$('export-attempt').onclick=()=>{"),end=source.indexOf("\n$('remove-section')",start);
   const control={},exports=[],s={id:'s',name:'Study',notes:'',waypoints:[]};let result={status:'running',completedLegs:[{status:'ok',points:[[1,2],[3,4]]}],provisionalLegs:[{points:[[3,4],[4,5]]}]};
   const deps={$:()=>control,section:()=>s,attempts:{result:()=>result},state:{c:{id:'study',source:{title:'DEM'}},review:{routing:{}},data:{sample:()=>100}},
@@ -609,7 +616,7 @@ test('combined basemap contours have one active source per region and local revi
   const empty=()=>({type:'FeatureCollection',features:[]}),feature=(geometry,properties={})=>({type:'Feature',geometry,properties});
   const {caseStyle}=functions(['caseStyle'],{state,composeReviewStyle,downloadChunkLayers,font:['Open Sans Regular,Arial Unicode MS Regular'],
     location:{origin:'http://localhost'},reviewPath:x=>x,caseAssetBase:c=>`/data/${c.id}/revisions/${c.assetRevision}`,empty,feature,
-    line:(coordinates,properties)=>feature({type:'LineString',coordinates},properties),ROUTE_COLORS:{trail:'#123',heatmap:'#234',bushbash:'#345'},OVERRIDE_COLOR:'#456',PENDING_ROUTE_COLOR:'#7550b3',GPX_SECTION_COLOR:'#c3356a'});
+    line:(coordinates,properties)=>feature({type:'LineString',coordinates},properties),ROUTE_COLORS:{trail:'#123',heatmap:'#234',bushbash:'#345','anchor-escape':'#c76516'},OVERRIDE_COLOR:'#456',PENDING_ROUTE_COLOR:'#7550b3',GPX_SECTION_COLOR:'#c3356a'});
   const style=caseStyle(c,{basemap:base,recording:null});
   assert.equal(style.layers.find(layer=>layer.id==='sections').paint['line-color'],'#c3356a');
   assert.equal(style.layers.find(layer=>layer.id==='recorded').paint['line-color'],'#77857d');
@@ -741,4 +748,31 @@ test('legacy routing basemap events preserve and save independent live overlay c
   h.overlayControls.value={...before,hillshade:'off'};
   const next=h.change('default');h.loads.get('default').resolve({name:'default'});await next;
   assert.deepEqual(h.overlayControls.value,{...before,hillshade:'off'},'ordinary basemap changes preserve explicit overlay preferences');
+});
+
+test('Map layers shares Strava inputs with routing while display-only edits do not recalculate',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {heatmapInputKey}=await import('../tools/route-review/heatmap-options.mjs');
+  const {copernicusInputSettings,satelliteRoutingEnabled}=await import('../public/routing-input.mjs');
+  const state={ready:true,review:{routing:routingSettings({...routingSettings(),useHeatmap:true})}};
+  let saves=0,searches=0,draws=0;
+  const {routingOverlayChanged}=functions(['routingOverlayChanged'],{state,heatmapInputKey,routingSettings,copernicusInputSettings,satelliteRoutingEnabled,
+    environmentSelectionKey:JSON.stringify(copernicusInputSettings({})),localStorage:{setItem(){}},save(){saves++;},renderWeightControls(){},renderRoutingEnvironmentStatus(){},
+    applyMapOverlays(){draws++;},updateAttempts(){searches++;},renderAttempts(){}});
+  const display={heatmap:false,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapOpacity:.4};
+  routingOverlayChanged(display);assert.equal(searches,0);assert.equal(state.review.routing.useHeatmap,true);
+  routingOverlayChanged({...display,heatmapActivity:'ride'});assert.equal(searches,1);assert.equal(state.review.routing.heatmapActivity,'ride');
+  routingOverlayChanged({...display,heatmapActivity:'ride',heatmap:true,heatmapOpacity:.7});assert.equal(searches,1);assert.equal(draws,3);assert.equal(saves,1);
+});
+
+test('reenabling a routing consideration shows its evidence again without changing its saved weight',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
+  const state={review:{routing:routingSettings({...routingSettings(),useTrails:false})}},evidenceDisplay={satelliteWater:false,vegetation:false,trails:false};
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{});return controls.get(id);};
+  const overlayControls={value:{heatmap:false},set(value){this.value=value;}};
+  const {applyRoutingSettings}=functions(['applyRoutingSettings','showRoutingHeatmap'],{state,evidenceDisplay,$,routingSettings,routingOverlaySettings,overlayControls,
+    localStorage:{setItem(){}},document:{addEventListener(){}},save(){},renderWeightControls(){},renderAttempts(){},updateAttempts(){},applyMapOverlays(){}});
+  applyRoutingSettings({...state.review.routing,useCopernicusWater:true,useVegetation:true,useTrails:true});
+  assert.deepEqual(evidenceDisplay,{satelliteWater:true,vegetation:true,trails:true});assert.equal(state.review.routing.weights.copernicusWater,100);
 });

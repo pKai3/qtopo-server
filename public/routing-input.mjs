@@ -1,6 +1,6 @@
 import {fetchRoutingEnvironment,routingEnvironmentIdentity} from './satellite-environment.mjs';
 
-export const satelliteRoutingEnabled=settings=>settings?.useCopernicusWater===true||settings?.useCopernicusVegetation===true;
+export const satelliteRoutingEnabled=settings=>settings?.useCopernicusWater===true||settings?.useCopernicusVegetation===true||settings?.useCopernicusSnow===true;
 export const copernicusInputSettings=(overlays={})=>({from:overlays.copernicusFrom||'',to:overlays.copernicusTo||'',cloudCover:overlays.copernicusCloudCover??20});
 export function releaseCopernicusInput(data) {
   data.copernicusController?.abort();data.copernicusRequest=null;data.copernicusStatus=undefined;

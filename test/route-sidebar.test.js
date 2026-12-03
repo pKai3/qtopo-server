@@ -75,16 +75,16 @@ test('sidebar markup keeps case and status accessible and preserves the three co
   }
 });
 
-test('route backups remain beside case controls while the visible key stays outside the drawer',()=>{
+test('route backups remain beside case controls while the legend has its own collapsible drawer',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../tools/route-review/index.html'),'utf8');
   const caseControls=html.slice(html.indexOf('<section class="case-section">'),html.indexOf('<section class="attempt-section">'));
-  assert.match(caseControls,/<details class="route-backup"><summary>Route backup<\/summary>/);
+  assert.match(caseControls,/<details class="study-case-menu"><summary>Study options<\/summary>/);
   assert.match(caseControls,/id="export-review"[^>]*>Save backup<\/button>/);
   assert.match(caseControls,/id="open-import"[^>]*>Load backup<\/button>/);
   assert.doesNotMatch(html,/source-resolution-label|Local terrain|class="identity"|routing-map-tools-drawer/);
   const key=html.indexOf('class="map-key"');
-  assert.ok(key>html.indexOf('id="map-toolbar"')&&key<html.indexOf('<aside'),'key floats with search outside the drawer');
-  assert.doesNotMatch(html.slice(html.indexOf('id="map-toolbar"'),key),/<details/,'key is always visible rather than inside a disclosure');
+  assert.ok(key>html.indexOf('id="route-status"')&&key<html.indexOf('class="map-stage"'),'key floats beneath progress outside the drawer');
+  assert.match(html.slice(html.indexOf('id="route-hud"'),key),/<details id="map-legend-drawer"[^>]*open>/,'legend can collapse independently of progress');
 });
 
 test('compact route controls expose one GPX toggle, with search and detailed preparation outside the fixed cards',()=>{

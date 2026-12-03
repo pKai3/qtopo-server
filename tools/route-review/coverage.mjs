@@ -39,7 +39,7 @@ function waterProviderUnavailable(c) {
 // every selected original point and retains coverage for all selected sections.
 export function coverageRequest(c,sections) {
   return {caseId:c.id,segments:sections.map(s=>({
-    ...(isEndpointCase(c)?{endpoints:Object.fromEntries(Object.entries(sectionEndpoints(c,s,null)).map(([key,p])=>[key,p.slice(0,2)]))}:{start:s.start,end:s.end}),
+    ...(isEndpointCase(c)?{endpoints:Object.fromEntries(Object.entries(sectionEndpoints(c,s,null)).map(([key,p])=>[key,p.slice(0,2)]))}:{start:s.start,end:s.end,...(s.endpoints?{endpoints:structuredClone(s.endpoints)}:{})}),
     waypoints:s.waypoints.map(w=>w.point.slice(0,2)),
   })),marginMetres:500};
 }
@@ -50,7 +50,7 @@ export function coveragePlan(c,sections,data,{outsideAttempt=false}={}) {
   for(const s of request.segments) {
     if(s.waypoints.some(missing)){missingTerrain=true;break;}
     if(s.endpoints) {if(Object.values(s.endpoints).some(missing)){missingTerrain=true;break;}}
-    else {
+    if(!isEndpointCase(c)) {
       for(let i=s.start;i<=s.end;i++)if(missing(data.recording?.points[i])){missingTerrain=true;break;}
       if(missingTerrain)break;
     }

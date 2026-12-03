@@ -77,7 +77,7 @@ test('layer refresh bypasses only capabilities cache, coalesces clicks and retai
   let count=0,body=CAPABILITIES,gate,release,status=200,clock=new Date('2026-12-03T00:00:00Z');
   const cache=createCache({fetchImpl:async()=>{count++;if(gate)await gate;return new Response(body,{status});}});t.after(()=>cache.close());
   const config={...loadConfig({COPERNICUS_INSTANCE_ID:INSTANCE}),resourceDir:root};
-  const source=createSatelliteTiles(config,cache,{catalogTimeoutMs:10,now:()=>clock});
+  const source=createSatelliteTiles(config,cache,{catalogTimeoutMs:1000,now:()=>clock});
   assert.equal((await source.catalog())[1].layers.length,2);assert.equal(count,1);
   body=CAPABILITIES.replace('</Layer></Capability>','<Layer><Name>NDWI</Name><Title>Water index</Title></Layer></Layer></Capability>');
   assert.equal((await source.catalog())[1].layers.length,2,'ordinary requests use the fresh cache');

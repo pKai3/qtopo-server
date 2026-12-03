@@ -131,7 +131,9 @@ test('even a recovered maximum-strength gap never grants the router a slope exce
   const sample=heatmapTraceSamplers(heat);
   assert.ok(sample.travel(...point(256,256))>=HEATMAP_STRONG_THRESHOLD);assert.equal(sample.raw(...point(256,256)),0);
   const route=createTerrainRouter(t.grid,t.buffer,{heatmap:heat,useHeatmap:true,useTrails:false,maxSlopeDegrees:35,maxRouteSlopeDegrees:20}).route({start:t.coordinate(256,256),end:t.coordinate(256,280)});
-  assert.equal(route.status,'blocked-slope','only measured strong alpha can bypass the slope barrier');
+  assert.equal(route.status,'ok');
+  assert.equal(route.anchorEscapes[0].reason,'ground-slope','inferred heat cannot silently bypass a blocked anchor; it needs a marked exit');
+  assert.ok(route.anchorEscapes[0].length>0);
 });
 test('directional continuity is not restricted to horizontal and vertical image axes',async()=>{
   const {heatmapTraceSamplers}=await import('../tools/route-review/heatmap.mjs');

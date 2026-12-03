@@ -7,7 +7,7 @@ export const MAPTERHORN_DEM = Object.freeze({
 export const TERRAIN_SOURCE = 'mapterhorn-terrain';
 
 export function attachMapTerrain(map, {document = globalThis.document, storage = globalThis.localStorage,
-  location = globalThis.location, history = globalThis.history} = {}) {
+  location = globalThis.location, history = globalThis.history, position = 'top-right'} = {}) {
   const params = new URLSearchParams(location?.search);
   let enabled = params.get('terrain') === 'mapterhorn', button, container, removed = false, initialView = true, ready = false;
   const basemapDetail = new Map();
@@ -94,6 +94,6 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
     },
     onRemove() { removed = true; syncBasemapDetail(false); map.off('pitch', pitched); map.off('style.load', loaded); map.off('styledata', changed); container.remove(); },
   };
-  map.addControl(control, 'top-right');
+  map.addControl(control, position);
   return control;
 }

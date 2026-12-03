@@ -1,46 +1,83 @@
-import {WEIGHT_FIELDS} from './routing-config.mjs';
+import {WEIGHT_FIELDS,WATER_BUFFER_METERS} from './routing-config.mjs';
 
 const sources={
-  trailCost:{flag:'useTrails',label:'Mapped trails'},
-  heatmapCost:{flag:'useHeatmap',label:'Strava heatmap'},
-  glaciers:{flag:'useGlaciers',label:'Glaciers',availability:'glaciers'},
-  copernicusWater:{flag:'useCopernicusWater',label:'Satellite water',availability:'satellite'},
-  copernicusVegetation:{flag:'useCopernicusVegetation',label:'Satellite vegetation',availability:'satellite'},
+  water:{flag:'useWater',label:'Mapped water',display:'water'},
+  vegetation:{flag:'useVegetation',label:'Mapped vegetation',availability:'vegetation',display:'vegetation'},
+  copernicusSnow:{flag:'useCopernicusSnow',label:'Satellite snow / ice',availability:'satellite',display:'satelliteSnow'},
+  trailCost:{flag:'useTrails',label:'Mapped trails',display:'trails'},
+  heatmapCost:{flag:'useHeatmap',label:'Strava heatmap',display:'heatmap'},
+  glaciers:{flag:'useGlaciers',label:'Glaciers',availability:'glaciers',display:'glaciers'},
+  copernicusWater:{flag:'useCopernicusWater',label:'Satellite water',availability:'satellite',display:'satelliteWater'},
+  copernicusVegetation:{flag:'useCopernicusVegetation',label:'Satellite vegetation',availability:'satellite',display:'satelliteVegetation'},
 };
-const groups={leaveTrail:'useTrails',leaveHeatmap:'useHeatmap',heatmapCenter:'useHeatmap'};
-const order=['trailCost','leaveTrail','heatmapCost','leaveHeatmap','heatmapCenter','glaciers','copernicusWater','copernicusVegetation','distance','ascent','descent','crossSlope','spur','gully','steepGrade'];
+const parents={leaveTrail:'useTrails',leaveHeatmap:'useHeatmap',heatmapCenter:'useHeatmap'};
+const fieldGroups=[
+  {id:'water',label:'Water & glaciers',fields:['water','copernicusWater','glaciers','copernicusSnow']},
+  {id:'vegetation',label:'Vegetation',fields:['vegetation','copernicusVegetation']},
+  {id:'activity',label:'Trails & activity',fields:['trailCost','heatmapCost'],details:['leaveTrail','leaveHeatmap','heatmapCenter']},
+  {id:'terrain',label:'Terrain',fields:['distance','ascent','descent','crossSlope','spur','gully','steepGrade']},
+];
 
-// Keep the same inputs while values change: replacing a range input on every
-// input event interrupts pointer dragging and keyboard focus.
-export function createRoutingConsiderations(container,{onChange,onError=()=>{}}) {
-  const doc=container.ownerDocument,rows=[],remembered=new Map();
-  let settings,availability={};
+// Keep inputs mounted while values change so sliders retain pointer and keyboard focus.
+export function createRoutingConsiderations(container,{onChange,onError=()=>{},onDisplayChange=()=>{},sections={},afterSections={}}) {
+  const doc=container.ownerDocument,rows=[],margins=[],displays=[],remembered=new Map();
+  let settings,availability={},display={};
   const element=(tag,className)=>{const node=doc.createElement(tag);if(className)node.className=className;return node;};
   const input=(type,id)=>{const node=element('input');node.type=type;node.id=id;return node;};
   function commit(next,control) {
     try{onChange(next);control?.setCustomValidity('');}
     catch(error){control?.setCustomValidity(error.message);onError(error.message);}
   }
-  const water=element('div','consideration-source'),waterLabel=element('label','compact-check'),waterToggle=input('checkbox','consider-useWater'),waterHelp=element('span','weight-help');
-  waterHelp.id='consider-water-help';waterHelp.textContent='Exclude mapped water from the route.';
-  waterToggle.setAttribute('aria-describedby',waterHelp.id);waterLabel.append(waterToggle,'Mapped water barriers');water.append(waterLabel,waterHelp);
-  waterToggle.onchange=()=>commit({...settings,useWater:waterToggle.checked},waterToggle);
-  container.replaceChildren(water);
-  const fields=[...WEIGHT_FIELDS].sort((a,b)=>order.indexOf(a.key)-order.indexOf(b.key));
-  for(const field of fields) {
-    const source=sources[field.key],labelText=source?.label||field.label;
-    const row=element('div',`weight-row consideration-weight${groups[field.key]?' consideration-detail':''}`),label=element('label'),number=input('number',`weight-${field.key}`),slider=input('range',`weight-slider-${field.key}`),help=element('span','sr-only'),status=element('span','weight-help consideration-status');
-    const toggle=source||field.min===0?input('checkbox',`consider-${field.key}`):null;
+  const visibilityNote=element('p','sr-only');
+  visibilityNote.id='consideration-visibility-help';visibilityNote.textContent='Show on map changes visibility only.';
+  container.replaceChildren(visibilityNote);
+  function addDisplay(heading,key,flag,labelText) {
+    const label=element('label','compact-check consideration-display'),toggle=input('checkbox',`consider-show-${key}`);
+    toggle.setAttribute('aria-label',`Show ${labelText.toLowerCase()} on map`);
+    toggle.setAttribute('aria-describedby',visibilityNote.id);
+    const text=element('span','sr-only');text.textContent='Show on map';label.append(toggle,text);heading.append(label);
+    toggle.onchange=()=>{
+      const previous=display[key]!==false;
+      try{onDisplayChange(key,toggle.checked);display={...display,[key]:toggle.checked};}
+      catch(error){toggle.checked=previous;onError(error.message);}
+    };
+    displays.push({toggle,label,key,flag});
+  }
+  function addMargin(card,key,flag,labelText,availabilityKey) {
+    const row=element('div','consideration-margin'),label=element('label'),number=input('number',`consider-${key}`),slider=input('range',`consider-slider-${key}`);
+    row.title='Extends water avoidance by this many ground metres. Margin cost uses the same water signal × 100 × p/(100-p) as the source. At 100%, the margin also blocks crossing.';
+    label.htmlFor=number.id;label.textContent=`${labelText} (m)`;
+    for(const control of [number,slider]) {
+      Object.assign(control,{min:WATER_BUFFER_METERS.min,max:WATER_BUFFER_METERS.max,step:WATER_BUFFER_METERS.step});
+      control.setAttribute('aria-label',`${labelText} in metres${control===slider?' slider':''}`);
+    }
+    const apply=control=>{
+      const value=control.value===''?NaN:Number(control.value);
+      if(!Number.isFinite(value)||value<WATER_BUFFER_METERS.min||value>WATER_BUFFER_METERS.max) {
+        const message=`${labelText} must be between ${WATER_BUFFER_METERS.min} and ${WATER_BUFFER_METERS.max} metres`;
+        number.setCustomValidity(message);onError(message);return;
+      }
+      commit({...settings,[key]:value},number);
+    };
+    number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
+    row.append(label,slider,number);card.append(row);margins.push({row,number,slider,key,flag,availabilityKey});
+  }
+  function addField(parent,key) {
+    const field=WEIGHT_FIELDS.find(field=>field.key===key),source=sources[key],labelText=source?.label||field.label;
+    const row=element('div','weight-row consideration-weight consideration-card'+(['heatmapCost','leaveHeatmap','heatmapCenter','copernicusWater','copernicusVegetation','copernicusSnow'].includes(key)?' consideration-right':'')),heading=element('div','consideration-heading'),label=element('label'),number=input('number',`weight-${field.key}`),slider=input('range',`weight-slider-${field.key}`),help=element('span','sr-only'),status=element('span','weight-help consideration-status');
+    const toggle=source||field.min===0?input('checkbox',field.key==='water'?'consider-useWater':`consider-${field.key}`):null;
     if(toggle){label.className='compact-check';label.append(toggle,labelText);}
     else{label.htmlFor=number.id;label.textContent=`${labelText} (required)`;}
+    heading.append(label);
+    if(source?.display)addDisplay(heading,source.display,source.flag,labelText);
     help.id=`weight-help-${field.key}`;help.textContent=field.help;row.title=field.help;
     status.id=`weight-status-${field.key}`;status.hidden=true;
-    for(const control of [number,slider]){
+    for(const control of [number,slider]) {
       control.min=field.min;control.max=field.max;control.step=field.step;
-      control.setAttribute('aria-label',`${labelText} ${source?'strength':'weight'}${control===slider?' slider':''}`);
+      control.setAttribute('aria-label',`${labelText} ${['water','copernicusWater'].includes(key)?'avoidance (%)':source?'strength':'weight'}${control===slider?' slider':''}`);
       control.setAttribute('aria-describedby',`${help.id} ${status.id}`);
     }
-    if(toggle){
+    if(toggle) {
       toggle.setAttribute('aria-describedby',`${help.id} ${status.id}`);
       toggle.onchange=()=>{
         if(source)return commit({...settings,[source.flag]:toggle.checked},toggle);
@@ -54,22 +91,46 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{}})
       commit({...settings,weights:{...settings.weights,[field.key]:value}},number);
     };
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
-    row.append(label,number,slider,help,status);container.append(row);
-    rows.push({field,source,row,number,slider,toggle,status});
+    row.append(heading,slider,number,help);
+    row.append(status);
+    if(key==='water')addMargin(row,'waterBufferMeters',source.flag,'Shoreline clearance');
+    if(key==='copernicusWater')addMargin(row,'satelliteWaterBufferMeters',source.flag,'Avoidance margin',source.availability);
+    parent.append(row);rows.push({field,source,row,number,slider,toggle,status});
   }
-  function update(value,available={}) {
-    settings=value;availability=available;waterToggle.checked=settings.useWater!==false;
+  for(const group of fieldGroups) {
+    const section=element('fieldset','consideration-group'),legend=element('legend'),grid=element('div','consideration-grid');
+    section.id=`consideration-group-${group.id}`;legend.textContent=group.label;section.append(legend,grid);container.append(section);
+    for(const node of sections[group.id]||[])if(node)grid.append(node);
+    for(const key of group.fields)addField(grid,key);
+    if(group.details) {
+      const details=element('details','consideration-details'),summary=element('summary'),detailGrid=element('div','consideration-grid');
+      summary.textContent='Trail and activity details';details.append(summary,detailGrid);section.append(details);
+      for(const key of group.details)addField(detailGrid,key);
+    }
+    for(const node of afterSections[group.id]||[])if(node)container.append(node);
+  }
+  function update(value,available={},displayValue={}) {
+    settings=value;availability=available;display=displayValue;
     for(const {field,source,row,number,slider,toggle,status} of rows) {
       const value=settings.weights[field.key];if(value>0)remembered.set(field.key,value);
       const checked=source?settings[source.flag]===true:field.min===0?value>0:true;
       const unavailable=source?.availability&&availability[source.availability]?.available===false;
-      const parentOff=groups[field.key]&&settings[groups[field.key]]!==true;
+      const parentOff=parents[field.key]&&settings[parents[field.key]]!==true;
       const inactive=!checked||parentOff||unavailable;
       if(toggle){toggle.checked=checked;toggle.disabled=!!parentOff||!!unavailable&&!checked;}
       number.value=slider.value=value;number.disabled=slider.disabled=!!inactive;
       row.classList.toggle('inactive-weight',!!inactive);
       status.textContent=unavailable?availability[source.availability].hint||'Data unavailable for this study.':'';
       status.hidden=!status.textContent;
+    }
+    for(const {row,number,slider,key,flag,availabilityKey} of margins) {
+      const enabled=settings[flag]!==false,unavailable=availabilityKey&&availability[availabilityKey]?.available===false;
+      number.value=slider.value=settings[key]??WATER_BUFFER_METERS.value;
+      number.disabled=slider.disabled=!enabled||!!unavailable;row.hidden=!enabled;
+    }
+    for(const {toggle,label,key,flag} of displays) {
+      toggle.checked=display[key]!==false;toggle.disabled=settings[flag]!==true;
+      label.title=toggle.disabled?'Enable this routing consideration to show it on the map.':'Changes map visibility only; the route is unchanged.';
     }
   }
   return {update};

@@ -84,6 +84,18 @@ test('GPX export escapes explanations, preserves direction and refuses missing e
   assert.throws(()=>routeGpx(route,()=>null),/leaves/);
 });
 
+test('export marks every automatic anchor-exit point and still requires elevation through the exception',async()=>{
+  const {routeGpx}=await core;
+  const route={name:'Anchor exit',notes:'',points:[[152,-28],[152.001,-28],[152.002,-28],[152.003,-28]]};
+  const anchorEscapes=[{ranges:[{startPointIndex:0,endPointIndex:1}]}];
+  const xml=routeGpx(route,()=>100,'Calculated route',{anchorEscapes});
+  assert.match(xml,/Automatic anchor exits cross an excluded area/);
+  assert.match(xml,/points 1–2/);
+  assert.equal((xml.match(/<cmt>Anchor exit:/g)||[]).length,2);
+  assert.throws(()=>routeGpx(route,()=>null,'',{anchorEscapes}),/elevation/);
+  for(const range of [{startPointIndex:-1,endPointIndex:1},{startPointIndex:0,endPointIndex:4},{startPointIndex:1,endPointIndex:1}])assert.throws(()=>routeGpx(route,()=>100,'',{anchorEscapes:[{ranges:[range]}]}),/Invalid exported anchor exits/);
+});
+
 test('multiple selected ranges preserve original points and keep gaps out of exported tracks',async()=>{
   const {emptyReview,validateReview,recordingDistances,indexAtDistance,recordingParts,selectedGpx}=await core;
   const recording={points:[[152,-28,100],[152.001,-28,110],[152.002,-28,120],[152.01,-28,80],[152.011,-28,70]],gaps:[{afterIndex:2,distanceMetres:785}]};
@@ -367,4 +379,18 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   await fs.writeFile(path.join(dir,'one','glaciers.geojson'),originalGlaciers);
   await fs.writeFile(path.join(dir,'one','water.geojson'),'corrupted');
   assert.throws(()=>createReviewServer({dataDir:dir,vendorDir:vendor}),/water checksum/);
+});
+
+test('free GPX anchors survive backup validation without moving or trimming the recording',async()=>{
+  const {emptyReview,validateReview,sectionEndpoints,mergeReviews}=await core;
+  const m={datasetId:'gpx',cases:[{id:'walk',fullPointCount:3,bounds:[150,-30,154,-26],suggestedSegments:[{id:'s',name:'Walk',start:0,end:2}]}]};
+  const review=emptyReview(m),s=review.cases.walk.segments[0],recording={points:[[151,-28],[151.5,-28],[152,-28]]};
+  assert.deepEqual(sectionEndpoints(m.cases[0],s,recording),{start:[151,-28],end:[152,-28]});
+  s.endpoints={start:[151.1,-28.1],end:[152.1,-28.1]};
+  const loaded=validateReview(JSON.parse(JSON.stringify(review)),m);
+  assert.deepEqual(sectionEndpoints(m.cases[0],loaded.cases.walk.segments[0],recording),s.endpoints);
+  assert.deepEqual([s.start,s.end],[0,2]);assert.deepEqual(recording.points[0],[151,-28]);
+  const returned=sectionEndpoints(m.cases[0],s,recording);returned.end[0]=160;
+  assert.equal(s.endpoints.end[0],152.1,'returning anchors never hands out mutable review coordinates');
+  assert.deepEqual(mergeReviews(emptyReview(m),loaded,m,()=>'imported-anchor').cases.walk.segments.find(s=>s.endpoints).endpoints,s.endpoints);
 });

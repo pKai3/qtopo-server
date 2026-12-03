@@ -3,9 +3,42 @@
 // clouds/nodata unknown without blending them into clear observations.
 const R=6378137,WORLD=2*Math.PI*R,CLEAR=new Set([4,5,6]);
 const clamp=value=>Math.max(0,Math.min(1,value));
+const INF=1e20;
+// Exact squared Euclidean distance transform of a one-dimensional sampled
+// field. Retains the nearest seed so margins inherit its water strength.
+function distanceTransform(input,distances,nearest,vertices,breaks) {
+  let k=-1;
+  for(let q=0;q<input.length;q++) {
+    if(input[q]>=INF)continue;
+    let crossing=-Infinity;
+    while(k>=0) {
+      const p=vertices[k];crossing=((input[q]+q*q)-(input[p]+p*p))/(2*(q-p));
+      if(crossing>breaks[k])break;k--;
+    }
+    vertices[++k]=q;breaks[k]=k?crossing:-Infinity;breaks[k+1]=Infinity;
+  }
+  if(k<0){distances.fill(INF);nearest.fill(-1);return;}
+  k=0;
+  for(let q=0;q<input.length;q++) {
+    while(breaks[k+1]<q)k++;
+    const p=vertices[k];distances[q]=(q-p)*(q-p)+input[p];nearest[q]=p;
+  }
+}
 export const COPERNICUS_COST_MODEL=Object.freeze({water:'Outside mapped glaciers: SCL 6, otherwise clamp((NDWI - 0.1) / 0.4, 0, 1)',vegetation:'clamp((NDVI - 0.2) / 0.6, 0, 1)',snow:'SCL 11 is recognized snow/ice; spectral indices are ignored',unknownWeightFraction:0.5,unknownMaxCostPerMetre:2});
-export function copernicusInputBytes(input) {return (input?.tiles||[]).reduce((sum,tile)=>sum+(tile.pixels?.byteLength||0),0);}
-export function createCopernicusSampler(input) {
+export function copernicusInputBytes(input,{waterBufferMeters=0}={}) {
+  const tiles=input?.tiles||[],bytes=tiles.reduce((sum,tile)=>sum+(tile.pixels?.byteLength||0),0);
+  if(!bytes||!(waterBufferMeters>0))return bytes;
+  let width=256;
+  for(const tile of tiles) {
+    const pixelSize=WORLD/(2**tile.z*256),edge=Math.max(Math.abs(WORLD/2-tile.y*256*pixelSize),Math.abs(WORLD/2-(tile.y+1)*256*pixelSize));
+    width=Math.max(width,Math.min(2048,256+2*(Math.ceil(waterBufferMeters/(pixelSize/Math.cosh(edge/R)))+1)));
+  }
+  // Input RGBA + cached Float32 seeds/margins + one distance-transform scratch.
+  return bytes*3+width*width*10+width*40;
+}
+export function createCopernicusSampler(input,{waterBufferMeters=0,excludeWaterPoint}={}) {
+  if(!Number.isFinite(waterBufferMeters)||waterBufferMeters<0||waterBufferMeters>200)throw new Error('Satellite water margin must be between 0 and 200 metres');
+  if(excludeWaterPoint!==undefined&&typeof excludeWaterPoint!=='function')throw new Error('Invalid satellite water exclusion');
   const tiles=input?.tiles??[];
   if(!Array.isArray(tiles)||tiles.length>64)throw new Error('Copernicus routing requires at most 64 numeric tiles');
   const zoom=tiles[0]?.z??13,n=2**zoom,pixelSize=WORLD/(n*256),index=new Map();let validPixels=0,snowPixels=0;
@@ -20,7 +53,7 @@ export function createCopernicusSampler(input) {
       if(CLEAR.has(tile.pixels[i+2]))validPixels++;else if(tile.pixels[i+2]===11)snowPixels++;
     }
   }
-  function sample(gx,gy) {
+  function rawSample(gx,gy) {
     const x=Math.floor(gx),y=Math.floor(gy),tile=index.get(`${Math.floor(x/256)},${Math.floor(y/256)}`);
     if(!tile)return null;
     const offset=((y%256)*256+x%256)*4,p=tile.pixels;
@@ -30,8 +63,59 @@ export function createCopernicusSampler(input) {
     const ndwi=p[offset]*2/255-1,ndvi=p[offset+1]*2/255-1;
     return {water:p[offset+2]===6?1:clamp((ndwi-.1)/.4),vegetation:clamp((ndvi-.2)/.6)};
   }
-  function segment(a,b,excludeWater) {
-    if(!tiles.length)return {water:0,vegetation:0,known:0,unknown:1,snow:0};
+  const groundPixelSize=gy=>pixelSize/Math.cosh((WORLD/2-gy*pixelSize)/R),seedTiles=new Map(),marginTiles=new Map();
+  const halos=new Map();let plannedCells=0;
+  if(waterBufferMeters)for(const tile of tiles) {
+    const spacing=Math.min(groundPixelSize(tile.y*256),groundPixelSize((tile.y+1)*256)),halo=Math.ceil(waterBufferMeters/spacing)+1,width=256+halo*2;
+    plannedCells+=width*width;
+    if(width>2048||plannedCells>64000000)throw new Error('Satellite water margins exceed the bounded imagery-grid budget');
+    halos.set(`${tile.x},${tile.y}`,halo);
+  }
+  function seedAt(x,y) {
+    const tx=Math.floor(x/256),ty=Math.floor(y/256),key=`${tx},${ty}`;
+    if(!index.has(key))return 0;
+    if(!seedTiles.has(key)) {
+      const values=new Float32Array(256*256);
+      for(let row=0;row<256;row++)for(let col=0;col<256;col++) {
+        const gx=tx*256+col,gy=ty*256+row,value=rawSample(gx,gy)?.water??0;
+        if(value&&!(excludeWaterPoint?.([(gx+.5)*pixelSize-WORLD/2,WORLD/2-(gy+.5)*pixelSize])))values[row*256+col]=value;
+      }
+      seedTiles.set(key,values);
+    }
+    return seedTiles.get(key)[(y-ty*256)*256+x-tx*256];
+  }
+  function marginAt(x,y) {
+    const tx=Math.floor(x/256),ty=Math.floor(y/256),key=`${tx},${ty}`;
+    if(!waterBufferMeters||!index.has(key))return 0;
+    if(!marginTiles.has(key)) {
+      const halo=halos.get(key),width=256+2*halo,x0=tx*256-halo,y0=ty*256-halo;
+      const horizontal=new Float64Array(width*width),nearestX=new Uint16Array(width*width),line=new Float64Array(width),distances=new Float64Array(width),nearest=new Int32Array(width),vertices=new Int32Array(width),breaks=new Float64Array(width+1),values=new Float32Array(256*256);
+      for(let row=0;row<width;row++) {
+        for(let col=0;col<width;col++)line[col]=seedAt(x0+col,y0+row)>0?0:INF;
+        distanceTransform(line,distances,nearest,vertices,breaks);
+        horizontal.set(distances,row*width);for(let col=0;col<width;col++)nearestX[row*width+col]=Math.max(0,nearest[col]);
+      }
+      for(let col=halo;col<halo+256;col++) {
+        for(let row=0;row<width;row++)line[row]=horizontal[row*width+col];
+        distanceTransform(line,distances,nearest,vertices,breaks);
+        for(let row=halo;row<halo+256;row++)if(nearest[row]>=0&&Math.sqrt(distances[row])*groundPixelSize(y0+row+.5)<=waterBufferMeters+1e-6) {
+          const sy=nearest[row],sx=nearestX[sy*width+col];values[(row-halo)*256+col-halo]=seedAt(x0+sx,y0+sy);
+        }
+      }
+      marginTiles.set(key,values);
+    }
+    return marginTiles.get(key)[(y-ty*256)*256+x-tx*256];
+  }
+  function sample(gx,gy) {
+    const value=rawSample(gx,gy),margin=value?.snow?0:marginAt(Math.floor(gx),Math.floor(gy));
+    return {water:Math.max(value?.water??0,margin),waterMargin:Math.max(0,margin-(value?.water??0)),vegetation:value?.vegetation??0,known:!!value,snow:!!value?.snow};
+  }
+  function sampleProjected(p) {
+    const value=sample((p[0]+WORLD/2)/pixelSize,(WORLD/2-p[1])/pixelSize);
+    if(excludeWaterPoint?.(p)){value.water=0;value.waterMargin=0;}
+    return {...value,unknown:!value.known};
+  }
+  function segment(a,b,excludeWater,{extraCuts=[],vegetationFactor=()=>1,unknownCost,onWaterInterval,snowOverlap}={}) {
     const from=[(a[0]+WORLD/2)/pixelSize,(WORLD/2-a[1])/pixelSize],to=[(b[0]+WORLD/2)/pixelSize,(WORLD/2-b[1])/pixelSize],cuts=[0,1];
     for(let axis=0;axis<2;axis++) {
       const delta=to[axis]-from[axis];if(!delta)continue;
@@ -39,16 +123,33 @@ export function createCopernicusSampler(input) {
       if(high-low>65536)throw new Error('Copernicus routing segment exceeds its bounded pixel traversal');
       for(let edge=Math.floor(low)+1;edge<high;edge++)cuts.push((edge-from[axis])/delta);
     }
-    cuts.sort((a,b)=>a-b);const result={water:0,vegetation:0,known:0,unknown:0,snow:0};
+    cuts.push(...extraCuts);cuts.sort((a,b)=>a-b);const result={water:0,vegetation:0,known:0,unknown:0,snow:0};
+    if(unknownCost)result.unknownCost=0;
+    if(snowOverlap)result.snowOverlap=0;
     for(let i=1;i<cuts.length;i++) {
       const fraction=cuts[i]-cuts[i-1];if(fraction<=0)continue;
       const t=(cuts[i]+cuts[i-1])/2,value=sample(from[0]+(to[0]-from[0])*t,from[1]+(to[1]-from[1])*t);
-      if(value){result.known+=fraction;result.snow+=value.snow?fraction:0;
-        result.water+=fraction*value.water*(value.water&&excludeWater?1-clamp(excludeWater(cuts[i-1],cuts[i])):1);
-        result.vegetation+=fraction*value.vegetation;}else result.unknown+=fraction;
+      if(value.water>0)onWaterInterval?.(cuts[i-1],cuts[i]);
+      if(value.known){result.known+=fraction;result.snow+=value.snow?fraction:0;}else result.unknown+=fraction;
+      if(value.snow&&snowOverlap)result.snowOverlap+=fraction*clamp(snowOverlap(cuts[i-1],cuts[i]));
+      const excluded=value.water&&(excludeWater?clamp(excludeWater(cuts[i-1],cuts[i])):Number(!!excludeWaterPoint?.([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t])));
+      result.water+=fraction*value.water*(1-excluded);
+      const factor=clamp(vegetationFactor(t));
+      result.vegetation+=fraction*value.vegetation*factor;
+      if(unknownCost&&!value.known)result.unknownCost+=fraction*unknownCost(factor);
     }
     return result;
   }
-  return {segment,tileCount:tiles.length,validPixels,snowPixels,unknownPixels:tiles.length*256*256-validPixels-snowPixels,
+  function waterIntervals(a,b,excluded=[]) {
+    const intervals=[];
+    segment(a,b,undefined,{onWaterInterval(from,to){
+      let start=from;
+      for(const [low,high]of excluded){if(high<=start)continue;if(low>=to)break;if(low>start)intervals.push([start,Math.min(low,to)]);start=Math.max(start,high);if(start>=to)break;}
+      if(start<to)intervals.push([start,to]);
+    }});
+    const merged=[];for(const interval of intervals){const last=merged.at(-1);if(last&&interval[0]<=last[1]+1e-10)last[1]=Math.max(last[1],interval[1]);else merged.push(interval);}
+    return merged;
+  }
+  return {segment,waterIntervals,sampleProjected,waterBufferMeters,zoom,pixelSize,groundPixelSizeMeters:p=>pixelSize/Math.cosh(p[1]/R),tileCount:tiles.length,validPixels,snowPixels,unknownPixels:tiles.length*256*256-validPixels-snowPixels,
     provenance:input?.provenance?structuredClone(input.provenance):null};
 }

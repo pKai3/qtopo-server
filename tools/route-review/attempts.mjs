@@ -95,7 +95,8 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     // it (or a failed/partial leg) into an answer that can be reused/exported.
     if (Boolean(result.overrides?.length) !== straight || mergeRouteLegResults({start:anchors[index], end:anchors[index + 1]}, [result]).status !== 'ok') return;
     const key = legKey(job, index), bytes = key.length * 2 + result.points.length * 128
-      + (result.travelSegments?.length || 0) * 128 + JSON.stringify(result.assumptions ?? null).length * 2 + 4096;
+      + (result.travelSegments?.length || 0) * 128 + JSON.stringify(result.assumptions ?? null).length * 2
+      + JSON.stringify(result.anchorEscapes??[]).length*2+JSON.stringify(result.warnings??[]).length*2+4096;
     if (bytes > LEG_CACHE_BYTES) return;
     if (legCache.has(key)) { legCacheBytes -= legCache.get(key).bytes; legCache.delete(key); }
     legCache.set(key, {result:structuredClone(result), bytes}); legCacheBytes += bytes;
@@ -309,7 +310,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
         // Reserve the bounded cache's possible growth while workers run, not
         // just the legs retained before this generation started.
         heatmapBytes:routingPreferenceData(plan, plan.settings).heatmap?.data?.byteLength || 0,
-        copernicusBytes:copernicusInputBytes(routingPreferenceData(plan,plan.settings).copernicus),reservedBytes, retainedBytes:LEG_CACHE_BYTES, sharedMemory, maxWorkers, memoryBudgetBytes});
+        copernicusBytes:copernicusInputBytes(routingPreferenceData(plan,plan.settings).copernicus,{waterBufferMeters:plan.settings?.useCopernicusWater?plan.settings.satelliteWaterBufferMeters:0}),reservedBytes, retainedBytes:LEG_CACHE_BYTES, sharedMemory, maxWorkers, memoryBudgetBytes});
       if(admission.waitingForMemory) {
         for(const job of jobs)if(!cache.has(job.key))pending.set(job.key,{status:'queued',message:'Scoring the recording before route calculation…'});
         onUpdate();
@@ -339,7 +340,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       const inputs = routingPreferenceData(value, value.settings);
       const scope = JSON.stringify([value.caseId, dataKey, value.grid, value.settings, inputId(value.buffer), inputId(value.water), inputId(inputs.trails),
         inputId(inputs.heatmap), inputId(inputs.heatmap?.data), inputs.heatmap && [inputs.heatmap.source, inputs.heatmap.revision, inputs.heatmap.activity],
-        inputId(inputs.glaciers),inputId(inputs.copernicus),inputs.copernicus?.provenance,
+        inputId(inputs.glaciers),inputId(inputs.vegetation),inputId(inputs.copernicus),inputs.copernicus?.provenance,
         inputs.copernicus?.tiles?.map(tile=>[tile.z,tile.x,tile.y,inputId(tile.pixels)])]);
       // Resource changes restart only unfinished work; completed route cache
       // keys stay independent of scheduling. A new scorer must not start next

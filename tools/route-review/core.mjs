@@ -17,8 +17,8 @@ export function visibleContourInterval(c, zoom, requested='auto') {
 }
 
 export function sectionEndpoints(c, section, recording) {
-  if (isEndpointCase(c)) {
-    const anchors=c.userStudy&&section.endpoints?section.endpoints:c.endpoints;
+  if (section.endpoints || isEndpointCase(c)) {
+    const anchors=section.endpoints||c.endpoints;
     return { start: [...anchors.start], end: [...anchors.end] };
   }
   return { start: recording.points[section.start].slice(0, 2), end: recording.points[section.end].slice(0, 2) };
@@ -157,7 +157,7 @@ export function validateReview(value, manifest) {
     if (!Array.isArray(segments) || segments.length > 50 || (endpoint && !segments.length)) throw new Error('Invalid selected sections');
     const prior=manifest.previousSuggestions?.[value.datasetId]?.[c.id];
     if(!endpoint && value.datasetId!==manifest.datasetId && prior && JSON.stringify(prior)!==JSON.stringify(c.suggestedSegments)) {
-      const untouched=s=>prior.some(p=>s.id===p.id && s.name===p.name && s.start===p.start && s.end===p.end && !s.notes && !(s.waypoints?.length) && !(s.ignoredSummits?.length) && !(s.straightLegs?.length));
+      const untouched=s=>prior.some(p=>s.id===p.id && s.name===p.name && s.start===p.start && s.end===p.end && !s.notes && !(s.waypoints?.length) && !(s.ignoredSummits?.length) && !(s.straightLegs?.length) && !s.endpoints);
       // Only refresh the complete old default set. If a user removed or edited
       // one of several suggestions, adding the whole new set would revive it.
       if(prior.length && prior.every(p=>segments.some(s=>s.id===p.id&&untouched(s)))) {
@@ -191,7 +191,7 @@ export function validateReview(value, manifest) {
           ...(w.positionMode!==undefined?{positionMode:w.positionMode}:{}),...(w.positionMode==='gpx'?{gpxAnchor:{afterIndex:w.gpxAnchor.afterIndex,fraction:w.gpxAnchor.fraction}}:{})};
       })};
       if(s.endpoints!==undefined) {
-        if(!endpoint||!c.userStudy||!s.endpoints||Object.keys(s.endpoints).length!==2
+        if(!s.endpoints||Object.keys(s.endpoints).length!==2
           ||!['start','end'].every(key=>{const p=s.endpoints[key];return Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&Math.abs(p[0])<=180&&Math.abs(p[1])<85.051129;})
           ||distance(s.endpoints.start,s.endpoints.end)<0.01)throw new Error('Invalid study endpoints');
         selected.endpoints={start:[...s.endpoints.start],end:[...s.endpoints.end]};
@@ -324,14 +324,17 @@ export function selectedGpx(entry, recording) {
 }
 
 const escapeXml = text => String(text).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
-export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from the selected DEM. Not a surveyed walking track.', {overrides=[]}={}) {
+export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from the selected DEM. Not a surveyed walking track.', {overrides=[],anchorEscapes=[]}={}) {
   if (route.points.length < 2) throw new Error('Add at least two points before exporting');
   if(!Array.isArray(overrides)||overrides.length>101||overrides.some(leg=>!Number.isInteger(leg.startPointIndex)||leg.startPointIndex<0||leg.endPointIndex!==leg.startPointIndex+1||leg.endPointIndex>=route.points.length))throw new Error('Invalid exported straight-line overrides');
+  if(!Array.isArray(anchorEscapes)||anchorEscapes.length>102||anchorEscapes.some(item=>!Array.isArray(item.ranges)||item.ranges.length>2||item.ranges.some(r=>!Number.isInteger(r.startPointIndex)||!Number.isInteger(r.endPointIndex)||r.startPointIndex<0||r.endPointIndex<=r.startPointIndex||r.endPointIndex>=route.points.length)))throw new Error('Invalid exported anchor exits');
+  const escapeRanges=anchorEscapes.flatMap(item=>item.ranges);
+  const escapeNote=escapeRanges.length?` Automatic anchor exits cross an excluded area to reach valid routing terrain: ${escapeRanges.map(r=>`points ${r.startPointIndex+1}–${r.endPointIndex+1}`).join('; ')}. These marked connectors relax water or ground-slope restrictions locally; they do not establish a safe crossing.`:'';
   const directPoints=new Set(overrides.flatMap(leg=>[leg.startPointIndex,leg.endPointIndex]));
   const overrideNote=overrides.length?` User-directed straight-line overrides, not terrain/water-verified: ${overrides.map(leg=>`points ${leg.startPointIndex+1}–${leg.endPointIndex+1}`).join('; ')}. Missing elevations on these edges are omitted.`:'';
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description+overrideNote)}</desc></metadata><trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map((p,i) => {
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description+overrideNote+escapeNote)}</desc></metadata><trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map((p,i) => {
     const z = sample(p);
     if (z === null&&!directPoints.has(i)) throw new Error('Route leaves the available elevation data');
-    return `<trkpt lat="${p[1].toFixed(7)}" lon="${p[0].toFixed(7)}">${z===null?'':`<ele>${z.toFixed(2)}</ele>`}</trkpt>`;
+    return `<trkpt lat="${p[1].toFixed(7)}" lon="${p[0].toFixed(7)}">${z===null?'':`<ele>${z.toFixed(2)}</ele>`}${escapeRanges.some(r=>i>=r.startPointIndex&&i<=r.endPointIndex)?'<cmt>Anchor exit: locally relaxed exclusion</cmt>':''}</trkpt>`;
   }).join('\n')}\n</trkseg></trk></gpx>\n`;
 }

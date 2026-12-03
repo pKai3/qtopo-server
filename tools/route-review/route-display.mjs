@@ -1,5 +1,5 @@
 import {recordingDistances} from './core.mjs';
-export const ROUTE_COLORS=Object.freeze({trail:'#216fbb',heatmap:'#df8a1d',bushbash:'#7550b3'});
+export const ROUTE_COLORS=Object.freeze({trail:'#216fbb',heatmap:'#df8a1d',bushbash:'#7550b3','anchor-escape':'#c76516'});
 export const OVERRIDE_COLOR='#a34268';
 export const PENDING_ROUTE_COLOR='#7550b3';
 export const ENDPOINT_COLOR='#c26a31';

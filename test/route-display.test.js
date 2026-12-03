@@ -7,7 +7,7 @@ test('route colours use verified edge modes, share exact joins and never paint o
   const features=routeDisplayFeatures({status:'ok',points,travelSegments},{selected:true});
   assert.deepEqual(features.map(f=>f.properties.travelMode),['trail','heatmap','bushbash']);
   assert.deepEqual(features.map(f=>f.geometry.coordinates),[points.slice(0,3),points.slice(2,5),points.slice(4,7)]);
-  assert.ok(features.every(f=>f.properties.selected));assert.equal(new Set(Object.values(ROUTE_COLORS)).size,3);
+  assert.ok(features.every(f=>f.properties.selected));assert.equal(new Set(Object.values(ROUTE_COLORS)).size,4);
   assert.deepEqual(routeDisplayFeatures({status:'running'}),[]);
 });
 

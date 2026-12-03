@@ -79,11 +79,12 @@ function coverageRequest(value,snapshot) {
   if(!Number.isInteger(marginMetres)||marginMetres<100||marginMetres>2000)throw error('Terrain margin must be 100–2,000 metres');
   const endpoint=c.kind==='endpoints',ranges=[],requiredPoints=[];
   for(const s of value.segments) {
-    if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).some(k=>!(endpoint?['endpoints','waypoints']:['start','end','waypoints']).includes(k)))throw error('Invalid coverage section');
-    if(endpoint) {
+    if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).some(k=>!(endpoint?['endpoints','waypoints']:['start','end','endpoints','waypoints']).includes(k)))throw error('Invalid coverage section');
+    if(endpoint||s.endpoints!==undefined) {
       if(!s.endpoints||Object.keys(s.endpoints).sort().join(',')!=='end,start'||!point(s.endpoints.start)||!point(s.endpoints.end))throw error('Invalid coverage endpoints');
       requiredPoints.push([...s.endpoints.start],[...s.endpoints.end]);
-    }else {
+    }
+    if(!endpoint) {
       if(!Number.isInteger(s.start)||!Number.isInteger(s.end)||s.start<0||s.start>=s.end||s.end>=c.fullPointCount)throw error('Coverage section is outside the original recording');
       ranges.push({start:s.start,end:s.end});
     }

@@ -26,7 +26,7 @@ export function fitPaddingForOverlays({width,height},overlays,margin=20) {
 
 export function routingFitPadding(mapElement) {
   const doc=mapElement.ownerDocument,view=doc.defaultView,viewport=mapElement.getBoundingClientRect();
-  const selector='#map-toolbar,#map-panel,#route-status,#elevation-panel,#elevation-panel-toggle,#map-panel-toggle,#map-fullscreen-toggle,#readout,#notice,.maplibregl-ctrl';
+  const selector='#map-toolbar,#map-panel,#route-status,#map-legend-drawer,#elevation-panel,#elevation-panel-toggle,#map-panel-toggle,#map-fullscreen-toggle,#readout,#notice,.maplibregl-ctrl';
   const overlays=[...doc.querySelectorAll(selector)].filter(element=>
     !element.closest('[hidden],[inert],[aria-hidden="true"]')&&element.getClientRects().length&&view.getComputedStyle(element).visibility!=='hidden'
   ).map(element=>{const r=element.getBoundingClientRect();return {

@@ -1,30 +1,35 @@
 export const WEIGHT_FIELDS = Object.freeze([
-  {key:'trailCost',label:'Trail cost multiplier',min:0.05,max:1,step:0.05,value:0.2,help:'0.2 charges 20% of normal distance, climb and descent on mapped trails. Off-track terrain penalties do not apply to the trail tread.'},
-  {key:'leaveTrail',label:'Leaving a trail',min:0,max:2000,step:25,value:100,help:'One-off cost each time the route leaves a mapped trail. 100 equals 100 m of flat off-track travel at the default distance weight. Set 0 to disable.'},
-  {key:'heatmapCost',label:'Strong heat cost multiplier',min:0.05,max:1,step:0.05,value:0.35,help:'Cost at full trace strength. Heat intensity and width both contribute; weaker traces get a smaller discount.'},
-  {key:'leaveHeatmap',label:'Leaving a Strava trace',min:0,max:2000,step:25,value:100,help:'Charged after following near a trace centre for roughly 24 m, then leaving it. Simple crossings are free; short gaps along the trace are tolerated. Required stops reset this history. Set 0 to disable. Applies in Strava and Both modes.'},
-  {key:'heatmapCenter',label:'Strava centre preference',min:0,max:30,step:1,value:6,help:'Higher favours the centre of each heat trace over its wide halo, including around bends. Applies in Strava and Both modes.'},
-  {key:'distance',label:'Distance',min:0.1,max:5,step:0.1,value:1,help:'Higher favours shorter routes.'},
-  {key:'ascent',label:'Ascent',min:0,max:40,step:1,value:14,help:'Cost per metre climbed; higher avoids extra climbing.'},
-  {key:'descent',label:'Descent',min:0,max:20,step:0.5,value:3,help:'Cost per metre descended.'},
-  {key:'crossSlope',label:'Sidehilling',min:0,max:40,step:1,value:12,help:'Higher avoids travel across a slope.'},
-  {key:'spur',label:'Spur preference',min:0,max:30,step:1,value:8,help:'Higher favours locally raised crests over their flanks.'},
-  {key:'gully',label:'Gully avoidance',min:0,max:30,step:1,value:8,help:'Higher avoids local depressions between banks.'},
-  {key:'steepGrade',label:'Steep grades',min:0,max:50,step:1,value:16,help:'Extra penalty beyond 35% uphill or downhill grade.'},
-  {key:'glaciers',label:'Glacier travel',min:0,max:10,step:0.25,value:1,help:'Extra cost per metre inside mapped glacier outlines. 1 adds the cost of one metre of flat travel; glacier travel remains possible.'},
-  {key:'copernicusWater',label:'Potential water',min:0,max:200,step:1,value:100,help:'Extra cost per metre of satellite water indication outside mapped glaciers. 100 strongly favours detours while remaining a soft cost. Recognized snow/ice is separate; mapped water remains a barrier. Cloud and missing imagery add half the enabled satellite weights, capped together at 2 per metre.'},
-  {key:'copernicusVegetation',label:'Vegetation',min:0,max:10,step:0.25,value:1,help:'Extra cost per metre of satellite vegetation indication, not verified passability. Recognized snow/ice is separate. Cloud and missing imagery add half the enabled satellite weights, capped together at 2 per metre.'},
+  {key:'water',label:'Mapped water avoidance',min:0,max:100,step:1,value:100,help:'Below 100%: cost = metres inside mapped water or its margin × 100 × p / (100 − p), where p is the slider percentage. At 100%: no crossing, except marked local exits for blocked anchors or explicit straight-line overrides. Trails and Strava do not reduce water costs.'},
+  {key:'trailCost',label:'Trail cost multiplier',min:0.05,max:1,step:0.05,value:0.2,help:'Cost = multiplier × (distance cost + ascent cost + descent cost) on a mapped trail. Terrain and vegetation costs become zero on the trail. Water, glacier and snow costs remain.'},
+  {key:'leaveTrail',label:'Leaving a trail',min:0,max:2000,step:25,value:100,help:'Cost = weight × number of trail departures. Charged once each time the route leaves a mapped trail. Zero removes this cost.'},
+  {key:'heatmapCost',label:'Strong heat cost multiplier',min:0.05,max:1,step:0.05,value:0.35,help:'Terrain cost = normal terrain cost × [1 − (1 − multiplier) × trace strength]. Strength ranges from 0 to 1. Vegetation cost = normal vegetation cost × (1 − strength), so full strength makes it zero. Water and snow costs remain.'},
+  {key:'leaveHeatmap',label:'Leaving a Strava trace',min:0,max:2000,step:25,value:100,help:'Cost = weight × committed trace exits. An exit is charged after following a trace centre for about 24 m. Simply crossing adds nothing; short aligned gaps are tolerated. Required stops reset this history.'},
+  {key:'heatmapCenter',label:'Strava centre preference',min:0,max:30,step:1,value:6,help:'Cost = weight × distance × average offset from trace centre, measured in trace widths. Zero removes this preference; higher weights favour trace centres.'},
+  {key:'distance',label:'Distance',min:0.1,max:5,step:0.1,value:1,help:'Cost = weight × ground distance in metres, then trail or Strava discounts apply. Higher weights favour shorter routes.'},
+  {key:'ascent',label:'Ascent',min:0,max:40,step:1,value:14,help:'Cost = weight × cumulative ascent in metres, then trail or Strava discounts apply. Off or zero removes this cost.'},
+  {key:'descent',label:'Descent',min:0,max:20,step:0.5,value:3,help:'Cost = weight × cumulative descent in metres, then trail or Strava discounts apply. Off or zero removes this cost.'},
+  {key:'crossSlope',label:'Sidehilling',min:0,max:40,step:1,value:12,help:'Cost = weight × distance × average absolute cross-slope grade. Grade is rise/run across the route. Trails remove this cost; Strava discounts it.'},
+  {key:'spur',label:'Spur preference',min:0,max:30,step:1,value:8,help:'Cost = weight × distance × average flank score (0–1). Raised spurs score lower than their sloping flanks; flat ground scores zero. Trails remove this cost; Strava discounts it.'},
+  {key:'gully',label:'Gully avoidance',min:0,max:30,step:1,value:8,help:'Cost = weight × distance × average gully strength. Strength = local depth below the banks / sampling radius. Trails remove this cost; Strava discounts it.'},
+  {key:'steepGrade',label:'Steep grades',min:0,max:50,step:1,value:16,help:'Cost = weight × sum of [segment metres × max(0, absolute grade − 0.35)²]. Grade is rise/run. Trails remove this cost; Strava discounts it. Slope limits still apply.'},
+  {key:'glaciers',label:'Glacier travel',min:0,max:10,step:0.25,value:1,help:'Ice cost = distance × max(mapped weight × mapped ice, satellite weight × satellite ice). Each enabled ice flag is 0 or 1; overlap pays the higher cost once. This slider sets the mapped weight. Crossing remains possible.'},
+  {key:'vegetation',label:'Mapped vegetation',min:0,max:10,step:0.25,value:1,help:'Cost = weight × metres inside mapped vegetation × (1 − Strava strength). Strength ranges from 0 to 1. Mapped trails set this cost to zero. Broad vegetation polygons do not measure bush thickness.'},
+  {key:'copernicusWater',label:'Satellite water avoidance',min:0,max:100,step:1,value:100,help:'Below 100%: cost = distance × water signal × 100 × p / (100 − p), where p is the slider percentage and signal ranges from 0 to 1. At 100%: no crossing of detected water or its margin, except marked local anchor exits or explicit straight-line overrides. Mapped glaciers and recognized snow/ice are excluded from the signal.'},
+  {key:'copernicusVegetation',label:'Vegetation',min:0,max:10,step:0.25,value:1,help:'Cost = weight × distance × vegetation signal × (1 − Strava strength). Signal = clamp((NDVI − 0.2) / 0.6, 0, 1). Mapped trails set this cost to zero. This is a vegetation signal, not percentage cover or bush thickness.'},
+  {key:'copernicusSnow',label:'Satellite snow / ice',min:0,max:10,step:0.25,value:1,help:'Ice cost = distance × max(mapped weight × mapped ice, satellite weight × satellite ice). Each enabled ice flag is 0 or 1; overlap pays the higher cost once. This slider sets the satellite weight. SCL 11 includes seasonal snow. Crossing remains possible.'},
 ]);
 export const DEFAULT_WEIGHTS = Object.freeze(Object.fromEntries(WEIGHT_FIELDS.map(f=>[f.key,f.value])));
 export const SLOPE_LIMIT = Object.freeze({min:1,max:89,step:1,value:45});
+export const WATER_BUFFER_METERS = Object.freeze({min:0,max:200,step:5,value:0});
 export function routingSettings(value) {
-  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,maxSlopeDegrees:SLOPE_LIMIT.value,maxRouteSlopeDegrees:30,useTrails:true,useHeatmap:false,useWater:true,useGlaciers:false,useCopernicusWater:false,useCopernicusVegetation:false,heatmapActivity:'all',heatmapSource:'global',heatmapRevision:''};
+  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,maxSlopeDegrees:SLOPE_LIMIT.value,maxRouteSlopeDegrees:30,useTrails:true,useHeatmap:false,useWater:true,useGlaciers:false,useVegetation:false,useCopernicusWater:false,useCopernicusVegetation:false,useCopernicusSnow:false,waterBufferMeters:0,satelliteWaterBufferMeters:0,heatmapActivity:'all',heatmapSource:'global',heatmapRevision:''};
   if(!value||typeof value!=='object'||Array.isArray(value)||!value.weights||typeof value.weights!=='object'
     ||Array.isArray(value.weights)||typeof value.smoothing!=='boolean')throw new Error('Invalid routing settings');
   if(Object.keys(value.weights).some(k=>!WEIGHT_FIELDS.some(f=>f.key===k)))throw new Error('Unknown routing weight');
   const weights={};
   for(const field of WEIGHT_FIELDS) {
-    const n=value.weights[field.key]??(['trailCost','heatmapCost','leaveTrail','leaveHeatmap','heatmapCenter','glaciers','copernicusWater','copernicusVegetation'].includes(field.key)?field.value:undefined);
+    const raw=value.weights[field.key]??(['water','trailCost','heatmapCost','leaveTrail','leaveHeatmap','heatmapCenter','glaciers','vegetation','copernicusWater','copernicusVegetation','copernicusSnow'].includes(field.key)?field.value:undefined);
+    const n=field.key==='copernicusWater'&&typeof raw==='number'&&raw>100&&raw<=200?100:raw;
     if(!Number.isFinite(n)||n<field.min||n>field.max)throw new Error(`${field.label} weight must be between ${field.min} and ${field.max}`);
     weights[field.key]=n;
   }
@@ -35,10 +40,19 @@ export function routingSettings(value) {
     throw new Error(`Maximum ground slope must be between ${SLOPE_LIMIT.min}° and ${SLOPE_LIMIT.max}°`);
   const maxRouteSlopeDegrees=value.maxRouteSlopeDegrees??30;
   if(!Number.isFinite(maxRouteSlopeDegrees)||maxRouteSlopeDegrees<1||maxRouteSlopeDegrees>89)throw new Error('Maximum route slope must be between 1° and 89°');
-  for(const key of ['useTrails','useHeatmap','useWater','useGlaciers','useCopernicusWater','useCopernicusVegetation'])if(value[key]!==undefined&&typeof value[key]!=='boolean')throw new Error('Invalid routing consideration setting');
+  for(const key of ['useTrails','useHeatmap','useWater','useGlaciers','useVegetation','useCopernicusWater','useCopernicusVegetation','useCopernicusSnow'])if(value[key]!==undefined&&typeof value[key]!=='boolean')throw new Error('Invalid routing consideration setting');
+  const margins={};
+  for(const key of ['waterBufferMeters','satelliteWaterBufferMeters']) {
+    const metres=value[key]===undefined?0:value[key];
+    if(!Number.isFinite(metres)||metres<0||metres>WATER_BUFFER_METERS.max)throw new Error('Water margins must be between 0 and 200 metres');
+    margins[key]=metres;
+  }
   const heatmapActivity=value.heatmapActivity??'all';if(!isHeatmapActivity(heatmapActivity))throw new Error('Unknown heatmap routing activity');
   const heatmapSource=value.heatmapSource??'global',heatmapRevision=value.heatmapRevision??'';
   if(!isHeatmapSource(heatmapSource)||!isHeatmapRevision(heatmapRevision))throw new Error('Invalid heatmap routing source or revision');
-  return {weights,smoothing:value.smoothing,maxSlopeDegrees,maxRouteSlopeDegrees,useTrails:value.useTrails??true,useHeatmap:value.useHeatmap??false,useWater:value.useWater??true,useGlaciers:value.useGlaciers??false,useCopernicusWater:value.useCopernicusWater??false,useCopernicusVegetation:value.useCopernicusVegetation??false,heatmapActivity,heatmapSource,heatmapRevision};
+  return {weights,smoothing:value.smoothing,maxSlopeDegrees,maxRouteSlopeDegrees,useTrails:value.useTrails??true,useHeatmap:value.useHeatmap??false,useWater:value.useWater??true,useGlaciers:value.useGlaciers??false,useVegetation:value.useVegetation??false,useCopernicusWater:value.useCopernicusWater??false,useCopernicusVegetation:value.useCopernicusVegetation??false,useCopernicusSnow:value.useCopernicusSnow??false,...margins,heatmapActivity,heatmapSource,heatmapRevision};
 }
 import {isHeatmapActivity,isHeatmapSource,isHeatmapRevision} from './heatmap-options.mjs';
+
+// Both water sources share the same percentage curve; 100 is a barrier.
+export const waterAvoidanceCost = percent => percent >= 100 ? 0 : 100 * percent / (100 - percent);
