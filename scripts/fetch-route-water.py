@@ -218,7 +218,8 @@ class RegionalClient:
         with self.lock:
             if not force and time.monotonic()-self.last_report<.25: return
             self.last_report=time.monotonic()
-            self.progress('water',f'Downloading water · {self.completed}/{self.total} {self.unit} checked',
+            label='Downloading basemap tiles' if self.unit=='tiles' else 'Downloading mapped features'
+            self.progress('water',f'{label} · {self.completed}/{self.total} {self.unit} checked',
                           completed=self.completed,total=self.total,activeDownloads=self.active,
                           downloadWorkers=DOWNLOAD_WORKERS,downloadedBytes=self.downloaded,reusedBytes=self.reused,unit=self.unit,
                           chunks=[dict(chunk) for chunk in self.chunks])

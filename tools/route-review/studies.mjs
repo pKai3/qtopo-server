@@ -14,7 +14,7 @@ export function parseStudyCoordinate(text) {
 export function studyProgress(job) {
   const measurable=Number.isFinite(job.completed)&&job.total>0&&['download','water'].includes(job.phase);
   const percent=measurable&&job.state!=='error'?Math.min(100,Math.floor(100*job.completed/job.total)):null;
-  const label=job.state==='error'?job.message||'Preparation failed':job.phase==='download'?'Downloading terrain':job.phase==='water'?'Downloading water':job.message||job.state;
+  const label=job.state==='error'?job.message||'Preparation failed':job.phase==='download'?'Downloading terrain':job.phase==='water'?(job.unit==='tiles'?'Downloading basemap tiles':'Downloading mapped features'):job.message||job.state;
   const unit=['tiles','layers','chunks','sources'].includes(job.unit)?job.unit:job.phase==='water'?'sources':'chunks';
   const detail=[measurable?`${job.completed}/${job.total} ${unit} checked`:null,
     job.activeDownloads?`${job.activeDownloads}${job.downloadWorkers?`/${job.downloadWorkers}`:''} active`:null,job.downloadedBytes?`${(job.downloadedBytes/1024**2).toFixed(1)} MiB transferred`:null,
