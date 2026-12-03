@@ -58,6 +58,16 @@ export function studyBoundsFeature(bounds) {
   const [w,s,e,n]=bounds;
   return {type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[[w,s],[e,s],[e,n],[w,n],[w,s]]]}}]};
 }
+// A geographic mask is tiled and draped by the same renderer as the map. A
+// screen-space quadrilateral cannot follow the elevated edges of a 3D crop.
+export function studyExteriorFeature(bounds) {
+  if(!validStudyBounds(bounds))return empty();
+  const [w,s,e,n]=bounds,limit=85.0511287798066;
+  return {type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[
+    [[-180,-limit],[180,-limit],[180,limit],[-180,limit],[-180,-limit]],
+    [[w,s],[w,n],[e,n],[e,s],[w,s]],
+  ]}}]};
+}
 export function studyBoundsSize(bounds,spacing=1) {
   if(!validStudyBounds(bounds))return null;
   const [w,s,e,n]=bounds,height=(n-s)*METRES_PER_DEGREE,width=(e-w)*METRES_PER_DEGREE*Math.cos((s+n)*Math.PI/360);

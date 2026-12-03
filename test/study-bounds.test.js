@@ -62,6 +62,45 @@ function pointInPolygon([x,y],ring) {
 }
 const masked=(clip,point)=>clip==='inset(0)'||!!clip&&pointInPolygon(point,clipPoints(clip));
 
+test('the terrain mask shades geographic exteriors and leaves the entire study clear',async()=>{
+  const {studyExteriorFeature}=await boundsModule;
+  const bounds=[-123.3,50.1,-123.1,50.3];
+  const [world,hole]=studyExteriorFeature(bounds).features[0].geometry.coordinates;
+  for(const point of [[-123.2,50.2],[-123.299,50.299],[-123.101,50.101]]) {
+    assert.ok(pointInPolygon(point,world));assert.ok(pointInPolygon(point,hole),'interior remains a hole independent of camera and terrain height');
+  }
+  for(const point of [[-123.31,50.2],[-123.09,50.2],[-123.2,50.09],[-123.2,50.31],[153,-28]]) {
+    assert.ok(pointInPolygon(point,world));assert.equal(pointInPolygon(point,hole),false);
+  }
+  assert.equal(studyExteriorFeature(null).features.length,0);
+});
+
+test('3D exterior follows the terrain renderer through camera, bounds, style and mode changes',async t=>{
+  const {createStudyMap}=await import('../tools/route-review/study-map.mjs');
+  const original=global.document,children=[],events={};let terrain=true,style={},updates=0,projects=0;
+  global.document={createElement:()=>({style:{},classList:{toggle(){}},setAttribute(){}})};
+  t.after(()=>{global.document=original;});
+  const sources=new Map(),layers=new Map(),id='study-terrain-exterior';
+  const map={on:(name,fn)=>events[name]=fn,getContainer:()=>({clientWidth:800,clientHeight:600,append:el=>children.push(el)}),
+    getStyle:()=>style,getTerrain:()=>terrain?{source:'dem'}:null,isStyleLoaded:()=>false,
+    project:([x,y])=>{projects++;return {x:x*10,y:y*10};},getSource:key=>sources.get(key),getLayer:key=>layers.get(key),
+    addSource(key,value){sources.set(key,{...value,setData(data){this.data=data;updates++;}});},
+    addLayer(layer){layers.set(layer.id,structuredClone(layer));},
+    getLayoutProperty:(key,name)=>layers.get(key)?.layout?.[name],
+    setLayoutProperty(key,name,value){const layer=layers.get(key);layer.layout={...layer.layout,[name]:value};}};
+  const controller=createStudyMap({map}),bounds=[1,2,3,4];controller.setOutside(bounds,true);
+  assert.equal(layers.get(id).type,'fill');assert.equal(layers.get(id).layout.visibility,'visible');
+  assert.equal(children[0].hidden,true,'screen-space filter must not cover elevated terrain');assert.equal(projects,0);
+  events.render();events.render();assert.equal(updates,0,'camera movement does not rebuild geographic geometry');
+  controller.setOutside([1,2,3,5],true);assert.equal(updates,1);assert.ok(sources.get(id).data.features[0].geometry.coordinates[1].some(p=>p[1]===5));
+  terrain=false;events.render();assert.equal(layers.get(id).layout.visibility,'none');assert.equal(children[0].hidden,false);
+  terrain=true;events.render();assert.equal(layers.get(id).layout.visibility,'visible');assert.equal(children[0].hidden,true);
+  controller.setOutside(bounds,false);assert.equal(layers.get(id).layout.visibility,'none');assert.equal(children[0].hidden,true);
+  controller.setOutside(bounds,true);sources.clear();layers.clear();style=undefined;events.render();assert.equal(sources.size,0);
+  style={};events['style.load']();assert.equal(layers.get(id).layout.visibility,'visible','replacement style reinstates the terrain mask while tiles load');
+  controller.setOutside(null,true);assert.equal(layers.get(id).layout.visibility,'none');assert.equal(children[0].hidden,true);
+});
+
 test('z15–18 interiors remove the exterior filter and high-zoom edge clips stay inside the viewport',async()=>{
   const {outsideBoundsClip}=await boundsModule;
   const bounds=[152.5,-28.5,153,-28],width=1300,height=800;

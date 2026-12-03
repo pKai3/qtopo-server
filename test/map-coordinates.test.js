@@ -149,6 +149,12 @@ test('a changing style or raster-only map leaves the layer blank, including in a
   assert.deepEqual(shown, { position: map.ground, layer: '' });
 });
 
+test('terrain exterior shading does not obscure the physical hover description',async()=>{
+  const {hoveredLayerName}=await import('../public/map-coordinates.mjs'),map=fixture();
+  map.features=[{layer:{id:'study-terrain-exterior',source:'study-terrain-exterior',type:'fill'}},{layer:{id:'Land Features/Wooded Area',type:'fill'}}];
+  assert.equal(hoveredLayerName(map,{x:0,y:0}),'Land Features / Wooded Area');
+});
+
 test('a stationary pointer is reprojected when the map zooms, pans or resizes', async () => {
   const { attachMapCoordinates } = await import('../public/map-coordinates.mjs');
   const map = fixture(), stop = attachMapCoordinates({ map, element: map.element });

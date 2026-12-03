@@ -1,5 +1,5 @@
 import { draftLabel } from './study-draft.mjs';
-import { studyBoundsFeature, studyBoundsHandles, resizeStudyBounds, outsideBoundsClip } from './study-bounds.mjs';
+import { studyBoundsFeature, studyExteriorFeature, studyBoundsHandles, resizeStudyBounds, outsideBoundsClip, validStudyBounds } from './study-bounds.mjs';
 
 const empty=()=>({type:'FeatureCollection',features:[]});
 export function withStudyContourExclusion(url,bounds) {
@@ -98,6 +98,30 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
   let active=false,integrated=false,preserveMap=false,original,camera,provider,revision=0,selectionRevision=0,controller,points=[],markers=[],options={},chunks=[];
   const styles=new Map();
   const boundMarkers=new Map();let exterior,draggingBounds=null,outside={};
+  const exteriorId='study-terrain-exterior';let exteriorSource,exteriorBounds;
+  function drawTerrainExterior(bounds) {
+    if(!bounds&&!map.getLayer?.(exteriorId))return;
+    let source=map.getSource(exteriorId);
+    if(bounds&&!source) {
+      // getStyle is absent until the style can accept sources. isStyleLoaded
+      // also waits for every tile, which would leave the mask missing on a pan.
+      if(!map.getStyle?.())return;
+      map.addSource(exteriorId,{type:'geojson',data:studyExteriorFeature(bounds),maxzoom:16,tolerance:0});
+      source=map.getSource(exteriorId);exteriorSource=source;exteriorBounds=bounds.join(',');
+    }
+    if(bounds&&source) {
+      const key=bounds.join(',');
+      if(source!==exteriorSource||key!==exteriorBounds) {
+        source.setData(studyExteriorFeature(bounds));exteriorSource=source;exteriorBounds=key;
+      }
+      if(!map.getLayer(exteriorId))map.addLayer({id:exteriorId,type:'fill',source:exteriorId,
+        paint:{'fill-color':'#e0e3de','fill-opacity':.8,'fill-antialias':false}});
+    }
+    if(map.getLayer(exteriorId)) {
+      const visibility=bounds?'visible':'none';
+      if(map.getLayoutProperty(exteriorId,'visibility')!==visibility)map.setLayoutProperty(exteriorId,'visibility',visibility);
+    }
+  }
   function drawExterior() {
     if(!exterior&&map.getContainer){
       exterior=document.createElement('div');exterior.className='study-bounds-exterior';exterior.setAttribute('aria-hidden','true');
@@ -108,7 +132,12 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     if(!exterior)return;
     const container=map.getContainer(),selection=active?options:outside;
     const hasArea=!active||options.areaOnly||points.length>1;
-    const clip=hasArea&&selection.greyOutside&&selection.bounds?outsideBoundsClip(selection.bounds,p=>map.project(p),container.clientWidth,container.clientHeight):null;
+    const bounds=hasArea&&selection.greyOutside&&validStudyBounds(selection.bounds)?selection.bounds:null;
+    const terrain=!!map.getTerrain?.();
+    // Use a terrain-draped grey wash in 3D, including terrain occlusion. The
+    // flat-map grayscale backdrop remains exact only without an elevation mesh.
+    drawTerrainExterior(terrain?bounds:null);
+    const clip=bounds&&!terrain?outsideBoundsClip(bounds,p=>map.project(p),container.clientWidth,container.clientHeight):null;
     const next=clip||'';
     if(exterior.style.clipPath!==next)exterior.style.clipPath=next;
     if(exterior.hidden!==!clip)exterior.hidden=!clip;
@@ -147,6 +176,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
   // A move event precedes the corresponding canvas frame. Update after that
   // frame is drawn so the filter cannot jump ahead of the map during a zoom.
   map.on('render',drawExterior);
+  map.on('style.load',drawExterior);
   function draw() {
     if(!active)return;
     map.getSource('study-downloads')?.setData(downloadChunks(chunks));

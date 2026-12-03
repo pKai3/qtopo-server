@@ -1,4 +1,4 @@
-const INTERNAL_LAYERS = /^(?:routing-evidence-|study-(?:bounds|draft|download|context)|qld-context|shared-map-regions|(?:attempts|sections|alternatives|boundary|recorded|gaps|anchor-escapes|overrides|vertices|ends|end-labels|waypoints|waypoint-labels)(?:$|-))/;
+const INTERNAL_LAYERS = /^(?:routing-evidence-|study-(?:bounds|draft|download|context|terrain-exterior)|qld-context|shared-map-regions|(?:attempts|sections|alternatives|boundary|recorded|gaps|anchor-escapes|overrides|vertices|ends|end-labels|waypoints|waypoint-labels)(?:$|-))/;
 
 function layerName(id) {
   return id.replace(/^study-base-/, '').replace(/^(?:world|qld|nsw|canada|vic):/, '')

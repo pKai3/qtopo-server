@@ -36,3 +36,6 @@
 .map-copy-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none}
 @keyframes map-copy-wave{from{opacity:.95;transform:scale(.2)}to{opacity:0;transform:scale(1.6)}}
 @media(prefers-reduced-motion:reduce){.map-copy-wave{display:none;animation:none}}
+.map-search-drawer>summary { cursor:pointer;color:#285b45;font-size:12px;font-weight:600; }
+.map-search-drawer[open]>summary { margin-bottom:6px; }
+.map-search-drawer>summary:focus-visible { outline:2px solid #285b45;outline-offset:3px;border-radius:2px; }
