@@ -12,11 +12,12 @@ export function parseStudyCoordinate(text) {
 }
 
 export function studyProgress(job) {
-  const measurable=Number.isFinite(job.completed)&&job.total>0&&['download','water'].includes(job.phase);
+  const measurable=Number.isFinite(job.completed)&&job.total>0&&['download','water','processing'].includes(job.phase);
   const percent=measurable&&job.state!=='error'?Math.min(100,Math.floor(100*job.completed/job.total)):null;
   const label=job.state==='error'?job.message||'Preparation failed':job.phase==='download'?'Downloading terrain':job.phase==='water'?(job.unit==='tiles'?'Downloading basemap tiles':'Downloading mapped features'):job.message||job.state;
   const unit=['tiles','layers','chunks','sources'].includes(job.unit)?job.unit:job.phase==='water'?'sources':'chunks';
-  const detail=[measurable?`${job.completed}/${job.total} ${unit} checked`:null,
+  const detail=[measurable?`${job.completed}/${job.total} ${unit} ${job.phase==='processing'?'processed':'checked'}`:null,
+    job.phase==='processing'&&job.processingWorkers?`${job.processingWorkers} processing workers`:null,
     job.activeDownloads?`${job.activeDownloads}${job.downloadWorkers?`/${job.downloadWorkers}`:''} active`:null,job.downloadedBytes?`${(job.downloadedBytes/1024**2).toFixed(1)} MiB transferred`:null,
     job.reusedBytes?`${(job.reusedBytes/1024**2).toFixed(1)} MiB from cache`:null,
     job.reused?`${job.reused} reused`:null,job.missingChunks?`${job.missingChunks} without DEM coverage`:null,job.retries?`${job.retries} retries`:null].filter(Boolean).join(' · ');

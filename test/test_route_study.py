@@ -179,11 +179,23 @@ class InputTests(TemporaryTest):
 
 class BudgetTests(TemporaryTest):
     def test_storage_walk_tolerates_atomic_chunk_directory_publication(self):
-        def walk(root,onerror,followlinks):
-            onerror(FileNotFoundError('A temporary chunk was just renamed'))
-            yield str(root),[],[]
-        with patch.object(study.os,'walk',side_effect=walk),patch.dict(os.environ,{'REVIEW_STUDIES_MIN_FREE_BYTES':'0'}):
+        with patch.object(study.os,'scandir',side_effect=FileNotFoundError('A temporary chunk was just renamed')),patch.dict(os.environ,{'REVIEW_STUDIES_MIN_FREE_BYTES':'0'}):
             study.storage_guard(self.root,None)()
+
+    def test_storage_checks_charge_allowances_and_refresh_before_rejecting(self):
+        with patch.dict(os.environ,{'REVIEW_STUDIES_MIN_FREE_BYTES':'0','REVIEW_STUDIES_MAX_BYTES':'100'}),patch.object(study.time,'monotonic',return_value=1) as clock,patch.object(study.os,'scandir',wraps=os.scandir) as scan:
+            guard=study.storage_guard(self.root,None)
+            guard(40);scans=scan.call_count
+            guard(40);self.assertEqual(scan.call_count,scans,'per-tile checks reuse the conservative charged total')
+            guard(40);self.assertGreater(scan.call_count,scans,'estimated exhaustion is checked against actual storage')
+            (self.root/'payload').write_bytes(b'x'*80)
+            with self.assertRaisesRegex(ValueError,'retained'):guard(70)
+            clock.return_value=7
+            with self.assertRaisesRegex(ValueError,'retained'):guard(21)
+            (self.root/'payload').unlink()
+            guard()
+            (self.root/'link').symlink_to(self.root/'missing')
+            with self.assertRaisesRegex(ValueError,'unexpected link'):guard()
 
     def test_single_raster_retry_uses_shared_transport_and_same_grid(self):
         calls=[]

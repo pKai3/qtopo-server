@@ -1130,30 +1130,48 @@ def storage_guard(job_dir, studies_dir):
         return int(value)
     min_free = limit('REVIEW_STUDIES_MIN_FREE_BYTES',MIN_FREE,0)
     max_retained = limit('REVIEW_STUDIES_MAX_BYTES',MAX_RETAINED,1)
+    root = studies_dir or job_dir
+    lock = threading.Lock()
+    estimated_used = None
+    checked_at = 0
+    def retained_bytes():
+        used = 0; seen = set(); pending = [root]
+        while pending:
+            directory = pending.pop()
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_symlink():
+                                raise ValueError('Study storage contains an unexpected link')
+                            if entry.is_dir(follow_symlinks=False):
+                                pending.append(entry.path)
+                            elif entry.is_file(follow_symlinks=False):
+                                info = entry.stat(follow_symlinks=False)
+                                identity = (info.st_dev,info.st_ino)
+                                if identity not in seen:
+                                    seen.add(identity); used += info.st_size
+                        except FileNotFoundError:
+                            pass  # Another chunk was atomically published.
+            except FileNotFoundError:
+                pass
+        return used
     def guard(extra=0):
-        if shutil.disk_usage(job_dir).free-extra < min_free:
-            raise ValueError(f'Terrain preparation needs at least {min_free/1024**3:g} GiB free on the study disk')
-        root = studies_dir or job_dir
-        used = 0; seen=set()
-        def walk_error(error):
-            if not isinstance(error,FileNotFoundError):
-                raise error
-        # Other chunk workers rename complete temporary directories while this
-        # walk is descending. Handle disappearing directories as well as files.
-        for parent,directories,files in os.walk(root,onerror=walk_error,followlinks=False):
-            for name in [*directories,*files]:
-                p=Path(parent)/name
-                try:
-                    if p.is_symlink():
-                        raise ValueError('Study storage contains an unexpected link')
-                    if p.is_file():
-                        stat=p.stat();identity=(stat.st_dev,stat.st_ino)
-                        if identity not in seen:
-                            seen.add(identity);used += stat.st_size
-                except FileNotFoundError:
-                    continue
-        if used+extra > max_retained:
-            raise ValueError('The retained study-data limit has been reached')
+        nonlocal estimated_used, checked_at
+        with lock:
+            if shutil.disk_usage(job_dir).free-extra < min_free:
+                raise ValueError(f'Terrain preparation needs at least {min_free/1024**3:g} GiB free on the study disk')
+            # Charge every requested allowance between scans, even if earlier
+            # work wrote less or nothing. This conservatively bounds our own
+            # writes without rescanning every retained study for every tile.
+            # Full checks, elapsed intervals and a possible limit hit always
+            # refresh the real size; an estimate alone never rejects work.
+            if (estimated_used is None or extra==0 or time.monotonic()-checked_at>=5 or
+                    estimated_used+extra>max_retained):
+                estimated_used = retained_bytes(); checked_at = time.monotonic()
+            if estimated_used+extra > max_retained:
+                raise ValueError('The retained study-data limit has been reached')
+            estimated_used += extra
     return guard
 
 

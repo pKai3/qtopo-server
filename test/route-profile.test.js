@@ -127,6 +127,8 @@ test('preparation progress reports verified chunks and keeps later processing in
   assert.equal(progress.percent,64);assert.match(progress.label,/64%/);assert.match(progress.detail,/16\/25 chunks checked · 8 active/);
   assert.equal(studyProgress({phase:'preparation',message:'Preparing contours',completed:25,total:25}).percent,null);
   assert.equal(studyProgress({phase:'water',completed:2,total:5}).percent,40);
+  const decoding=studyProgress({phase:'processing',message:'Decoding Mapterhorn elevation tiles',unit:'tiles',completed:6,total:12,processingWorkers:4});
+  assert.equal(decoding.percent,50);assert.match(decoding.detail,/6\/12 tiles processed · 4 processing workers/);
   const cached=studyProgress({phase:'water',unit:'tiles',completed:2,total:5,reusedBytes:3*1024**2});
   assert.match(cached.detail,/2\/5 tiles checked · 3.0 MiB from cache/);
   const failed=studyProgress({state:'error',phase:'download',message:'Invalid upstream elevations',completed:16,total:25,missingChunks:2});

@@ -34,23 +34,32 @@ export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new 
     const before=map.getLayer('boundary')?'boundary':undefined,s=context?.settings,d=context?.display;
     for(const id of ['water-fill','water-shore'])if(map.getLayer(id)) {
       map.setLayoutProperty(id,'visibility',s?.useWater&&d.water?'visible':'none');
-      map.moveLayer?.(id,before);
     }
     const vegetationId=prefix+'vegetation';
     if(context?.vegetation&&!map.getSource(vegetationId)){map.addSource(vegetationId,{type:'geojson',data:context.vegetation});map.addLayer({id:vegetationId,type:'fill',source:vegetationId,paint:{'fill-color':EVIDENCE_COLORS.vegetation,'fill-opacity':.32,'fill-outline-color':'#52621b'}},before);}
-    if(map.getLayer(vegetationId)){map.setLayoutProperty(vegetationId,'visibility',s?.useVegetation&&d.vegetation?'visible':'none');map.moveLayer?.(vegetationId,before);}
+    if(map.getLayer(vegetationId))map.setLayoutProperty(vegetationId,'visibility',s?.useVegetation&&d.vegetation?'visible':'none');
     const iceId=prefix+'glaciers';
     if(context?.glaciers&&!map.getSource(iceId)){map.addSource(iceId,{type:'geojson',data:context.glaciers});map.addLayer({id:iceId,type:'fill',source:iceId,paint:{'fill-color':EVIDENCE_COLORS.glaciers,'fill-opacity':.35,'fill-outline-color':'#2894b6'}},before);}
-    if(map.getLayer(iceId)){map.setLayoutProperty(iceId,'visibility',s?.useGlaciers&&d.glaciers?'visible':'none');map.moveLayer?.(iceId,before);}
+    if(map.getLayer(iceId))map.setLayoutProperty(iceId,'visibility',s?.useGlaciers&&d.glaciers?'visible':'none');
     // Vegetation below water, and all evidence below route geometry.
     for(const key of ['satelliteVegetation','satelliteSnow','waterMargin','satelliteWater']) {
       const id=prefix+key,url=images.get(key);
       if(url&&result&&!map.getSource(id)){map.addSource(id,{type:'image',url,coordinates:result.coordinates});map.addLayer({id,type:'raster',source:id,paint:{'raster-opacity':1,'raster-fade-duration':0,'raster-resampling':'nearest'}},before);}
-      if(map.getLayer(id)){map.setLayoutProperty(id,'visibility',visible(key)?'visible':'none');map.moveLayer?.(id,before);}
+      if(map.getLayer(id))map.setLayoutProperty(id,'visibility',visible(key)?'visible':'none');
     }
     const trailId=prefix+'trails';
     if(context?.trails&&!map.getSource(trailId)){map.addSource(trailId,{type:'geojson',data:context.trails});map.addLayer({id:trailId,type:'line',source:trailId,paint:{'line-color':'#1166c2','line-width':2,'line-opacity':.8}},before);}
-    if(map.getLayer(trailId)){map.setLayoutProperty(trailId,'visibility',s?.useTrails&&d.trails?'visible':'none');map.moveLayer?.(trailId,before);}
+    if(map.getLayer(trailId))map.setLayoutProperty(trailId,'visibility',s?.useTrails&&d.trails?'visible':'none');
+    // Repeated pan/status updates must leave the existing image layers in place.
+    // Walk backwards so an already ordered group causes no style mutations.
+    const order=map.getStyle?.()?.layers.map(layer=>layer.id);
+    let anchor=before;
+    for(const id of ['water-fill','water-shore',vegetationId,iceId,...['satelliteVegetation','satelliteSnow','waterMargin','satelliteWater'].map(key=>prefix+key),trailId].reverse()) {
+      if(!map.getLayer(id))continue;
+      const index=order?.indexOf(id);
+      if(!order||order[index+1]!==anchor){map.moveLayer?.(id,anchor);if(order){order.splice(index,1);order.splice(anchor?order.indexOf(anchor):order.length,0,id);}}
+      anchor=id;
+    }
     status();
   }
   return {
