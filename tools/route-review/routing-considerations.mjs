@@ -1,16 +1,31 @@
 import {WEIGHT_FIELDS,WATER_BUFFER_METERS} from './routing-config.mjs';
 
 const sources={
-  water:{flag:'useWater',label:'Mapped water',display:'water'},
+  water:{flag:'useWater',label:'Mapped water',availability:'water',display:'water'},
   vegetation:{flag:'useVegetation',label:'Mapped vegetation',availability:'vegetation',display:'vegetation'},
   copernicusSnow:{flag:'useCopernicusSnow',label:'Satellite snow / ice',availability:'satellite',display:'satelliteSnow'},
-  trailCost:{flag:'useTrails',label:'Mapped trails',display:'trails'},
-  heatmapCost:{flag:'useHeatmap',label:'Strava heatmap',display:'heatmap'},
+  trailCost:{flag:'useTrails',label:'Mapped trails',availability:'trails',display:'trails'},
+  heatmapCost:{flag:'useHeatmap',label:'Strava heatmap',availability:'heatmap',display:'heatmap'},
   glaciers:{flag:'useGlaciers',label:'Glaciers',availability:'glaciers',display:'glaciers'},
   copernicusWater:{flag:'useCopernicusWater',label:'Satellite water',availability:'satellite',display:'satelliteWater'},
   copernicusVegetation:{flag:'useCopernicusVegetation',label:'Satellite vegetation',availability:'satellite',display:'satelliteVegetation'},
 };
 const parents={leaveTrail:'useTrails',leaveHeatmap:'useHeatmap',heatmapCenter:'useHeatmap'};
+
+// Only confirmed unavailable sources are removed. An unresolved capability or
+// a transient download failure must not be mistaken for an absent layer.
+export function excludeUnavailableConsiderations(value,availability={}) {
+  const disabled={},groups=new Map();
+  for(const source of Object.values(sources)) {
+    const status=availability[source.availability];
+    if(!value[source.flag]||status?.available!==false||status.pending)continue;
+    disabled[source.flag]=false;
+    if(!groups.has(source.availability))groups.set(source.availability,{labels:[],hint:status.hint||'Data is unavailable for this study.'});
+    groups.get(source.availability).labels.push(source.label);
+  }
+  return {settings:groups.size?{...value,...disabled}:value,
+    warnings:[...groups.values()].map(({labels,hint})=>`${labels.join(', ')} switched off. ${hint}`)};
+}
 const fieldGroups=[
   {id:'water',label:'Water & glaciers',fields:['water','copernicusWater','glaciers','copernicusSnow']},
   {id:'vegetation',label:'Vegetation',fields:['vegetation','copernicusVegetation']},
@@ -19,13 +34,13 @@ const fieldGroups=[
 ];
 
 // Keep inputs mounted while values change so sliders retain pointer and keyboard focus.
-export function createRoutingConsiderations(container,{onChange,onError=()=>{},onDisplayChange=()=>{},sections={},afterSections={}}) {
+export function createRoutingConsiderations(container,{onChange,onError=()=>{},onUnavailable=onError,onDisplayChange=()=>{},sections={},afterSections={}}) {
   const doc=container.ownerDocument,rows=[],margins=[],displays=[],remembered=new Map();
   let settings,availability={},display={};
   const element=(tag,className)=>{const node=doc.createElement(tag);if(className)node.className=className;return node;};
   const input=(type,id)=>{const node=element('input');node.type=type;node.id=id;return node;};
   function commit(next,control) {
-    try{onChange(next);control?.setCustomValidity('');}
+    try{const result=excludeUnavailableConsiderations(next,availability);onChange(result.settings);control?.setCustomValidity('');if(result.warnings.length)onUnavailable(result.warnings.join(' '));}
     catch(error){control?.setCustomValidity(error.message);onError(error.message);}
   }
   const visibilityNote=element('p','sr-only');
@@ -117,11 +132,12 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
       const unavailable=source?.availability&&availability[source.availability]?.available===false;
       const parentOff=parents[field.key]&&settings[parents[field.key]]!==true;
       const inactive=!checked||parentOff||unavailable;
-      if(toggle){toggle.checked=checked;toggle.disabled=!!parentOff||!!unavailable&&!checked;}
+      if(toggle){toggle.checked=checked;toggle.disabled=!!parentOff;}
       number.value=slider.value=value;number.disabled=slider.disabled=!!inactive;
       row.classList.toggle('inactive-weight',!!inactive);
       status.textContent=unavailable?availability[source.availability].hint||'Data unavailable for this study.':'';
-      status.hidden=!status.textContent;
+      status.hidden=true;
+      row.title=unavailable?status.textContent:field.help;
     }
     for(const {row,number,slider,key,flag,availabilityKey} of margins) {
       const enabled=settings[flag]!==false,unavailable=availabilityKey&&availability[availabilityKey]?.available===false;

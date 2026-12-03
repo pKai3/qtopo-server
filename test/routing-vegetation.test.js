@@ -36,6 +36,26 @@ test('Ape Lake vegetation covers every detailed source cell using 39 native down
   for(const b of [null,[0,0,0,1],'0,,1,1',[0,-90,1,1]])assert.throws(()=>vegetationBounds(b),/Invalid/);
 });
 
+test('Mt Barney vegetation keeps all 270 detailed Queensland tiles and the browser accepts the complete plan',async()=>{
+  const {fetchVegetation}=await import('../tools/route-review/vegetation.mjs');
+  const bounds=[152.6473623930753,-28.30347941035842,152.73789344132206,-28.232602340671495];
+  const plan=await planVegetationTiles(bounds,{id:'qld'},()=>assert.fail('Queensland uses direct z16 tiles'));
+  assert.equal(plan.tiles.length,270);assert.equal(plan.candidates,270);
+  assert.ok(plan.tiles.every(tile=>tile.z===16),'preserve the detailed vegetation geometry');
+  const selected=plan.tiles.find(tile=>tile.x===60566&&tile.y===38139);
+  const polygons=await decodeVegetation(await fixture([{name:'Vegetation',rings:[outer,hole]}]),'qld',selected,bounds);
+  const seen=new Set();
+  const value=await fetchVegetation(bounds,'qld',{fetchImpl:async url=>{
+    if(url.includes('/plan?'))return Response.json(plan);
+    seen.add(url);return Response.json(url.includes('/16/60566/38139.json')?polygons:{type:'FeatureCollection',features:[]});
+  }});
+  assert.equal(seen.size,270);assert.equal(value.features.length,1);assert.equal(value.features[0].geometry.coordinates[0].length,2);
+  assert.equal(value.provenance.complete,true);assert.equal(value.provenance.tileCount,270);
+  await assert.rejects(()=>planVegetationTiles([152,-29,154,-27],{id:'qld'},()=>16),/too large/);
+  await assert.rejects(()=>fetchVegetation(bounds,'qld',{fetchImpl:async()=>new Response('',{status:413})}),/too large.*Reduce the terrain area/);
+  await assert.rejects(()=>fetchVegetation(bounds,'qld',{fetchImpl:async()=>Response.json({...plan,tiles:Array.from({length:1025},(_,x)=>({z:16,x,y:0}))})}),/Invalid.*plan/);
+});
+
 test('vegetation clips tile buffers and study bounds while retaining holes and rejecting missing coverage',async()=>{
   const tile={z:14,x:2932,y:5471},bounds=tileBounds(tile),[w,s,e,n]=bounds;
   const data=await fixture([{name:LAYERS.canada[0],rings:[outer,hole]},{name:'Administrative/Park',rings:[outer]}]);

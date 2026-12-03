@@ -192,6 +192,7 @@ test('a completed DEM uses the latest basemap even when choices change during st
 
 test('routing source and activity handlers sync map display without changing visibility or styling',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {excludeUnavailableConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
   const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
   const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{replaceChildren(...children){this.children=children;}});return controls.get(id);};
   const state={review:{routing:routingSettings({...routingSettings(),useHeatmap:true})}},revision='a'.repeat(24);
@@ -200,6 +201,7 @@ test('routing source and activity handlers sync map display without changing vis
   let saves=0,recalculations=0,paints=0;
   const overlayCatalog={heatmapSources:[{id:'global',name:'Global heatmap',revision:''},{id:'combined',name:'Global + personal heatmaps',revision:'b'.repeat(24)},{id:'personal',name:'Personal heatmap',revision}]};
   const {applyRoutingSettings,renderRoutingHeatmapSources}=functions(['applyRoutingSettings','showRoutingHeatmap','renderRoutingHeatmapSources'],{
+    excludeUnavailableConsiderations,routingConsiderationAvailability:()=>({}),
     evidenceDisplay:{},$,state,routingSettings,routingOverlaySettings,overlayControls,overlayCatalog,Option:function(text,value){this.textContent=text;this.value=value;},
     document:{addEventListener(){}},localStorage:{setItem(){}},renderWeightControls(){},renderAttempts(){},
     save(){saves++;},updateAttempts(){recalculations++;},applyMapOverlays(){paints++;},
@@ -766,13 +768,41 @@ test('Map layers shares Strava inputs with routing while display-only edits do n
 });
 
 test('reenabling a routing consideration shows its evidence again without changing its saved weight',async()=>{
+  const {excludeUnavailableConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
   const state={review:{routing:routingSettings({...routingSettings(),useTrails:false})}},evidenceDisplay={satelliteWater:false,vegetation:false,trails:false};
   const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{});return controls.get(id);};
   const overlayControls={value:{heatmap:false},set(value){this.value=value;}};
   const {applyRoutingSettings}=functions(['applyRoutingSettings','showRoutingHeatmap'],{state,evidenceDisplay,$,routingSettings,routingOverlaySettings,overlayControls,
+    excludeUnavailableConsiderations,routingConsiderationAvailability:()=>({}),
     localStorage:{setItem(){}},document:{addEventListener(){}},save(){},renderWeightControls(){},renderAttempts(){},updateAttempts(){},applyMapOverlays(){}});
   applyRoutingSettings({...state.review.routing,useCopernicusWater:true,useVegetation:true,useTrails:true});
   assert.deepEqual(evidenceDisplay,{satelliteWater:true,vegetation:true,trails:true});assert.equal(state.review.routing.weights.copernicusWater,100);
+});
+
+test('study availability switches off absent layers once, preserving pending and failed downloads and valid empty coverage',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {excludeUnavailableConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
+  const state={manifest:{application:{qtopo:true}},c:{water:{}},data:{routingProviderKnown:true,routingProvider:'qld',vegetationStatus:'error'},
+    review:{routing:{...routingSettings(),useGlaciers:true,useVegetation:true,useCopernicusVegetation:true}}};
+  const satellite={id:'copernicus',available:false,acquisitionUrl:'/configured-service',routingEnvironment:{available:false}};
+  const overlayCatalog={satelliteSources:[satellite]},warnings=[];let saves=0;
+  const view=functions(['routingConsiderationAvailability','enforceRoutingAvailability'],{state,overlayCatalog,excludeUnavailableConsiderations,
+    save(){saves++;},notice(...args){warnings.push(args);}});
+  assert.equal(view.enforceRoutingAvailability(),true);
+  assert.equal(state.review.routing.useGlaciers,false);assert.equal(state.review.routing.weights.glaciers,1);
+  assert.equal(state.review.routing.useVegetation,true,'a vegetation download failure can be retried');
+  assert.equal(state.review.routing.useCopernicusVegetation,true,'a configured service with failed discovery can be retried');
+  assert.match(warnings[0][0],/Glaciers switched off/);assert.deepEqual(warnings[0].slice(1),[false,true],'brief warning, not a study error');
+  assert.equal(view.enforceRoutingAvailability(),false);assert.equal(saves,1);assert.equal(warnings.length,1,'ordinary redraws do not repeat the notice');
+  for(const reason of ['pending','refreshFailed']) {
+    satellite[reason]=true;delete satellite.acquisitionUrl;
+    assert.equal(view.enforceRoutingAvailability(),false);delete satellite[reason];
+  }
+  assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useCopernicusVegetation,false,'an unconfigured service is turned off');
+  state.c.glaciers={};state.data.glaciers={type:'FeatureCollection',features:[]};state.review.routing.useGlaciers=true;
+  assert.equal(view.enforceRoutingAvailability(),false,'prepared empty glacier coverage is valid');
+  state.data.routingProvider=null;
+  assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useVegetation,false);assert.equal(state.review.routing.useTrails,false);
 });
