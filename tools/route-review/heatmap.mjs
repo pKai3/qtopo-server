@@ -15,6 +15,9 @@ export const HEATMAP_REFERENCE_WIDTH_PIXELS=4;
 // must have aligned outward continuation and no continued line into the gap.
 // Inferred pixels never become anchors, so repeated sampling cannot grow gaps.
 export const HEATMAP_MAX_GAP_PIXELS=16;
+// Accumulate evidence along an existing narrow ridge, not across its halo.
+// This bounded raw-only walk distinguishes a sustained faint line from a dot.
+export const HEATMAP_SUPPORT_PIXELS=16;
 // The supplied purple tiles encode increasing visual strength in alpha.
 // This is relative displayed intensity, not an activity count or ground truth.
 export function heatStrength(alpha){return alpha/255;}
@@ -81,6 +84,9 @@ export function heatmapSampler(heat) {
 // estimates trace strength; relative height above the local background keeps
 // the halo weaker than its core. Uniform blobs receive no width boost. Cubed
 // opacity is used only to locate the existing centre and choose the cross-axis.
+// Narrow ridges also accumulate evidence along their raw-connected length,
+// independently of width. This makes sustained faint strands usable without
+// boosting isolated speckles or turning inferred connectors into evidence.
 // Thin coherent traces gain a one-pixel shoulder so a raster line between
 // routing samples remains usable. Its centre stays cheaper than the shoulder.
 // Short gaps/dips are joined only between raw-supported, direction-aligned
@@ -113,6 +119,36 @@ export function heatmapTraceSamplers(heat,{directions=false}={}) {
     if(a>blockMax[block])blockMax[block]=a;
   }
   const inside=(x,y)=>x>=0&&y>=0&&x<width&&y<height;
+  function ridgeSupport(x,y,vx,vy,alpha) {
+    const originX=x,originY=y,minimum=Math.max(4,alpha*.25);
+    let length=0,mass=0;
+    for(let step=0;step<HEATMAP_SUPPORT_PIXELS;step++) {
+      let best=null,rank=0;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++) {
+        if(!dx&&!dy||!inside(x+dx,y+dy))continue;
+        const distance=Math.hypot(dx,dy),alignment=(dx*vx+dy*vy)/distance;
+        if(alignment<.5)continue;
+        const a=data[(y+dy)*width+x+dx];if(a<minimum)continue;
+        const candidate=a*(.5+.5*alignment);
+        if(candidate>rank){rank=candidate;best={dx,dy,distance,a};}
+      }
+      if(!best)break;
+      x+=best.dx;y+=best.dy;
+      // A ridge must retain transverse contrast. Broad blobs cannot supply
+      // longitudinal support merely because their pixels happen to touch.
+      const nx=-vy,ny=vx;
+      const at=sign=>{
+        const px=Math.round(x+sign*3*nx),py=Math.round(y+sign*3*ny);
+        return inside(px,py)?data[py*width+px]:best.a;
+      };
+      if(best.a<=Math.min(at(-1),at(1))*1.2)break;
+      length+=best.distance;mass+=best.a*best.distance;
+      const tx=best.dx/best.distance,ty=best.dy/best.distance;
+      const norm=Math.hypot(vx+tx,vy+ty);vx=(vx+tx)/norm;vy=(vy+ty)/norm;
+      if(Math.hypot(x-originX,y-originY)<length*.65)break;
+    }
+    return {length,mass};
+  }
   function baseScore(x,y) {
     if(!inside(x,y))return (5<<16)|1;
     // Mix the row bits: power-of-two tile widths otherwise evict the same
@@ -169,7 +205,7 @@ export function heatmapTraceSamplers(heat,{directions=false}={}) {
         bestTravel=Math.min(1,opacityMass/HEATMAP_REFERENCE_WIDTH_PIXELS*relativePeak);
       }
     }
-    const travel=Math.max(data[index],Math.round(255*bestTravel));
+    let travel=Math.max(data[index],Math.round(255*bestTravel));
     // An isolated roughly round patch has no preferred tangent. It may keep
     // its raw/width utility, but cannot serve as evidence for a new connector.
     let traceAxis=(bestDirection&7)!==5&&(validAxes<4||maxSpread>minSpread*1.25),fineTangent=0;
@@ -201,6 +237,17 @@ export function heatmapTraceSamplers(heat,{directions=false}={}) {
         let normal=0,alignment=Infinity;
         for(let i=0;i<axes.length;i++){const dot=Math.abs(vx*axes[i][0]+vy*axes[i][1]);if(dot<alignment){alignment=dot;normal=i;}}
         bestDirection=(bestDirection&248)|(normal+1);
+        if(data[index]>=8) {
+          const a=ridgeSupport(x,y,vx,vy,data[index]),b=ridgeSupport(x,y,-vx,-vy,data[index]);
+          // Evidence comes from both directions on measured, connected pixels.
+          // Its strength rises gradually with supported length and opacity;
+          // neither an inferred gap nor a shoulder can seed another boost.
+          if(Math.min(a.length,b.length)>=3) {
+            const length=a.length+b.length,opacity=Math.min(data[index],(a.mass+b.mass)/length)/255;
+            const evidence=1-Math.pow(1-opacity,1+Math.max(0,length-8)/1.5);
+            travel=Math.max(travel,Math.round(255*evidence));
+          }
+        }
       }
     }
     // Below a few pixels wide, the transverse centre is under-resolved. The

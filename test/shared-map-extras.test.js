@@ -51,16 +51,16 @@ test('legacy regions, live copy and catalog publication use the same map with bo
   panel.dispose();assert.equal(f.map.getSource('shared-map-regions'),undefined);assert.equal(w.stopped.length,4);
 });
 
-test('NSW contour status and its watcher follow the active map region',async()=>{
+test('publication watchers follow the active region without adding preparation status to the map menu',async()=>{
   const {createSharedMapExtras}=await import('../public/shared-map-extras.mjs'),f=fixture(),relief=watches(),contours=watches();let provider='canada';
   const panel=createSharedMapExtras({...f,getView:()=>({mode:'vector',provider}),storage:{getItem:()=> '0'},watchRelief:relief.watch,watchContours:contours.watch});
   panel.setEnabled(true);assert.equal(relief.started.length,1);assert.equal(contours.started.length,0);
-  assert.equal(relief.started[0].element.hidden,false,'active relief status is not permanently hidden');
+  assert.ok(relief.started[0].element,'hillshade status stays available inside Server activity');
   provider='auto';f.listeners.get('moveend')();assert.equal(contours.started.length,1);
-  const status=contours.started[0].element;status.hidden=false;
-  provider='qld';panel.sync();assert.equal(contours.stopped.length,1);assert.equal(status.hidden,true);
+  assert.equal(contours.started[0].element,undefined,'NSW preparation belongs on Status');
+  provider='qld';panel.sync();assert.equal(contours.stopped.length,1);
   provider='nsw';panel.sync();assert.equal(contours.started.length,2);
-  provider='canada';f.listeners.get('moveend')();assert.equal(contours.stopped.length,2);assert.equal(status.hidden,true);
+  provider='canada';f.listeners.get('moveend')();assert.equal(contours.stopped.length,2);
   panel.setEnabled(false);provider='auto';f.listeners.get('moveend')();assert.equal(contours.started.length,2,'routing mode never restarts map watchers');panel.dispose();
 });
 

@@ -106,33 +106,25 @@ export function attachMapSearch({ map, Marker, document = globalThis.document, l
   const form = document.getElementById('map-search'), input = document.getElementById('map-search-input');
   const list = document.getElementById('map-search-results'), message = document.getElementById('map-search-message');
   const clear = document.getElementById('map-search-clear');
-  const shell=document.getElementById('map-search-shell'),toggle=document.getElementById('map-search-toggle');
-  if(shell&&toggle) {
-    toggle.addEventListener('click',()=>{
-      const closed=toggle.getAttribute('aria-expanded')==='true';
-      shell.classList.toggle('search-closed',closed);form.inert=closed;form.setAttribute('aria-hidden',String(closed));
-      toggle.setAttribute('aria-expanded',String(!closed));
-      const label=closed?'Show location search':'Hide location search';toggle.setAttribute('aria-label',label);toggle.title=label;
-      if(closed)toggle.focus();else input.focus({preventScroll:true});
-    });
-  }
+  const feedback=document.getElementById('map-search-feedback'),credit=document.getElementById('map-search-credit');
   let marker, revision = 0;
   function reset() {
     revision++; lookup.cancel(); list.replaceChildren(); list.hidden = true;
+    if(feedback)feedback.hidden=true;if(credit)credit.hidden=true;
     message.textContent = ''; message.hidden = true; message.classList.remove('error'); form.removeAttribute('aria-busy');
   }
-  function say(text, error = false) { message.textContent = text; message.hidden = false; message.classList.toggle('error', error); }
+  function say(text, error = false) { if(feedback)feedback.hidden=false;message.textContent = text; message.hidden = false; message.classList.toggle('error', error); }
   function choose(result) {
     marker?.remove(); marker = new Marker({ color: '#b34831' }).setLngLat(result.center).addTo(map);
     marker.getElement().setAttribute('aria-label', result.name);
     map.flyTo({ center: result.center, zoom: Math.max(map.getZoom(), 13), duration: 3000 });
-    list.hidden = true; clear.hidden = false;
-    say(`Centred on ${result.name}${result.context && result.context !== 'Coordinates' ? ` · ${result.context}` : ''}.`);
+    list.hidden = true; clear.hidden = false;input.value=result.name;
+    message.hidden=true;if(feedback)feedback.hidden=true;
     onChoose(result);
   }
-  input.addEventListener('input', reset);
+  input.addEventListener('input',()=>{reset();clear.hidden=!input.value&&!marker;});
   input.addEventListener('keydown', event => { if (event.key === 'Escape') { reset(); input.focus(); } });
-  clear.addEventListener('click', () => { reset(); marker?.remove(); marker = null; clear.hidden = true; input.focus(); });
+  clear.addEventListener('click', () => { reset(); marker?.remove(); marker = null; clear.hidden = true; input.value='';input.focus(); });
   form.addEventListener('submit', async event => {
     event.preventDefault(); reset(); const current = revision;
     form.setAttribute('aria-busy', 'true'); say('Searching…');
@@ -140,6 +132,7 @@ export function attachMapSearch({ map, Marker, document = globalThis.document, l
       const result = await lookup.search(input.value);
       if (current !== revision || !result) return;
       if (result.coordinates) { choose(result.results[0]); return; }
+      if(credit)credit.hidden=false;
       if (!result.results.length) { say('No places found. Try a nearby town or paste coordinates.'); return; }
       for (const place of result.results) {
         const item = document.createElement('li'), button = document.createElement('button'); button.type = 'button';

@@ -280,7 +280,7 @@ aside>.attempt-section { padding:10px 16px;min-height:0;overflow:visible; }
 @media(min-width:761px) and (min-height:501px){
   .route-status{position:absolute;top:max(10px,env(safe-area-inset-top));right:calc(max(10px,env(safe-area-inset-right)) + 50px);width:min(560px,calc(100% - var(--routing-panel-width) - 88px));min-height:42px;padding:5px 10px;gap:8px;z-index:6;border:1px solid #cbd7c1;border-radius:8px;max-height:30dvh;overflow:auto}
   .route-status-copy{flex-basis:200px}
-  .notice{left:auto;right:calc(max(10px,env(safe-area-inset-right)) + 50px);transform:none;width:min(560px,calc(100% - var(--routing-panel-width) - 88px));z-index:7}
+  .notice{left:auto;right:calc(max(10px,env(safe-area-inset-right)) + 50px);transform:none;width:max-content;max-width:min(360px,calc(100% - var(--routing-panel-width) - 88px));padding:7px 11px;z-index:7;pointer-events:none}
 }
 
 .routing-environment-dates { margin: 1rem 0; padding: .75rem; border: 1px solid var(--border, #d4dfd0); border-radius: .5rem; }

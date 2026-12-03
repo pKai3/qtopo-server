@@ -30,7 +30,7 @@ import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
 import { createStudyEditor, parseStudyCoordinate, studyProgress } from './studies.mjs';
 import { studyAreaDraft } from './study-draft.mjs';
 import { caseAssetBase, caseDataKey, coverageRequest, coveragePlan, coverageMessage, createCoverageCoordinator } from './coverage.mjs';
-import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped } from './waypoints.mjs';
+import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped, smartWaypointIndex } from './waypoints.mjs';
 import {createStudyContext,setStudyStyle} from './study-context.mjs';
 import {attachSidebarTabs} from './sidebar.mjs';
 import {createWaypointReorder,reorderWaypoints} from './waypoint-reorder.mjs';
@@ -330,7 +330,7 @@ function notice(message, error = false, temporary = false) {
   $('notice').classList.toggle('error', error);
   $('notice').hidden = !message;
   positionNotice();
-  if (temporary) noticeTimer = setTimeout(() => notice(''), 4500);
+  if (temporary) noticeTimer = setTimeout(() => notice(''), typeof temporary === 'number' ? temporary : 4500);
 }
 function positionNotice() {
   const element=$('notice');if(element.hidden)return;
@@ -835,9 +835,9 @@ function setLayerOpacity(id,opacity) {
     const base=originalOpacities.get(key);map.setPaintProperty(id,prop,typeof base==='number'?base*opacity:['*',base,opacity]);}
 }
 function updateQldContext() {
-  $('context-detail').hidden=!state.manifest.application?.qtopo;
+  $('context-detail').hidden=!state.data?.basemapError;
   $('retry-context').hidden=!state.data?.basemapError;
-  $('context-detail').textContent=state.data?.basemapError||'Full QTopo basemap, including trails and place labels.';
+  $('context-detail').textContent=state.data?.basemapError||'';
 }
 
 async function providerFor(point) {
@@ -1527,7 +1527,7 @@ for(const boundary of ['start','end']) {
 }
 $('section-name').oninput=e=>{const s=section();if(!s)return;s.name=e.target.value;save();const row=$('section-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=s.name||'Untitled section';};
 function waypointPlacementNotice() {
-  notice(state.picking?.positionMode==='gpx'?'Click near the selected GPX section to add a snapped stop. Recording gaps are excluded. Escape cancels.':'Click anywhere on the map to add a free stop. Escape cancels.');
+  notice(state.picking?.positionMode==='gpx'?'Click near the GPX to place a waypoint. Esc cancels.':'Click the map to place a waypoint. Esc cancels.');
 }
 $('new-waypoint-mode').onchange=()=>{
   if(state.picking?.type!=='waypoint')return;
@@ -1719,12 +1719,14 @@ function nearestRecordingIndex(coordinate, pixel) {
 
 function pickSectionPoint(event) {
   if(state.picking.type==='waypoint') {
-    const s=section();if(!s)return;
+    const s=section();if(!s||s.waypoints.length>=20)return;
     const point=[event.lngLat.lng,event.lngLat.lat],base={id:reviewId(),name:`Stop ${s.waypoints.length+1}`,point};
     const waypoint=state.picking.positionMode==='gpx'?snapWaypointToGpx(base,point,state.data.recording,s):freeWaypoint(base,point);
     if(!waypoint)return notice('This section has no continuous GPX segment to snap to. Choose Free or another section.',true);
-    checkpoint();s.waypoints.push(waypoint);
-    state.picking=null;notice('');changed();return;
+    const index=smartWaypointIndex(waypoint.point,sectionEndpoints(state.c,s,state.data.recording),s.waypoints);
+    waypoint.name=`Stop ${index+1}`;
+    checkpoint();s.waypoints.splice(index,0,waypoint);
+    state.picking=null;changed();notice(`Waypoint ${index+1} added`,false,2200);return;
   }
   if(['start','end'].includes(state.picking.type)) {
     if(!section())return;

@@ -26,9 +26,8 @@ export function createSharedMapExtras({map,container,getView=()=>({mode:'vector'
   const regionsLabel=node('label','shared-map-regions'),regions=node('input');regions.type='checkbox';regions.onchange=syncLayers;regionsLabel.append(regions,'Legacy regions of interest');advanced.append(regionsLabel);
   const live=node('button','text-button','Copy live hillshade URL'),copyStatus=node('p','fine');live.type='button';copyStatus.setAttribute('role','status');
   live.onclick=async()=>{const url=getView().liveURL;if(url){await copy(url);if(!disposed)copyStatus.textContent='Live hillshade URL copied.';}};advanced.append(live,copyStatus);
-  const reliefStatus=node('div','fine shared-map-relief'),contourStatus=node('p','fine');reliefStatus.hidden=contourStatus.hidden=true;
   const activity=node('details','shared-map-activity'),activitySummary=node('summary','','Server activity');
-  try{activity.open=storage?.getItem('qtopo-map-activity-open')!=='0';}catch{activity.open=true;}
+  try{activity.open=storage?.getItem('qtopo-map-activity-open')==='1';}catch{activity.open=false;}
   activity.append(activitySummary);const rows={};
   for(const name of ['rendering','waiting']) {
     const row=node('div','shared-map-activity-row'),label=node('span','',name==='rendering'?'Rendering':'Waiting'),bar=node('div','shared-map-queue'),total=node('strong','','—');
@@ -37,8 +36,9 @@ export function createSharedMapExtras({map,container,getView=()=>({mode:'vector'
   }
   const legend=node('ul','shared-map-queue-legend');legend.setAttribute('aria-label','Queue colours');
   for(const [tier,label]of [['requested','Requested'],['neighbours','Nearby'],['zoom','Zoom']]){const item=node('li'),key=node('i',tier);key.setAttribute('aria-hidden','true');item.append(key,label);legend.append(item);}
-  const message=node('p','fine','Connecting…');message.setAttribute('role','status');activity.append(legend,message);
-  container.append(advanced,reliefStatus,contourStatus,activity);
+  const reliefStatus=node('div','fine shared-map-relief');
+  const message=node('p','fine','Connecting…');message.setAttribute('role','status');activity.append(legend,message,reliefStatus);
+  container.append(advanced,activity);
 
   function restoreLayers() {
     for(const [id,saved]of previous)if(map.getLayer(id)&&map.getSource(saved.sourceId)===saved.source) {
@@ -102,12 +102,11 @@ export function createSharedMapExtras({map,container,getView=()=>({mode:'vector'
   const published=profiles=>{const signature=JSON.stringify(profiles);if(enabled&&!disposed&&signature!==profileSignature){profileSignature=signature;onProfiles(profiles);}};
   function syncWatchers() {
     if(!enabled||disposed){stopWatchers();return;}
-    reliefStatus.hidden=false;
     if(!relief)relief=watchRelief({onProfiles:published,element:reliefStatus,getView,document:doc,fetchImpl,setTimer,clearTimer});
     const provider=getView().provider;
     if(provider==='nsw'||provider==='auto') {
-      if(!contours)contours=watchContours({element:contourStatus,onProfiles:published,document:doc,fetchImpl,setTimer,clearTimer});
-    }else{contours?.destroy();contours=null;contourStatus.hidden=true;}
+      if(!contours)contours=watchContours({onProfiles:published,document:doc,fetchImpl,setTimer,clearTimer});
+    }else{contours?.destroy();contours=null;}
   }
   function stopWatchers(){relief?.destroy();contours?.destroy();relief=contours=null;}
   activity.ontoggle=()=>{try{storage?.setItem('qtopo-map-activity-open',activity.open?'1':'0');}catch{}syncActivity();};

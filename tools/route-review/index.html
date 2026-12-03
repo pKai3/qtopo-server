@@ -18,14 +18,17 @@
     <nav id="qtopo-navigation" class="app-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/routing/" aria-current="page">Routing</a><a href="/status">Status</a></nav>
     <div id="map-search-shell" class="map-search-shell">
       <form id="map-search" class="map-search-panel" role="search">
-        <label for="map-search-input">Find a place or coordinates</label>
-        <div class="map-search-fields"><input id="map-search-input" type="search" aria-label="Find a place or coordinates" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
-        <ol id="map-search-results" aria-label="Place search results" hidden></ol>
-        <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
-        <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
-        <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
+        <div class="map-search-fields">
+          <input id="map-search-input" type="search" aria-label="Find a place or coordinates" placeholder="Search" maxlength="160" autocomplete="off" spellcheck="false" required>
+          <button id="map-search-clear" type="button" aria-label="Clear search and pin" title="Clear search" hidden>×</button>
+          <button type="submit" hidden>Search</button>
+        </div>
+        <div id="map-search-feedback" hidden>
+          <ol id="map-search-results" aria-label="Place search results" hidden></ol>
+          <p id="map-search-message" role="status" aria-live="polite" hidden></p>
+          <p id="map-search-credit" class="map-search-credit" hidden><a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
+        </div>
       </form>
-      <button id="map-search-toggle" type="button" aria-controls="map-search" aria-expanded="true" aria-label="Hide location search" title="Hide location search"><svg viewBox="0 0 20 24" aria-hidden="true"><path d="m12 6-6 6 6 6"/></svg></button>
     </div>
   </div>
   <main>
@@ -142,7 +145,7 @@
               <label data-study-endpoint-coordinate hidden>End B · latitude, longitude<input id="edit-study-end"></label>
               <button id="pick-end">Pick end on map</button>
             </div>
-            <div class="waypoint-heading"><h3>Required waypoints</h3><button id="add-waypoint" class="text-button">＋ Add waypoint</button></div>
+            <div class="waypoint-heading"><h3>Required waypoints</h3><button id="add-waypoint" class="text-button" title="Place a waypoint; its visit order is chosen using straight-line distances">＋ Add waypoint</button></div>
             <label class="waypoint-placement" for="new-waypoint-mode">New waypoint <select id="new-waypoint-mode"><option value="free">Free</option><option value="gpx">Snap to GPX</option></select></label>
             <ol id="waypoint-list" class="waypoint-list" aria-label="Required waypoints in visit order"></ol>
             <p id="waypoint-reorder-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>

@@ -8,7 +8,7 @@ Continued from checkpoint `20b49ec` on `codex/phone-view`, based on deployed rev
 - The elevation chart uses compact legend/controls, a single short status line and an expandable Details note. Phone charts start collapsed. Profile inspection and shared-waypoint scaling remain available.
 - Moving an anchor reuses verified directed route legs and recalculates only affected joins. Settings, terrain, water, trail data, heatmap source and source revision invalidate retained work. Explicit Recalculate refreshes the route. Reuse observes the same search and memory bounds as new calculations.
 - Multiple named Strava sources are configurable with `STRAVA_HEATMAP_SOURCES`. Display and routing select independently. **Global + personal heatmaps** includes global and every enabled personal source; overlapping opacity accumulates as `1 - product(1 - alpha)`, so two 156-alpha traces become 217. Additional personal owners join automatically. Each source/combination has separate cache/provenance identity; upstream credentials and URLs are not published in the catalog. Personal empty black PNGs become transparent, and a failed component never becomes a successful partial combined tile.
-- Faint, thin traces receive limited sampling support, and short aligned breaks may be recovered using measured evidence on both sides. Inferred pixels cannot grow further bridges or grant a steep-slope exception. Processing and routing share the same sampler.
+- Faint, thin traces accumulate evidence along up to 16 raw-connected pixel steps in each direction, requiring transverse contrast and support on both sides. Strength increases with supported length and opacity; uniform haze and isolated speckles are not promoted. Thin traces receive limited sampling support, and short aligned breaks may be recovered using measured evidence on both sides. Inferred pixels cannot grow further bridges or grant a steep-slope exception. Processing and routing share the same sampler.
 - Automatic raster always uses the automatic vector cartography instead of switching to standalone regional styles at large rendering boundaries. World basemaps have an opaque background. True hillshade/label overlays retain transparency. Cache revisions invalidate the previous automatic renders.
 - QLD/NSW common borders use the single dark short-dashed QLD stroke; other NSW and ACT borders remain. Overview ocean, label hierarchy, NSW road widths/colours and Victoria colours are harmonized. Generated overview context is excluded from editable profile exports.
 
@@ -36,3 +36,9 @@ Independent routing review exercised 64 rotated parallel-trace cases and 16 dead
 ## Remaining source limitations
 
 QLD's actual zoom-2 vector tile contains border, sand, urban polygons and sea, but no settlement or road features. Zoom 3 adds settlements; no style-only change can display features absent from those source tiles. The bounded World overview supplement adds water/vegetation only, as previously agreed. Canadian source research remains in `western-canada-topo-dem-sources.md`; no Canadian provider was implemented.
+
+### December 3 interface follow-up
+
+- Add waypoint chooses the insertion leg with the least added straight-line ground distance, including A and B. Free placement, GPX snapping, automatic names and undo remain available. Placement prompts are concise; confirmation fits its text and clears after 2.2 seconds.
+- Search is a single 80% opaque white field with floating results, Enter submission and an inline clear control.
+- Hillshade details sit inside Server activity. NSW contour preparation is shown on Status; publication watchers still refresh map data.
