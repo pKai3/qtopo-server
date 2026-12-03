@@ -67,6 +67,34 @@ test('floating profile clearance follows open, collapsed, resized and hidden pro
   layout.destroy();assert.equal(f.disconnected,true);assert.equal(value(),undefined);
 });
 
+test('entering routing reopens a collapsed elevation profile on desktop and phone',async()=>{
+  const {attachRoutingLayout}=await import('../tools/route-review/routing-layout.mjs');
+  for(const compact of [false,true]) {
+    const f=fixture({compact,profileOpen:false}),layout=attachRoutingLayout(f);
+    layout.openProfile();
+    assert.equal(f.profileToggle.getAttribute('aria-expanded'),'true');
+    assert.equal(f.profile.inert,false);
+    assert.equal(f.body.style.values.get('--routing-profile-height'),'180px');
+    f.profileToggle.emit('click');
+    assert.equal(f.profile.inert,true,'manual closing still works during the visit');
+    layout.openProfile();assert.equal(f.profile.inert,false,'the next routing visit reopens it');
+    layout.destroy();
+  }
+});
+
+test('map footer moves only when the panel reaches its vertical band',async()=>{
+  const {footerInsetForPanel}=await import('../tools/route-review/routing-layout.mjs');
+  const map={left:20,right:1220},panel={left:34,right:414,top:130,bottom:700};
+  const footer={left:30,right:54,top:950,bottom:974,height:24};
+  assert.equal(footerInsetForPanel(map,panel,[footer]),0,'short panel leaves the left edge free');
+  assert.equal(footerInsetForPanel(map,{...panel,bottom:970},[footer]),394,'tall panel needs clearance');
+  assert.equal(footerInsetForPanel(map,panel,[{...footer,top:680,bottom:704}]),394,'profile raises the footer beside the panel');
+  assert.equal(footerInsetForPanel(map,panel,[{...footer,left:424,right:448,top:680,bottom:704}]),394,'already shifted footer stays stable');
+  assert.equal(footerInsetForPanel(map,null,[footer]),0,'closed panel releases the inset');
+  assert.equal(footerInsetForPanel(map,{...panel,bottom:950},[footer]),394,'keep a gap when panel touches the footer');
+  assert.equal(footerInsetForPanel(map,panel,[{...footer,height:0}]),0,'hidden readout does not displace the info button');
+});
+
 test('routing opens both drawers on entry and retains separate responsive profile choices afterward',async()=>{
   const {attachRoutingLayout}=await import('../tools/route-review/routing-layout.mjs');
   for(const profileOpen of [false,true]) {
