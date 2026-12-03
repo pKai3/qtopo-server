@@ -61,10 +61,12 @@ test('typed and pasted study coordinates update the draft before change, preserv
   const element=()=>({dataset:{},children:[],value:'',files:[],append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},setAttribute(){},focus(){},reset(){}});
   const $=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);};
   global.document={getElementById:$,createElement:element};global.setTimeout=()=>1;global.clearTimeout=()=>{};
-  global.fetch=async(url,options)=>{if(options?.body)requests.push(JSON.parse(options.body));return {ok:true,json:async()=>options?.body?{id:'created',state:'queued'}:{enabled:true,jobs:[]}};};
+  global.fetch=async(url,options)=>{if(options?.body)requests.push(JSON.parse(options.body));return {ok:true,json:async()=>options?.body?{id:'created',state:'queued'}:{enabled:true,supportedFetchProviders:['canada-mrdem-30','mapterhorn'],jobs:[]}};};
   try {
     const editor=createStudyEditor({onReady(){},onDraftChange:(points,options)=>drafts.push({points:structuredClone(points),...options})});
     await editor.start();await editor.open();
+    assert.equal($('study-dem-source').value,'','new studies ask for an elevation dataset');
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
     $('study-start').value='51.17, -115.58';$('study-start').oninput();
     assert.equal($('study-points').children.length,1);assert.equal($('create-study').disabled,true);
     $('study-end').value='51.18, -115.57';$('study-end').oninput();
@@ -123,15 +125,15 @@ test('preparation retains failed studies and retries until all terrain and displ
   for(const state of ['queued','running','error'])assert.equal(studyNeedsAttention({state:'ready',routingReady:true,display:{contours:{state}}}),true);
 });
 
-async function deletionEditor(run) {
+async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async()=>{},onCoverageRequest}={}) {
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
-  const elements=new Map(),requests=[],deleted=[],opened=[],ended=[],observed=[],coverageReady=[];
+  const elements=new Map(),requests=[],deleted=[],opened=[],ended=[],observed=[],coverageReady=[],preparations=[],scheduled=[];
   const element=()=>({dataset:{},children:[],value:'',files:[],append(...c){this.children.push(...c);},replaceChildren(...c){this.children=c;},setAttribute(){},focus(){},reset(){}});
   const $=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);};
   let list={enabled:true,jobs:[],deletedCaseIds:[]},deletion={id:'case-a',deleted:true,permanent:true},getOverride;
   const response=(body,ok=true)=>({ok,json:async()=>body});
-  global.document={getElementById:$,createElement:element};global.setTimeout=()=>1;global.clearTimeout=()=>{};
+  global.document={getElementById:$,createElement:element};global.setTimeout=(_,delay)=>scheduled.push(delay);global.clearTimeout=()=>{};
   global.fetch=async(url,options)=>{
     const route=String(url),body=options?.body&&JSON.parse(options.body);requests.push({route,body});
     if(route.endsWith('/delete')) {
@@ -139,17 +141,89 @@ async function deletionEditor(run) {
       list={...list,jobs:list.jobs.filter(job=>(job.caseId||job.id)!==body.caseId),deletedCaseIds:[...list.deletedCaseIds,body.caseId]};
       return response({...deletion,id:body.caseId});
     }
-    if(route.endsWith('/coverage')){const job={id:'coverage-job',caseId:body.caseId,state:'queued',mode:'coverage',title:'Area'};list.jobs=[job];return response(job);}
+    if(route.endsWith('/coverage')){const job=onCoverageRequest?await onCoverageRequest(body):{id:'coverage-job',caseId:body.caseId,state:'queued',mode:'coverage',title:'Area'};list.jobs=[job];return response(job);}
+    if(route.endsWith('/api/studies')&&body){const job={id:'new-study',caseId:'new-study',state:'queued',title:body.title};list.jobs.push(job);return response(job);}
     if(route.endsWith('/cleanup')){list.deletionCleanup={pending:0,failed:0};return response({deletionCleanup:list.deletionCleanup});}
     if(getOverride){const get=getOverride;getOverride=null;return get();}
     return response(structuredClone(list));
   };
-  const editor=createStudyEditor({onDelete:id=>deleted.push(id),onReady:async id=>opened.push(id),onDraftEnd:async opts=>ended.push(opts),
-    onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>coverageReady.push(job)});
-  try{await editor.start();await run({editor,$,elements,requests,deleted,opened,ended,observed,coverageReady,
+  const editor=createStudyEditor({onDelete:id=>deleted.push(id),onReady:async id=>opened.push(id),onDraftEnd:async opts=>{ended.push(opts);await onDraftEnd(opts);},
+    onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>{coverageReady.push(job);await onCoverageReady(job);},onPreparation:job=>preparations.push(job)});
+  try{await editor.start();await run({editor,$,elements,requests,deleted,opened,ended,observed,coverageReady,preparations,scheduled,
     setList:value=>{list=value;},setDeletion:value=>{deletion=value;},nextGet:fn=>{getOverride=fn;},response});}
   finally{for(const [key,value]of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}}
 }
+
+test('leaving preparation keeps its background job without reopening it when it finishes',async()=>{
+  await deletionEditor(async({editor,$,opened,ended,setList})=>{
+    await editor.open();editor.pick([152,-28]);editor.pick([152.01,-28.01]);$('study-title').value='New hike';
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
+    await $('study-form').onsubmit({preventDefault(){}});assert.equal(editor.previewing,true);
+    await editor.close({restore:false});assert.equal(editor.previewing,false);
+    assert.deepEqual(ended.at(-1),{preparing:false,restore:false});
+    setList({enabled:true,jobs:[{id:'new-study',caseId:'new-study',state:'ready',title:'New hike',routingReady:true}]});
+    await editor.start();assert.deepEqual(opened,[],'a completed background job cannot steal the selected study');
+    assert.equal($('new-study').disabled,false);
+  });
+});
+
+test('new studies require an explicit elevation choice and send Mapterhorn to preparation',async()=>{
+  await deletionEditor(async({editor,$,requests})=>{
+    await editor.open();editor.pick([10,45]);editor.pick([10.01,45.01]);$('study-title').value='Global hike';
+    assert.equal($('create-study').disabled,true);
+    await $('study-form').onsubmit({preventDefault(){}});
+    assert.match($('study-error').textContent,/Choose an elevation dataset/);
+    assert.equal(requests.some(r=>r.body?.title==='Global hike'),false);
+    $('study-dem-source').value='mapterhorn';$('study-dem-source').onchange();
+    assert.equal($('create-study').disabled,false);
+    await $('study-form').onsubmit({preventDefault(){}});
+    assert.equal(requests.find(r=>r.body?.title==='Global hike').body.demSource,'mapterhorn');
+  });
+});
+
+test('switching away during the ready transition cancels automatic study navigation',async()=>{
+  let wait=false,finish;
+  await deletionEditor(async({editor,$,opened,setList})=>{
+    await editor.open();editor.pick([152,-28]);editor.pick([152.01,-28.01]);$('study-title').value='New hike';
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
+    await $('study-form').onsubmit({preventDefault(){}});
+    setList({enabled:true,jobs:[{id:'new-study',caseId:'new-study',state:'ready',title:'New hike',routingReady:true}]});
+    wait=true;const ready=editor.start();await new Promise(resolve=>setImmediate(resolve));
+    try{assert.equal(typeof finish,'function');await editor.close({restore:false});}
+    finally{finish?.();await ready;}
+    assert.deepEqual(opened,[]);
+  },{onDraftEnd:async({restore})=>{if(wait&&!restore)await new Promise(resolve=>{finish=resolve;});}});
+});
+
+for(const stage of ['terrain refresh','retry request','closing'])test(`leaving terrain preparation during ${stage} preserves a newer draft and keeps polling`,async()=>{
+  const queued={id:'coverage-job',caseId:'case-a',state:'queued',mode:'coverage',title:'Area',requestedFingerprint:'wanted'};
+  let waiting=false,finish,requests=0;
+  const pause=()=>new Promise(resolve=>{finish=resolve;});
+  await deletionEditor(async({editor,$,coverageReady,preparations,scheduled,setList})=>{
+    const points=[[152,-28],[152.01,-28.01]];
+    await editor.openArea({title:'Area',points,requiredPoints:points,parts:[points],bounds:[151.99,-28.02,152.02,-27.99],request:{caseId:'case-a',segments:[{endpoints:{start:points[0],end:points[1]},waypoints:[]}]}});
+    await $('study-form').onsubmit({preventDefault(){}});
+    setList({enabled:true,jobs:[{...queued,state:'ready',routingReady:true,requestFingerprint:stage==='retry request'?'previous':'wanted'}]});
+    waiting=true;const refresh=editor.start();await new Promise(resolve=>setImmediate(resolve));
+    let scheduledBefore,preparationsBefore;
+    try {
+      assert.equal(typeof finish,'function');
+      if(stage!=='closing')await editor.close({restore:false});
+      await editor.open();
+      scheduledBefore=scheduled.length;preparationsBefore=preparations.length;
+    } finally {finish?.();await refresh;}
+    assert.equal(editor.active,true,'the stale terrain operation cannot close the new draft');
+    assert.equal(coverageReady.length,1,'no stale follow-up terrain refresh is applied');
+    assert.equal(preparations.length,preparationsBefore,'late preparation and close callbacks cannot update the new draft');
+    assert.equal($('new-study').disabled,true,'the active draft keeps its new-study action disabled');
+    assert.equal($('study-job-error').textContent,'');
+    assert.ok(scheduled.length>scheduledBefore,'ignoring the stale response still schedules the next poll');
+  },{
+    onCoverageReady:async()=>{if(waiting&&stage==='terrain refresh')await pause();},
+    onCoverageRequest:async()=>{requests++;if(requests>1&&stage==='retry request'){await pause();return {...queued,id:'retry-job',state:'ready'};}return queued;},
+    onDraftEnd:async()=>{if(waiting&&stage==='closing')await pause();},
+  });
+});
 
 test('permanent deletion discards a stale ready poll without closing an unrelated draft or restoring the removed row',async()=>{
   await deletionEditor(async({editor,$,elements,deleted,opened,ended,observed,setList,nextGet,response})=>{
@@ -268,6 +342,33 @@ test('panning during basemap loading keeps the pending map, and closing a draft 
   }finally{global.fetch=originalFetch;}
 });
 
+test('draft and preparing maps share explicit source choices and cancellation restores the study on the latest source',async()=>{
+  const {createStudyMap}=await import('../tools/route-review/study-map.mjs');
+  const original={version:8,sources:{attempts:{type:'geojson',data:{type:'FeatureCollection',features:[]}}},layers:[{id:'original',type:'background'},{id:'attempts',type:'line',source:'attempts'}]};
+  const requests=[],errors=[],once=new Map();let style=original,source='world',profile='default';
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  const map={on(){},once:(event,fn)=>once.set(event,fn),getStyle:()=>style,getCenter:()=>({lng:-123,lat:50}),getZoom:()=>12,
+    getCanvas:()=>({style:{}}),getSource:()=>null,jumpTo(){},
+    setStyle(value){style=value;queueMicrotask(()=>{const fn=once.get('style.load');once.delete('style.load');fn?.();});}};
+  const editor=createStudyMap({map,Marker:class{},onMove(){},onError:error=>errors.push(error),getProfile:()=>profile,getSource:()=>source,
+    providerFor:()=>assert.fail('Explicit sources do not depend on the draft location'),
+    loadBasemap:(point,options={})=>new Promise(resolve=>requests.push({point,source:options.provider||source,profile:options.profile||profile,resolve}))});
+  const vector=id=>({version:8,sources:{},layers:[{id,type:'background'}]});
+  await editor.begin(true);await tick();assert.equal(requests[0].source,'world');
+  source='nsw-topo';const selecting=editor.refreshBasemap();await tick();
+  requests[1].resolve({version:8,sources:{topo:{type:'raster',tiles:['https://map.test/{z}/{x}/{y}.png'],tileSize:256}},layers:[{id:'topo',source:'topo',type:'raster'}]});
+  await selecting;requests[0].resolve(vector('old-world'));await tick();
+  assert.ok(style.layers.some(layer=>layer.id==='study-base-topo'));assert.ok(!style.layers.some(layer=>layer.id==='study-base-old-world'));
+  editor.freeze();source='canada';void editor.refreshBasemap();await tick();
+  const closing=editor.end();await tick();assert.equal(requests[3].source,'canada');
+  requests[3].resolve(vector('canada'));await closing;
+  requests[2].resolve(vector('obsolete-preparation'));await tick();
+  assert.ok(style.layers.some(layer=>layer.id==='study-base-canada'));
+  assert.ok(style.layers.some(layer=>layer.id==='attempts'),'cancelling keeps the previous study geometry on the new source');
+  assert.ok(!style.layers.some(layer=>layer.id==='study-draft-line'||layer.id==='study-base-obsolete-preparation'));
+  assert.deepEqual(errors,[]);
+});
+
 test('study availability describes built-in Canadian terrain independently of the Australian fetcher',async()=>{
   const {studyFetchHelp}=await import('../tools/route-review/studies.mjs');
   const canada=studyFetchHelp({fetchingConfigured:true,supportedFetchProviders:['canada-mrdem-30']});
@@ -275,10 +376,18 @@ test('study availability describes built-in Canadian terrain independently of th
   assert.match(studyFetchHelp({supportedFetchProviders:['qld','nsw','canada-mrdem-30']}),/QLD, NSW, BC/);
 });
 
-test('study size estimates use known resolution or Canadian30m without inventing resolution elsewhere',async()=>{
+test('study size estimates use the planned dataset and only compatible retained regional spacing',async()=>{
   const {estimatedStudySpacing}=await import('../tools/route-review/studies.mjs');
-  assert.equal(estimatedStudySpacing([-116.35,51.43,-116.26,51.47]),30);
-  assert.equal(estimatedStudySpacing([-123.2,49.5,-123,49.8],1),1);
-  assert.equal(estimatedStudySpacing([152,-28,152.1,-27.9]),null);
-  assert.equal(estimatedStudySpacing([152,-28,152.1,-27.9],5),5);
+  assert.equal(estimatedStudySpacing('canada-mrdem-30',11.722327,'mapterhorn'),30);
+  assert.equal(estimatedStudySpacing('canada-mrdem-30'),30);
+  assert.equal(estimatedStudySpacing('qld',1,'qld'),1);
+  assert.equal(estimatedStudySpacing('nsw',5,'nsw'),5);
+  assert.equal(estimatedStudySpacing('nsw',5,'nsw-5m'),5);
+  assert.equal(estimatedStudySpacing('qld',5,'nsw'),null);
+  assert.equal(estimatedStudySpacing('qld',11.722327,'mapterhorn'),null);
+  assert.equal(estimatedStudySpacing('qld',1),null);
+  assert.equal(estimatedStudySpacing('qld'),null);
+  assert.equal(estimatedStudySpacing('mapterhorn',30,'canada-mrdem-30'),null);
+  assert.equal(estimatedStudySpacing('mapterhorn',11.722327,'mapterhorn'),null);
+  assert.equal(estimatedStudySpacing(undefined,1,'qld'),null);
 });

@@ -37,3 +37,32 @@ test('tilting automatically adds terrain and returning to flat releases it after
   pitch=45;listeners.get('style.load')();assert.equal(terrain.source,TERRAIN_SOURCE);
   control.onRemove();assert.equal(listeners.size,0);
 });
+
+test('tilted basemap polygons use bounded consistent detail while contour and elevation sources retain their own LOD',async()=>{
+  const {attachMapTerrain,TERRAIN_SOURCE}=await import('../public/map-terrain.mjs');
+  const listeners=new Map(),calls=[],previous=()=>7,base={calculateTileZoom:previous};
+  let sources={base,contours:{},shade:{}},terrain=null,pitch=0;
+  let style={sources:{base:{type:'vector'},contours:{type:'vector'},shade:{type:'raster-dem'}},layers:[
+    {id:'glacier',type:'fill',source:'base'},{id:'glacier-pattern',type:'fill',source:'base'},
+    {id:'contours',type:'line',source:'contours'},{id:'shade',type:'hillshade',source:'shade'},
+  ]};
+  const document={createElement:()=>({append(){},setAttribute(){},remove(){}})};
+  const map={isStyleLoaded:()=>true,getStyle:()=>style,getSource:id=>sources[id],
+    addSource:(id,s)=>sources[id]=s,removeSource:id=>delete sources[id],getTerrain:()=>terrain,setTerrain:value=>terrain=value,
+    getPitch:()=>pitch,easeTo(){},on:(event,fn)=>listeners.set(event,fn),off:event=>listeners.delete(event),addControl:c=>c.onAdd(map),
+    setSourceTileLodParams:(levels,budget,id)=>{calls.push([levels,budget,id]);sources[id].calculateTileZoom=()=>levels;listeners.get('styledata')?.();},
+  };
+  const control=attachMapTerrain(map,{document,location:{search:''},history:null,storage:null});
+  assert.equal(calls.length,0,'flat maps keep existing source policies');
+  pitch=55;listeners.get('pitch')();
+  assert.deepEqual(calls,[[1,3,'base']]);assert.equal(terrain.source,TERRAIN_SOURCE);
+  assert.equal(sources.contours.calculateTileZoom,undefined);assert.equal(sources.shade.calculateTileZoom,undefined);
+  listeners.get('styledata')();assert.equal(calls.length,1,'style updates do not repeatedly change the source');
+  const next={};sources={base:next,contours:{},shade:{}};terrain=null;listeners.get('style.load')();
+  assert.equal(base.calculateTileZoom,previous,'detached sources recover their original custom policy');
+  assert.deepEqual(calls,[[1,3,'base'],[1,3,'base']]);
+  pitch=0;listeners.get('pitch')();
+  assert.equal(next.calculateTileZoom,undefined,'returning flat restores the library default');
+  pitch=55;listeners.get('pitch')();control.onRemove();
+  assert.equal(next.calculateTileZoom,undefined);assert.equal(listeners.size,0);
+});

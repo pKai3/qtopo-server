@@ -13,6 +13,7 @@ const RECIPE='cbmt-inland-z16-v1',PROVIDER='canada-cbmt-water',ZOOM=16;
 const MAX_REQUESTED=4096,MAX_TILES=240,MAX_BYTES=16*1024**2,MAX_INFLATED=32*1024**2,MAX_FEATURES=10000,MAX_VERTICES=2000000;
 const MAX_TOTAL_BYTES=128*1024**2;
 const SOURCE_LAYERS=['Waterbody/50k/(12-24)','Waterbody Hole Fill/(9-24)','Waterbody/USA/(4-24)'];
+const GLACIER_LAYERS=['Glaciers/(9-24)'];
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const tileId=t=>`${t.z}/${t.x}/${t.y}`;
 function checkedBounds(bounds) {
@@ -95,14 +96,14 @@ function selectedWater(name,properties) {
   if(![0,1,2].includes(properties._symbol))throw new Error('Unknown Canadian water polygon classification');
   return properties._symbol===1||properties._symbol===2;
 }
-function boundGeometry(data,maxFeatures,maxVertices) {
+function boundGeometry(data,maxFeatures,maxVertices,sourceLayers=SOURCE_LAYERS) {
   // Count encoded vertices before Mapbox allocates Point/GeoJSON arrays.
   // A small compressed body or a huge command count is not a memory bound.
   let vertices=0,features=0;
   for(const tileField of fields(data)) {
     if(tileField.key!==26)continue;
     const layer=fields(tileField.body),name=layer.find(f=>f.key===10)?.body.toString('utf8');
-    if(!SOURCE_LAYERS.includes(name))continue;
+    if(!sourceLayers.includes(name))continue;
     for(const item of layer)if(item.key===18) {
       if(++features>maxFeatures)throw new Error('Canadian water exceeds the local feature limit');
       const geometry=fields(item.body).find(f=>f.key===34)?.body;
@@ -119,22 +120,24 @@ function boundGeometry(data,maxFeatures,maxVertices) {
     }
   }
 }
-async function decodeTile(bytes,tile,{maxFeatures=MAX_FEATURES,maxVertices=MAX_VERTICES}={}) {
+async function decodeTile(bytes,tile,{maxFeatures=MAX_FEATURES,maxVertices=MAX_VERTICES,kind='water'}={}) {
+  if(!['water','glaciers'].includes(kind))throw new Error('Unknown Canadian polygon type');
+  const sourceLayers=kind==='glaciers'?GLACIER_LAYERS:SOURCE_LAYERS;
   if(bytes.length>MAX_BYTES)throw new Error('Canadian water tile exceeds 16 MiB');
   const data=bytes[0]===31&&bytes[1]===139?gunzipSync(bytes,{maxOutputLength:MAX_INFLATED}):bytes;
-  boundGeometry(data,maxFeatures,maxVertices);
+  boundGeometry(data,maxFeatures,maxVertices,sourceLayers);
   const [{VectorTile},{PbfReader}]=await Promise.all([import('@mapbox/vector-tile'),import('pbf')]);
   const decoded=new VectorTile(new PbfReader(data)),features=[],sourceExtents={};let vertexCount=0;
   // Zero-byte/empty messages cannot establish an existing published tile.
   if(!Object.keys(decoded.layers).length)throw new Error('Canadian basemap tile has no decodable layers');
   for(const [name,layer]of Object.entries(decoded.layers)) {
-    if(!SOURCE_LAYERS.includes(name))continue;
+    if(!sourceLayers.includes(name))continue;
     if(!Number.isSafeInteger(layer.extent)||layer.extent<1||layer.extent>2**30)throw new Error('Invalid Canadian water coordinate extent');
     sourceExtents[name]=layer.extent;
     for(let i=0;i<layer.length;i++) {
       const feature=layer.feature(i);
       if(feature.type!==3)throw new Error('Canadian water layer contains non-polygon geometry');
-      if(!selectedWater(name,feature.properties))continue;
+      if(kind==='water'&&!selectedWater(name,feature.properties))continue;
       const geometry=feature.toGeoJSON(tile.x,tile.y,tile.z).geometry;
       const polygons=geometry.type==='Polygon'?[geometry.coordinates]:geometry.type==='MultiPolygon'?geometry.coordinates:null;
       if(!polygons?.length)throw new Error('Canadian water polygon is empty');
@@ -153,14 +156,14 @@ async function readBounded(file,limit=MAX_BYTES) {
   const stat=await fs.lstat(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>limit)throw new Error('Invalid or oversized Canadian water input');
   return fs.readFile(file);
 }
-async function decodePlan(plan,directory) {
+async function decodePlan(plan,directory,{kind='water'}={}) {
   checkedPlan(plan);const features=[],tiles=[];let vertexCount=0;
   for(const tile of plan.tiles) {
-    const result=await decodeTile(await readBounded(path.join(directory,tile.file)),tile,{maxFeatures:MAX_FEATURES-features.length,maxVertices:MAX_VERTICES-vertexCount});
+    const result=await decodeTile(await readBounded(path.join(directory,tile.file)),tile,{kind,maxFeatures:MAX_FEATURES-features.length,maxVertices:MAX_VERTICES-vertexCount});
     features.push(...result.features);tiles.push(result.proof);vertexCount+=result.proof.vertexCount;
     if(features.length>MAX_FEATURES||vertexCount>MAX_VERTICES)throw new Error('Canadian water exceeds the bounded collection size');
   }
-  return {collection:{type:'FeatureCollection',features},proof:{recipe:RECIPE,tiles,featureCount:features.length,vertexCount}};
+  return {collection:{type:'FeatureCollection',features},proof:{recipe:kind==='glaciers'?'cbmt-glaciers-z16-v1':RECIPE,tiles,featureCount:features.length,vertexCount}};
 }
 async function main(args) {
   const [mode,...options]=args,values={};
@@ -174,14 +177,14 @@ async function main(args) {
     if(Object.keys(values).sort().join(',')!=='--bounds,--proof')throw new Error('Use check --proof FILE --bounds JSON');
     return checkedCoverage(JSON.parse(await readBounded(values['--proof'])),JSON.parse(values['--bounds']));
   }
-  if(mode==='decode') {
+  if(mode==='decode'||mode==='glaciers') {
     if(Object.keys(values).sort().join(',')!=='--output,--plan,--tiles-dir')throw new Error('Use decode --plan FILE --tiles-dir DIRECTORY --output FILE');
-    const result=await decodePlan(JSON.parse(await readBounded(values['--plan'])),values['--tiles-dir']);
+    const result=await decodePlan(JSON.parse(await readBounded(values['--plan'])),values['--tiles-dir'],{kind:mode==='glaciers'?'glaciers':'water'});
     const temporary=values['--output']+`.${process.pid}.tmp`;
     try{await fs.writeFile(temporary,JSON.stringify(result.collection));await fs.rename(temporary,values['--output']);}finally{await fs.rm(temporary,{force:true});}
     return result.proof;
   }
   throw new Error('Unknown Canadian water command');
 }
-module.exports={RECIPE,PROVIDER,SOURCE_LAYERS,SOURCE,ZOOM,MAX_TILES,MAX_REQUESTED,planTiles,checkedPlan,checkedCoverage,decodeTile,decodePlan,tileBounds,selectedWater};
+module.exports={RECIPE,PROVIDER,SOURCE_LAYERS,GLACIER_LAYERS,SOURCE,ZOOM,MAX_TILES,MAX_REQUESTED,planTiles,checkedPlan,checkedCoverage,decodeTile,decodePlan,tileBounds,selectedWater};
 if(require.main===module)main(process.argv.slice(2)).then(result=>process.stdout.write(JSON.stringify(result)+'\n')).catch(error=>{process.stderr.write(error.message+'\n');process.exitCode=1;});

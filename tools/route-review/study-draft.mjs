@@ -43,6 +43,6 @@ export function studyAreaDraft(c,sections,recording) {
     }
   }
   return {caseId:c.id,title:c.title,points:parts.flat(),parts,requiredPoints,bounds:[...(c.requestedBounds||c.bounds)],
-    ...(c.demSource?{demSource:c.demSource}:{}),
-    nativeSpacingMetres:c.source?.nativeSpacingMetres||1,request:{caseId:c.id,segments,marginMetres:500}};
+    demSource:c.demSource||(c.source?.id==='mapterhorn'?'mapterhorn':'auto'),
+    sourceId:c.source?.id,nativeSpacingMetres:c.source?.nativeSpacingMetres||null,request:{caseId:c.id,segments,marginMetres:500}};
 }

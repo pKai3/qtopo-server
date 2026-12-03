@@ -34,6 +34,61 @@ async function server(t, dependencies = {}, env = {}) {
 }
 const actionHeaders = { 'Content-Type': 'application/json', 'X-QTopo-Action': 'status-page' };
 
+test('satellite catalog and proxy keep instance authentication private and validate tile queries',async t=>{
+  const instance='12345678-1234-1234-1234-123456789abc',seen=[];
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(url.includes('GetFeatureInfo')?JSON.stringify({type:'FeatureCollection',features:[{properties:{date:'2026-08-28',time:'19:40:20.981',out4:'1'}}]}):PNG);}});
+  const s=await server(t,{cache,renderer:{stats:{},close(){}}},{RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0',COPERNICUS_INSTANCE_ID:instance,COPERNICUS_LAYERS:'["TRUE-COLOR","NDVI"]'});
+  const catalog=await(await fetch(s.url+'/api/providers')).json(),source=catalog.satelliteSources[1];
+  assert.equal(JSON.stringify(source).includes(instance),false);assert.equal(source.available,true);assert.deepEqual(source.layers.map(layer=>layer.id),['TRUE-COLOR','NDVI']);
+  const asOf=new URL(source.tiles[0],s.url).searchParams.get('asOf');
+  const tile=s.url+'/satellite/copernicus/12/2020/1360.png?layer=NDVI&from=2026-06-01&to=2026-08-31&cloudCover=15&asOf='+encodeURIComponent(asOf);
+  const point=tile.replace('.png?', '.json?')+'&i=128&j=128';
+  const early=await fetch(point);assert.equal(early.headers.get('cache-control'),'no-store');assert.equal((await early.json()).status,'unavailable');
+  let response=await fetch(tile);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/image\/png/);assert.deepEqual(Buffer.from(await response.arrayBuffer()),PNG);
+  response=await fetch(tile,{method:'HEAD'});assert.equal(response.status,200);assert.equal((await response.arrayBuffer()).byteLength,0);assert.equal(seen.length,1);
+  assert.equal((await fetch(s.url+'/satellite/copernicus/17/1/2.png')).status,400);
+  assert.equal((await fetch(s.url+'/satellite/copernicus/12/1/2.png?layer=OTHER')).status,400);
+  assert.equal((await fetch(s.url+'/satellite/copernicus/12/1/2.png?from=2026-01-01')).status,400);
+  assert.equal((await fetch(s.url+'/satellite/other/12/1/2.png')).status,404);assert.equal(seen.length,1);
+  assert.equal((await fetch(tile,{method:'OPTIONS'})).status,204);
+  response=await fetch(point);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/application\/json/);
+  const metadata=await response.json();assert.equal(metadata.scope,'pixel');assert.equal(metadata.status,'ready');assert.deepEqual(metadata.dates,['2026-08-28']);assert.deepEqual(metadata.pixel,{i:128,j:128});
+  assert.equal(JSON.stringify(metadata).includes(instance),false);assert.equal(seen.length,3);
+  response=await fetch(point,{method:'HEAD'});assert.equal(response.status,200);assert.equal((await response.arrayBuffer()).byteLength,0);assert.equal(seen.length,3);
+  assert.equal((await fetch(point.replace('i=128','i=256'))).status,400);
+  assert.equal((await fetch(point.replace('copernicus','world-imagery'))).status,400);
+  assert.equal((await fetch(point,{method:'OPTIONS'})).status,204);
+});
+
+test('numeric Copernicus endpoint supplies verified recipe and mask coverage without exposing its instance',async t=>{
+  const instance='12345678-1234-1234-1234-123456789abc',seen=[],pixels=new Uint8Array(256*256*4);pixels.set([96,213,4,255]);pixels.set([0,0,11,255],4);
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(PNG);}});
+  const s=await server(t,{cache,renderer:{stats:{},close(){}},satelliteOptions:{readPixels:async()=>pixels}},{RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0',COPERNICUS_INSTANCE_ID:instance,COPERNICUS_LAYERS:'["TRUE_COLOR"]'});
+  const catalog=await(await fetch(s.url+'/api/providers')).json(),input=catalog.satelliteSources[1].routingEnvironment;
+  assert.equal(input.available,true);assert.equal(JSON.stringify(input).includes(instance),false);
+  const url=input.tiles[0].replace('{z}','13').replace('{x}','1221').replace('{y}','2697')+'&from=2024-07-01&to=2024-08-31&cloudCover=20';
+  const response=await fetch(url);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/image\/png/);
+  const metadata=JSON.parse(response.headers.get('X-QTopo-Environment'));
+  assert.equal(metadata.recipe,'s2l2a-indices-v2');assert.equal(metadata.validPixels,1);assert.equal(metadata.snowPixels,1);assert.equal(metadata.observedPixels,2);
+  assert.equal(metadata.from,'2024-07-01');assert.equal(JSON.stringify(metadata).includes(instance),false);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),PNG);assert.equal(seen.length,1);
+  assert.equal((await fetch(url.replace('/13/','/14/'))).status,400);
+  assert.equal((await fetch(url.replace('.png?','.jpg?'))).status,400);
+  assert.equal((await fetch(url.replace(/v=[^&]+/,'v=obsolete'))).status,409);
+  assert.equal(seen.length,1);
+});
+
+test('satellite catalog accepts a bounded explicit layer refresh without flushing imagery',async t=>{
+  let count=0,layer='TRUE_COLOR';
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{count++;assert.match(url,/REQUEST=GetCapabilities/);return new Response(`<Layer><Layer><Name>${layer}</Name><Title>${layer}</Title></Layer></Layer>`);}});
+  const s=await server(t,{cache,renderer:{stats:{},close(){}}},{RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0',COPERNICUS_INSTANCE_ID:'12345678-1234-1234-1234-123456789abc'});
+  const get=async suffix=>(await(await fetch(s.url+'/api/providers'+suffix)).json()).satelliteSources[1];
+  assert.equal((await get('')).layers[0].id,'TRUE_COLOR');layer='NDWI';
+  assert.equal((await get('')).layers[0].id,'TRUE_COLOR');
+  assert.equal((await get('?refreshSatellite=1')).layers[0].id,'NDWI');
+  assert.equal((await get('?refreshSatellite=1')).layers[0].id,'NDWI');assert.equal(count,2);
+});
+
 test('Mapterhorn tiles are same-origin, byte-preserving and return missing coverage as 404',async t=>{
   const bytes=Buffer.from('5249464612000000574542505650384c050000002fffc17f0000','hex');
   let calls=0;
@@ -145,6 +200,29 @@ test('Compute relief publications reuse unchanged PNGs and do not restart neighb
   assert.equal(jobs.length,renders+1);assert.notEqual(jobs.at(-1).outPath,first.outPath);
   assert.equal(new URL(jobs.at(-1).style.sources['qtopo-relief'].tiles[0]).searchParams.get('qld'),epoch+'-3','a changed footprint renders from the new immutable snapshot');
   assert.ok(await fs.stat(first.outPath),'old cached and in-flight tiles are preserved');
+});
+
+test('routing trail planning reads one native index and retains the original detailed geometry',async t=>{
+  const fixture=require('./fixtures/canada-ape-trail-index.json'),calls=[];
+  const bytes=await fs.readFile(path.join(__dirname,'fixtures/canada-banff-z14.pbf'));
+  const cache={stats:{},async get(job){calls.push(job);await atomicWrite(job.file,job.kind==='json'?JSON.stringify({index:fixture.index}):bytes);return {path:job.file};}};
+  const s=await server(t,{cache,renderer:{stats:{},close(){}}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const endpoint=s.url+'/api/routing/trails/canada/plan?bounds=';
+  let response=await fetch(endpoint+fixture.bounds.join(','));assert.equal(response.status,200);
+  const plan=await response.json();assert.equal(plan.candidates,1170);assert.equal(plan.tiles.length,39);
+  assert.equal(calls.length,1,'planning reuses one cached index without fetching vector geometry');
+  response=await fetch(endpoint+fixture.bounds.join(','));assert.equal(response.status,200);assert.equal(calls.length,1,'the resolved index is reused');
+  const native=plan.tiles.find(tile=>tile.z===14),child={z:16,x:native.x*4,y:native.y*4};
+  const tileURL=tile=>s.url+`/api/routing/trails/canada/${tile.z}/${tile.x}/${tile.y}.json`;
+  const direct=await(await fetch(tileURL(child))).json(),planned=await(await fetch(tileURL(native))).json();
+  assert.ok(direct.features.length);assert.deepEqual(planned,direct,'planned native endpoints decode the same geometry as z16 children');
+  assert.equal(calls.at(-1).file,calls.at(-2).file,'both endpoints reuse the same cached native bytes');
+  const before=calls.length;
+  for(const query of ['0,0,1','0,0,1,NaN','0,-90,1,1','1,0,0,1','0,,1,1','0,0,1,1&bounds=0,0,1,1'])assert.equal((await fetch(endpoint+query)).status,400);
+  assert.equal((await fetch(endpoint+'-20,-20,20,20')).status,413);
+  assert.equal((await fetch(s.url+'/api/routing/trails/qld/plan?bounds='+fixture.bounds.join(','))).status,413);
+  assert.equal((await fetch(s.url+'/api/routing/trails/qld/14/1/1.json')).status,400);
+  assert.equal(calls.length,before,'invalid or excessive plans never reach upstream');
 });
 
 test('routing trails reuse basemap tile files and Strava variants use bounded, distinct cached sources',async t=>{

@@ -1,16 +1,117 @@
 import {reliefTileURL,refreshReliefTiles} from './relief-refresh.mjs';
-import {heatmapURL,overlaySettings,LIGHT_HILLSHADE_TILE} from './heatmap-options.mjs';
+import {heatmapURL,overlaySettings,satelliteTileURLs,LIGHT_HILLSHADE_TILE} from './heatmap-options.mjs';
 import {RASTER_LABEL_LAYER} from './raster-preview.mjs';
 import {MAPTERHORN_DEM} from './map-terrain.mjs';
+import {createSatelliteAcquisition} from './satellite-acquisition.mjs';
 import vectorHillshade from './vector-hillshade.json' with {type:'json'};
 export const isBasemap=profile=>!profile?.rasterReady&&!profile?.overlay&&!profile?.id?.startsWith('hillshade');
 export const hillshadeProfile=mode=>mode==='compute'?'hillshade-overlay':null;
 export const LIGHT_HILLSHADE={type:'raster',tiles:[LIGHT_HILLSHADE_TILE],tileSize:256,maxzoom:15,
   attribution:'Hillshade: Esri, Vantor, Airbus DS, USGS, NGA, NASA, CGIAR, N Robinson, NCEAS, NLS, OS, NMA, Geodatastyrelsen, Rijkswaterstaat, GSA, Geoland, FEMA, Intermap and the GIS user community'};
-export function createMapOverlays(map) {
-  let active=null,provider=null,revision=0,dataset=null,profiles=[],heatmapSources=[],settings=overlaySettings(),dirty=false;
+// Capabilities discovery can finish after the first catalog response. Only
+// those installations poll; ordinary/unconfigured maps make no extra requests.
+export function watchSatelliteSources(sources,{onSources=()=>{},fetchCatalog=async()=>{
+  const response=await fetch('/api/providers',{signal:AbortSignal.timeout(10000)});
+  if(!response.ok)throw new Error('Could not refresh satellite imagery sources');return response.json();
+},schedule=setTimeout,cancel=clearTimeout,interval=2000}={}) {
+  let timer,stopped=false,failures=0;
+  const pending=()=>sources?.some(source=>source.pending);
+  async function refresh() {
+    try {
+      const catalog=await fetchCatalog();if(stopped)return;
+      sources=catalog.satelliteSources||[];failures=0;onSources(sources);
+    }catch {
+      if(stopped)return;failures++;
+      if(failures===3){sources=sources.map(source=>source.pending?{...source,pending:false,refreshFailed:true,setupHint:'Copernicus layers could not load. Refresh the layer list or reload the page to retry.'}:source);onSources(sources);}
+    }
+    if(!stopped&&pending()&&failures<3)timer=schedule(refresh,interval);
+  }
+  if(pending())timer=schedule(refresh,interval);
+  return {stop(){stopped=true;if(timer!==undefined)cancel(timer);}};
+}
+export function createHeatmapRecovery(map,{onStatus=()=>{},schedule=setTimeout,cancel=clearTimeout,delays=[1000,3000]}={}) {
+  const id='strava-heatmap',failed=new Set();
+  let source=null,tiles='',timer,generation=0,retries=0,warning=false,disposed=false;
+  const tileKey=event=>event.tile?.tileID?.key??event.coord?.key??'source';
+  const current=event=>!disposed&&source&&map.getSource(id)===source&&event.sourceId===id
+    &&(!event.source?.tiles||JSON.stringify(event.source.tiles)===tiles);
+  function stop(){generation++;if(timer!==undefined)cancel(timer);timer=undefined;}
+  function emit(message=''){warning=!!message;onStatus(message);}
+  function error(event) {
+    if(!current(event))return;
+    failed.add(tileKey(event));
+    const status=event.error?.status,permanent=status>=400&&status<500&&![408,429].includes(status);
+    if(permanent){stop();retries=delays.length;emit('Strava overlay could not load. Check the selected heatmap source.');return;}
+    if(retries>=delays.length||!map.refreshTiles){emit('Strava overlay could not load. Switch it off and on to retry.');return;}
+    emit('Strava overlay interrupted. Retrying…');
+    if(timer!==undefined)return;
+    const request=generation;
+    timer=schedule(()=>{
+      timer=undefined;if(request!==generation||!source||map.getSource(id)!==source)return;
+      retries++;failed.clear();
+      try{map.refreshTiles(id);}catch{error({sourceId:id,error:{}});}
+    },delays[retries]);
+  }
+  function loaded(event) {
+    if(!current(event)||event.sourceDataType!=='content'||event.tile?.state==='errored')return;
+    failed.delete(tileKey(event));failed.delete('source');
+    if(warning&&!failed.size&&event.isSourceLoaded){stop();retries=0;emit();}
+  }
+  const style=()=>{if(source&&map.getSource(id)!==source)api.update(null);};
+  const api={
+    update(next) {
+      if(next===source)return;stop();source=next;tiles=JSON.stringify(next?.serialize?.().tiles||next?.tiles||[]);
+      retries=0;failed.clear();if(warning)emit();
+    },
+    dispose(){disposed=true;stop();map.off?.('error',error);map.off?.('sourcedata',loaded);map.off?.('styledata',style);map.off?.('remove',api.dispose);},
+  };
+  map.on?.('error',error);map.on?.('sourcedata',loaded);map.on?.('styledata',style);map.on?.('remove',api.dispose);
+  return api;
+}
+export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={}) {
+  let active=null,provider=null,revision=0,dataset=null,profiles=[],heatmapSources=[],satelliteSources=[],satelliteOrder=null,satelliteStackKey='',settings=overlaySettings(),dirty=false;
   const requested=new Map();
-  function remove(id){if(id==='qtopo-relief')requested.clear();if(map.getLayer(id))map.removeLayer(id);if(map.getSource(id))map.removeSource(id);}
+  const acquisition=onSatelliteAcquisition?createSatelliteAcquisition(map,{onChange:onSatelliteAcquisition}):null;
+  const heatmapRecovery=createHeatmapRecovery(map,{onStatus:onHeatmapStatus});
+  function remove(id){if(id==='qtopo-relief')requested.clear();if(id==='strava-heatmap')heatmapRecovery.update(null);if(map.getLayer(id))map.removeLayer(id);if(map.getSource(id))map.removeSource(id);}
+  function updateSatellite() {
+    const id='satellite-imagery',style=map.getStyle(),selected=satelliteSources.find(source=>source.id===settings.satellite),tiles=satelliteTileURLs(selected,settings);
+    // A replacement style has its own layer order. Never restore the preceding
+    // study's order into a new basemap.
+    if(!map.getLayer(id)){satelliteOrder=null;satelliteStackKey='';}
+    if(!tiles.length) {
+      remove(id);
+      const known=new Set(satelliteOrder||[]);
+      let before=satelliteOrder?map.getStyle().layers.find(layer=>!known.has(layer.id))?.id:undefined;
+      for(const layerId of (satelliteOrder||[]).toReversed())if(map.getLayer(layerId)){map.moveLayer?.(layerId,before);before=layerId;}
+      if(satelliteOrder) {
+        const restored=map.getStyle(),combined=restored.metadata?.['qtopo:combined']||restored.layers.some(layer=>layer.id.endsWith('auto-background'));
+        const shadeBefore=settings.beforeId||map.getLayer(RASTER_LABEL_LAYER)?.id||restored.layers.find(layer=>combined?layer.type==='symbol':!['background','fill','raster','hillshade'].includes(layer.type))?.id;
+        for(const shade of ['qtopo-relief','world-hillshade','global-vector-hillshade','mapterhorn-hillshade'])if(map.getLayer(shade))map.moveLayer?.(shade,shadeBefore);
+      }
+      satelliteOrder=null;satelliteStackKey='';return;
+    }
+    const source={type:'raster',tiles,tileSize:selected.tileSize||256,
+      minzoom:selected.minzoom??0,maxzoom:selected.maxzoom??18,attribution:selected.attribution||selected.label};
+    const previous=style.sources[id];
+    satelliteOrder||=style.layers.filter(layer=>layer.id!==id).map(layer=>layer.id);
+    if(previous&&JSON.stringify(previous)!==JSON.stringify(source))remove(id);
+    if(!map.getSource(id)) {
+      map.addSource(id,source);
+      map.addLayer({id,type:'raster',source:id,paint:{'raster-opacity':settings.satelliteOpacity,'raster-fade-duration':0}});
+    }
+    map.setPaintProperty(id,'raster-opacity',settings.satelliteOpacity);
+    // Regional styles interleave land fills and lines. Place imagery over all
+    // land/shading, then lift the foreground in its original relative order.
+    // This keeps contours, roads, labels, study markers and routes legible.
+    const currentLayers=map.getStyle().layers,stackKey=currentLayers.filter(layer=>!['strava-heatmap','strava-processed'].includes(layer.id)).map(layer=>layer.id).join('\n');
+    if(stackKey===satelliteStackKey)return;
+    const foreground=currentLayers.filter(layer=>['line','symbol','circle','fill-extrusion'].includes(layer.type)
+      ||layer.id==='strava-processed'||layer.id.endsWith(RASTER_LABEL_LAYER)||layer.type==='fill'&&layer.source!=='water'&&map.getSource(layer.source)?.type==='geojson');
+    map.moveLayer?.(id);
+    for(const layer of foreground)map.moveLayer?.(layer.id);
+    satelliteStackKey=map.getStyle().layers.filter(layer=>!['strava-heatmap','strava-processed'].includes(layer.id)).map(layer=>layer.id).join('\n');
+  }
   return {
     transform:url=>{
       const next=reliefTileURL(url,{...active?.relief,...active?.computed},globalThis.location?.origin||'http://localhost');
@@ -23,7 +124,9 @@ export function createMapOverlays(map) {
     moved(){if(dirty&&map.getSource('qtopo-relief')){map.refreshTiles('qtopo-relief');dirty=false;}},
     async update(value={}) {
       settings={...settings,...value,...overlaySettings({...settings,...value})};profiles=value.profiles||profiles;
+      if(!settings.heatmap)heatmapRecovery.update(null);
       heatmapSources=value.heatmapSources||heatmapSources;
+      satelliteSources=value.satelliteSources||satelliteSources;
       const id=hillshadeProfile(settings.hillshade),next=profiles.find(p=>p.id===id),selected=settings.provider==='nsw-topo'?'nsw':settings.provider;
       const nextDataset=next?.computed?.[selected]||next?.relief?.[selected],request=++revision;
       // A full style replacement has no public style until its JSON is
@@ -77,6 +180,8 @@ export function createMapOverlays(map) {
         map.setPaintProperty(terrainShade,'hillshade-highlight-color',`rgba(255,255,255,${alpha})`);
         map.setPaintProperty(terrainShade,'hillshade-accent-color',`rgba(0,0,0,${alpha})`);
       }
+      updateSatellite();
+      acquisition?.update(settings.satellite==='copernicus'?map.getStyle()?.sources['satellite-imagery']:null);
       const heatURL=heatmapURL(settings.heatmapActivity,settings.heatmapColor,settings.heatmapSource,settings.heatmapRevision);
       const heatSource=heatmapSources.find(source=>source.id===settings.heatmapSource);
       const layers=map.getStyle()?.layers||[];
@@ -88,6 +193,7 @@ export function createMapOverlays(map) {
         map.addLayer({id:'strava-heatmap',type:'raster',source:'strava-heatmap',paint:{'raster-opacity':settings.heatmapOpacity,'raster-fade-duration':0}},heatBefore);
       }
       if(map.getLayer('strava-heatmap')){map.setPaintProperty('strava-heatmap','raster-opacity',settings.heatmapOpacity);map.moveLayer?.('strava-heatmap',heatBefore);}
+      heatmapRecovery.update(settings.heatmap?map.getSource('strava-heatmap'):null);
     },
   };
 }

@@ -1,7 +1,7 @@
 export const RASTER_LABEL_LAYER = 'topographic-labels';
 
 export function splitRasterLabels(provider, overlays) {
-  return provider.type !== 'raster' && (overlays.hillshade !== 'off' || overlays.heatmap);
+  return provider.type !== 'raster' && (overlays.hillshade !== 'off' || overlays.heatmap || !!overlays.satellite && overlays.satellite !== 'off');
 }
 
 export function rasterPreviewStyle({ url, tileSize, bounds, maxzoom, attribution, glyphs, splitLabels = false }) {

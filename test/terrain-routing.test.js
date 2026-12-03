@@ -33,7 +33,7 @@ test('flat routes preserve exact anchors, use ground metres and expose provision
   assert.ok(Math.abs(result.metrics.cost - result.metrics.length) < 1e-7);
   assert.ok(result.assumptions.lattice.approximateGroundMetres.every(v => v > 3.99 && v < 4.01));
   assert.equal(result.assumptions.kind, 'provisional-terrain-only-baseline');
-  assert.match(result.assumptions.limitations, /No vegetation/);
+  assert.match(result.assumptions.limitations, /not verified vegetation passability/);
   assert.match(result.assumptions.anchors, /no straight-line fallback/);
   assert.ok(progress.length);
   const sample = elevationSampler(s.grid, s.buffer);

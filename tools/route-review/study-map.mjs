@@ -20,6 +20,9 @@ export function studyMapProvider([lng,lat]) {
   if(lng>=140.9&&lng<=154&&lat>=-37.6&&lat<=-28.15)return 'nsw';
   return null;
 }
+export function studyBasemapProvider(source='auto',point) {
+  return source==='auto'?(studyMapProvider(point)==='canada'?'canada':'auto'):source;
+}
 // The same full map survives draft, preparation and ready-study transitions.
 // Keep base IDs stable so an in-progress map can be reused without a blank flash.
 export function composeReviewStyle(base,review={version:8,sources:{},layers:[]},{contourBounds}={}) {
@@ -90,7 +93,7 @@ export function composeDraftStyle(base,review={version:8,sources:{},layers:[]}) 
 const cursorSvg='<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36"><g fill="none" stroke-linecap="round"><path d="M18 2v10m0 12v10M2 18h10m12 0h10" stroke="white" stroke-width="5"/><path d="M18 2v10m0 12v10M2 18h10m12 0h10" stroke="#102d24" stroke-width="2"/><circle cx="18" cy="18" r="2" stroke="white" stroke-width="3"/><circle cx="18" cy="18" r="1" stroke="#102d24" stroke-width="2"/></g></svg>';
 export const PICK_CURSOR=`url("data:image/svg+xml,${encodeURIComponent(cursorSvg)}") 18 18, crosshair`;
 
-export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,providerFor=studyMapProvider,getProfile=()=>'readable'}) {
+export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,providerFor=studyMapProvider,getProfile=()=>'readable',getSource=()=>'auto',loadBasemap}) {
   let active=false,integrated=false,original,camera,provider,revision=0,selectionRevision=0,controller,points=[],markers=[],options={},chunks=[];
   const styles=new Map();
   const boundMarkers=new Map();let exterior,draggingBounds=null,outside={};
@@ -164,14 +167,18 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     const center=map.getCenter(),selection=++selectionRevision;
     let current;
     try{
-      const next=integrated?((await providerFor([center.lng,center.lat]))==='canada'?'canada':'auto'):null;
+      const source=getSource(),next=integrated?(source==='auto'?((await providerFor([center.lng,center.lat]))==='canada'?'canada':'auto'):source):null;
       if(!active||selection!==selectionRevision||(!force&&next===provider))return;
       provider=next;current=++revision;controller?.abort();controller=new AbortController();
       const profile=getProfile(),key=`${profile}/${next}`;let base=styles.get(key);
       if(next&&!base){
-        const response=await fetch(`/styles/${profile}/${next}.json`,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
-        if(!response.ok)throw new Error('Could not load the QTopo map for this area.');
-        base=await response.json();styles.set(key,base);
+        if(loadBasemap)base=await loadBasemap([center.lng,center.lat],{profile,provider:next});
+        else {
+          const response=await fetch(`/styles/${profile}/${next}.json`,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
+          if(!response.ok)throw new Error('Could not load the QTopo map for this area.');
+          base=await response.json();
+        }
+        styles.set(key,base);
       }
       if(!active||current!==revision)return;
       const loaded=new Promise(resolve=>map.once('style.load',resolve));
@@ -181,7 +188,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
   }
   map.on('moveend',()=>{if(active)void basemap();});
   return {
-    setOutside(bounds,greyOutside){outside={bounds,greyOutside};drawExterior();},
+    setOutside(bounds,greyOutside){outside={bounds,greyOutside};if(active)options={...options,greyOutside};drawExterior();},
     refreshBasemap:()=>basemap(true),
     async begin(useQtopo) {
       integrated=useQtopo;original=map.getStyle();camera={center:map.getCenter(),zoom:map.getZoom()};active=true;points=[];chunks=[];options={};provider=undefined;
@@ -191,10 +198,22 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     update(value,opts){points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&(opts.bounds||points.length>1)){const box=opts.bounds||points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15,duration:600});}},
     progress(job){if(Array.isArray(job?.chunks)){chunks=job.chunks;map.getSource('study-downloads')?.setData(downloadChunks(chunks));}},
     freeze(){options={...options,picking:false,boundsEditing:false};draw();},
-    async end({restore=true}={}) {
+    async end({restore=true,isCurrent=()=>true}={}) {
       active=false;revision++;selectionRevision++;controller?.abort();for(const marker of markers)marker.remove();markers=[];clearBounds();map.getCanvas().style.cursor='';
       if(!original||!restore)return;
-      const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(original,{diff:false});await loaded;map.jumpTo(camera);
+      const ending=revision,restoreCamera=camera;
+      if(integrated&&loadBasemap) {
+        let choice,base;
+        do {
+          choice=`${getProfile()}/${getSource()}`;
+          try{base=await loadBasemap([restoreCamera.center.lng,restoreCamera.center.lat]);}
+          catch(error){if(ending!==revision||active||!isCurrent())return;onError(error.message);break;}
+          if(ending!==revision||active||!isCurrent())return;
+        }while(choice!==`${getProfile()}/${getSource()}`);
+        original=composeReviewStyle(base,original,{contourBounds:outside.bounds});
+      }
+      const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(original,{diff:false});await loaded;
+      if(ending===revision&&!active&&isCurrent())map.jumpTo(restoreCamera);
     },
   };
 }

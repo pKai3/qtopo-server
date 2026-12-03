@@ -380,10 +380,11 @@ def add_recording(case, spec, full, stage):
 
 def reuse_terrain(case, directory, spec, stage):
     keys = ('bounds', 'grid', 'source', 'contourIntervalMetres', 'contourMinZoom', 'contourMaxZoom',
-            'contourLevels', 'elevationRange', 'validFraction', 'water', 'display')
+            'contourLevels', 'elevationRange', 'validFraction', 'water', 'waterCoverage', 'glaciers', 'display')
     result = {**{key: copy.deepcopy(case[key]) for key in keys if key in case},
               'id': spec['id'], 'title': spec['title'], 'files': {}}
-    names = ('elevation.f32', *[name for name in ('hillshade.png','contours.mbtiles') if name in case['files']], *(['water.geojson'] if case.get('water') else []))
+    names = ('elevation.f32', *[name for name in ('hillshade.png','contours.mbtiles') if name in case['files']],
+             *(['water.geojson'] if case.get('water') else []), *(['glaciers.geojson'] if case.get('glaciers') else []))
     for name in names:
         verify_asset(directory, name, case['files'][name])
     destination = stage / spec['id']; destination.mkdir()
@@ -412,10 +413,10 @@ def preserve_recording(original,directory,prepared,stage):
     # Coverage changes assets, never GPX indexing, suggested sections, route
     # identity or the browser's review key. Copy the original bytes untouched.
     result = {**copy.deepcopy(original),**prepared}
-    if 'water' not in prepared:
-        result.pop('water',None)
+    for kind in ('water','waterCoverage','glaciers'):
+        if kind not in prepared:result.pop(kind,None)
     result.pop('assetRevision',None)
-    replaced = {'elevation.f32','hillshade.png','contours.mbtiles','water.geojson'}
+    replaced = {'elevation.f32','hillshade.png','contours.mbtiles','water.geojson','glaciers.geojson'}
     for name,proof in original['files'].items():
         if name in replaced:
             continue
@@ -817,6 +818,9 @@ def footprint_covers(geometry, bounds):
 def fetch_canadian_region(spec, directory, progress, guard, points, reuse_dirs=()):
     """Retain native Canadian windows before the common review reprojection."""
     bounds=spec['bounds']; directory.mkdir(parents=True,exist_ok=True)
+    # One native COG window is acquired. Its HTTP byte ranges are storage
+    # offsets, not independent geographic chunks, so show the actual window.
+    chunks=[{'id':0,'bounds':list(bounds),'state':'queued'}]
     metadata_file=directory/'metadata.json'
     if metadata_file.is_file():
         meta=json.loads(metadata_file.read_text())
@@ -826,7 +830,8 @@ def fetch_canadian_region(spec, directory, progress, guard, points, reuse_dirs=(
         if not raster.is_symlink() and raster.is_file() and terrain.sha(raster)==meta.get('crop',{}).get('sha256'):
             info=json.loads(terrain.run('gdalinfo','-json',raster)); dem_canada._checked_info(info)
             if info['size']==meta['crop']['size'] and info['geoTransform']==meta['crop']['geotransform']:
-                progress('download','Reusing checked 30 m Canadian terrain…',downloadedBytes=meta.get('download',{}).get('body_bytes',0),completed=1,total=1,reused=1,activeDownloads=0,downloadWorkers=1)
+                chunks[0]['state']='ready'
+                progress('download','Reusing checked 30 m Canadian terrain…',downloadedBytes=meta.get('download',{}).get('body_bytes',0),completed=1,total=1,reused=1,activeDownloads=0,downloadWorkers=1,unit='chunks',chunks=chunks)
                 return 30
         for name in ('elevation.tif','metadata.json'):
             path=directory/name
@@ -838,26 +843,42 @@ def fetch_canadian_region(spec, directory, progress, guard, points, reuse_dirs=(
             if not force and time.monotonic()-last_report<.25:return
             last_report=time.monotonic()
             progress('download','Downloading bounded 30 m Canadian terrain windows…',downloadedBytes=ledger.downloaded,
-                     completed=0,total=1,reused=0,activeDownloads=1,downloadWorkers=1)
+                     completed=int(chunks[0]['state']=='ready'),total=1,reused=0,activeDownloads=int(chunks[0]['state']=='downloading'),downloadWorkers=1,
+                     unit='chunks',chunks=[dict(chunk) for chunk in chunks])
     ledger=DownloadLedger(directory/'download-budget.json',fingerprint(bounds),on_change=report)
     remaining=MAX_DOWNLOAD-ledger.charged
     if remaining<=0:raise ValueError('The study download budget is exhausted; retained Canadian ranges remain available for retry')
     atomic_json(directory/'selection.json',{'bounds':bounds,'routeAnchorIdentity':fingerprint([p[:2] for p in points]),
                 'selection':{'provider':dem_canada.SOURCE_ID,'rasterId':None,'spacing':30}})
     report(True)
-    meta=dem_canada.fetch_mrdem_region(bounds,directory,max_download_bytes=remaining,max_pixels=MAX_CELLS,
-                                     reserve=ledger.reserve,on_bytes=ledger.observe,guard=guard,reuse_dirs=reuse_dirs)
+    chunks[0]['state']='downloading';report(True)
+    try:
+        meta=dem_canada.fetch_mrdem_region(bounds,directory,max_download_bytes=remaining,max_pixels=MAX_CELLS,
+                                         reserve=ledger.reserve,on_bytes=ledger.observe,guard=guard,reuse_dirs=reuse_dirs)
+    except Exception:
+        chunks[0]['state']='error';report(True);raise
     meta['download'].update(body_bytes=ledger.downloaded,budget_charged_bytes=ledger.charged,maximum_bytes=MAX_DOWNLOAD)
     atomic_json(metadata_file,meta)
+    chunks[0]['state']='ready'
     progress('download','Checked 30 m Canadian terrain is ready for reprojection',downloadedBytes=ledger.downloaded,
-             completed=1,total=1,reused=0,activeDownloads=0,downloadWorkers=1)
+             completed=1,total=1,reused=0,activeDownloads=0,downloadWorkers=1,unit='chunks',chunks=chunks)
     return 30
 
 
+def selected_dem_source(spec,fetcher_dir):
+    """Resolve Auto before acquisition; service failures never change source."""
+    if spec.get('demSource')=='mapterhorn':return 'mapterhorn'
+    if dem_canada.supports(spec['bounds']):return 'regional'
+    if (fetcher_dir and (Path(fetcher_dir)/'dem_arcgis.py').is_file() and
+            any(contains(region,spec['bounds']) for region in (water_tools.QLD_BOUNDS,water_tools.NSW_BOUNDS))):
+        return 'regional'
+    return 'mapterhorn'
+
+
 def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_dirs=()):
-    if spec.get('demSource')=='mapterhorn':
-        # Numeric terrain is global; publication still requires mapped water.
-        water_tools.provider_for({'bounds':spec['bounds'],'source':{'url':dem_mapterhorn.TILES}})
+    if selected_dem_source(spec,fetcher_dir)=='mapterhorn':
+        if spec.get('demSource','auto')=='auto':
+            progress('discovery','Using Mapterhorn: no configured regional elevation source covers this area.')
         if dem_canada.supports(spec['bounds']):
             water_tools.preflight_canadian_water(dem_canada.review_bounds(spec['bounds']),directory.parent/'water',progress,guard)
         ledger=DownloadLedger(directory/'download-budget.json',fingerprint({'bounds':spec['bounds'],'source':'mapterhorn'}))
@@ -1194,7 +1215,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             if Path(name).name != name:
                 raise ValueError('Invalid prepared asset name')
             verify_asset(output/spec['id'],name,proof)
-        if not result.get('water') or not contains(result['water'].get('coverageBounds',[]),result['bounds']):
+        if not water_tools.checked_unavailable_water(result) and (not result.get('water') or not contains(result['water'].get('coverageBounds',[]),result['bounds'])):
             raise ValueError('Completed preparation is missing checked water coverage')
         if (dem_canada.supports(result['bounds']) and
                 not water_tools.checked_canadian_water(result['water'],result['bounds'])):
@@ -1211,14 +1232,19 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     donors = existing_cases(base_pack,studies_dir)
     if coverage:
         donors.insert(0,(original,original_dir))
+    resolved_source=selected_dem_source(spec,fetcher_dir)
+    # Under Auto retain an available regional donor before the global fallback.
+    if spec['demSource']=='auto':donors.sort(key=lambda donor:donor[0].get('source',{}).get('id')=='mapterhorn')
     for case,directory in donors:
-        if (case.get('source',{}).get('id')=='mapterhorn') != (spec['demSource']=='mapterhorn'):
+        mapterhorn=case.get('source',{}).get('id')=='mapterhorn'
+        if (spec['demSource']=='mapterhorn' and not mapterhorn) or (mapterhorn and resolved_source!='mapterhorn'):
             continue
         if contains(case['bounds'],spec['bounds']):
             try:
                 if not supported_points(case,directory,points):
                     continue
-                for name in (*[name for name in ('hillshade.png','contours.mbtiles') if name in case['files']],*(['water.geojson'] if case.get('water') else [])):
+                for name in (*[name for name in ('hillshade.png','contours.mbtiles') if name in case['files']],
+                             *(['water.geojson'] if case.get('water') else []),*(['glaciers.geojson'] if case.get('glaciers') else [])):
                     verify_asset(directory,name,case['files'][name])
                 if any(name not in case['files'] for name in ('hillshade.png','contours.mbtiles')) and not (directory/'display-dem.tif').is_file():
                     raise ValueError('Prepared display source is unavailable')
@@ -1250,7 +1276,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             result['initialWaypoints'] = copy.deepcopy(request['waypoints'])
     result.update(planningBounds=spec['bounds'],marginMetres=request.get('marginMetres',500),studyRequestSha256=identity,
                   studyInputFiles={'request':request_file_sha,**({'gpx':spec['sourceSha256']} if full and not coverage else {})})
-    if spec['demSource']=='mapterhorn':result['demSource']='mapterhorn'
+    if spec['demSource']=='mapterhorn' or result.get('source',{}).get('id')=='mapterhorn':result['demSource']=spec['demSource']
     else:result.pop('demSource',None)
     if 'requestedBounds' in request:
         if request['requestedBounds'] is None:result.pop('requestedBounds',None)
@@ -1260,6 +1286,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     if full and not coverage:
         result['recorded']['gapPolicy'] = 'Explicit GPX segment boundaries only; point spacing does not imply a missing recording.'
     result = water_tools.ensure_water(result,stage/spec['id'],job_dir/'water',progress,guard)
+    result = water_tools.ensure_glaciers(result,stage/spec['id'],job_dir/'water',progress,guard)
     terrain.write_json(stage/'case.json',result)
     guard()
     stage.rename(output)

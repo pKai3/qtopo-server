@@ -90,5 +90,26 @@ export function createWaterBarrier(collection) {
     }
     return false;
   }
-  return {pointBlocked:p=>pointBlockedProjected(project(p)),segmentBlocked,polygonCount:polygons.length};
+  function segmentFraction(a,b) {
+    a=project(a);b=project(b);
+    const vx=b[0]-a[0],vy=b[1]-a[1],squared=vx*vx+vy*vy;
+    if(squared<=EPS*EPS)return Number(pointBlockedProjected(a));
+    const bounds=bbox(a,b),checked=new Set(),cuts=[0,1];
+    const cut=t=>{if(t>0&&t<1)cuts.push(t);};
+    for(let y=Math.floor((bounds[1]-EPS)/BIN);y<=Math.floor((bounds[3]+EPS)/BIN);y++)for(let x=Math.floor((bounds[0]-EPS)/BIN);x<=Math.floor((bounds[2]+EPS)/BIN);x++) {
+      for(const id of bins.get(`${x},${y}`)||[]) {
+        if(checked.has(id))continue;checked.add(id);
+        const {a:c,b:d,bounds:edgeBounds}=edges[id];if(!overlaps(bounds,edgeBounds)||!intersects(a,b,c,d))continue;
+        const wx=d[0]-c[0],wy=d[1]-c[1],denominator=vx*wy-vy*wx;
+        if(Math.abs(denominator)>1e-12)cut(((c[0]-a[0])*wy-(c[1]-a[1])*wx)/denominator);
+        else {cut(((c[0]-a[0])*vx+(c[1]-a[1])*vy)/squared);cut(((d[0]-a[0])*vx+(d[1]-a[1])*vy)/squared);}
+      }
+    }
+    cuts.sort((a,b)=>a-b);let fraction=0;
+    for(let i=1;i<cuts.length;i++)if(cuts[i]>cuts[i-1]) {
+      const t=(cuts[i]+cuts[i-1])/2;if(pointBlockedProjected([a[0]+vx*t,a[1]+vy*t]))fraction+=cuts[i]-cuts[i-1];
+    }
+    return Math.min(1,fraction);
+  }
+  return {pointBlocked:p=>pointBlockedProjected(project(p)),segmentBlocked,segmentFraction,polygonCount:polygons.length};
 }

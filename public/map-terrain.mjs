@@ -10,9 +10,37 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
   location = globalThis.location, history = globalThis.history} = {}) {
   const params = new URLSearchParams(location?.search);
   let enabled = params.get('terrain') === 'mapterhorn', button, container, removed = false, initialView = true, ready = false;
+  const basemapDetail = new Map();
   if (!params.has('terrain')) try { enabled = storage?.getItem('qtopo-terrain') === 'mapterhorn'; } catch {}
+  function syncBasemapDetail(active = enabled) {
+    const style = map.getStyle();
+    if (!style || !map.setSourceTileLodParams) return;
+    // Basemaps change their feature classes and patterns between tile zooms.
+    // Mixing those zooms on one tilted surface leaves rectangular changes in
+    // glacier/land cover. Keep their polygon sources at one detail level, with
+    // MapLibre's normal 3x tile budget. Dedicated contours, DEM and hillshade
+    // retain distance-based detail; their thinning is intentional.
+    const wanted = new Set(active ? (style.layers || []).filter(layer => layer.type === 'fill'
+      && style.sources?.[layer.source]?.type === 'vector').map(layer => layer.source) : []);
+    for (const [id, saved] of basemapDetail) {
+      if (wanted.has(id) && map.getSource(id) === saved.source) continue;
+      // calculateTileZoom is the public Source callback configured by
+      // setSourceTileLodParams. Restore the previous policy, including custom
+      // policies, without depending on a hard-coded library default.
+      if (saved.previous === undefined) delete saved.source.calculateTileZoom;
+      else saved.source.calculateTileZoom = saved.previous;
+      basemapDetail.delete(id);
+    }
+    for (const id of wanted) {
+      const source = map.getSource(id);
+      if (!source || basemapDetail.has(id)) continue;
+      basemapDetail.set(id, { source, previous: source.calculateTileZoom });
+      map.setSourceTileLodParams(1, 3, id);
+    }
+  }
   function apply(styleReady = false) {
     if (removed || !styleReady && (!ready || !map.getStyle())) return;
+    syncBasemapDetail();
     if (enabled) {
       if (!map.getSource(TERRAIN_SOURCE)) map.addSource(TERRAIN_SOURCE, structuredClone(MAPTERHORN_DEM));
       if (map.getTerrain()?.source !== TERRAIN_SOURCE) map.setTerrain({source:TERRAIN_SOURCE,exaggeration:1});
@@ -55,15 +83,16 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
     if (initialView && enabled && map.getPitch() === 0) map.easeTo({pitch:55,duration:500});
     initialView = false;
   };
+  const changed = () => { if (!removed && ready) syncBasemapDetail(); };
   const control = {
     onAdd() {
       container = document.createElement('div'); container.className = 'maplibregl-ctrl maplibregl-ctrl-group map-terrain-control';
       button = document.createElement('button'); button.type = 'button'; button.onclick = toggle; container.append(button); sync();
       map.dragRotate?.enable(); map.touchPitch?.enable();
-      map.on('pitch', pitched); map.on('style.load', loaded);
+      map.on('pitch', pitched); map.on('style.load', loaded); map.on('styledata', changed);
       if (map.isStyleLoaded()) loaded(); return container;
     },
-    onRemove() { removed = true; map.off('pitch', pitched); map.off('style.load', loaded); container.remove(); },
+    onRemove() { removed = true; syncBasemapDetail(false); map.off('pitch', pitched); map.off('style.load', loaded); map.off('styledata', changed); container.remove(); },
   };
   map.addControl(control, 'top-right');
   return control;

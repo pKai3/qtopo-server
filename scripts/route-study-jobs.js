@@ -15,6 +15,10 @@ const contains=(outer,inner)=>Array.isArray(outer)&&outer.length===4&&outer.ever
   &&outer[0]<=inner[0]+1e-7&&outer[1]<=inner[1]+1e-7&&outer[2]>=inner[2]-1e-7&&outer[3]>=inner[3]-1e-7;
 function checkedWater(c) {
   const water=c.water;
+  const status=c.waterCoverage;
+  if(!water&&!c.files?.['water.geojson']&&c.source?.id==='mapterhorn'
+    &&status?.state==='unavailable'&&status.reason==='no-provider'&&contains(status.coverageBounds,c.bounds)
+    &&![[ -139,48,-110,60 ],[138,-29.5,155,-9],[140.9,-37.6,154,-28.15]].some(bounds=>contains(bounds,c.bounds)))return true;
   if(!c.files?.['water.geojson']||water?.file!=='water.geojson'||!contains(water.coverageBounds,c.bounds))return false;
   if(contains([-139,48,-110,60],c.bounds)) {
     if(Object.hasOwn(water,'tileCoverage')) {
@@ -69,7 +73,8 @@ function coverageRequest(value,snapshot) {
     ||typeof value.caseId!=='string'||!Array.isArray(value.segments)||!value.segments.length||value.segments.length>50)throw error('Invalid coverage request');
   const c=snapshot?.case,directory=snapshot?.directory;
   if(!c||c.id!==value.caseId||!directory)throw error('Study not found',404);
-  const demSource=demChoice(value.demSource??c.demSource??'auto'),sourceChanged=(c.source?.id==='mapterhorn')!==(demSource==='mapterhorn');
+  const originalSource=c.demSource??(c.source?.id==='mapterhorn'?'mapterhorn':'auto');
+  const demSource=demChoice(value.demSource??originalSource),sourceChanged=demSource!==originalSource;
   const marginMetres=value.marginMetres??500;
   if(!Number.isInteger(marginMetres)||marginMetres<100||marginMetres>2000)throw error('Terrain margin must be 100–2,000 metres');
   const endpoint=c.kind==='endpoints',ranges=[],requiredPoints=[];
@@ -300,7 +305,8 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
         }
         out.display=display;
       }
-      for(const key of ['completed','total','downloadedBytes','activeDownloads','downloadWorkers','reused','retries','missingChunks'])if(Number.isFinite(p[key])&&p[key]>=0)out[key]=p[key];
+      for(const key of ['completed','total','downloadedBytes','reusedBytes','activeDownloads','downloadWorkers','reused','retries','missingChunks'])if(Number.isFinite(p[key])&&p[key]>=0)out[key]=p[key];
+      if(['tiles','layers','chunks','sources'].includes(p.unit))out.unit=p.unit;
       if(Array.isArray(p.chunks)&&p.chunks.length<=4096&&p.chunks.every(c=>Number.isInteger(c.id)&&c.id>=0
         &&['queued','downloading','ready','unavailable','error'].includes(c.state)&&Array.isArray(c.bounds)&&c.bounds.length===4
         &&c.bounds.every(Number.isFinite)&&point(c.bounds.slice(0,2))&&point(c.bounds.slice(2))&&c.bounds[0]<c.bounds[2]&&c.bounds[1]<c.bounds[3]))
@@ -519,7 +525,12 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       guard();
       const archive=path.join(directory,'revisions',randomUUID());fs.mkdirSync(archive,{recursive:true,mode:0o700});
       fs.copyFileSync(path.join(directory,'request.json'),path.join(archive,'request.json'));
-      if((previous.demSource==='mapterhorn'||input.demSource==='mapterhorn')&&fs.existsSync(path.join(directory,'terrain')))
+      const terrainMetadata=path.join(directory,'terrain','metadata.json');
+      // Auto may already have resolved to Mapterhorn. Its completed crop is
+      // bound to the old area just like an explicitly selected Mapterhorn crop.
+      // Preserve it in the revision archive before preparing changed inputs.
+      const retainedMapterhorn=fs.existsSync(terrainMetadata)&&readJson(terrainMetadata)?.source?.id==='mapterhorn';
+      if((previous.demSource==='mapterhorn'||input.demSource==='mapterhorn'||retainedMapterhorn)&&fs.existsSync(path.join(directory,'terrain')))
         fs.renameSync(path.join(directory,'terrain'),path.join(archive,'terrain'));
       for(const name of ['output','terrain/download-budget.json','terrain/selection.json']) {
         const file=path.join(directory,name);

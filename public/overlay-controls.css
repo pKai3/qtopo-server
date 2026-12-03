@@ -6,7 +6,7 @@
 .overlay-segments button+button {border-left:1px solid #d8e0d4}
 .overlay-segments[aria-label="Hillshade"] button {flex:1 1 auto;white-space:nowrap;padding-inline:4px}
 .overlay-segments button:hover {background:#e2ebdc}
-.overlay-segments button[aria-pressed=true] {background:#285b45;color:white;font-weight:650}
+.overlay-segments button[aria-pressed=true],.overlay-segments button[aria-selected=true] {background:#285b45;color:white;font-weight:650}
 .overlay-segments button:focus-visible {outline:2px solid #46765a;outline-offset:-3px}
 .overlay-opacity {display:flex!important;align-items:center;gap:8px;margin:0!important;font-size:11px!important;font-weight:400!important;color:#637563;min-width:0}
 .overlay-opacity>span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -14,6 +14,20 @@
 .overlay-opacity output {width:4ch;flex:none;text-align:right;font-variant-numeric:tabular-nums}
 .heatmap-options {display:grid;gap:7px;min-width:0}.heatmap-options select {font-size:12px;padding:7px;min-width:0}
 .heatmap-source {display:grid;gap:4px;font-size:11px}.heatmap-source select {width:100%;margin:0}
+.copernicus-options {display:grid;gap:7px;min-width:0}
+.satellite-field {display:grid;gap:4px;margin:0!important;font-size:11px!important;font-weight:400!important;min-width:0}
+.satellite-field select,.satellite-field input {width:100%;min-width:0;margin:0!important;padding:6px!important;font:inherit;font-size:12px!important}
+.satellite-layer-row {display:flex;align-items:flex-end;gap:4px;min-width:0}
+.satellite-layer-row>.satellite-field {flex:1}
+.satellite-layer-row>.satellite-refresh {flex:0 0 28px;width:28px;height:30px;margin:0 0 1px;padding:4px}
+.satellite-refresh:disabled {opacity:.5;cursor:wait}
+.satellite-refresh-error {color:#98462b}
+.satellite-dates {display:grid;grid-template-columns:1fr 1fr auto;gap:6px;align-items:end;min-width:0}
+.satellite-dates button {padding:7px 5px;margin:0;font:inherit;font-size:11px;color:#285b45;background:transparent;border:0;cursor:pointer}
+.satellite-cloud {display:flex!important;align-items:center;gap:7px;margin:0!important;font-size:11px!important;font-weight:400!important}
+.satellite-cloud input {min-width:0;flex:1;width:100%;padding:0;margin:0;accent-color:#285b45}
+.satellite-cloud output {width:4ch;flex:none;text-align:right;font-variant-numeric:tabular-nums}
+.satellite-validation {color:#a4492f}
 .overlay-subtitle {font-size:10px;color:#6c7e6c;margin-top:3px}
 .palette-options {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 .palette-options button {display:flex;align-items:center;justify-content:center;gap:5px;padding:7px 3px}

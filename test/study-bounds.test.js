@@ -116,22 +116,23 @@ test('existing-area drafts preserve all selected ranges, waypoints and recording
 async function withEditor(run) {
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const saved={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
-  const elements=new Map(),requests=[],previews=[],ended=[];let responseJob;
+  const elements=new Map(),requests=[],previews=[],ended=[],preparations=[];let responseJob;
   const element=()=>({dataset:{},children:[],value:'',checked:false,files:[],append(...c){this.children.push(...c);},replaceChildren(...c){this.children=c;},setAttribute(){},focus(){},reset(){}});
   const $=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);};
   global.document={getElementById:$,createElement:element};global.setTimeout=()=>1;global.clearTimeout=()=>{};
   global.fetch=async(url,options)=>{
     const body=options?.body&&JSON.parse(options.body);requests.push({url,body});
-    return {ok:true,json:async()=>body?{id:'job-new',state:'queued',mode:String(url).endsWith('/coverage')?'coverage':undefined,caseId:'hike',requestedFingerprint:'current'}:{enabled:true,jobs:responseJob?[responseJob]:[]}};
+    return {ok:true,json:async()=>body?{id:'job-new',state:'queued',mode:String(url).endsWith('/coverage')?'coverage':undefined,caseId:'hike',requestedFingerprint:'current'}:{enabled:true,supportedFetchProviders:['qld','nsw','canada-mrdem-30','mapterhorn'],jobs:responseJob?[responseJob]:[]}};
   };
-  const editor=createStudyEditor({onReady:async()=>{},onDraftEnd:async opts=>ended.push(opts),onDraftChange:(points,options)=>previews.push({points:structuredClone(points),options:structuredClone(options)})});
-  try{await editor.start();await run({editor,$,requests,previews,ended,setJob:job=>{responseJob=job;}});}
+  const editor=createStudyEditor({onReady:async()=>{},onPreparation:job=>preparations.push(job),onDraftEnd:async opts=>ended.push(opts),onDraftChange:(points,options)=>previews.push({points:structuredClone(points),options:structuredClone(options)})});
+  try{await editor.start();await run({editor,$,requests,previews,ended,preparations,setJob:job=>{responseJob=job;}});}
   finally{for(const [k,v]of Object.entries(saved)){if(v===undefined)delete global[k];else global[k]=v;}}
 }
 
 test('new study bounds are previewed and resized locally before explicit creation',async()=>{
   await withEditor(async({editor,$,requests,previews})=>{
     await editor.open();editor.pick(route[0]);editor.pick(route.at(-1));
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
     assert.ok(previews.at(-1).options.bounds);assert.equal(requests.filter(r=>r.body).length,0);
     const custom=[151.9,-28.1,152.2,-27.9];editor.changeBounds(custom,{preview:true});
     assert.equal($('study-bounds-mode').value,'custom');assert.equal(requests.filter(r=>r.body).length,0);
@@ -142,9 +143,89 @@ test('new study bounds are previewed and resized locally before explicit creatio
   });
 });
 
+test('planned elevation and official dataset links update in an existing area without new network requests',async()=>{
+  const {studyAreaDraft}=await import('../tools/route-review/study-draft.mjs');
+  const c={id:'hike',title:'Ape Lake',kind:'endpoints',bounds:[-126.34,52.09,-126.17,52.23],
+    endpoints:{start:[-126.33,52.1],end:[-126.18,52.22]},source:{id:'canada-mrdem-30'}};
+  await withEditor(async({editor,$,requests})=>{
+    await editor.openArea(studyAreaDraft(c,[{id:'route',waypoints:[]}],null));
+    assert.match($('study-dem-plan').textContent,/Planned: NRCan MRDEM30/);
+    let links=$('study-dem-links').children.flatMap(row=>row.children).filter(element=>element.href);
+    assert.deepEqual(links.map(link=>link.textContent),['NRCan MRDEM30','Mapterhorn','Coverage','Source attribution']);
+    assert.ok(links.every(link=>link.target==='_blank'&&link.rel==='noopener noreferrer'));
+    const count=requests.length;
+    editor.changeBounds([-140,52.09,-126.17,52.23],{preview:true});
+    assert.match($('study-dem-plan').textContent,/Planned: Mapterhorn/);
+    editor.changeBounds(c.bounds,{preview:true});assert.match($('study-dem-plan').textContent,/NRCan MRDEM30/);
+    $('study-dem-source').value='mapterhorn';$('study-dem-source').onchange();
+    assert.match($('study-dem-plan').textContent,/Planned: Mapterhorn/);
+    assert.equal(requests.length,count,'dataset hints are local and never start discovery or downloads');
+  });
+});
+
+test('the source resolution comparison is visible before a new study chooses Automatic or Mapterhorn',async()=>{
+  await withEditor(async({editor,$,requests})=>{
+    await editor.open();
+    assert.equal($('study-dem-source').value,'');
+    const count=requests.length;
+    for(const choice of ['', 'auto', 'mapterhorn']) {
+      $('study-dem-source').value=choice;$('study-dem-source').onchange();
+      const comparison=$('study-dem-links');assert.equal(comparison.hidden,false);
+      assert.match(comparison.children[0].textContent,/Horizontal source resolution · coverage unconfirmed/);
+      const rows=comparison.children.slice(1).map(row=>row.children.map(child=>child.textContent).join(''));
+      assert.ok(rows.some(text=>/NRCan MRDEM30 · 30 m/.test(text)));
+      assert.ok(rows.some(text=>/Queensland elevation surveys · 1 m public surveys; availability checked/.test(text)));
+      assert.ok(rows.some(text=>/NSW elevation · nominal 5 m/.test(text)));
+      assert.ok(rows.some(text=>/Mapterhorn · varies by location; 30 m global baseline, finer local data/.test(text)));
+      assert.equal($('study-dem-grid').hidden,true,'a new study has no previously downloaded grid to report');
+    }
+    assert.equal(requests.length,count,'fixed resolution notes need no discovery or terrain requests');
+  });
+});
+
+test('changing existing Mapterhorn terrain to Canadian Automatic estimates the new 30 m dataset',async()=>{
+  const {studyAreaDraft}=await import('../tools/route-review/study-draft.mjs');
+  const c={id:'hike',title:'Ape Lake',kind:'endpoints',bounds:[-126.34,52.09,-126.17,52.23],
+    endpoints:{start:[-126.33,52.1],end:[-126.18,52.22]},demSource:'mapterhorn',source:{id:'mapterhorn',nativeSpacingMetres:11.722327}};
+  await withEditor(async({editor,$,requests})=>{
+    await editor.openArea(studyAreaDraft(c,[{id:'route',waypoints:[]}],null));
+    assert.match($('study-footprint').textContent,/spacing and download size will be checked/);
+    assert.equal($('study-dem-grid').hidden,false);
+    assert.match($('study-dem-grid').textContent,/Already downloaded Mapterhorn grid: 11\.72 m spacing/);
+    assert.match($('study-dem-grid').textContent,/Underlying source resolution is still unconfirmed/);
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
+    assert.match($('study-dem-plan').textContent,/NRCan MRDEM30/);
+    assert.match($('study-footprint').textContent,/MiB of uncompressed elevation at 30 m spacing/);
+    assert.doesNotMatch($('study-footprint').textContent,/11\.722327/);
+    assert.match($('study-dem-grid').textContent,/Already downloaded Mapterhorn grid/,'the existing grid is not claimed as the newly planned source');
+    $('study-dem-source').value='mapterhorn';$('study-dem-source').onchange();
+    assert.match($('study-footprint').textContent,/spacing and download size will be checked/);
+    assert.equal(requests.filter(request=>request.body).length,0,'estimating never applies a source change');
+  });
+});
+
+test('Automatic retains a known Queensland spacing only for its matching regional dataset',async()=>{
+  const {studyAreaDraft}=await import('../tools/route-review/study-draft.mjs');
+  const c={id:'hike',title:'Barney',kind:'endpoints',bounds:[151.99,-28.02,152.03,-27.99],
+    endpoints:{start:route[0],end:route.at(-1)},source:{id:'qld',nativeSpacingMetres:1}};
+  await withEditor(async({editor,$})=>{
+    await editor.openArea(studyAreaDraft(c,[{id:'route',waypoints:[]}],null));
+    assert.match($('study-footprint').textContent,/at 1 m spacing/);
+    assert.equal($('study-dem-grid').hidden,true,'regional survey spacing is not labelled as a Mapterhorn tile grid');
+    $('study-dem-source').value='mapterhorn';$('study-dem-source').onchange();
+    assert.match($('study-footprint').textContent,/spacing and download size will be checked/);
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
+    assert.match($('study-footprint').textContent,/at 1 m spacing/);
+    editor.changeBounds([137,-28.02,152.03,-27.99],{preview:true});
+    assert.match($('study-dem-plan').textContent,/Mapterhorn/);
+    assert.match($('study-footprint').textContent,/spacing and download size will be checked/);
+  });
+});
+
 test('entering start and end coordinates commits points, previews their area and enables creation',async()=>{
   await withEditor(async({editor,$,requests,previews})=>{
     await editor.open();
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
     const start=$('study-start'),end=$('study-end');
     start.value='-28.282362, 152.732902';start.onchange({target:start});
     assert.deepEqual(previews.at(-1).points,[[152.732902,-28.282362]]);
@@ -189,6 +270,29 @@ test('existing area expansion submits coverage without moving points, and reset 
   });
 });
 
+for(const [current,next,source]of [['auto','mapterhorn','regional'],['mapterhorn','auto','mapterhorn'],[undefined,'auto','mapterhorn']])
+test(`existing study switches ${current||'legacy Mapterhorn'} to ${next} without changing its routes or area`,async()=>{
+  const {studyAreaDraft}=await import('../tools/route-review/study-draft.mjs');
+  const c={id:'hike',title:'Existing',kind:'endpoints',bounds:[151.99,-28.02,152.03,-27.99],
+    endpoints:{start:route[0],end:route.at(-1)},source:{id:source},...(current?{demSource:current}:{})};
+  const sections=[{id:'original',name:'Keep',notes:'Keep notes',waypoints:[{id:'same-id',point:route[1]}]}],before=JSON.stringify({c,sections});
+  await withEditor(async({editor,$,requests,setJob,preparations})=>{
+    await editor.openArea(studyAreaDraft(c,sections,null));
+    assert.equal($('study-dem-source').value,current||'mapterhorn');
+    $('study-dem-source').value=next;$('study-dem-source').onchange();
+    await $('study-form').onsubmit({preventDefault(){}});
+    const posted=requests.find(r=>r.body);
+    assert.ok(posted.url.endsWith('/api/studies/coverage'));
+    assert.equal(posted.body.caseId,'hike');assert.equal(posted.body.demSource,next);
+    assert.deepEqual(posted.body.bounds,c.bounds);
+    assert.deepEqual(posted.body.segments,[{endpoints:c.endpoints,waypoints:[route[1]]}]);
+    assert.equal(JSON.stringify({c,sections}),before);
+    const chunks=[{id:0,bounds:[...c.bounds],state:'downloading'}];
+    setJob({id:'job-new',caseId:'hike',mode:'coverage',state:'running',phase:'download',chunks});
+    await editor.start();assert.deepEqual(preparations.at(-1).chunks,chunks,'source replacement forwards the active download footprint to the map');
+  });
+});
+
 test('a failed recording can change only its area and retain the original GPX without another file upload',async()=>{
   await withEditor(async({editor,$,requests,previews})=>{
     await editor.open({kind:'recording',title:'Saved GPX',recording:{points:route,gaps:[]},marginMetres:500},'failed-gpx');
@@ -203,6 +307,7 @@ test('a failed recording can change only its area and retain the original GPX wi
 test('invalid manual bounds cannot submit the old box silently',async()=>{
   await withEditor(async({editor,$,requests})=>{
     await editor.open();editor.pick(route[0]);editor.pick(route.at(-1));
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
     editor.changeBounds([152.005,-28.02,152.03,-27.9]);
     assert.equal($('create-study').disabled,true);await $('study-form').onsubmit({preventDefault(){}});
     assert.equal(requests.filter(r=>r.body).length,0);

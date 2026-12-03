@@ -12,6 +12,7 @@ const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay } = require
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
 const { createMapterhornTiles, TTL:MAPTERHORN_TTL, MAX_ZOOM:MAPTERHORN_MAX_ZOOM } = require('./lib/mapterhorn');
+const { createSatelliteTiles } = require('./lib/satellite');
 const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
 const { createComputedHillshade, computedDatasets, validateComputedRequest, COMPUTED_ALPHA_SCALE, COMPUTED_PRESET_OPACITY } = require('./lib/computed-hillshade');
 const {createComputedFallback,fallbackDataset,fallbackReferences}=require('./lib/computed-fallback');
@@ -91,6 +92,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const heatmapTiles = createHeatmapTiles(config, cache, files);
   const lightHillshade = createLightHillshade(config, cache, files, dependencies.lightHillshadeTransform);
   const mapterhorn = createMapterhornTiles(config, cache);
+  const satellite = createSatelliteTiles(config, cache, dependencies.satelliteOptions);
   const computedFallback=createComputedFallback({regionRevision,rasterMask:regionRasterMask,
     ...(dependencies.computedFallbackTransform?{transform:dependencies.computedFallbackTransform}:{}),
     readPrepared:async(provider,reference,tile,context)=>{
@@ -172,7 +174,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const profileTile = /^\/([a-z][a-z0-9-]*)\/(\d+)\/(\d+)\/(\d+)\.png$/;
   // Public map data can be used directly by Gaia and other browser clients.
   // Keep status/log endpoints outside this policy, and never enable credentials.
-  app.use(['/overlays', '/raster', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
+  app.use(['/satellite', '/overlays', '/raster', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain, X-QTopo-Layers');
     if (req.method === 'OPTIONS') {
@@ -459,6 +461,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x', 'mobile-light', 'readable-light', 'nsw-2m']);
     res.set('Cache-Control', 'no-cache').json({
       heatmapSources: heatmapCatalog(stravaSources),
+      satelliteSources: await satellite.catalog(origin(req),{refresh:req.query.refreshSatellite==='1'}),
       routing: routeReview?{href:'/routing/'}:null,
       defaultProvider: config.defaultProvider, defaultProfile: ['readable','classic','default-no-hillshade'].includes(config.defaultProfile)||(config.defaultProfile === 'nsw-2m' && !contours.dataset) ? 'default' : config.defaultProfile,
       profiles: available.filter(p => !p.copyOnly && (p.id !== 'mobile-3x' || !available.some(other => other.id === 'mobile'))).map(p => {
@@ -586,6 +589,31 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     res.set('Cache-Control', result.immutable ? 'public, max-age=31536000, immutable' : 'no-store');
     res.type('image/png').send(await computedHillshade.readTile(result.data,{...req.query,tile}));
   });
+  app.get('/satellite/:source/:z/:x/:y.:format', fileRequest(async (req, res, signal) => {
+    const source = req.params.source;
+    if (!['world-imagery','copernicus','copernicus-environment'].includes(source)) throw httpError('Unknown satellite imagery source',404);
+    const environment=source==='copernicus-environment';
+    const acquisition=source==='copernicus'&&req.params.format==='json';
+    if (!acquisition&&req.params.format !== (source === 'copernicus'||environment ? 'png' : 'jpg')) throw httpError('Invalid satellite tile format',400);
+    const tile = parseTile(req.params, environment?13:source === 'copernicus'?16:23);
+    if (!tile) throw httpError('Invalid satellite tile coordinates',400);
+    if(environment) {
+      const result=await satellite.readEnvironment(tile,holdFile,req.query);
+      signal.throwIfAborted();headers(res,3600);
+      res.set('X-QTopo-Environment',JSON.stringify(result.provenance));
+      return sendFile(res,result.path,result.contentType);
+    }
+    if(acquisition) {
+      const result=await satellite.readAcquisition(tile,holdFile,req.query);
+      signal.throwIfAborted();headers(res,3600);
+      if(result.status==='unavailable')res.set('Cache-Control','no-store');
+      return res.json(result);
+    }
+    const result = await satellite.readTile(source,tile,holdFile,req.query);
+    signal.throwIfAborted(); headers(res, (result.empty ? config.emptyTTL : Math.min(result.ttl,3600000)) / 1000);
+    if (result.empty) return res.status(404).end();
+    await sendFile(res,result.path,result.contentType);
+  }));
   app.get('/terrain/mapterhorn/:z/:x/:y.webp', fileRequest(async (req, res, signal) => {
     const tile = parseTile(req.params, MAPTERHORN_MAX_ZOOM);
     if (!tile) throw httpError('Invalid Mapterhorn tile coordinates', 400);
@@ -630,9 +658,16 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   app.get('/overlays/strava/sources/:source/:activity/:color/:z/:x/:y.png',stravaTile);
   app.get('/overlays/strava/:activity/:color/:z/:x/:y.png',stravaTile);
   app.get('/overlays/strava/:z/:x/:y.png',stravaTile);
+  if(routeReview)app.get('/api/routing/trails/:provider/plan',fileRequest(async(req,res,signal)=>{
+    const p=providerFor(req,'vector');
+    if(!['qld','nsw','canada'].includes(p.id))throw httpError('Unknown routing trail provider',404);
+    if(typeof req.query.bounds!=='string'||req.query.bounds.length>160||!req.query.bounds.split(',').every(value=>value.trim()!==''))throw httpError('Invalid trail bounds',400);
+    const plan=await require('./lib/routing-trails').planTrailTiles(req.query.bounds.split(',').map(Number),p,nativeZoom,{signal});
+    signal.throwIfAborted();headers(res,3600);res.json(plan);
+  }));
   if(routeReview)app.get('/api/routing/trails/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
     const p=providerFor(req,'vector');let tile=coordinates(req,p);
-    if(tile.z!==16)throw httpError('Routing trails use zoom 16',400);
+    if(tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid routing trail zoom',400);
     if(p.tileMap) {
       const z=await nativeZoom(p,tile);signal.throwIfAborted();
       if(z===null)return res.json({type:'FeatureCollection',features:[]});

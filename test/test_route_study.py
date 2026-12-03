@@ -268,6 +268,27 @@ class BudgetTests(TemporaryTest):
 
 
 class CanadianFetchTests(TemporaryTest):
+    def test_auto_source_resolution_preserves_regions_and_explicit_choice(self):
+        fetcher=Path(study.__file__).parent
+        for bounds in ([-115.58,51.16,-115.55,51.19],[152.6,-28.3,152.7,-28.2],[150.5,-33.5,150.6,-33.4]):
+            self.assertEqual(study.selected_dem_source({'bounds':bounds},fetcher),'regional')
+            self.assertEqual(study.selected_dem_source({'bounds':bounds,'demSource':'mapterhorn'},fetcher),'mapterhorn')
+        self.assertEqual(study.selected_dem_source({'bounds':[7.7,46.5,7.8,46.6]},fetcher),'mapterhorn')
+        self.assertEqual(study.selected_dem_source({'bounds':[152.6,-28.3,152.7,-28.2]},None),'mapterhorn')
+
+    def test_global_auto_fetches_numeric_mapterhorn_without_claiming_water_coverage(self):
+        spec={'bounds':[7.7,46.5,7.8,46.6],'demSource':'auto'};target=self.root/'terrain';target.mkdir()
+        def complete(bounds,directory,**options):
+            self.assertEqual(bounds,spec['bounds']);self.assertGreater(options['max_pixels'],0)
+            with options['reserve'](16,'fixture Mapterhorn tile'):options['on_bytes'](16)
+            return {'source':{'id':'mapterhorn','nominal_grid_spacing_metres':13.125,'resolution_kind':'tile-grid'},'download':{}}
+        with patch.object(study.dem_mapterhorn,'fetch_region',side_effect=complete) as fetch,\
+                patch.object(study.water_tools,'preflight_canadian_water') as water,\
+                patch.object(study.dem_canada,'fetch_mrdem_region') as regional:
+            self.assertEqual(study.fetch_region(spec,target,None,lambda *a,**kw:None,lambda *a:None,[]),13.125)
+        self.assertEqual(fetch.call_count,1);water.assert_not_called();regional.assert_not_called()
+        self.assertEqual(json.loads((target/'metadata.json').read_text())['download']['body_bytes'],16)
+
     def test_water_preflight_blocks_unsupported_coverage_before_dem(self):
         spec={'bounds':[-115.58,51.16,-115.55,51.19]}
         with patch.object(study.water_tools,'preflight_canadian_water',side_effect=ValueError('Water tile unavailable')) as water,\
@@ -276,6 +297,14 @@ class CanadianFetchTests(TemporaryTest):
                 study.fetch_region(spec,self.root/'terrain',None,lambda *a,**kw:None,lambda *a:None,[])
         fetch.assert_not_called()
         self.assertTrue(study.contains(water.call_args.args[0],spec['bounds']))
+
+    def test_regional_service_failure_does_not_change_to_global_terrain(self):
+        with patch.object(study.water_tools,'preflight_canadian_water'),\
+                patch.object(study,'fetch_canadian_region',side_effect=ValueError('Service failed')),\
+                patch.object(study.dem_mapterhorn,'fetch_region') as fallback:
+            with self.assertRaisesRegex(ValueError,'Service failed'):
+                study.fetch_region({'bounds':[-115.58,51.16,-115.55,51.19]},self.root,None,lambda *a,**kw:None,lambda *a:None,[])
+        fallback.assert_not_called()
 
     def test_builtin_adapter_needs_no_external_fetcher_and_keeps_failed_bytes(self):
         spec={'bounds':[-115.58,51.16,-115.55,51.19]};target=self.root/'terrain';events=[]
@@ -290,6 +319,8 @@ class CanadianFetchTests(TemporaryTest):
         budget=json.loads((target/'download-budget.json').read_text())
         self.assertEqual(budget['attempts'][0]['bodyBytes'],3)
         self.assertEqual(budget['attempts'][0]['state'],'finished')
+        self.assertEqual([event['chunks'][0]['state'] for event in events if event.get('chunks')],['queued','downloading','error'])
+        self.assertEqual(events[-1]['chunks'][0]['bounds'],spec['bounds']);self.assertEqual(events[-1]['activeDownloads'],0)
         def complete(bounds,directory,**options):
             self.assertEqual(options['max_download_bytes'],study.MAX_DOWNLOAD-3)
             with options['reserve'](16,'complete fixture range'):options['on_bytes'](16)
@@ -301,6 +332,8 @@ class CanadianFetchTests(TemporaryTest):
         self.assertEqual(json.loads((target/'metadata.json').read_text())['download']['body_bytes'],19)
         self.assertEqual(json.loads((target/'selection.json').read_text())['selection']['provider'],'canada-mrdem-30')
         self.assertEqual(events[-1]['downloadedBytes'],19)
+        self.assertEqual(events[-1]['chunks'],[{'id':0,'bounds':spec['bounds'],'state':'ready'}])
+        self.assertEqual(events[-1]['completed'],1);self.assertEqual(events[-1]['total'],1)
 
 
 class ReuseTests(TemporaryTest):
@@ -332,6 +365,17 @@ class ReuseTests(TemporaryTest):
             'provider':'bc','url':study.water_tools.JURISDICTIONS['bc']['url'],
             'queryBounds':list(self.case['bounds']),'spatialRel':'esriSpatialRelWithin',
             'objectIds':[1],'count':1,'complete':True}
+        # A checked empty glacier asset is independent of the legacy water
+        # fixture. Reuse must preserve it without reaching the network.
+        index=self.root/'index.json';write_json(index,{'index':1})
+        plan=study.water_tools.cbmt_command('plan','--index',index,'--bounds',json.dumps(self.case['bounds']))
+        tile={'id':'0/0/0','bytes':1,'sha256':'a'*64,'featureCount':0,'vertexCount':0,'sourceExtents':{}}
+        self.case['glaciers']={'file':'glaciers.geojson','recipe':study.water_tools.GLACIER_RECIPE,
+            'sourceLayers':study.water_tools.GLACIER_LAYERS,'completeQuery':True,'coverageBounds':list(self.case['bounds']),
+            'sourceFeatureCount':0,'featureCount':0,'vertexCount':0,'decodedTiles':[tile],
+            'tileCoverage':{'complete':True,'plan':plan,'index':{'bytes':index.stat().st_size,'sha256':study.terrain.sha(index)},
+                            'tiles':[{**tile,'complete':True}]}}
+        write_json(self.donor/'glaciers.geojson',{'type':'FeatureCollection','features':[]})
         self.case['endpoints'] = request()['endpoints']
         for file in self.donor.iterdir():
             self.case['files'][file.name] = {'bytes':file.stat().st_size,'sha256':study.terrain.sha(file)}
@@ -349,6 +393,8 @@ class ReuseTests(TemporaryTest):
         self.assertEqual(result['endpoints'],request()['endpoints'])
         self.assertEqual(result['source']['nativeSpacingMetres'],30)
         self.assertEqual(result['water'],self.case['water'])
+        self.assertEqual(result['glaciers'],self.case['glaciers'])
+        self.assertEqual((self.job/'output/study-test/glaciers.geojson').read_bytes(),(self.donor/'glaciers.geojson').read_bytes())
         self.assertEqual(result['contourLevels'],self.case['contourLevels'])
         self.assertFalse((self.job/'output/study-test/full-route.json').exists())
         self.assertEqual(result,study.prepare(self.job,self.pack,self.studies))
@@ -357,6 +403,24 @@ class ReuseTests(TemporaryTest):
         with self.assertRaisesRegex(ValueError,'different inputs'):
             study.prepare(self.job,self.pack,self.studies)
         self.assertEqual(json.loads((self.job/'output/case.json').read_text()),result)
+
+    def test_auto_reuses_global_mapterhorn_grid_and_records_unknown_water(self):
+        x,y=study.mercator([7.8,46.6]);gt=[x-2500,50,0,y+2500,0,-50]
+        self.case['grid']['transform']=gt
+        self.case['bounds']=[*study.geographic([x-2500,y-2500]),*study.geographic([x+2500,y+2500])]
+        self.case['source'].update(id='mapterhorn',resolutionKind='tile-grid',tileZoom=12)
+        self.case['endpoints']={'start':[7.79,46.6],'end':[7.81,46.6]}
+        for kind in ('water','glaciers'):
+            self.case.pop(kind,None);self.case['files'].pop(kind+'.geojson',None)
+        write_json(self.pack/'manifest.json',{'version':2,'cases':[self.case]})
+        write_json(self.job/'request.json',{**request(),'endpoints':self.case['endpoints'],'demSource':'auto'})
+        with patch.object(study,'fetch_region') as acquire:
+            result=study.prepare(self.job,self.pack,self.studies)
+        acquire.assert_not_called()
+        self.assertEqual(result['source']['id'],'mapterhorn');self.assertEqual(result['demSource'],'auto')
+        self.assertTrue(study.water_tools.checked_unavailable_water(result))
+        self.assertNotIn('water.geojson',result['files']);self.assertNotIn('glaciers.geojson',result['files'])
+        self.assertEqual(study.prepare(self.job,self.pack,self.studies),result,'completed global case survives recovery')
 
     def test_gpx_reuse_retains_original_and_only_segment_gaps(self):
         write_json(self.job/'request.json',request('recording'))
@@ -475,6 +539,46 @@ class ReuseTests(TemporaryTest):
         self.assertEqual(result['water']['coverageBounds'],result['bounds'])
         self.assertEqual(study.prepare(self.job,self.pack,self.studies),result)
 
+    def test_existing_recording_switches_auto_mapterhorn_auto_without_changing_route_identity(self):
+        original,directory,full,req=self.coverage_fixture()
+        original_bytes={name:(directory/name).read_bytes() for name in ('elevation.f32','full-route.json','recorded.geojson')}
+        write_json(self.job/'request.json',{**req,'demSource':'mapterhorn'})
+        def prepare_numeric(spec,target,stage,points,**options):
+            result=study.reuse_terrain(self.case,self.donor,spec,stage)
+            result['source'].update(id='mapterhorn',title='Mapterhorn fixture',resolutionKind='tile-grid',tileZoom=12)
+            raster=stage/spec['id']/'elevation.f32'
+            values=array.array('f');values.frombytes(raster.read_bytes())
+            values=array.array('f',(v+500 for v in values));raster.unlink();raster.write_bytes(values.tobytes())
+            result['files']['elevation.f32']={'bytes':raster.stat().st_size,'sha256':study.terrain.sha(raster)}
+            return result
+        with patch.object(study,'fetch_region',return_value=30) as acquire,\
+                patch.object(study.terrain,'prepare_terrain',side_effect=prepare_numeric):
+            mapterhorn=study.prepare(self.job,self.pack,self.studies)
+        self.assertEqual(acquire.call_count,1,'regional donors cannot satisfy explicit Mapterhorn')
+        self.assertEqual(acquire.call_args.args[0]['demSource'],'mapterhorn')
+        self.assertEqual(mapterhorn['source']['id'],'mapterhorn');self.assertEqual(mapterhorn['demSource'],'mapterhorn')
+        self.assertNotEqual(mapterhorn['files']['elevation.f32'],self.case['files']['elevation.f32'])
+        returned_job=self.studies/'study-return-auto';returned_job.mkdir()
+        write_json(returned_job/'request.json',{**req,'id':returned_job.name,'demSource':'auto'})
+        write_json(returned_job/'input-case.json',{'case':mapterhorn,'directory':str(self.job/'output'/original['id'])})
+        with patch.object(study,'fetch_region') as acquire,patch.object(study.terrain,'prepare_terrain') as rebuild:
+            regional=study.prepare(returned_job,self.pack,self.studies)
+        acquire.assert_not_called();rebuild.assert_not_called()
+        self.assertNotEqual(regional['source'].get('id'),'mapterhorn')
+        self.assertEqual(regional['files']['elevation.f32'],self.case['files']['elevation.f32'])
+        self.assertNotIn('demSource',regional)
+        again_job=self.studies/'study-return-mapterhorn';again_job.mkdir()
+        write_json(again_job/'request.json',{**req,'id':again_job.name,'demSource':'mapterhorn'})
+        write_json(again_job/'input-case.json',{'case':regional,'directory':str(returned_job/'output'/original['id'])})
+        with patch.object(study,'fetch_region') as acquire:
+            again=study.prepare(again_job,self.pack,self.studies)
+        acquire.assert_not_called();self.assertEqual(again['files']['elevation.f32'],mapterhorn['files']['elevation.f32'])
+        for case in (mapterhorn,regional,again):
+            self.assertEqual(case['id'],original['id']);self.assertEqual(case['recorded'],original['recorded'])
+            self.assertEqual(case['suggestedSegments'],original['suggestedSegments']);self.assertEqual(case['fullPointCount'],4)
+            for name in ('full-route.json','recorded.geojson'):self.assertEqual(case['files'][name],original['files'][name])
+        for name,content in original_bytes.items():self.assertEqual((directory/name).read_bytes(),content,'source assets remain immutable')
+
     def test_fresh_coverage_fetch_checks_selected_points_not_the_unselected_full_gpx(self):
         original,directory,full,req = self.coverage_fixture()
         req['bounds'] = [req['bounds'][0]-.001,*req['bounds'][1:]]
@@ -486,6 +590,9 @@ class ReuseTests(TemporaryTest):
             prepared=study.reuse_terrain(self.case,self.donor,spec,stage)
             prepared['bounds']=spec['bounds']; prepared['water']['coverageBounds']=spec['bounds']
             prepared['water']['jurisdiction']['queryBounds']=spec['bounds']
+            prepared['glaciers']['coverageBounds']=spec['bounds']
+            prepared['glaciers']['tileCoverage']['plan']=study.water_tools.cbmt_command(
+                'plan','--index',self.root/'index.json','--bounds',json.dumps(spec['bounds']))
             return prepared
         with patch.object(study,'fetch_region',return_value=1) as fetch,patch.object(study.terrain,'prepare_terrain',side_effect=prepare):
             result=study.prepare(self.job,self.pack,self.studies)
@@ -528,6 +635,15 @@ class ReuseTests(TemporaryTest):
         self.assertFalse((self.job/'output').exists())
         self.assertEqual((directory/'water.geojson').read_bytes(),old_water)
         self.assertEqual(json.loads((self.job/'progress.json').read_text())['state'],'error')
+
+    def test_glacier_failure_does_not_replace_existing_study_assets(self):
+        original,directory,full,req=self.coverage_fixture()
+        before=(directory/'glaciers.geojson').read_bytes()
+        with patch.object(study.water_tools,'ensure_glaciers',side_effect=ValueError('Glacier geometry incomplete')):
+            with self.assertRaisesRegex(ValueError,'Glacier geometry incomplete'):
+                study.prepare(self.job,self.pack,self.studies)
+        self.assertFalse((self.job/'output').exists())
+        self.assertEqual((directory/'glaciers.geojson').read_bytes(),before)
 
 
 @unittest.skipUnless(shutil.which('gdalinfo') and shutil.which('gdal_translate'),'GDAL CLI fixture checks')

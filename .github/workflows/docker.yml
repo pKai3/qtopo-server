@@ -45,7 +45,7 @@ jobs:
       - name: Verify personal and combined heatmap PNGs
         run: |
           docker run --rm --entrypoint node qtopo:test -e "require('canvas').createCanvas(1, 1)"
-          docker run --rm --entrypoint node qtopo:test --test test/heatmap-sources.test.js test/heatmap-tiles.test.js test/server.test.js
+          docker run --rm --entrypoint node qtopo:test --test test/heatmap-sources.test.js test/heatmap-tiles.test.js test/server.test.js test/satellite.test.js test/satellite-environment.test.js
       - name: Verify retained contour downloads and preparation without external data
         run: docker run --rm -e QTOPO_REQUIRE_ASSEMBLY_PROGRESS=1 --entrypoint python3 qtopo:test test/nsw-contours-import.test.py
       - name: Verify DEM masks, seams and atomic publication without external data

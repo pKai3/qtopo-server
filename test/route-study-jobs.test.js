@@ -57,6 +57,27 @@ test('explicit study bounds ignore automatic margin and failed GPX areas can be 
   assert.equal(jobs.draft(job.id).bounds,undefined);assert.notDeepEqual(jobs.draft(job.id).planningBounds,bounds);
 });
 
+test('revising Auto-fallback terrain archives its request-bound Mapterhorn crop',async t=>{
+  const root=await directory(t);let calls=0;
+  const input={title:'Global route',endpoints:{start:[7.7,46.6],end:[7.71,46.61]},demSource:'auto'};
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async({jobDir})=>{
+    calls++;
+    if(calls===1) {
+      await fs.mkdir(path.join(jobDir,'terrain'));
+      await fs.writeFile(path.join(jobDir,'terrain','metadata.json'),JSON.stringify({source:{id:'mapterhorn'},request:{bounds:[7.69,46.59,7.72,46.62]}}));
+      await fs.writeFile(path.join(jobDir,'terrain','elevation.tif'),'retained original crop');
+    } else assert.equal(fss.existsSync(path.join(jobDir,'terrain','metadata.json')),false,'the revised bounds must not encounter the old request identity');
+    return 1;
+  }});t.after(()=>jobs.close());
+  const job=jobs.create(input);await until(()=>jobs.get(job.id).state==='error');
+  const bounds=[7.68,46.58,7.73,46.63];jobs.revise(job.id,{bounds});
+  await until(()=>jobs.get(job.id).state==='error'&&calls===2);
+  const revisions=await fs.readdir(path.join(root,job.id,'revisions'));assert.equal(revisions.length,1);
+  assert.equal(await fs.readFile(path.join(root,job.id,'revisions',revisions[0],'terrain','elevation.tif'),'utf8'),'retained original crop');
+  const updated=JSON.parse(await fs.readFile(path.join(root,job.id,'request.json'),'utf8'));
+  assert.deepEqual(updated.bounds,bounds);assert.deepEqual(updated.endpoints,input.endpoints);assert.equal(updated.demSource,undefined);
+});
+
 test('jobs run serially, publish only on success and reload completed output',async t=>{
   const root=await directory(t);let running=0,peak=0,releases=[],published=[];
   const runner=async({jobDir})=>{running++;peak=Math.max(peak,running);await new Promise(r=>releases.push(r));await fakeOutput(jobDir);running--;return 0;};
@@ -65,12 +86,39 @@ test('jobs run serially, publish only on success and reload completed output',as
   const a=jobs.create(endpoint),b=jobs.create({...endpoint,title:'Second'});
   assert.equal(a.state,'queued');assert.equal(published.length,0);
   await until(()=>releases.length===1);assert.equal(jobs.get(a.id).state,'running');assert.equal(jobs.get(b.id).state,'queued');
-  await fs.writeFile(path.join(root,a.id,'progress.json'),JSON.stringify({phase:'downloading',message:'Downloading terrain',completed:2,total:6,downloadedBytes:1234,activeDownloads:4,downloadWorkers:8,chunks:[{id:0,state:'ready',bounds:[152,-28,152.001,-27.999],secret:'hidden'}],secret:'hidden'}));
+  await fs.writeFile(path.join(root,a.id,'progress.json'),JSON.stringify({phase:'downloading',message:'Downloading terrain',completed:2,total:6,downloadedBytes:1234,reusedBytes:4321,unit:'tiles',activeDownloads:4,downloadWorkers:8,chunks:[{id:0,state:'ready',bounds:[152,-28,152.001,-27.999],secret:'hidden'}],secret:'hidden'}));
+  assert.equal(jobs.get(a.id).unit,'tiles');assert.equal(jobs.get(a.id).reusedBytes,4321);
   assert.equal(jobs.get(a.id).completed,2);assert.equal(jobs.get(a.id).activeDownloads,4);assert.deepEqual(jobs.get(a.id).chunks,[{id:0,state:'ready',bounds:[152,-28,152.001,-27.999]}]);assert.equal(jobs.get(a.id).secret,undefined);
   releases[0]();await until(()=>releases.length===2);assert.deepEqual(published,[a.id]);
   releases[1]();await until(()=>jobs.get(b.id).state==='ready');assert.equal(peak,1);jobs.close();
   const loaded=[];const restored=createStudyJobs({...options,onReady:c=>loaded.push(c.id)});t.after(()=>restored.close());
   assert.deepEqual(new Set(loaded),new Set([a.id,b.id]));assert.equal(restored.get(a.id).state,'ready');
+});
+
+test('Canadian and Mapterhorn geographic progress survives job serialization and reaches map polygons',async t=>{
+  const {createStudyMap,downloadChunkLayers}=await import('../tools/route-review/study-map.mjs');
+  const root=await directory(t);let release;
+  const runner=async({jobDir})=>{await new Promise(resolve=>{release=resolve;});await fakeOutput(jobDir);return 0;};
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner});t.after(()=>jobs.close());
+  const job=jobs.create({...endpoint,demSource:'mapterhorn'});await until(()=>release);
+  let rendered;
+  const map=createStudyMap({map:{on(){},getSource:id=>id==='study-downloads'?{setData:data=>{rendered=data;}}:null}});
+  for(const chunks of [
+    [{id:0,bounds:[-126.34,52.09,-126.17,52.23],state:'downloading'}],
+    ['ready','downloading','queued'].map((state,id)=>({id,bounds:[-126.34+id*.01,52.1,-126.33+id*.01,52.11],state})),
+  ]) {
+    await fs.writeFile(path.join(root,job.id,'progress.json'),JSON.stringify({phase:'download',unit:'tiles',completed:1,total:chunks.length,chunks}));
+    const serialized=JSON.parse(JSON.stringify(jobs.list().jobs.find(item=>item.id===job.id)));
+    assert.deepEqual(serialized.chunks,chunks);map.progress(serialized);
+    assert.equal(rendered.features.length,chunks.length);
+    for(const [i,feature] of rendered.features.entries()){
+      const [w,s,e,n]=chunks[i].bounds;
+      assert.equal(feature.id,i);assert.equal(feature.properties.state,chunks[i].state);
+      assert.deepEqual(feature.geometry.coordinates,[[[w,s],[e,s],[e,n],[w,n],[w,s]]]);
+    }
+  }
+  const colors=downloadChunkLayers()[0].paint['fill-color'];assert.ok(colors.includes('#168eaf'));assert.ok(colors.includes('#318958'));
+  release();await until(()=>jobs.get(job.id).state==='ready');
 });
 
 test('failed and interrupted jobs retain originals and retry without running duplicates',async t=>{
@@ -352,6 +400,21 @@ test('Canadian terrain cannot reuse legacy BC water proof in Alberta',async t=>{
     tiles:plan.tiles.map(t=>({id:t.id,complete:true,bytes:100,sha256:sha,featureCount:0,vertexCount:0,sourceExtents:{}}))};
   assert.equal(coverageRequest(request,snapshot).ready,true,'complete decoded-empty CBMT tiles establish shared coverage');
   c.water.tileCoverage.tiles=[];assert.equal(coverageRequest(request,snapshot).ready,false);
+});
+
+test('global Mapterhorn can explicitly lack mapped water without treating it as verified dry land',async t=>{
+  const root=await directory(t),c=await terrainFixture(root,'global',{kind:'endpoints'});
+  const x=6378137*10*Math.PI/180,y=6378137*Math.asinh(Math.tan(45*Math.PI/180));
+  c.grid.transform=[x-1500,1000,0,y+1500,0,-1000];c.bounds=[9.98,44.98,10.03,45.02];
+  c.endpoints={start:[10,45],end:[10.001,45.001]};c.source.id='mapterhorn';c.demSource='auto';
+  c.waterCoverage={state:'unavailable',reason:'no-provider',coverageBounds:[...c.bounds]};
+  const snapshot={case:c,directory:path.join(root,c.id)},request={caseId:c.id,segments:[{endpoints:c.endpoints,waypoints:[]}]};
+  assert.equal(coverageRequest(request,snapshot).ready,true,'Auto retains its resolved Mapterhorn source');
+  assert.equal(coverageRequest({...request,demSource:'mapterhorn'},snapshot).ready,false,'an explicit source change is recorded');
+  delete c.waterCoverage.reason;assert.equal(coverageRequest(request,snapshot).ready,false);
+  c.waterCoverage.reason='no-provider';c.source.id='regional';assert.equal(coverageRequest(request,snapshot).ready,false);
+  c.source.id='mapterhorn';c.bounds=[151,-29,153,-27];c.waterCoverage.coverageBounds=[-180,-85,180,85];
+  assert.equal(coverageRequest(request,snapshot).ready,false,'unavailable coverage cannot bypass supported regional water');
 });
 
 test('coverage deduplicates failed requests and retries only on explicit request',async t=>{

@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 import sys
+import time
 import urllib.error
 
 import dem_arcgis
@@ -27,6 +28,13 @@ WORLD = 2 * math.pi * dem_arcgis.RADIUS
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def tile_chunks(selection,state='queued'):
+    count=2**selection['zoom']
+    latitude=lambda y:math.degrees(math.atan(math.sinh(math.pi*(1-2*y/count))))
+    return [{'id':index,'bounds':[x/count*360-180,latitude(y+1),(x+1)/count*360-180,latitude(y)],'state':state}
+            for index,(x,y) in enumerate(selection['tiles'])]
 
 
 def plan(bounds, max_pixels=250_000_000, max_zoom=MAX_ZOOM):
@@ -80,7 +88,8 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
         if old.get('request')!=identity or old.get('source',{}).get('id')!=SOURCE_ID:
             raise ValueError('Retained Mapterhorn terrain belongs to another request')
         if (directory/'elevation.tif').is_file() and sha(directory/'elevation.tif')==old['crop']['sha256']:
-            progress('download','Reusing checked Mapterhorn elevation tiles…',completed=1,total=1,reused=1,activeDownloads=0)
+            cached=tile_chunks(plan(bounds,max_pixels,max_zoom=old['zoom']),'ready')
+            progress('download','Reusing checked Mapterhorn elevation tiles…',completed=len(cached),total=len(cached),reused=len(cached),activeDownloads=0,downloadWorkers=1,unit='tiles',chunks=cached)
             return old
     tiles_dir=directory/'tiles'; tiles_dir.mkdir(exist_ok=True)
     class Budget(dem_arcgis._HTTPBudget):
@@ -96,10 +105,19 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
         def on_progress(self, record):
             delta=self.downloaded-self.observed;self.observed=self.downloaded
             if delta and on_bytes:on_bytes(delta)
+            report()
     budget=Budget(max_download_bytes)
     srs=osr.SpatialReference(); srs.ImportFromEPSG(3857)
     reused=0
-    def acquire(zoom,x,y):
+    chunks=[];last_report=0
+    def report(force=False,message='Downloading Mapterhorn elevation tiles…'):
+        nonlocal last_report
+        if not force and time.monotonic()-last_report<.25:return
+        last_report=time.monotonic()
+        progress('download',message,completed=sum(chunk['state']=='ready' for chunk in chunks),total=len(chunks),
+                 downloadedBytes=budget.downloaded,reused=reused,activeDownloads=sum(chunk['state']=='downloading' for chunk in chunks),
+                 downloadWorkers=1,unit='tiles',chunks=[dict(chunk) for chunk in chunks])
+    def acquire(zoom,x,y,index):
         nonlocal reused
         url=TILES.format(z=zoom,x=x,y=y)
         encoded=tiles_dir/f'{zoom}-{x}-{y}.webp'; proof_file=encoded.with_suffix('.json')
@@ -107,11 +125,10 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
         if encoded.is_file() and proof_file.is_file():
             proof=json.loads(proof_file.read_text())
             valid=encoded.stat().st_size<=TILE_BYTES and proof.get('url')==url and proof.get('sha256')==sha(encoded) and proof.get('bytes')==encoded.stat().st_size
-        progress('download','Downloading Mapterhorn elevation tiles…',completed=len(acquired),total=len(selection['tiles']),
-                 downloadedBytes=budget.downloaded,reused=reused,activeDownloads=0 if valid else 1,downloadWorkers=1)
         if valid:
             reused+=1
         else:
+            chunks[index]['state']='downloading';report(True)
             guard(TILE_BYTES)
             temporary=encoded.with_suffix('.part')
             try:
@@ -129,14 +146,19 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
     while True:
         acquired=[]
         zoom,spacing=selection['zoom'],selection['spacing']
+        chunks=tile_chunks(selection);report(True)
         try:
-            for x,y in selection['tiles']:
-                encoded,proof=acquire(zoom,x,y)
+            for index,(x,y) in enumerate(selection['tiles']):
+                encoded,proof=acquire(zoom,x,y,index)
                 acquired.append((x,y,encoded,proof))
+                chunks[index]['state']='ready';report(True)
             break
         except urllib.error.HTTPError as error:
+            chunks[index]['state']='unavailable' if error.code==404 else 'error';report(True)
             if error.code!=404 or zoom==0:raise
             selection=plan(bounds,max_pixels,max_zoom=zoom-1)
+        except Exception:
+            chunks[index]['state']='error';report(True);raise
     native_spacing=round(selection['groundSpacing'],6)
     decoded=[]; proofs=[]
     for x,y,encoded,proof in acquired:
@@ -172,6 +194,5 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
     meta={'request':identity,'source':source,'crop':crop,'zoom':zoom,'tiles':proofs,
           'download':{'body_bytes':budget.downloaded,'maximum_bytes':max_download_bytes,'reused_tiles':reused}}
     temporary=metadata_file.with_suffix('.tmp');temporary.write_text(json.dumps(meta,indent=2)+'\n');temporary.replace(metadata_file)
-    progress('download','Mapterhorn numeric elevation is ready',completed=len(proofs),total=len(proofs),
-             downloadedBytes=budget.downloaded,reused=reused,activeDownloads=0,downloadWorkers=1)
+    report(True,'Mapterhorn numeric elevation is ready')
     return meta

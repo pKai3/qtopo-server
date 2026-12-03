@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -103,6 +104,21 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(water.provider_for({'bounds':[151,-29,151.1,-28.9],'source':{'url':'https://maps.six.nsw.gov.au/'}}),'nsw')
         with self.assertRaises(water.WaterError):
             water.provider_for({'bounds':[1,2,3,4]})
+
+    def test_global_terrain_marks_water_unknown_without_an_empty_barrier_asset(self):
+        bounds=[7.7,46.5,7.8,46.6]
+        case={'bounds':bounds,'source':{'id':'mapterhorn'},'water':{'file':'water.geojson'},
+              'files':{'water.geojson':{'sha256':'stale'},'elevation.f32':{'sha256':'keep'}}}
+        with patch.object(water,'cached_or_fetch') as acquire:
+            result=water.ensure_water(case,Path('/unused-case'),Path('/unused-cache'))
+        acquire.assert_not_called()
+        self.assertNotIn('water',result);self.assertNotIn('water.geojson',result['files'])
+        self.assertEqual(result['waterCoverage']['state'],'unavailable')
+        self.assertTrue(water.checked_unavailable_water(result));self.assertIn('water',case)
+        for change in ({'source':{'id':'canada-mrdem-30'}},{'bounds':[-115.58,51.16,-115.55,51.19]},
+                       {'waterCoverage':{**result['waterCoverage'],'reason':'request-failed'}},
+                       {'files':{'water.geojson':{'sha256':'pretend-empty'}}}):
+            self.assertFalse(water.checked_unavailable_water({**result,**change}))
 
     def test_canadian_boundary_uses_whole_envelope_and_rejects_cross_border_or_changed_proof(self):
         bounds=[-115.58,51.16,-115.55,51.19]
@@ -231,11 +247,34 @@ class TransferTests(TemporaryTest):
             path=client.get(water.CBMT_URL+'/tile/13/2725/1450.pbf',binary=True)
         self.assertEqual(path.read_bytes(),payload);self.assertEqual(client.downloaded,len(payload));self.assertTrue(client.requests[0]['complete'])
 
+    def test_binary_urls_keep_normal_cache_keys_but_live_queries_bypass_cache(self):
+        client=self.client()
+        with patch.object(water.urllib.request,'urlopen',side_effect=lambda *a,**k:Response({'index':[1,1,1,1]})) as network:
+            client.get(water.CBMT_INDEX,binary=True)
+            client.get(PROVIDER['url'],{'f':'json'})
+        binary=network.call_args_list[0].args[0];live=network.call_args_list[1].args[0]
+        self.assertEqual(binary.full_url,water.CBMT_INDEX);self.assertNotIn('Cache-control',binary.headers)
+        self.assertIn('_qtopoRequest=',live.full_url);self.assertEqual(live.headers['Cache-control'],'no-cache')
+
+    def test_raw_cache_reuse_is_fresh_bounded_nonempty_and_checksums_snapshot(self):
+        client=self.client();source=self.root/'raw.pbf';source.write_bytes(b'raw tile')
+        snapshot=client.reuse_binary(source,water.CBMT_URL,168)
+        self.assertEqual(snapshot.read_bytes(),source.read_bytes());self.assertEqual(client.downloaded,0)
+        self.assertEqual(client.reused,8);self.assertEqual(client.requests[0]['cache'],'map-raw')
+        source.write_bytes(b'changed');self.assertEqual(snapshot.read_bytes(),b'raw tile')
+        os.utime(source,(0,0));self.assertIsNone(client.reuse_binary(source,water.CBMT_URL,168))
+        self.assertIsNotNone(client.reuse_binary(source,water.CBMT_URL,0),'TTL zero keeps the server cache policy')
+        source.write_bytes(b'');self.assertIsNone(client.reuse_binary(source,water.CBMT_URL,0))
+        source.write_bytes(b'oversized')
+        with patch.object(water,'MAX_RESPONSE_BYTES',5):self.assertIsNone(client.reuse_binary(source,water.CBMT_URL,0))
+        link=self.root/'linked.pbf';link.symlink_to(source)
+        self.assertIsNone(client.reuse_binary(link,water.CBMT_URL,0))
+
 
 @unittest.skipUnless(shutil.which('ogr2ogr') and shutil.which('node'),'Node decoding and GDAL topology fixtures')
 class CanadianTileIntegrationTests(TemporaryTest):
-    def source(self,dry_only=False,missing=False):
-        native=[(13,1449,2725)] if dry_only else [(13,1449,2725),(13,1450,2725)]
+    def source(self,dry_only=False,missing=False,glacier=False):
+        native=[(13,1297,2780)] if glacier else [(13,1449,2725)] if dry_only else [(13,1449,2725),(13,1450,2725)]
         index=[0,0,0,0]
         for z,x,y in native:
             branch=index
@@ -246,14 +285,15 @@ class CanadianTileIntegrationTests(TemporaryTest):
                     if not isinstance(branch[quadrant],list):branch[quadrant]=[0,0,0,0]
                     branch=branch[quadrant]
         lat=lambda row:math.atan(math.sinh(math.pi*(1-2*row/2**13)))*180/math.pi
-        bounds=[1449/2**13*360-180,lat(2726),(1450 if dry_only else 1451)/2**13*360-180,lat(2725)]
+        bounds=[min(x for _,x,_ in native)/2**13*360-180,lat(max(y for _,_,y in native)+1),
+                (max(x for _,x,_ in native)+1)/2**13*360-180,lat(min(y for _,_,y in native))]
         bounds=[bounds[0]+1e-9,bounds[1]+1e-9,bounds[2]-1e-9,bounds[3]-1e-9]
         calls=[]
         def serve(request,**kwargs):
             url=urllib.parse.urlparse(request.full_url);calls.append(url.path)
             if url.path.endswith('/tilemap'):return Response({'index':index})
             if missing and url.path.endswith('/1450.pbf'):raise OSError('missing boundary tile')
-            suffix='divide-dry' if url.path.endswith('/1449.pbf') else 'divide'
+            suffix='garibaldi-islands' if glacier else 'divide-dry' if url.path.endswith('/1449.pbf') else 'divide'
             raw=(Path(__file__).parent/'fixtures'/f'canada-{suffix}-z13.pbf').read_bytes()
             response=Response(raw)
             if raw[:2]==b'\x1f\x8b':response.headers['Content-Encoding']='gzip'
@@ -261,30 +301,37 @@ class CanadianTileIntegrationTests(TemporaryTest):
         return bounds,serve,calls
 
     def test_complete_adjacent_tiles_preserve_island_and_reuse_checksums(self):
-        bounds,serve,calls=self.source();self.case['bounds']=bounds
+        bounds,serve,calls=self.source();self.case['bounds']=bounds;events=[]
+        def progress(*args,**values):events.append(copy.deepcopy(values))
         with patch.object(water.urllib.request,'urlopen',side_effect=serve):
-            updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+            updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None,progress=progress)
         self.assertEqual(len(calls),3)
         proof=updated['water']['tileCoverage'];self.assertEqual(len(proof['tiles']),2)
+        chunks=[event['chunks'] for event in events if event.get('chunks')]
+        self.assertEqual([chunk['state'] for chunk in chunks[0]],['queued','queued'])
+        self.assertTrue(any(any(chunk['state']=='downloading' for chunk in snapshot) for snapshot in chunks))
+        self.assertEqual(chunks[-1],[{'id':i,'bounds':tile['clipBounds'],'state':'ready'} for i,tile in enumerate(proof['plan']['tiles'])])
         self.assertTrue(water.checked_canadian_water(updated['water'],bounds))
         collection=json.loads((self.output/'water.geojson').read_text())
         holes=sum(len(rings)-1 for f in collection['features'] for rings in
             ([f['geometry']['coordinates']] if f['geometry']['type']=='Polygon' else f['geometry']['coordinates']))
         self.assertEqual(holes,1)
         with patch.object(water.urllib.request,'urlopen') as network:
-            again=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+            again=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None,progress=progress)
         network.assert_not_called();self.assertEqual(again['files'],updated['files'])
+        self.assertEqual(events[-1]['chunks'],chunks[-1],'cached water keeps its checked geographic grid')
         directory=next(self.cache.glob('query-*/metadata.json')).parent
         tile=directory/proof['plan']['tiles'][0]['file'];tile.write_bytes(b'changed')
         with self.assertRaisesRegex(water.WaterError,'checksum'):
             water.cache_metadata(directory,bounds,water.CBMT_PROVIDER)
 
     def test_missing_boundary_tile_never_publishes_partial_or_empty_water(self):
-        bounds,serve,_=self.source(missing=True);self.case['bounds']=bounds
+        bounds,serve,_=self.source(missing=True);self.case['bounds']=bounds;events=[]
         with patch.object(water.urllib.request,'urlopen',side_effect=serve),patch.object(water.time,'sleep'),\
                 self.assertRaisesRegex(water.WaterError,'3 bounded attempts'):
-            water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+            water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None,progress=lambda *args,**values:events.append(copy.deepcopy(values)))
         self.assertFalse((self.output/'water.geojson').exists());self.assertFalse(list(self.cache.glob('query-*/metadata.json')))
+        self.assertTrue(any(chunk['state']=='error' for chunk in events[-1]['chunks']))
 
     def test_decoded_empty_published_tile_has_complete_proof_and_remains_reusable(self):
         bounds,serve,_=self.source(dry_only=True);self.case['bounds']=bounds
@@ -296,6 +343,49 @@ class CanadianTileIntegrationTests(TemporaryTest):
         network.assert_not_called()
         broken=copy.deepcopy(updated);broken['water']['tileCoverage']['tiles']=[]
         self.assertFalse(water.checked_canadian_water(broken['water'],bounds))
+
+    def test_glaciers_reuse_same_downloads_and_publish_separately_with_crop_proof(self):
+        bounds,serve,calls=self.source(glacier=True);self.case['bounds']=bounds
+        with patch.object(water.urllib.request,'urlopen',side_effect=serve):
+            updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+        water_bytes=(self.output/'water.geojson').read_bytes()
+        with patch.object(water.urllib.request,'urlopen') as network:
+            updated=water.ensure_glaciers(updated,self.output,self.cache,guard=lambda n=0:None)
+            self.assertEqual(water.ensure_glaciers(updated,self.output,self.cache,guard=lambda n=0:None),updated)
+        network.assert_not_called();self.assertEqual(len(calls),2)
+        self.assertEqual((self.output/'water.geojson').read_bytes(),water_bytes)
+        self.assertEqual(updated['glaciers']['featureCount'],1)
+        self.assertEqual(updated['glaciers']['decodedTiles'][0]['vertexCount'],58)
+        self.assertTrue(water.checked_glacier_coverage(updated['glaciers'],bounds))
+        self.assertEqual(updated['files']['glaciers.geojson']['sha256'],water.common.sha(self.output/'glaciers.geojson'))
+        smaller=copy.deepcopy(updated);smaller['bounds']=[bounds[0]+.001,bounds[1]+.001,bounds[2]-.001,bounds[3]-.001]
+        with patch.object(water.urllib.request,'urlopen') as network:
+            cropped=water.ensure_glaciers(smaller,self.output,self.cache,guard=lambda n=0:None)
+        network.assert_not_called();self.assertEqual(cropped['glaciers']['coverageBounds'],smaller['bounds'])
+        self.assertTrue(water.checked_glacier_coverage(cropped['glaciers'],smaller['bounds']))
+        broken=copy.deepcopy(cropped['glaciers']);broken['decodedTiles'][0]['sha256']='f'*64
+        self.assertFalse(water.checked_glacier_coverage(broken,smaller['bounds']))
+
+    def test_matching_map_cache_supplies_index_and_native_tiles_without_network(self):
+        import gzip
+        bounds,serve,calls=self.source(glacier=True);self.case['bounds']=bounds
+        with patch.dict(os.environ,{'DATA_DIR':str(self.root/'map-data'),'VECTOR_DIR':str(self.root/'map-vector')}):
+            index_path,_=water.map_cache_paths();index_path.parent.mkdir(parents=True)
+            index_path.write_bytes(serve(water.urllib.request.Request(water.CBMT_INDEX)).read())
+            plan=water.cbmt_command('plan','--index',index_path,'--bounds',json.dumps(bounds))
+            for tile in plan['tiles']:
+                raw=serve(water.urllib.request.Request(tile['url'])).read()
+                if raw[:2]==b'\x1f\x8b':raw=gzip.decompress(raw)
+                target,_=water.map_cache_paths(tile);target.parent.mkdir(parents=True);target.write_bytes(raw)
+            with patch.object(water.urllib.request,'urlopen') as network:
+                updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+                updated=water.ensure_glaciers(updated,self.output,self.cache,guard=lambda n=0:None)
+            network.assert_not_called()
+        directory=next(self.cache.glob('query-*/metadata.json')).parent
+        meta=water.cache_metadata(directory,bounds,water.CBMT_PROVIDER)
+        self.assertEqual(meta['downloadedBytes'],0);self.assertGreater(meta['reusedBytes'],0)
+        self.assertTrue(all(item['cache']=='map-raw' for item in meta['responses']))
+        self.assertEqual(updated['glaciers']['featureCount'],1)
 
 
 @unittest.skipUnless(shutil.which('ogr2ogr'),'GDAL CLI topology and clipping fixtures')

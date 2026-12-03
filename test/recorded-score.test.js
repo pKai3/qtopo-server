@@ -14,7 +14,8 @@ function scene(width=97,height=97,elevation=(x,y)=>100+.08*x+.04*y) {
   return {grid,buffer,coordinate};
 }
 function compare(actual,expected) {
-  for(const [key,value]of Object.entries(expected))if(typeof value==='object')compare(actual[key],value);
+  for(const [key,value]of Object.entries(expected))if(value===null)assert.equal(actual[key],null,key);
+  else if(typeof value==='object')compare(actual[key],value);
   else assert.ok(Math.abs(actual[key]-value)<1e-7,`${key}: ${actual[key]} vs ${value}`);
 }
 function heat(s,pattern) {

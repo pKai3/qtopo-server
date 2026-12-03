@@ -156,6 +156,11 @@ stack. Labels stay above the selected shading. Raster and vector hillshade leave
 neutral ground transparent: raster conversion removes Esri's warm background
 tint, and vector shading excludes the full-tile base and highlight polygons.
 
+**Satellite imagery** offers World Imagery and configured Copernicus layers in
+Map and Routing, with opacity. Copernicus supports layer selection, date ranges
+and cloud-cover filtering. See [satellite setup](docs/satellite-imagery.md) for
+the instance ID configuration; an OAuth client secret is not required.
+
 **Strava heatmap** has **Off / All / Foot / Cycle / Water / Winter** controls,
 opacity, a specific activity filter and a colour palette. All 47 activity/group choices and six palettes from the
 [heatmap guide](https://tjasz.github.io/heatmap/) are available. Tiles use the
@@ -556,6 +561,11 @@ Additional endpoints:
 | ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
 | REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
 | STRAVA_HEATMAP_SOURCES | empty (global only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
+| COPERNICUS_INSTANCE_ID | empty (disabled) | CDSE configuration instance UUID for satellite imagery; kept server-side |
+| COPERNICUS_LAYER | TRUE-COLOR | Preferred default configured layer ID; also recognizes TRUE_COLOR, then falls back to the first available layer |
+| COPERNICUS_LAYERS | empty (discover) | Optional JSON array of layer IDs or `{id,label}` objects instead of automatic GetCapabilities discovery |
+| COPERNICUS_TIME | empty (latest 90 days) | Optional default date range `YYYY-MM-DD/YYYY-MM-DD`; adjustable in map controls |
+| COPERNICUS_MAX_CLOUD | 20 | Default maximum scene cloud coverage, 0–100%; adjustable in map controls |
 | REVIEW_DATA_DIR | empty | Optional existing terrain pack to serve; otherwise initialize an empty library in `/data/routing/base` |
 | REVIEW_STUDIES_DIR | /data/routing/studies | Retained GPX originals, prepared terrain, mapped water, job progress and deletion index; originals are not HTTP assets |
 | REVIEW_STUDIES_MAX_BYTES | 21474836480 | Stop new preparation at 20 GiB retained routing data; does not delete originals |
@@ -741,6 +751,10 @@ The normalized clipping masks are prebuilt in `assets/basemap-region-masks.json.
 Queensland uses NSW's overview feature hierarchy through zoom 6 and its settlement font/size hierarchy, preserving Queensland's colours and high-zoom detail. Below zoom 3 the world overview remains visible beneath available regional features, rather than leaving the map empty when a state source lacks overview data.
 
 Routing renders mapped trail/road travel in blue, Strava-guided travel in amber, and bushbashing in purple. Explicit straight-line overrides remain dashed. The **Leaving a trail** weight adds a one-off departure cost (default 100; 0 disables it), in addition to the cheaper distance/climb/descent cost on mapped trails. Route progress reports search steps and budget use, not a guessed completion percentage. Terrain expansion reuses verified matching source chunks on their original grid and downloads only missing windows.
+
+**Routing settings → Routing considerations** offers checkboxes and strength sliders for glacier travel, Copernicus potential water and vegetation, alongside terrain, trail and heatmap preferences. Satellite inputs are opt-in and use numeric Sentinel-2 L2A indices with classification masks. Water defaults to a strong finite avoidance penalty (100), glaciers to a moderate penalty (1). Snow/ice is distinguished from water; mapped-water exclusions remain independent. Clouds and missing observations are reported and receive a bounded uncertainty cost. Satellite dates and cloud limits are shared with the display controls; changing visualisation or opacity does not change the route. See [satellite routing inputs](docs/satellite-imagery.md).
+
+Routing defaults to Study DEM contours and hillshade. Automatic contour intervals show the finest prepared tier as soon as its zoom threshold is reached; explicit saved display choices still win. The elevation chooser compares documented source resolution and links to dataset coverage, while keeping downloaded grid spacing separate from source detail.
 
 **Routing settings → Saved routing profiles** saves named sets of weights, slope limits, trail/Strava preferences and smoothing for a person or region. Profiles persist across studies in the same browser. Load to apply, Update to replace a saved snapshot, or export/import profiles independently of terrain data to share them with another browser. Review exports include the profile library as well.
 

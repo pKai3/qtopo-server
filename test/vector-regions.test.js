@@ -173,6 +173,24 @@ test('native QTopo offshore coverage retains reefs and Torres islands while excl
   assert.deepEqual(new Set(regionCoverage(tileAt(138, -20, 14)).regions), new Set(['qld', 'world']));
 });
 
+test('Point Danger offshore ownership follows the native sea edge without an uncovered diagonal wedge', async () => {
+  const { createStateSelector } = await import('../public/preview.mjs');
+  const data = JSON.parse(require('node:fs').readFileSync(require.resolve('../assets/basemap-regions.geojson'), 'utf8'));
+  const selectState = createStateSelector(data);
+  // At z13 QTopo Seas stops at latitude -28.1644865. NSW's native sea
+  // covers the southern samples, but the old Albers offshore chord assigned
+  // them to QLD and clipped that NSW water away, exposing beige background.
+  for (const lng of [153.57, 153.60, 153.70, 154.0]) {
+    for (const [lat, expected] of [[-28.163, 'qld'], [-28.166, 'nsw']]) {
+      assert.equal(selectState({ lng, lat }), expected, `${lng},${lat}: browser ownership`);
+      assert.equal(regionCoverage(tileAt(lng, lat, 20)).region, expected, `${lng},${lat}: tile ownership`);
+    }
+  }
+  for (const [lng, lat, expected] of [[153.54, -28.165, 'qld'], [153.55, -28.17, 'nsw']]) {
+    assert.equal(selectState({ lng, lat }), expected, 'the Point Danger land border is retained');
+  }
+});
+
 test('nonrectangular Queensland mask clips its coast and holes rather than the service extent', async () => {
   const qld = { type: 'MultiPolygon', coordinates: [
     [[[20, 10], [70, 10], [70, 40], [40, 40], [20, 20], [20, 10]].map(coordinate), ring(30, 15, 35, 20).reverse().map(coordinate)],

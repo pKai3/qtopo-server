@@ -59,14 +59,14 @@ test('sidebar markup keeps case and status accessible and preserves the three co
   const html=fs.readFileSync(path.join(__dirname,'../tools/route-review/index.html'),'utf8');
   const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(match=>match[1]);
   assert.equal(new Set(ids).size,ids.length,'every existing control still has one unique ID');
-  const tabs=html.indexOf('class="sidebar-tabs"'),content=html.indexOf('id="sidebar-content"');
+  const tabs=html.indexOf('class="sidebar-tabs overlay-segments"'),content=html.indexOf('id="sidebar-content"');
   for(const id of ['case-select','new-study','show-attempts','show-recorded','retry-attempts'])assert.ok(html.indexOf(`id="${id}"`)<tabs,`${id} remains outside the panels`);
   const panelStart=id=>html.indexOf(`id="sidebar-panel-${id}"`);
   const layers=html.slice(panelStart('layers'),panelStart('waypoints')),
     waypoints=html.slice(panelStart('waypoints'),panelStart('routing')),
     routing=html.slice(panelStart('routing'),html.indexOf('</aside>'));
   assert.ok(content>tabs);assert.ok(html.indexOf('id="route-status"')>html.indexOf('</aside>'),'map status never disappears with an inactive tab');
-  for(const id of ['routing-basemap','contour-source','routing-map-overlays','grey-outside','source-title'])assert.ok(layers.includes(`id="${id}"`));
+  for(const id of ['routing-map-source','routing-basemap','contour-source','routing-map-overlays','grey-outside','source-title'])assert.ok(layers.includes(`id="${id}"`));
   for(const id of ['section-list','waypoint-list','override-legs','route-notes','save-state'])assert.ok(waypoints.includes(`id="${id}"`));
   for(const id of ['routing-settings','routing-mode','max-slope','weight-controls','attempt-summary','attempt-comparison','cost-breakdown'])assert.ok(routing.includes(`id="${id}"`));
   for(const id of ['layers','waypoints','routing']) {
@@ -89,7 +89,7 @@ test('route backups remain beside case controls while the visible key stays outs
 
 test('compact route controls expose one GPX toggle, with search and detailed preparation outside the fixed cards',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../tools/route-review/index.html'),'utf8');
-  const header=html.slice(html.indexOf('<section class="attempt-section">'),html.indexOf('class="sidebar-tabs"'));
+  const header=html.slice(html.indexOf('<section class="attempt-section">'),html.indexOf('class="sidebar-tabs '));
   assert.match(header,/Proposed Route/);assert.match(header,/id="show-attempts"[^>]+> Show/);
   assert.match(header,/data-recording-only hidden><label[^>]+data-recording-only hidden><input id="show-recorded"[^>]+> Show GPX/);
   assert.doesNotMatch(header,/attempt-summary/);

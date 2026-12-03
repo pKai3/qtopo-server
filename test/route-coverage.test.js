@@ -57,6 +57,24 @@ test('complete decoded-empty Canadian basemap tiles do not trigger repeated wate
   }
 });
 
+test('global Mapterhorn without a water provider can route without pretending water is mapped',async()=>{
+  const {coveragePlan,hasWaterCoverage}=await helpers;
+  const bounds=[9,44,11,46],study={id:'global',kind:'endpoints',assetRevision:'global-v1',bounds,
+    endpoints:{start:[10,45],end:[10.01,45.01]},source:{id:'mapterhorn'},files:{},
+    waterCoverage:{state:'unavailable',reason:'no-provider',coverageBounds:bounds}};
+  const sections=[{id:'route',waypoints:[]}],data={sample:()=>100};
+  assert.equal(hasWaterCoverage(study),false);
+  assert.equal(coveragePlan(study,sections,data).needs,false,'unavailable service must not cause an endless preparation loop');
+  assert.equal(coveragePlan(study,sections,{sample:()=>null}).needs,true,'real missing elevation still needs preparation');
+  assert.equal(coveragePlan(study,sections,data,{outsideAttempt:true}).needs,true);
+  for(const change of [c=>delete c.waterCoverage,c=>c.waterCoverage.reason='failed',c=>c.source.id='regional',
+    c=>c.waterCoverage.coverageBounds=[9,44,10,45],c=>{c.bounds=[152,-28.1,152.1,-28];c.waterCoverage.coverageBounds=c.bounds;},
+    c=>{c.bounds=[-116,51,-115.9,51.1];c.waterCoverage.coverageBounds=c.bounds;},c=>c.files['water.geojson']={sha256:'water'}]) {
+    const invalid=structuredClone(study);change(invalid);
+    assert.equal(coveragePlan(invalid,sections,data).missingWater,true,'only explicit no-provider results outside supported regions can skip downloads');
+  }
+});
+
 function clock() {
   let counter=0;const timers=new Map();
   return {setTimer:fn=>{const id=++counter;timers.set(id,fn);return id;},clearTimer:id=>timers.delete(id),

@@ -11,11 +11,17 @@ export function trailTiles([w,s,e,n],z=16) {
   return tiles;
 }
 export async function fetchTrails(bounds,provider,{signal,onProgress=()=>{}}={}) {
-  const tiles=trailTiles(bounds),features=[],seen=new Set();let next=0,done=0;
+  if(!['qld','nsw','canada'].includes(provider))throw new Error('Unknown mapped trail source');
+  const timeout=()=>signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000);
+  const planResponse=await fetch(`/api/routing/trails/${provider}/plan?bounds=${encodeURIComponent(bounds.join(','))}`,{signal:timeout()});
+  if(!planResponse.ok)throw new Error(planResponse.status===413?'Trail coverage is too large for one study.':'Mapped trails could not load. Retry, or turn off trail routing.');
+  const plan=await planResponse.json(),tiles=plan.tiles;
+  if(!Array.isArray(tiles)||tiles.length>1024||tiles.some(t=>!t||!Number.isInteger(t.z)||t.z<0||t.z>16||!Number.isInteger(t.x)||!Number.isInteger(t.y)||t.x<0||t.y<0||t.x>=2**t.z||t.y>=2**t.z))throw new Error('Invalid trail tile plan');
+  const features=[],seen=new Set();let next=0,done=0;
   await Promise.all(Array.from({length:Math.min(8,tiles.length)},async()=>{
     while(next<tiles.length) {
       const {z,x,y}=tiles[next++];signal?.throwIfAborted();
-      const r=await fetch(`/api/routing/trails/${provider}/${z}/${x}/${y}.json`,{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)});
+      const r=await fetch(`/api/routing/trails/${provider}/${z}/${x}/${y}.json`,{signal:timeout()});
       if(!r.ok)throw new Error('Mapped trails could not load. Retry, or turn off trail routing.');
       const data=await r.json();if(data.type!=='FeatureCollection'||!Array.isArray(data.features))throw new Error('Invalid trail data');
       for(const f of data.features){const key=JSON.stringify(f.geometry);if(!seen.has(key)){seen.add(key);features.push(f);}}
