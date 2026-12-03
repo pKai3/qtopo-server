@@ -4,7 +4,7 @@ export function collapsedAttributionControl(AttributionControl) {
   class CollapsedAttributionControl extends AttributionControl {
     onAdd(map) {
       const element = super.onAdd(map);
-      element.classList.add('maplibregl-compact');
+      element.classList.add('maplibregl-compact','qtopo-attribution');
       element.classList.remove('maplibregl-compact-show');
       element.removeAttribute('open');
       return element;

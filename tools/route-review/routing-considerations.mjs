@@ -29,7 +29,7 @@ export function excludeUnavailableConsiderations(value,availability={}) {
     warnings:[...groups.values()].map(({labels,hint})=>`${labels.join(', ')} switched off. ${hint}`)};
 }
 const fieldGroups=[
-  {id:'water',label:'Water & glaciers',fields:['water','copernicusWater','intermittentWater','streamCrossings','glaciers','copernicusSnow']},
+  {id:'water',label:'Water & glaciers',fields:['water','copernicusWater','glaciers','copernicusSnow','intermittentWater','streamCrossings']},
   {id:'vegetation',label:'Vegetation',fields:['vegetation','copernicusVegetation']},
   {id:'activity',label:'Trails & activity',fields:['trailCost','heatmapCost'],details:['leaveTrail','leaveHeatmap','heatmapCenter']},
   {id:'terrain',label:'Terrain',fields:['distance','ascent','descent','crossSlope','spur','gully','steepGrade']},
@@ -94,7 +94,8 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
   }
   function addField(parent,key) {
     const field=WEIGHT_FIELDS.find(field=>field.key===key),source=sources[key],labelText=source?.label||field.label;
-    const row=element('div','weight-row consideration-weight consideration-card'+(['heatmapCost','leaveHeatmap','heatmapCenter','copernicusWater','copernicusVegetation','copernicusSnow'].includes(key)?' consideration-right':'')),heading=element('div','consideration-heading'),label=element('label'),number=input('number',`weight-${field.key}`),slider=input('range',`weight-slider-${field.key}`),help=element('span','sr-only'),status=element('span','weight-help consideration-status');
+    const column=['heatmapCost','leaveHeatmap','heatmapCenter','copernicusWater','copernicusVegetation','copernicusSnow'].includes(key)?' consideration-right':source?' consideration-left':'';
+    const row=element('div','weight-row consideration-weight consideration-card'+column),heading=element('div','consideration-heading'),label=element('label'),number=input('number',`weight-${field.key}`),slider=input('range',`weight-slider-${field.key}`),help=element('span','sr-only'),status=element('span','weight-help consideration-status');
     const toggle=source||field.min===0?input('checkbox',field.key==='water'?'consider-useWater':`consider-${field.key}`):null;
     if(toggle){label.className='compact-check';label.append(toggle,labelText);}
     else{label.htmlFor=number.id;label.textContent=`${labelText} (required)`;}

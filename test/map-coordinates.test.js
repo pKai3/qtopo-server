@@ -41,7 +41,7 @@ test('hover identifies distinct physical layers beneath contour lines and labels
   assert.deepEqual(map.queriedPoint, [120, 80]);
   map.features.unshift({ layer: { id: 'canada:Hydro Features/Stream/(12-24)/0', type: 'line' } });
   map.fire('mousemove', { point: { x: 122, y: 80 } });
-  assert.ok(map.element.textContent.endsWith(' · Hydro Features / Stream · Landform / Moraine'), 'streams and the landform underneath remain eligible');
+  assert.ok(map.element.textContent.endsWith(' · Stream · Landform / Moraine'), 'streams and the landform underneath remain eligible');
 });
 
 test('protected area fills, outlines and labels do not mask the underlying landform or water', async () => {
@@ -61,7 +61,7 @@ test('protected area fills, outlines and labels do not mask the underlying landf
   let routingReadout;
   attachMapCoordinates({map,render:(_position,layer)=>{routingReadout=layer;}});
   map.fire('mousemove',{point:{x:120,y:80}});
-  assert.equal(routingReadout,'Park / Recreation / Conservation Area: Example Estuary · Landform / Tidal flat · Hydro Features / Waterbody / Lake');
+  assert.equal(routingReadout,'Conservation Area · Landform / Tidal flat · Waterbody');
 });
 
 test('hover remains concise while retaining a protected area below several other features', async () => {
@@ -69,6 +69,33 @@ test('hover remains concise while retaining a protected area below several other
   const map=fixture();
   map.features=['Stream','Trail','Wood','Conservation Area'].map(id=>({layer:{id,type:'fill'}}));
   assert.equal(hoveredLayerName(map,{x:0,y:0}),'Conservation Area · Stream · Trail');
+});
+
+test('Canadian waterbody labels retain permanence and waste classes across both native symbol schemes',async()=>{
+  const {hoveredLayerName}=await import('../public/map-coordinates.mjs'),map=fixture();
+  const cases=[
+    ['Hydro Features/Waterbody/50k/(12-24)/Permanent',{},'Waterbody / permanent'],
+    ['Hydro Features/Waterbody/50k/(12-24)/Intermittent/2',{},'Waterbody / intermittent'],
+    ['Hydro Features/Waterbody/50k/(12-24)/Liquid Waste',{},'Waterbody / liquid waste'],
+    ['Hydro Features/Waterbody/Medium/(5-7)',{},'Waterbody'],
+    ...[[0,'intermittent'],[1,'permanent'],[2,'liquid waste']].map(([symbol,kind])=>['Hydro Features/Waterbody/50k/(12-24)',{'source-layer':'Waterbody/50k/(12-24)',symbol},`Waterbody / ${kind}`]),
+    ...[[0,'permanent'],[1,'intermittent']].map(([symbol,kind])=>['Hydro Features/Waterbody On Island Inside Waterbody/(7-9)',{'source-layer':'Waterbody On Island Inside Waterbody/(7-9)',symbol},`Waterbody / ${kind}`]),
+  ];
+  for(const [id,source,expected]of cases) {
+    map.features=[{layer:{id:`study-base-canada:${id}`,type:'fill','source-layer':source['source-layer']},properties:{_symbol:source.symbol}}];
+    assert.equal(hoveredLayerName(map,{x:0,y:0}),expected,id);
+  }
+});
+
+test('every published Canadian hydro layer drops the category prefix in the readout',async()=>{
+  const {hoveredLayerName}=await import('../public/map-coordinates.mjs'),map=fixture();
+  const style=require('../styles/canada.style.json');
+  const layers=style.layers.filter(layer=>layer.id.startsWith('Hydro Features/'));
+  assert.ok(layers.length>20);
+  for(const layer of layers) {
+    map.zoom=layer.minzoom??5;map.features=[{layer}];
+    assert.doesNotMatch(hoveredLayerName(map,{x:0,y:0}),/Hydro Features/,layer.id);
+  }
 });
 
 test('place-label clutter cannot hide the physical targets or expose a covered ocean backdrop', async () => {
@@ -82,7 +109,7 @@ test('place-label clutter cannot hide the physical targets or expose a covered o
     {layer:{id:'Administrative Features/Geopolitical Region/Large/(7-10)/Canada',type:'fill'}},
     {layer:{id:'Background/Waterbody/Oceans/(1-7)/1',type:'fill'}},
   ];
-  assert.equal(hoveredLayerName(map,{x:0,y:0}),'Park / Recreation / Conservation Area · Land Features / Wooded Area · Landform / Tidal flat');
+  assert.equal(hoveredLayerName(map,{x:0,y:0}),'Conservation Area · Wooded Area · Landform / Tidal flat');
 });
 
 test('hover excludes editing helpers and hidden retained-parent layers at the current zoom', async () => {
@@ -152,7 +179,7 @@ test('a changing style or raster-only map leaves the layer blank, including in a
 test('terrain exterior shading does not obscure the physical hover description',async()=>{
   const {hoveredLayerName}=await import('../public/map-coordinates.mjs'),map=fixture();
   map.features=[{layer:{id:'study-terrain-exterior',source:'study-terrain-exterior',type:'fill'}},{layer:{id:'Land Features/Wooded Area',type:'fill'}}];
-  assert.equal(hoveredLayerName(map,{x:0,y:0}),'Land Features / Wooded Area');
+  assert.equal(hoveredLayerName(map,{x:0,y:0}),'Wooded Area');
 });
 
 test('a stationary pointer is reprojected when the map zooms, pans or resizes', async () => {

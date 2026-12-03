@@ -35,7 +35,7 @@ button,.button { border:1px solid #d4dccf; border-radius:6px; padding:7px 11px; 
 .route-backup button { padding:5px 8px;font-size:11px; }
 /* The drawer covers the map; toggling it never changes the canvas viewport. */
 main { position:fixed;inset:0;min-height:0;display:block; }
-#map-panel { position:absolute;inset:var(--map-panel-top) auto max(14px,env(safe-area-inset-bottom)) 14px;width:var(--routing-panel-width);min-width:0;z-index:15;border:1px solid #cfd8c9;border-radius:10px;box-shadow:3px 0 18px #20352e25; }
+#map-panel { position:absolute;inset:var(--map-panel-top) auto auto 14px;max-height:calc(100dvh - var(--map-panel-top) - var(--map-panel-bottom,max(14px,env(safe-area-inset-bottom))));width:var(--routing-panel-width);min-width:0;z-index:15;border:1px solid #cfd8c9;border-radius:10px;box-shadow:3px 0 18px #20352e25; }
 .map-panel-closed #map-panel { transform:translateX(calc(-100% - 15px)); }
 .routing-page { --routing-overlay-left:calc(var(--routing-panel-width) + 14px);--routing-profile-offset:max(14px,env(safe-area-inset-bottom));--routing-footer-gap:0px; }
 .creating-study,.empty-study,.preparing-study { --routing-profile-offset:0px; }
@@ -255,12 +255,12 @@ aside>.attempt-section { padding:10px 16px;min-height:0;overflow:visible; }
 @media(max-width:760px),(max-width:1000px) and (max-height:500px) {
   .routing-page { --routing-overlay-left:0px;--routing-footer-gap:28px; }
   main,.map-fullscreen main { height:100dvh;display:block; }
-  #map-panel { bottom:calc(var(--routing-profile-height,0px) + var(--routing-profile-offset) + 84px);overflow:auto;overscroll-behavior:contain;padding:0 0 env(safe-area-inset-bottom); }
+  #map-panel { --map-panel-bottom:calc(var(--routing-profile-height,0px) + var(--routing-profile-offset) + 84px);overflow:auto;overscroll-behavior:contain;padding:0 0 env(safe-area-inset-bottom); }
 
   .map-shell { height:100%; }
   .map-stage { position:absolute;inset:0; }
-  #map-panel .sidebar-content { flex:1 0 180px;min-height:180px;overflow:auto; }
-  #study-editor { flex:1 0 auto;overflow:visible; }
+  #map-panel .sidebar-content { flex:0 0 auto;min-height:0;overflow:visible; }
+  #study-editor { flex:0 0 auto;overflow:visible; }
   .sidebar-tabs { position:sticky;top:0;z-index:3; }
   .section-title,.study-case-actions,.note-footer { flex-wrap:wrap; }
   #map-panel button { min-height:36px; }

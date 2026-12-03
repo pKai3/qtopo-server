@@ -1,10 +1,27 @@
 const INTERNAL_LAYERS = /^(?:routing-evidence-|study-(?:bounds|draft|download|context|terrain-exterior)|qld-context|shared-map-regions|(?:attempts|sections|alternatives|boundary|recorded|gaps|anchor-escapes|overrides|vertices|ends|end-labels|waypoints|waypoint-labels)(?:$|-))/;
 
-function layerName(id) {
-  return id.replace(/^study-base-/, '').replace(/^(?:world|qld|nsw|canada|vic):/, '')
+function layerName(layer,properties) {
+  const parts=layer.id.replace(/^study-base-/, '').replace(/^(?:world|qld|nsw|canada|vic):/, '')
     .split(/\/label(?:\/|$)/i)[0]
-    .split('/').filter(part => !/^\d+$|^\(\d+(?:-\d+)?\)$|^label$/i.test(part))
-    .join(' / ');
+    .split('/').filter(part => !/^\d+$|^\(\d+(?:-\d+)?\)$|^label$|^Hydro Features$|^Land Features$/i.test(part));
+  if(parts.some(part=>/^Conservation Area$/i.test(part)))return 'Conservation Area';
+  if(parts.some(part=>/^Waterbody(?:$| On Island Inside Waterbody$| Hole Fill$)/i.test(part))&&!parts.includes('Background')) {
+    if(parts.some(part=>/^Intermittent$/i.test(part)))return 'Waterbody / intermittent';
+    if(parts.some(part=>/^Permanent$/i.test(part)))return 'Waterbody / permanent';
+    if(parts.some(part=>/^Liquid Waste$/i.test(part)))return 'Waterbody / liquid waste';
+    // Native CBMT IDs can omit the class suffix. These two source families
+    // use opposite permanent/intermittent codes; never infer it from colour.
+    const source=layer['source-layer']||'';
+    if(source==='Waterbody/50k/(12-24)') {
+      const kind={0:'intermittent',1:'permanent',2:'liquid waste'}[properties?._symbol];
+      if(kind)return `Waterbody / ${kind}`;
+    } else if(source==='Waterbody On Island Inside Waterbody/(7-9)') {
+      const kind={0:'permanent',1:'intermittent'}[properties?._symbol];
+      if(kind)return `Waterbody / ${kind}`;
+    }
+    return 'Waterbody';
+  }
+  return parts.join(' / ');
 }
 
 export function hoveredLayerName(map, point) {
@@ -23,19 +40,16 @@ export function hoveredLayerName(map, point) {
       // Retained parent tiles can still appear in feature queries after their
       // layer's zoom interval ends, even though the painter hides that layer.
       || zoom < (layer.minzoom ?? 0) || zoom >= (layer.maxzoom ?? Infinity)) continue;
-    const label = layerName(layer.id);
+    const label = layerName(layer,properties);
     if (!label) continue;
     if (layer.type === 'fill' && (/Geopolitical (?:Region|Boundary)/i.test(label) || /^(?:Land$|Background\b)/i.test(label))) {
       backgrounds.push(label);
       continue;
     }
     const protectedArea = /(?:\bpark\b|conservation area|nature reserve|protected area)/i.test(label);
-    const areaName = protectedArea ? ['_name', 'name', 'NAME', 'name_en', 'NAME_EN']
-      .map(key => properties?.[key]).find(value => typeof value === 'string' && value.trim()) : undefined;
     const entry = names.get(label);
-    if (!entry) names.set(label, {label, protectedArea, physical: layer.type !== 'symbol', name: areaName?.trim()});
+    if (!entry) names.set(label, {label, protectedArea, physical: layer.type !== 'symbol'});
     else {
-      if (!entry.name && areaName) entry.name = areaName.trim();
       entry.physical ||= layer.type !== 'symbol';
     }
   }
@@ -46,7 +60,7 @@ export function hoveredLayerName(map, point) {
   const selected = [...(area ? [area] : []),
     ...entries.filter(entry => entry.physical && !entry.protectedArea),
     ...entries.filter(entry => entry !== area && (!entry.physical || entry.protectedArea))].slice(0, 3);
-  if (selected.length) return selected.map(({label, name}) => name && name !== label ? `${label}: ${name}` : label).join(' · ');
+  if (selected.length) return selected.map(({label}) => label).join(' · ');
   // The Canadian ocean backdrop covers entire tiles, including inland areas;
   // report the overlying land instead when no more specific feature exists.
   return backgrounds.find(label => !/^Background\b/i.test(label)) || backgrounds[0] || '';

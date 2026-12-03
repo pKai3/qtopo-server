@@ -16,16 +16,17 @@
 <body class="routing-page">
   <div id="map-toolbar" class="map-toolbar">
     <nav id="qtopo-navigation" class="app-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/routing/" aria-current="page">Routing</a><a href="/status">Status</a></nav>
-        <form id="map-search" class="map-search-panel" role="search">
-          <details class="map-search-drawer"><summary>Find a place or coordinates</summary>
-          <div class="map-search-fields"><input id="map-search-input" type="search" aria-label="Find a place or coordinates" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
-          <ol id="map-search-results" aria-label="Place search results" hidden></ol>
-          <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
-          <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
-          <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
-          </details>
-        </form>
-
+    <div id="map-search-shell" class="map-search-shell">
+      <form id="map-search" class="map-search-panel" role="search">
+        <label for="map-search-input">Find a place or coordinates</label>
+        <div class="map-search-fields"><input id="map-search-input" type="search" aria-label="Find a place or coordinates" placeholder="Place or latitude, longitude" maxlength="160" autocomplete="off" spellcheck="false" required><button type="submit">Find</button></div>
+        <ol id="map-search-results" aria-label="Place search results" hidden></ol>
+        <p id="map-search-message" class="fine" role="status" aria-live="polite" hidden></p>
+        <button id="map-search-clear" type="button" class="text-button" hidden>Clear pin</button>
+        <p class="map-search-credit">Place search: <a href="https://photon.komoot.io/" target="_blank" rel="noopener noreferrer">Photon</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></p>
+      </form>
+      <button id="map-search-toggle" type="button" aria-controls="map-search" aria-expanded="true" aria-label="Hide location search" title="Hide location search"><svg viewBox="0 0 20 24" aria-hidden="true"><path d="m12 6-6 6 6 6"/></svg></button>
+    </div>
   </div>
   <main>
     <aside id="map-panel" aria-label="Terrain and route controls">
