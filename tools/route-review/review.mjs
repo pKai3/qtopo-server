@@ -40,7 +40,7 @@ import {attachMapToolbar} from './map-toolbar.mjs';
 import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
 import {attachMapCoordinates,setCoordinateReadout} from '../map-coordinates.mjs';
 import {attachMapTerrain} from '../map-terrain.mjs';
-import {attachRoutingLayout,routingFitPadding} from './routing-layout.mjs';
+import {attachRoutingLayout,attachRoutingFooter,routingFitPadding} from './routing-layout.mjs';
 import {routingDisplaySettings} from './display-settings.mjs';
 import {createRoutingEvidenceDisplay,evidenceDisplaySettings} from './routing-evidence-display.mjs';
 import {createRoutingConsiderations,excludeUnavailableConsiderations} from './routing-considerations.mjs';
@@ -115,6 +115,7 @@ function syncApplicationControls() {
 }
 async function setApplicationMode(mode,{newStudy=false}={}) {
   if(!['map','routing'].includes(mode))throw new Error('Unknown map view');
+  const enteringRouting=mode==='routing'&&state.applicationMode!=='routing';
   if(mode==='map'&&state.applicationMode!=='map')state.routingTab=sidebarTabs.active;
   state.applicationMode=mode;
   if(mode==='map') {
@@ -132,7 +133,7 @@ async function setApplicationMode(mode,{newStudy=false}={}) {
     if(state.routingTab)sidebarTabs.select(state.routingTab,{persist:false});
     applyLayers();renderRoutes();
   }
-  syncApplicationControls();void applyMapOverlays();
+  syncApplicationControls();if(enteringRouting)routingLayout.openProfile();void applyMapOverlays();
 }
 function adoptMapProfiles(profiles) {
   if(!overlayCatalog)return;
@@ -2004,6 +2005,7 @@ async function start() {
   });
   const stopCoordinates=attachMapCoordinates({map,element:$('readout'),render:readout,canCopy:()=>!studyEditor.active&&!state.picking&&!state.drawing&&!drag&&!suppressClick});
   map.on('remove',stopCoordinates);
+  map.on('remove',attachRoutingFooter({map:$('map'),panel:$('map-panel'),readout:$('readout'),profile:$('elevation-panel'),toolbar:$('map-toolbar')}));
   map.on('zoom',contourDetail);
   await mapReady;
   let preferred;try{preferred=localStorage.getItem('qtopo-review-last-case');}catch{}

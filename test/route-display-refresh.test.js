@@ -909,13 +909,16 @@ test('shared mode changes preserve loaded study data and camera, and Map-to-Rout
   const data={sample:'loaded DEM',satellite:'computed raster'},state={applicationMode:'routing',ready:true,data},calls=[];
   const editor={previewing:false,async open(){this.previewing=true;calls.push('new draft');},async close(options){this.previewing=false;calls.push(['close',options]);}};
   const {setApplicationMode}=functions(['setApplicationMode'],{state,map:{getCanvas:()=>({style:{}})},applyMapOverlays(){},studyEditor:editor,sidebarTabs:{active:'routing'},
+    routingLayout:{openProfile:()=>calls.push('open profile')},
     studyMap:{setOutside:(...args)=>calls.push(['outside',...args])},studyContextView:{clear(){}},profileMarkers:[],pendingRouteAnimation:{setPending(){}},
     syncApplicationControls:()=>calls.push('controls'),location:new URL('https://map.example/routing/?new=1'),history:{replaceState(){}},
     applyLayers:()=>calls.push('layers'),renderRoutes:()=>calls.push('routes')});
   await setApplicationMode('map');assert.equal(state.data,data);assert.equal(state.ready,true);assert.equal(state.applicationMode,'map');
   assert.equal(calls.includes('new draft'),false);
+  assert.equal(calls.includes('open profile'),false,'Map does not reopen the profile');
   await setApplicationMode('routing',{newStudy:true});assert.equal(state.data,data);assert.equal(state.newStudyFromMap,true);
   assert.equal(calls.filter(call=>call==='new draft').length,1);
+  assert.equal(calls.filter(call=>call==='open profile').length,1,'entering Routing reopens the profile');
   await setApplicationMode('map');assert.deepEqual(calls.find(call=>Array.isArray(call)&&call[0]==='close'),['close',{restore:false}]);
 });
 

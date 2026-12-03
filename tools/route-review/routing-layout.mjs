@@ -35,6 +35,40 @@ export function routingFitPadding(mapElement) {
   return fitPaddingForOverlays(viewport,overlays);
 }
 
+// Only vertical overlap matters: the footer's current horizontal position may
+// already include this inset and must not feed back into the next measurement.
+export function footerInsetForPanel(map,panel,footers,gap=8) {
+  return panel&&panel.right>map.left&&panel.left<map.right&&footers.some(footer=>
+    footer.height>0&&panel.bottom+gap>footer.top&&panel.top-gap<footer.bottom
+  )?Math.max(0,panel.right-map.left):0;
+}
+
+export function attachRoutingFooter({map,panel,readout,profile,toolbar,root=panel.ownerDocument.body}) {
+  const win=root.ownerDocument.defaultView;
+  const info=map.querySelector('.maplibregl-ctrl-attrib-button');
+  let frame,inset;
+  function measure() {
+    frame=null;
+    const visible=!panel.inert&&!panel.hidden&&win.getComputedStyle(panel).visibility!=='hidden';
+    const next=footerInsetForPanel(map.getBoundingClientRect(),visible?panel.getBoundingClientRect():null,
+      [info,readout].filter(Boolean).map(element=>element.getBoundingClientRect()));
+    if(next!==inset){inset=next;root.style.setProperty('--routing-footer-left',`${next}px`);}
+  }
+  function schedule() {if(frame==null)frame=win.requestAnimationFrame(measure);}
+  const sizes=new win.ResizeObserver(schedule);
+  for(const element of [map,panel,readout,profile,toolbar,info].filter(Boolean))sizes.observe(element);
+  const states=new win.MutationObserver(schedule);
+  states.observe(root,{attributes:true,attributeFilter:['class','style']});
+  states.observe(panel,{attributes:true,attributeFilter:['inert','hidden','class','aria-hidden']});
+  panel.addEventListener('transitionend',schedule);
+  win.addEventListener('resize',schedule);win.visualViewport?.addEventListener('resize',schedule);
+  schedule();
+  return ()=>{sizes.disconnect();states.disconnect();win.cancelAnimationFrame(frame);
+    panel.removeEventListener('transitionend',schedule);
+    win.removeEventListener('resize',schedule);win.visualViewport?.removeEventListener('resize',schedule);
+    root.style.removeProperty('--routing-footer-left');};
+}
+
 export function attachRoutingLayout({shell,panel,profile,profileToggle,media,root=panel.ownerDocument.body,onResize=()=>{},ResizeObserver=globalThis.ResizeObserver}) {
   let compact=media.matches,profileOpen=profileToggle.getAttribute('aria-expanded')!=='false',desktopProfileOpen=profileOpen;
   let fullscreen=false,windowedProfileOpen=profileOpen,windowedCompact=compact;
@@ -91,6 +125,7 @@ export function attachRoutingLayout({shell,panel,profile,profileToggle,media,roo
   // Each visit starts with the controls and profile visible, including phones.
   shell.open({persist:false});
   return {beginMapInteraction,syncFullscreen,openControls:()=>shell.open({persist:false}),
+    openProfile(){profileOpen=true;if(!compact)desktopProfileOpen=true;profileState();},
     destroy(){media.removeEventListener('change',sync);panel.removeEventListener('click',click);
       profileObserver.disconnect();root.style.removeProperty('--routing-profile-height');
       profileToggle.removeEventListener('click',toggleProfile);
