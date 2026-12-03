@@ -1,5 +1,7 @@
+import {DENSE_SEARCH_NODES} from './route-storage.mjs';
+import {routeGridPlan} from './routing-config.mjs';
 import {routingPreferenceData} from './routing-mode.mjs';
-import {MAX_EXPANDED, createSharedRouteBudget, mergeRouteLegResults} from './routing.mjs';
+import {MAX_EXPANDED, SWITCHBACK_CACHE_BYTES, createSharedRouteBudget, mergeRouteLegResults} from './routing.mjs';
 import {heatStateLimit,heatStateMemoryBytes} from './heat-state-index.mjs';
 import {copernicusInputBytes} from './environmental-costs.mjs';
 import {streamInputBytes,createStreamCrossings} from './streams.mjs';
@@ -21,32 +23,28 @@ export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCo
   const [,dx,,y0,,dy] = grid.transform || [];
   const scale = 6371008.8 / 6378137 / Math.cosh((y0 + grid.height * dy / 2) / 6378137);
   if (!(dx > 0 && dy < 0 && scale > 0)) return {workers:1, shared:false, reason:'Unusable grid spacing'};
-  const spacing = settings.latticeSpacingMetres ?? 4, maxNodes = settings.maxLatticeNodes ?? 2000000;
-  let sx = Math.max(1, Math.round(spacing / (dx * scale))), sy = Math.max(1, Math.round(spacing / (-dy * scale)));
-  const nodes = () => (Math.ceil((grid.width - 1) / sx) + 1) * (Math.ceil((grid.height - 1) / sy) + 1);
-  // Invalid settings are left for the router's normal validation, without an
-  // unbounded planning loop on malformed data.
-  if (!Number.isFinite(spacing) || spacing < 1 || spacing > 20 || !Number.isInteger(maxNodes) || maxNodes < 16 || maxNodes > 2000000) return {workers:1, shared:false, reason:'Invalid router settings'};
-  while (nodes() > maxNodes) { if (grid.width / sx >= grid.height / sy) sx++; else sy++; }
+  let nodes;
+  try{nodes=routeGridPlan(grid,settings).nodes;}catch{return {workers:1,shared:false,reason:'Invalid router settings'};}
   const sharedBytes = bufferBytes * (sharedBuffer ? 1 : 2) + cells;
   // 120 bytes/node for typed arrays; allow another 72 plus a fixed reserve for
   // heap entries, trail vertices and worker runtime. Heat has a private memo.
   // Sustained trace following adds a bounded sparse search-state/transition
   // reserve and a one-byte direction memo per heat pixel.
   const heatCommitment=settings.useHeatmap&&(settings.weights?.leaveHeatmap??100)>0;
-  const baseWorkerBytes = nodes() * 192 + 32 * MiB + heatmapBytes * (heatCommitment?4:3) + copernicusBytes + (settings.useStreamCrossings?streamBytes:0) + (settings.useIntermittentWater!==false?intermittentWaterBytes:0);
+  const baseWorkerBytes = Math.min(nodes,DENSE_SEARCH_NODES) * 192 + 32 * MiB + SWITCHBACK_CACHE_BYTES + heatmapBytes * (heatCommitment?4:3) + copernicusBytes + (settings.useStreamCrossings?streamBytes:0) + (settings.useIntermittentWater!==false?intermittentWaterBytes:0);
   reservedBytes=Number.isFinite(reservedBytes)?Math.max(0,reservedBytes):0;
   retainedBytes=Number.isFinite(retainedBytes)?Math.max(0,retainedBytes):0;
-  let maxHeatStates=heatCommitment?heatStateLimit(nodes(),settings.maxHeatStates):0;
+  let maxHeatStates=heatCommitment?heatStateLimit(nodes,settings.maxHeatStates):0;
+  const heatKeyOptions={wideKeys:(nodes+200000)*49>=2**32};
   // First let the scorer finish if that frees enough space for the full state
   // allowance. Otherwise fit one exact-history search to available memory;
   // never multiply a newly enlarged sparse-state budget by four blindly.
-  if(maxHeatStates&&!reservedBytes&&sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(maxHeatStates)>memoryBudgetBytes) {
+  if(maxHeatStates&&!reservedBytes&&sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(maxHeatStates,heatKeyOptions)>memoryBudgetBytes) {
     let low=1,high=maxHeatStates;
-    while(low<high){const middle=Math.ceil((low+high)/2);if(sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(middle)<=memoryBudgetBytes)low=middle;else high=middle-1;}
+    while(low<high){const middle=Math.ceil((low+high)/2);if(sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(middle,heatKeyOptions)<=memoryBudgetBytes)low=middle;else high=middle-1;}
     maxHeatStates=low;
   }
-  const heatStateBytes=maxHeatStates?heatStateMemoryBytes(maxHeatStates):0;
+  const heatStateBytes=maxHeatStates?heatStateMemoryBytes(maxHeatStates,heatKeyOptions):0;
   const perWorkerBytes=baseWorkerBytes+heatStateBytes;
   const limit = sharedMemory?Math.max(1, Math.min(4, Math.floor(maxWorkers) || 1, taskCount)):1;
   const capacity=Math.floor((memoryBudgetBytes-sharedBytes-retainedBytes-reservedBytes)/perWorkerBytes);

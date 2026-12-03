@@ -23,8 +23,21 @@ export const WEIGHT_FIELDS = Object.freeze([
 export const DEFAULT_WEIGHTS = Object.freeze(Object.fromEntries(WEIGHT_FIELDS.map(f=>[f.key,f.value])));
 export const SLOPE_LIMIT = Object.freeze({min:1,max:89,step:1,value:45});
 export const WATER_BUFFER_METERS = Object.freeze({min:0,max:200,step:5,value:0});
+// Shared by the router, memory planner and UI so displayed spacing is exact.
+export function routeGridPlan(grid, {latticeSpacingMetres = null, maxLatticeNodes = 2000000} = {}) {
+  const requestedGroundMetres = latticeSpacingMetres ?? 4;
+  if (!Number.isFinite(requestedGroundMetres) || requestedGroundMetres < 1 || requestedGroundMetres > 200
+      || !Number.isInteger(maxLatticeNodes) || maxLatticeNodes < 16 || maxLatticeNodes > 2000000) throw new Error('Invalid router spacing or expansion budget');
+  const {width,height,transform:[,dx,,y0,,dy]} = grid;
+  const scale = 6371008.8 / 6378137 / Math.cosh((y0 + height * dy / 2) / 6378137);
+  if (!Number.isSafeInteger(width) || width < 1 || !Number.isSafeInteger(height) || height < 1 || !(dx > 0 && dy < 0 && scale > 0)) throw new Error('Invalid search grid');
+  let sx = Math.max(1,Math.round(requestedGroundMetres/(dx*scale))), sy = Math.max(1,Math.round(requestedGroundMetres/(-dy*scale)));
+  const initialStride = [sx,sy], nodes = () => (Math.ceil((width-1)/sx)+1)*(Math.ceil((height-1)/sy)+1);
+  while(latticeSpacingMetres==null&&nodes()>maxLatticeNodes){if(width/sx>=height/sy)sx++;else sy++;}
+  return {nativeGroundMetres:[dx*scale,-dy*scale],requestedGroundMetres,initialStride,strideCells:[sx,sy],approximateGroundMetres:[sx*dx*scale,-sy*dy*scale],nodes:nodes(),coarsened:sx!==initialStride[0]||sy!==initialStride[1]};
+}
 export function routingSettings(value) {
-  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,smoothingStrength:100,maxSlopeDegrees:SLOPE_LIMIT.value,maxRouteSlopeDegrees:30,useTrails:true,includeRoads:false,trailVegetationPercent:0,useHeatmap:false,useWater:true,useIntermittentWater:true,useStreamCrossings:false,useGlaciers:false,useVegetation:false,useCopernicusWater:false,useCopernicusVegetation:false,useCopernicusSnow:false,waterBufferMeters:0,intermittentWaterBufferMeters:0,satelliteWaterBufferMeters:0,heatmapActivity:'all',heatmapSource:'global',heatmapRevision:''};
+  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,smoothingStrength:100,latticeSpacingMetres:null,maxSlopeDegrees:SLOPE_LIMIT.value,maxRouteSlopeDegrees:30,useTrails:true,includeRoads:false,trailVegetationPercent:0,useHeatmap:false,useWater:true,useIntermittentWater:true,useStreamCrossings:false,useGlaciers:false,useVegetation:false,useCopernicusWater:false,useCopernicusVegetation:false,useCopernicusSnow:false,waterBufferMeters:0,intermittentWaterBufferMeters:0,satelliteWaterBufferMeters:0,heatmapActivity:'all',heatmapSource:'global',heatmapRevision:''};
   if(!value||typeof value!=='object'||Array.isArray(value)||!value.weights||typeof value.weights!=='object'
     ||Array.isArray(value.weights)||typeof value.smoothing!=='boolean')throw new Error('Invalid routing settings');
   if(Object.keys(value.weights).some(k=>!WEIGHT_FIELDS.some(f=>f.key===k)))throw new Error('Unknown routing weight');
@@ -43,6 +56,8 @@ export function routingSettings(value) {
   const maxRouteSlopeDegrees=value.maxRouteSlopeDegrees??30;
   if(!Number.isFinite(maxRouteSlopeDegrees)||maxRouteSlopeDegrees<1||maxRouteSlopeDegrees>89)throw new Error('Maximum route slope must be between 1° and 89°');
   for(const key of ['includeRoads','useTrails','useHeatmap','useWater','useIntermittentWater','useStreamCrossings','useGlaciers','useVegetation','useCopernicusWater','useCopernicusVegetation','useCopernicusSnow'])if(value[key]!==undefined&&typeof value[key]!=='boolean')throw new Error('Invalid routing consideration setting');
+  const latticeSpacingMetres=value.latticeSpacingMetres??null;
+  if(latticeSpacingMetres!==null&&(!Number.isFinite(latticeSpacingMetres)||latticeSpacingMetres<1||latticeSpacingMetres>200))throw new Error('Search grid spacing must be between 1 and 200 metres, or Auto');
   const smoothingStrength=value.smoothingStrength??100;
   if(!Number.isFinite(smoothingStrength)||smoothingStrength<0||smoothingStrength>100)throw new Error('Smoothing strength must be between 0 and 100 percent');
   const trailVegetationPercent=value.trailVegetationPercent??0;
@@ -56,7 +71,7 @@ export function routingSettings(value) {
   const heatmapActivity=value.heatmapActivity??'all';if(!isHeatmapActivity(heatmapActivity))throw new Error('Unknown heatmap routing activity');
   const heatmapSource=value.heatmapSource??'global',heatmapRevision=value.heatmapRevision??'';
   if(!isHeatmapSource(heatmapSource)||!isHeatmapRevision(heatmapRevision))throw new Error('Invalid heatmap routing source or revision');
-  return {weights,smoothing:value.smoothing,smoothingStrength,maxSlopeDegrees,maxRouteSlopeDegrees,useTrails:value.useTrails??true,includeRoads:value.includeRoads??false,trailVegetationPercent,useHeatmap:value.useHeatmap??false,useWater:value.useWater??true,useIntermittentWater:value.useIntermittentWater??true,useStreamCrossings:value.useStreamCrossings??false,useGlaciers:value.useGlaciers??false,useVegetation:value.useVegetation??false,useCopernicusWater:value.useCopernicusWater??false,useCopernicusVegetation:value.useCopernicusVegetation??false,useCopernicusSnow:value.useCopernicusSnow??false,...margins,heatmapActivity,heatmapSource,heatmapRevision};
+  return {weights,smoothing:value.smoothing,smoothingStrength,latticeSpacingMetres,maxSlopeDegrees,maxRouteSlopeDegrees,useTrails:value.useTrails??true,includeRoads:value.includeRoads??false,trailVegetationPercent,useHeatmap:value.useHeatmap??false,useWater:value.useWater??true,useIntermittentWater:value.useIntermittentWater??true,useStreamCrossings:value.useStreamCrossings??false,useGlaciers:value.useGlaciers??false,useVegetation:value.useVegetation??false,useCopernicusWater:value.useCopernicusWater??false,useCopernicusVegetation:value.useCopernicusVegetation??false,useCopernicusSnow:value.useCopernicusSnow??false,...margins,heatmapActivity,heatmapSource,heatmapRevision};
 }
 import {isHeatmapActivity,isHeatmapSource,isHeatmapRevision} from './heatmap-options.mjs';
 

@@ -133,6 +133,7 @@
           <label class="sr-only" for="section-name">Section name</label><input id="section-name" maxlength="160">
           <div class="edit-actions"><button id="fit-section">Fit section</button><button id="remove-section" class="danger">Remove</button></div>
           <div id="study-endpoint-editor">
+            <div class="route-endpoints">
             <div class="route-endpoint" role="group" aria-labelledby="route-start-label">
               <h3 id="route-start-label"><span class="waypoint-number endpoint-number" aria-hidden="true">A</span><span>Start<span class="sr-only"> A</span></span></h3>
               <label class="section-range" data-recording-only>Start A · distance along GPX (km)<input id="section-start" type="number" min="0" step="0.01"></label>
@@ -145,14 +146,15 @@
               <label data-study-endpoint-coordinate hidden>End B · latitude, longitude<input id="edit-study-end"></label>
               <button id="pick-end">Pick end on map</button>
             </div>
-            <div class="waypoint-heading"><h3>Required waypoints</h3><button id="add-waypoint" class="text-button" title="Place a waypoint; its visit order is chosen using straight-line distances">＋ Add waypoint</button></div>
+            </div>
+            <div class="waypoint-heading"><h3>Required waypoints</h3><button id="add-waypoint" class="text-button" title="Place a waypoint, or double-click inside the terrain area. Visit order is chosen using straight-line distances.">＋ Add waypoint</button></div>
             <label class="waypoint-placement" for="new-waypoint-mode">New waypoint <select id="new-waypoint-mode"><option value="free">Free</option><option value="gpx">Snap to GPX</option></select></label>
             <ol id="waypoint-list" class="waypoint-list" aria-label="Required waypoints in visit order"></ol>
             <p id="waypoint-reorder-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
           </div>
           <p class="fine" data-recording-only>Drag A/B freely on the map, or enter coordinates. The GPX distance fields snap an anchor back onto the recording. Ctrl/Cmd-Z undoes a route edit; Shift adds redo.</p>
           <p id="endpoint-help" class="fine" hidden></p>
-          <p class="fine">The proposed route visits these in order between A and B. Drag a numbered marker to move it, or use a three-bar handle to change the visit order.</p>
+          <p class="fine">The proposed route visits these in order between A and B. Drag a numbered marker to move it, right-click to remove it, or use a three-bar handle to change the visit order.</p>
           <p class="fine" data-recording-only>Free stays where you place it. Snap to GPX follows the selected section, including between recorded points, and skips recording gaps. Each stop keeps its own mode.</p>
           <p class="fine" data-recording-only>Prominent summit visits and ridge crossings in your recording become automatic stops. You can move or remove them like any waypoint.</p>
           <button id="restore-summits" class="text-button" disabled>Restore removed automatic stops</button>
@@ -198,6 +200,7 @@
               <label for="routing-heatmap-activity">Routing activities<select id="routing-heatmap-activity"></select></label>
             </div>
           </div><div id="routing-slope-controls">
+            <div class="search-grid-control consideration-card"><label for="search-grid">Search grid (m)</label><div class="search-grid-input"><input id="search-grid" type="number" min="1" max="200" step="0.5" placeholder="Auto" title="Manual spacing is honored to the nearest terrain cell. Auto chooses spacing to limit memory use."><button id="search-grid-auto" type="button" title="Reset search grid spacing to Auto">Auto</button></div><small id="search-grid-actual" role="status"></small></div>
             <div class="weight-row consideration-weight consideration-card" title="Blocks route segments steeper than this angle. Switchbacks can reduce route slope. Mapped trails and strong Strava traces can bypass this limit."><label class="consideration-heading" for="max-route-slope">Maximum route slope (°)</label><input id="max-route-slope-slider" type="range" min="1" max="89" step="1" value="30" aria-label="Maximum route slope slider"><input id="max-route-slope" type="number" min="1" max="89" step="1" value="30"></div>
             <div class="weight-row consideration-weight consideration-card" title="Blocks hillsides steeper than this angle in any direction. Switchbacks do not change it. Mapped trails and strong Strava traces can bypass this limit; blocked anchors get marked local exits."><label class="consideration-heading" for="max-slope">Maximum ground slope (°)</label><input id="max-slope-slider" type="range" min="1" max="89" step="1" value="45" aria-label="Maximum ground slope slider"><input id="max-slope" type="number" min="1" max="89" step="1" value="45"></div>
           </div>
@@ -208,7 +211,7 @@
           <label class="environment-cloud" title="Maximum cloud percentage across each satellite scene, not just this study. Cloud and missing pixels remain unknown and receive a bounded cost.">Maximum scene cloud cover (%)<input id="routing-environment-cloud" type="number" min="0" max="100" step="1" value="5"></label>
           <div class="environment-date-actions"><button id="routing-environment-apply" type="button">Apply</button><button id="routing-environment-latest" type="button" title="Clear the date restriction and use the newest imagery meeting the current cloud limit.">Clear dates</button></div>
           <p id="routing-environment-date-error" class="fine error" role="status"></p>
-        <p id="routing-environment-status" class="fine" role="status" hidden></p></div></details><div class="smoothing-settings consideration-card" title="Strength s = percentage / 100. Up to six passes move bends toward their neighbours by 0.5 × s, capped at 4 × s metres from the raw route. Every moved edge must pass terrain, water and cost checks; anchors, trail/road edges and local exits stay fixed."><label class="compact-check"><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><div class="consideration-margin"><input id="smooth-strength-slider" type="range" min="0" max="100" step="1" value="100" aria-label="Route smoothing strength (%) slider"><input id="smooth-strength" type="number" min="0" max="100" step="1" value="100" aria-label="Route smoothing strength (%)"></div></div><button id="reset-weights" class="text-button">Reset routing settings</button></details>
+        <p id="routing-environment-status" class="fine" role="status" hidden></p></div></details><div class="smoothing-settings consideration-card" title="Straightens short runs of grid steps, then rounds remaining bends. Strength limits movement to 4 × percentage / 100 metres. Changed segments respect selected slope limits, water, terrain coverage and route cost; anchors and mapped trail/road edges stay fixed."><label class="compact-check"><input id="smooth-attempt" type="checkbox" checked> Smooth route bends</label><div class="consideration-margin"><input id="smooth-strength-slider" type="range" min="0" max="100" step="1" value="100" aria-label="Route smoothing strength (%) slider"><input id="smooth-strength" type="number" min="0" max="100" step="1" value="100" aria-label="Route smoothing strength (%)"></div></div><button id="reset-weights" class="text-button">Reset routing settings</button></details>
         </details>
           <details class="cost-panel"><summary>Route comparison</summary>
             <p id="attempt-summary" class="fine">Loading selected sections…</p>

@@ -23,6 +23,37 @@ test('mixed trail legs smooth stair steps on both sides without moving any trail
   assert.ok(length(result)<length(raw));
 });
 
+test('a corner that changes a later departure is rejected without undoing independent rounding', async () => {
+  const {smoothTerrainRoute,smoothingHistoryGuard}=await smoothing;
+  const raw=[[0,0],[8,0],[8,8],[16,8],[24,8],[24,16],[32,16],[32,24],[40,24]].map(([x,y],i)=>vertex(x,y,i));
+  raw[4].trailFromPrevious=true;
+  // Moving the first corner arms a charge that only appears at the third
+  // edge. A trail then resets history; later off-trail corners remain free.
+  const transition=(state,a,b)=>b.trailFromPrevious?0:b.x>=16?(state?2:0):state||(b.id===-1?1:0);
+  const result=smoothTerrainRoute(raw,{...options,acceptPathChange:smoothingHistoryGuard(raw,transition,2)});
+  assert.equal(result[1],raw[1],'look past both edited edges to reject the delayed charge');
+  assert.equal(result[3],raw[3]);assert.equal(result[4],raw[4],'mapped geometry remains exact');
+  assert.notEqual(result[6],raw[6],'unrelated off-trail rounding survives, including after a mapped run');
+  assert.equal(result[0],raw[0]);assert.equal(result.at(-1),raw.at(-1));
+});
+
+test('incremental smoothing history agrees with full repricing after accepted and rejected moves',async()=>{
+  const {smoothingHistoryGuard}=await smoothing;
+  const raw=Array.from({length:40},(_,i)=>vertex(i*4,i%4===0?0:4,i)),states=7;
+  const transition=(state,a,b)=>b.y>2?Math.min(6,state+1):(state===6?states:0);
+  const count=points=>{let state=0,total=0;for(let i=1;i<points.length;i++){const value=transition(state,points[i-1],points[i]);state=value%states;total+=Math.floor(value/states);}return total;};
+  const accept=smoothingHistoryGuard(raw,transition,states),current=raw.slice();
+  let accepted=0,rejected=0;
+  for(let pass=0;pass<5;pass++)for(let j=1;j<raw.length-1;j++){
+    const i=pass%2?raw.length-1-j:j,candidates=Array.from({length:Math.min(1+pass%3,raw.length-1-i)},(_,offset)=>vertex(current[i+offset].x,pass%2?0:4,-1)),proposed=current.slice();proposed.splice(i,candidates.length,...candidates);
+    const expected=count(proposed)<=count(current);
+    assert.equal(accept(i,candidates),expected,`full repricing at pass ${pass}, vertex ${i}`);
+    if(expected){current.splice(i,candidates.length,...candidates);accepted++;}else rejected++;
+  }
+  assert.ok(accepted>0&&rejected>0);
+  assert.ok(count(current)<=count(raw));
+});
+
 function crossesBox(a, b, box) {
   let lo = 0, hi = 1;
   for (const [axis, min, max] of [['x', box[0], box[2]], ['y', box[1], box[3]]]) {
@@ -73,30 +104,32 @@ test('a nodata/barrier intersection rejects rounding even when the new corner it
   assert.deepEqual(result, raw, 'failed native checks cannot be replaced by a straight fallback');
 });
 
-test('extra terrain cost, grade or gully risk separately reject dangerous rounding', async () => {
-  const { smoothRouteLeg } = await smoothing;
-  const raw = [vertex(0, 0), vertex(4, 0), vertex(4, 4)];
-  const interior = p => p.x > 0 && p.x < 4 && p.y > 0 && p.y < 4;
-  for (const field of ['forward', 'maxGrade', 'maxGully']) {
-    const result = smoothRouteLeg(raw, { ...options, evaluateEdge(a, b) {
-      const edge = flatEdge(a, b);
-      if (interior(a) || interior(b)) edge[field] += field === 'forward' ? 20 : 0.1;
-      return edge;
-    } });
-    assert.deepEqual(result, raw, `${field} must protect the corner independently of its shorter distance`);
+test('smoothing respects selected edge limits and cost without a hidden raw-grade tolerance',async()=>{
+  const {smoothRouteLeg}=await smoothing,raw=[vertex(0,0),vertex(4,0),vertex(4,4)];
+  const interior=p=>p.x>0&&p.x<4&&p.y>0&&p.y<4;
+  for(const blocked of ['limit','cost']){
+    const result=smoothRouteLeg(raw,{...options,evaluateEdge(a,b){
+      if(interior(a)||interior(b))return blocked==='limit'?null:{...flatEdge(a,b),forward:20};
+      return flatEdge(a,b);
+    }});
+    assert.deepEqual(result,raw,`${blocked} rejects the changed connectors`);
   }
+  const result=smoothRouteLeg(raw,{...options,evaluateEdge:(a,b)=>({...flatEdge(a,b),maxGrade:(interior(a)||interior(b)) ? .2 : 0,maxGully:.1})});
+  assert.notDeepEqual(result,raw,'valid edges are governed by selected limits and weighted cost, not the raw grid direction');
 });
 
-test('small grade tolerance cannot accumulate across smoothing passes', async () => {
-  const { smoothRouteLeg } = await smoothing;
-  const raw = [vertex(0, 0), vertex(4, 0), vertex(4, 4)];
-  const evaluateEdge = (a, b) => ({ ...flatEdge(a, b), maxGrade: 0.1 + 0.014 * Math.max(
-    a.id === -1 ? distance(a, raw[1]) : 0, b.id === -1 ? distance(b, raw[1]) : 0,
-  ) });
-  const once = smoothRouteLeg(raw, { ...options, evaluateEdge, passes: 1 });
-  const twice = smoothRouteLeg(raw, { ...options, evaluateEdge, passes: 2 });
-  assert.notDeepEqual(once, raw, 'a small initial change is allowed');
-  assert.deepEqual(twice, once, 'the second pass cannot reuse an already consumed grade tolerance');
+test('joint refinement removes grid steps that cannot be moved one vertex at a time',async()=>{
+  const {smoothTerrainRoute}=await smoothing;
+  const raw=[[0,0],[4,0],[4,4],[8,4],[8,8],[12,8],[12,12],[16,12],[16,16]].map(([x,y],i)=>vertex(x,y,i));
+  const result=smoothTerrainRoute(raw,{...options,evaluateEdge(a,b){
+    // A cheap measured diagonal and the raw staircase: a move of just one
+    // corner cannot connect the two without an expensive intermediate edge.
+    const diagonal=Math.abs(a.x-a.y)<1e-9&&Math.abs(b.x-b.y)<1e-9;
+    return {...flatEdge(a,b),forward:diagonal||a.id>=0&&b.id>=0?distance(a,b):100};
+  }});
+  assert.ok(result.every(p=>Math.abs(p.x-p.y)<1e-9),'the whole short staircase can move onto the validated diagonal');
+  assert.ok(result.every((p,i)=>distance(p,raw[i])<=4));
+  assert.equal(result[0],raw[0]);assert.equal(result.at(-1),raw.at(-1));
 });
 
 test('many locally small cost increases cannot exceed the whole-leg cost ceiling', async () => {
@@ -129,7 +162,7 @@ test('optional diagnostics are not invented and uncertifiable input is left unch
   const raw = [vertex(0, 0), vertex(4, 0), vertex(4, 4)];
   const costOnly = smoothRouteLeg(raw, { ...options, evaluateEdge: (a, b) => ({ forward: distance(a, b) }) });
   assert.notDeepEqual(costOnly, raw, 'generic callers can supply just verified cost');
-  for (const evaluateEdge of [() => null, () => ({ forward: NaN }), (a, b) => ({ ...flatEdge(a, b), maxGrade: a.id === -1 || b.id === -1 ? undefined : 0 })]) {
+  for (const evaluateEdge of [() => null, () => ({ forward: NaN })]) {
     assert.deepEqual(smoothRouteLeg(raw, { ...options, evaluateEdge }), raw);
   }
 });
