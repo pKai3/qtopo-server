@@ -107,6 +107,7 @@ export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={
     const currentLayers=map.getStyle().layers,stackKey=currentLayers.filter(layer=>!['strava-heatmap','strava-processed'].includes(layer.id)).map(layer=>layer.id).join('\n');
     if(stackKey===satelliteStackKey)return;
     const foreground=currentLayers.filter(layer=>['line','symbol','circle','fill-extrusion'].includes(layer.type)
+      ||layer.id.startsWith('routing-evidence-')||['water-fill','water-shore'].includes(layer.id)
       ||layer.id==='strava-processed'||layer.id.endsWith(RASTER_LABEL_LAYER)||layer.type==='fill'&&layer.source!=='water'&&map.getSource(layer.source)?.type==='geojson');
     map.moveLayer?.(id);
     for(const layer of foreground)map.moveLayer?.(layer.id);

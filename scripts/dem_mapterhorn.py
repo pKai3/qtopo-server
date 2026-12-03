@@ -4,12 +4,16 @@ Retain the encoded tiles and checksums, decode metres, then crop on their
 original Web Mercator lattice. Tile spacing is not native survey resolution.
 """
 import array
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_completed, wait, FIRST_COMPLETED
+from contextlib import contextmanager, nullcontext
 import datetime as dt
 import hashlib
 import json
 import math
+import multiprocessing
+import os
 from pathlib import Path
-import sys
+import threading
 import time
 import urllib.error
 
@@ -24,6 +28,98 @@ MAX_TILES = 256
 TILE_BYTES = 2 * 1024 ** 2
 NODATA = -32768.0
 WORLD = 2 * math.pi * dem_arcgis.RADIUS
+
+
+def worker_counts(environment=None):
+    environment = os.environ if environment is None else environment
+    result = []
+    for name, default, maximum in [('MAPTERHORN_DOWNLOAD_WORKERS', 8, 32),
+                                    ('MAPTERHORN_DECODE_WORKERS', 4, 4)]:
+        try:
+            count = int(environment.get(name, default))
+            if not 1 <= count <= maximum:
+                raise ValueError()
+        except (ValueError, TypeError) as error:
+            raise ValueError(f'{name} must be an integer from 1 to {maximum}') from error
+        result.append(count)
+    return tuple(result)
+
+
+class DownloadBudget:
+    """Reserve bounded requests before starting them; settle to actual bytes.
+
+    Each thread owns its HTTP client. Reservations prevent simultaneous reads
+    from overspending the shared limit, including failed higher-zoom attempts.
+    """
+    def __init__(self, limit):
+        self.limit = dem_arcgis._positive_int(limit, 'max_download_bytes')
+        self.downloaded = self.settled = self.reserved = 0
+        self.condition = threading.Condition()
+
+    @contextmanager
+    def request(self, reserve, on_bytes, report):
+        with self.condition:
+            while self.reserved and self.limit-self.settled-self.reserved < TILE_BYTES:
+                self.condition.wait()
+            allowance = min(TILE_BYTES, self.limit-self.settled-self.reserved)
+            if allowance <= 0:
+                raise ValueError('Mapterhorn download budget exhausted; checked tiles are retained for retry')
+            self.reserved += allowance
+        owner = self
+        class Request(dem_arcgis._HTTPBudget):
+            observed = 0
+            def on_progress(self, record):
+                delta = self.downloaded-self.observed
+                self.observed = self.downloaded
+                with owner.condition:
+                    owner.downloaded += delta
+                if delta and on_bytes:
+                    on_bytes(delta)
+                report()
+        http = Request(allowance)
+        try:
+            with reserve(allowance, 'Mapterhorn elevation tile'):
+                yield http
+        except dem_arcgis.ArcGISError as error:
+            if isinstance(error.__cause__, urllib.error.HTTPError):
+                raise error.__cause__
+            raise
+        finally:
+            with self.condition:
+                self.settled += http.downloaded
+                self.reserved -= allowance
+                self.condition.notify_all()
+
+
+def decode_tile(job):
+    """A process owns its GDAL datasets and publishes one complete numeric tile."""
+    from osgeo import gdal, osr
+    gdal.UseExceptions()
+    gdal.SetCacheMax(32 * 1024**2)
+    gdal.SetConfigOption('GDAL_NUM_THREADS', '1')
+    x, y, encoded, spacing = job
+    encoded = Path(encoded)
+    output = encoded.with_suffix('.tif')
+    temporary = encoded.with_suffix('.part.tif')
+    image = tile = None
+    try:
+        image = gdal.Open(str(encoded))
+        if image is None or image.RasterXSize != TILE_SIZE or image.RasterYSize != TILE_SIZE or image.RasterCount not in (3, 4):
+            raise ValueError('Mapterhorn response is not a 512 × 512 RGB elevation tile')
+        bands = [image.GetRasterBand(i).ReadRaster(buf_type=gdal.GDT_Byte) for i in range(1, image.RasterCount+1)]
+        values = decode_bands(*bands)
+        srs = osr.SpatialReference(); srs.ImportFromEPSG(3857)
+        tile = gdal.GetDriverByName('GTiff').Create(str(temporary), TILE_SIZE, TILE_SIZE, 1, gdal.GDT_Float32, options=['COMPRESS=DEFLATE'])
+        tile.SetProjection(srs.ExportToWkt())
+        tile.SetGeoTransform([-WORLD/2+x*TILE_SIZE*spacing, spacing, 0, WORLD/2-y*TILE_SIZE*spacing, 0, -spacing])
+        tile.GetRasterBand(1).SetNoDataValue(NODATA)
+        tile.GetRasterBand(1).WriteRaster(0, 0, TILE_SIZE, TILE_SIZE, values.tobytes(), buf_type=gdal.GDT_Float32)
+        tile = image = None
+        temporary.replace(output)
+        return str(output)
+    finally:
+        tile = image = None
+        temporary.unlink(missing_ok=True)
 
 
 def sha(path):
@@ -73,13 +169,13 @@ def decode_bands(red, green, blue, alpha=None):
 
 def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_000,
                  progress=None, guard=None, reserve=None, on_bytes=None):
-    from contextlib import nullcontext
-    from osgeo import gdal, osr
+    from osgeo import gdal
     gdal.UseExceptions()
     directory=Path(directory); directory.mkdir(parents=True,exist_ok=True)
     progress=progress or (lambda *args,**kwargs:None)
     guard=guard or (lambda *_:None)
     reserve=reserve or (lambda *_:nullcontext())
+    download_workers, decode_workers = worker_counts()
     selection=plan(bounds,max_pixels)
     identity={'bounds':selection['bounds'],'maxZoom':selection['zoom'],'encoding':'terrarium','tileSize':TILE_SIZE}
     metadata_file=directory/'metadata.json'
@@ -89,34 +185,22 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
             raise ValueError('Retained Mapterhorn terrain belongs to another request')
         if (directory/'elevation.tif').is_file() and sha(directory/'elevation.tif')==old['crop']['sha256']:
             cached=tile_chunks(plan(bounds,max_pixels,max_zoom=old['zoom']),'ready')
-            progress('download','Reusing checked Mapterhorn elevation tiles…',completed=len(cached),total=len(cached),reused=len(cached),activeDownloads=0,downloadWorkers=1,unit='tiles',chunks=cached)
+            progress('download','Reusing checked Mapterhorn elevation tiles…',completed=len(cached),total=len(cached),reused=len(cached),activeDownloads=0,downloadWorkers=download_workers,unit='tiles',chunks=cached)
             return old
     tiles_dir=directory/'tiles'; tiles_dir.mkdir(exist_ok=True)
-    class Budget(dem_arcgis._HTTPBudget):
-        observed=0
-        def get(self, url, params, destination=None):
-            total_limit=self.limit
-            self.limit=min(total_limit,self.downloaded+TILE_BYTES)
-            try:return super().get(url,params,destination)
-            except dem_arcgis.ArcGISError as error:
-                if isinstance(error.__cause__,urllib.error.HTTPError):raise error.__cause__
-                raise
-            finally:self.limit=total_limit
-        def on_progress(self, record):
-            delta=self.downloaded-self.observed;self.observed=self.downloaded
-            if delta and on_bytes:on_bytes(delta)
-            report()
-    budget=Budget(max_download_bytes)
-    srs=osr.SpatialReference(); srs.ImportFromEPSG(3857)
+    budget=DownloadBudget(max_download_bytes)
     reused=0
     chunks=[];last_report=0
+    report_lock=threading.RLock()
+    stopped=threading.Event()
     def report(force=False,message='Downloading Mapterhorn elevation tiles…'):
         nonlocal last_report
-        if not force and time.monotonic()-last_report<.25:return
-        last_report=time.monotonic()
-        progress('download',message,completed=sum(chunk['state']=='ready' for chunk in chunks),total=len(chunks),
-                 downloadedBytes=budget.downloaded,reused=reused,activeDownloads=sum(chunk['state']=='downloading' for chunk in chunks),
-                 downloadWorkers=1,unit='tiles',chunks=[dict(chunk) for chunk in chunks])
+        with report_lock:
+            if not force and time.monotonic()-last_report<.25:return
+            last_report=time.monotonic()
+            progress('download',message,completed=sum(chunk['state']=='ready' for chunk in chunks),total=len(chunks),
+                     downloadedBytes=budget.downloaded,reused=reused,activeDownloads=sum(chunk['state']=='downloading' for chunk in chunks),
+                     downloadWorkers=download_workers,unit='tiles',chunks=[dict(chunk) for chunk in chunks])
     def acquire(zoom,x,y,index):
         nonlocal reused
         url=TILES.format(z=zoom,x=x,y=y)
@@ -126,55 +210,89 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
             proof=json.loads(proof_file.read_text())
             valid=encoded.stat().st_size<=TILE_BYTES and proof.get('url')==url and proof.get('sha256')==sha(encoded) and proof.get('bytes')==encoded.stat().st_size
         if valid:
-            reused+=1
+            with report_lock:reused+=1
         else:
-            chunks[index]['state']='downloading';report(True)
-            guard(TILE_BYTES)
+            if stopped.is_set():return None
             temporary=encoded.with_suffix('.part')
             try:
-                with reserve(TILE_BYTES,'Mapterhorn elevation tile'):
-                    budget.get(url,{},temporary)
+                # Include all concurrent temporary bodies in the disk guard.
+                guard(download_workers*TILE_BYTES)
+                with budget.request(reserve,on_bytes,report) as http:
+                    if stopped.is_set():return None
+                    with report_lock:
+                        chunks[index]['state']='downloading';report(True)
+                    http.get(url,{},temporary)
                 if temporary.stat().st_size>TILE_BYTES:raise ValueError('Mapterhorn tile exceeds its byte limit')
                 temporary.replace(encoded)
                 proof={'url':url,'sha256':sha(encoded),'bytes':encoded.stat().st_size,
                        'retrievedAt':dt.datetime.now(dt.timezone.utc).isoformat()}
                 proof_file.write_text(json.dumps(proof)+'\n')
             finally:temporary.unlink(missing_ok=True)
-        return encoded,proof
-    # High zooms are sparse. Choose a complete common grid, only treating an
-    # explicit 404 as absent coverage; service failures must not downgrade it.
+        with report_lock:
+            chunks[index]['state']='ready';report(True)
+        return x,y,encoded,proof
+    # High zooms are sparse. Drain every in-flight request before switching
+    # grids; a concurrent service failure must never be mistaken for absence.
     while True:
-        acquired=[]
         zoom,spacing=selection['zoom'],selection['spacing']
-        chunks=tile_chunks(selection);report(True)
-        try:
-            for index,(x,y) in enumerate(selection['tiles']):
-                encoded,proof=acquire(zoom,x,y,index)
-                acquired.append((x,y,encoded,proof))
-                chunks[index]['state']='ready';report(True)
-            break
-        except urllib.error.HTTPError as error:
-            chunks[index]['state']='unavailable' if error.code==404 else 'error';report(True)
-            if error.code!=404 or zoom==0:raise
-            selection=plan(bounds,max_pixels,max_zoom=zoom-1)
-        except Exception:
-            chunks[index]['state']='error';report(True);raise
+        chunks=tile_chunks(selection);stopped.clear();report(True)
+        acquired=[None]*len(selection['tiles']);errors=[]
+        def download(index,x,y):
+            if stopped.is_set():return None
+            try:return acquire(zoom,x,y,index)
+            except Exception as error:
+                stopped.set()
+                with report_lock:
+                    chunks[index]['state']='unavailable' if isinstance(error,urllib.error.HTTPError) and error.code==404 else 'error'
+                    report(True)
+                raise
+        with ThreadPoolExecutor(max_workers=download_workers) as pool:
+            futures={pool.submit(download,index,x,y):index for index,(x,y) in enumerate(selection['tiles'])}
+            for future in as_completed(futures):
+                try:acquired[futures[future]]=future.result()
+                except Exception as error:errors.append(error)
+        if not errors:break
+        failure=next((error for error in errors if not isinstance(error,urllib.error.HTTPError) or error.code!=404),None)
+        if failure is not None:raise failure
+        if zoom==0:raise errors[0]
+        selection=plan(bounds,max_pixels,max_zoom=zoom-1)
     native_spacing=round(selection['groundSpacing'],6)
-    decoded=[]; proofs=[]
-    for x,y,encoded,proof in acquired:
-        image=gdal.Open(str(encoded))
-        if image is None or image.RasterXSize!=TILE_SIZE or image.RasterYSize!=TILE_SIZE or image.RasterCount not in (3,4):
-            raise ValueError('Mapterhorn response is not a 512 × 512 RGB elevation tile')
-        bands=[image.GetRasterBand(i).ReadRaster(buf_type=gdal.GDT_Byte) for i in range(1,image.RasterCount+1)]
-        values=decode_bands(*bands)
-        guard(len(values)*4+TILE_BYTES)
-        output=tiles_dir/f'{zoom}-{x}-{y}.tif'
-        tile=gdal.GetDriverByName('GTiff').Create(str(output),TILE_SIZE,TILE_SIZE,1,gdal.GDT_Float32,options=['COMPRESS=DEFLATE'])
-        tile.SetProjection(srs.ExportToWkt())
-        tile.SetGeoTransform([-WORLD/2+x*TILE_SIZE*spacing,spacing,0,WORLD/2-y*TILE_SIZE*spacing,0,-spacing])
-        tile.GetRasterBand(1).SetNoDataValue(NODATA)
-        tile.GetRasterBand(1).WriteRaster(0,0,TILE_SIZE,TILE_SIZE,values.tobytes(),buf_type=gdal.GDT_Float32)
-        tile=None; image=None; decoded.append(str(output)); proofs.append(proof)
+    proofs=[proof for x,y,encoded,proof in acquired]
+    jobs=[(x,y,str(encoded),spacing) for x,y,encoded,proof in acquired]
+    decode_workers=min(decode_workers,len(jobs))
+    decoded=[None]*len(jobs)
+    completed=0
+    def decoding_progress():
+        progress('processing','Decoding Mapterhorn elevation tiles…',completed=completed,total=len(jobs),
+                 processingWorkers=decode_workers,unit='tiles',downloadedBytes=budget.downloaded,
+                 activeDownloads=0,downloadWorkers=download_workers)
+    guard(decode_workers*(TILE_SIZE**2*4+TILE_BYTES))
+    decoding_progress()
+    if decode_workers==1:
+        for index,job in enumerate(jobs):
+            guard(TILE_SIZE**2*4+TILE_BYTES)
+            decoded[index]=decode_tile(job);completed+=1;decoding_progress()
+    else:
+        # Spawn rather than fork GDAL state. Processes also bypass the Python
+        # GIL during the per-pixel Terrarium validation and conversion loop.
+        with ProcessPoolExecutor(max_workers=decode_workers,mp_context=multiprocessing.get_context('spawn')) as pool:
+            futures={}
+            next_job=0
+            try:
+                while next_job<len(jobs) or futures:
+                    while next_job<len(jobs) and len(futures)<decode_workers:
+                        guard(decode_workers*(TILE_SIZE**2*4+TILE_BYTES))
+                        futures[pool.submit(decode_tile,jobs[next_job])]=next_job
+                        next_job+=1
+                    done,_=wait(futures,return_when=FIRST_COMPLETED)
+                    for future in done:
+                        decoded[futures.pop(future)]=future.result();completed+=1
+                        decoding_progress()
+            except Exception:
+                for future in futures:future.cancel()
+                raise
+    progress('processing','Assembling Mapterhorn elevation grid…',completed=completed,total=len(jobs),
+             processingWorkers=1,unit='tiles',activeDownloads=0,downloadWorkers=download_workers)
     vrt=gdal.BuildVRT(str(directory/'tiles.vrt'),decoded)
     x0,y0,x1,y1=selection['window']
     guard((x1-x0)*(y1-y0)*4)
@@ -192,7 +310,8 @@ def fetch_region(bounds, directory, *, max_download_bytes, max_pixels=250_000_00
             'resolution_note':f'{native_spacing:g} m tile grid at the area centre (zoom {zoom}); underlying DEM resolution varies: 30 m globally, finer where contributed. This is resampled elevation, not a claim of native survey resolution or uniform bare-earth coverage.',
             'coverage_note':'Decoded Terrarium heights in metres; transparent and -32768 pixels remain nodata. Source-specific vertical datums may differ.'}
     meta={'request':identity,'source':source,'crop':crop,'zoom':zoom,'tiles':proofs,
-          'download':{'body_bytes':budget.downloaded,'maximum_bytes':max_download_bytes,'reused_tiles':reused}}
+          'download':{'body_bytes':budget.downloaded,'maximum_bytes':max_download_bytes,'reused_tiles':reused,'workers':download_workers},
+          'processing':{'decode_workers':decode_workers,'assembly_workers':1}}
     temporary=metadata_file.with_suffix('.tmp');temporary.write_text(json.dumps(meta,indent=2)+'\n');temporary.replace(metadata_file)
     report(True,'Mapterhorn numeric elevation is ready')
     return meta

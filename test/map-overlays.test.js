@@ -427,3 +427,36 @@ test('Global vector hillshade switches cleanly, preserves labels and updates opa
   assert.equal(exported.value.evaluate({zoom:12},{properties:{_symbol:0}}),.4*.509804,'copied overlay uses the same capped maximum');
   await controller.update({hillshade:'off'});assert.equal(map.getSource('global-vector-hillshade'),undefined);assert.equal(map.getLayer('global-vector-hillshade'),undefined);
 });
+
+test('pan refreshes preserve computed satellite images and water margins above imagery without restacking',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const {createRoutingEvidenceDisplay}=await import('../tools/route-review/routing-evidence-display.mjs');
+  const map=fakeMap(),workers=[],empty={type:'FeatureCollection',features:[]};
+  map.style.sources.water={type:'geojson',data:empty};
+  map.style.layers.unshift({id:'land',type:'fill',source:'base'},
+    {id:'water-fill',type:'fill',source:'water'}, {id:'water-shore',type:'line',source:'water'},
+    {id:'boundary',type:'line',source:'water'});
+  map.setLayoutProperty=(id,key,value)=>{const layer=map.getLayer(id);(layer.layout||={})[key]=value;};
+  const overlays=createMapOverlays(map),evidence=createRoutingEvidenceDisplay(map,{
+    makeWorker(){const worker={postMessage(){},terminate(){}};workers.push(worker);return worker;},
+    urls:{createObjectURL:()=>`blob:${workers.length}`,revokeObjectURL(){assert.fail('Pan must retain computed images');}},
+  });
+  const settings={satellite:'world-imagery',heatmap:false,satelliteSources:[{id:'world-imagery',available:true,tiles:['/imagery/{z}/{x}/{y}.jpg']}]};
+  const context={key:'same-study',bounds:[0,-1,1,0],water:empty,copernicus:{tiles:[]},
+    settings:{useWater:true,waterBufferMeters:30,useCopernicusWater:true,useCopernicusVegetation:true,useCopernicusSnow:true},display:{}};
+  await overlays.update(settings);evidence.update(context);
+  workers[0].onmessage({data:{images:Object.fromEntries(['waterMargin','satelliteWater','satelliteVegetation','satelliteSnow'].map(key=>[key,{}])),coordinates:[[0,0],[1,0],[1,-1],[0,-1]]}});
+  // Settle the imagery controller's order after the evidence first arrives.
+  await overlays.update(settings);evidence.update(context);
+  const before=map.style.layers.map(layer=>layer.id),images=Object.values(map.style.sources).filter(source=>source.type==='image');
+  let moves=0;const move=map.moveLayer;map.moveLayer=function(...args){moves++;return move.apply(this,args);};
+  for(let pan=0;pan<4;pan++){await overlays.update(settings);evidence.update(context);}
+  assert.equal(moves,0,'unchanged overlays must not invalidate layer order after every pan');
+  assert.equal(workers.length,1,'panning must not rebuild evidence pixels');
+  assert.deepEqual(Object.values(map.style.sources).filter(source=>source.type==='image'),images);
+  assert.deepEqual(map.style.layers.map(layer=>layer.id),before);
+  const imagery=before.indexOf('satellite-imagery'),boundary=before.indexOf('boundary');
+  for(const id of ['water-fill','routing-evidence-waterMargin','routing-evidence-satelliteVegetation','routing-evidence-satelliteWater','routing-evidence-satelliteSnow']){
+    assert.ok(before.indexOf(id)>imagery&&before.indexOf(id)<boundary,`${id} remains above imagery and below route geometry`);
+  }
+});

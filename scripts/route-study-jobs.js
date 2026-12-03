@@ -306,7 +306,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
         }
         out.display=display;
       }
-      for(const key of ['completed','total','downloadedBytes','reusedBytes','activeDownloads','downloadWorkers','reused','retries','missingChunks'])if(Number.isFinite(p[key])&&p[key]>=0)out[key]=p[key];
+      for(const key of ['completed','total','downloadedBytes','reusedBytes','activeDownloads','downloadWorkers','processingWorkers','reused','retries','missingChunks'])if(Number.isFinite(p[key])&&p[key]>=0)out[key]=p[key];
       if(['tiles','layers','chunks','sources'].includes(p.unit))out.unit=p.unit;
       if(Array.isArray(p.chunks)&&p.chunks.length<=4096&&p.chunks.every(c=>Number.isInteger(c.id)&&c.id>=0
         &&['queued','downloading','ready','unavailable','error'].includes(c.state)&&Array.isArray(c.bounds)&&c.bounds.length===4

@@ -42,6 +42,8 @@ class TemporaryTest(unittest.TestCase):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name)
         self.output=self.root/'case';self.output.mkdir()
         self.cache=self.root/'cache';self.cache.mkdir()
+        environment=patch.dict(os.environ,{'DATA_DIR':str(self.root/'map-data'),'VECTOR_DIR':str(self.root/'map-vector')})
+        environment.start();self.addCleanup(environment.stop)
         self.case={'id':'test','title':'Test case','bounds':BOUNDS,'files':{},'source':{'url':'https://spatial-img.information.qld.gov.au/'}}
 
 
