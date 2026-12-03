@@ -106,7 +106,8 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     }
     if(!exterior)return;
     const container=map.getContainer(),selection=active?options:outside;
-    const clip=selection.greyOutside&&selection.bounds?outsideBoundsClip(selection.bounds,p=>map.project(p),container.clientWidth,container.clientHeight):null;
+    const hasArea=!active||options.areaOnly||points.length>1;
+    const clip=hasArea&&selection.greyOutside&&selection.bounds?outsideBoundsClip(selection.bounds,p=>map.project(p),container.clientWidth,container.clientHeight):null;
     const next=clip||'';
     if(exterior.style.clipPath!==next)exterior.style.clipPath=next;
     if(exterior.hidden!==!clip)exterior.hidden=!clip;
@@ -192,6 +193,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     refreshBasemap:()=>basemap(true),
     async begin(useQtopo) {
       integrated=useQtopo;original=map.getStyle();camera={center:map.getCenter(),zoom:map.getZoom()};active=true;points=[];chunks=[];options={};provider=undefined;
+      drawExterior();
       const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(composeDraftStyle(null,original),{diff:false});await loaded;
       draw();void basemap(true);
     },

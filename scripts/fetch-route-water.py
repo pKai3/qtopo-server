@@ -207,6 +207,7 @@ class RegionalClient:
     """Persist bounded response bodies, counting failed reads as well as success."""
     def __init__(self,directory,guard,progress):
         self.directory,self.guard,self.progress = directory,guard,progress
+        self.max_requests=MAX_REQUESTS
         self.downloaded,self.reused,self.requests,self.started = 0,0,[],time.monotonic()
         self.lock=threading.RLock(); self.reserved=0; self.active=0; self.completed=0; self.total=0; self.last_report=0
         self.unit='layers'; self.chunks=[]
@@ -242,7 +243,7 @@ class RegionalClient:
                     if (not stat.S_ISREG(before.st_mode) or not 0<before.st_size<=MAX_RESPONSE_BYTES or
                             (ttl_hours and time.time()-before.st_mtime>ttl_hours*3600)):
                         return None
-                    if (len(self.requests)>=MAX_REQUESTS or
+                    if (len(self.requests)>=self.max_requests or
                             self.downloaded+self.reused+self.reserved+before.st_size>MAX_DOWNLOAD_BYTES):
                         raise WaterError('Water inputs exceeded their bounded size/request limit')
                     self.guard(before.st_size+self.reserved)
@@ -268,7 +269,7 @@ class RegionalClient:
         last=None
         for attempt in range(RETRIES):
             with self.lock:
-                if len(self.requests)>=MAX_REQUESTS or time.monotonic()-self.started>600:
+                if len(self.requests)>=self.max_requests or time.monotonic()-self.started>600:
                     raise WaterError('Water query exceeded its bounded request/time limit')
                 remaining=min(MAX_RESPONSE_BYTES,MAX_DOWNLOAD_BYTES-self.downloaded-self.reused-self.reserved)
                 if remaining<=0:
@@ -659,6 +660,10 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard):
         guard(index.stat().st_size)
         shutil.copyfile(index,directory/'index.json')
         plan=cbmt_command('plan','--index',directory/'index.json','--bounds',json.dumps(bounds))
+        # The verified plan bounds native tiles independently of coverage cells.
+        # Budget one index plus every source tile, including bounded retries;
+        # byte, geometry and elapsed-time limits remain unchanged.
+        client.max_requests=max(MAX_REQUESTS,(len(plan['tiles'])+1)*RETRIES)
         common.write_json(directory/'plan.json',plan)
         client.chunks=[{'id':i,'bounds':list(tile['clipBounds']),'state':'queued'} for i,tile in enumerate(plan['tiles'])]
         client.total=len(plan['tiles']);client.report(True)
