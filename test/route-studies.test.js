@@ -32,7 +32,7 @@ test('custom endpoint edits survive export/import and geometry undo without chan
     s.endpoints=endpoints;assert.throws(()=>validateReview(review,expanded),/study endpoints/);
   }
   const legacy=emptyReview(pack);legacy.cases.base.segments[0].endpoints={start:[152.2,-28.2],end:[152.3,-28.3]};
-  assert.throws(()=>validateReview(legacy,pack),/study endpoints/);
+  assert.deepEqual(validateReview(legacy,pack).cases.base.segments[0].endpoints,legacy.cases.base.segments[0].endpoints);
 });
 
 test('permanent deletion records prune saved and imported studies without relaxing unknown-case validation',async()=>{

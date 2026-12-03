@@ -257,7 +257,7 @@ test('the hard limit measures full ground slope even when travel is level or dia
   const request={start:s.coordinate(8,20),end:s.coordinate(32,20)};
   const blocked=createTerrainRouter(s.grid,s.buffer).route(request);
   assert.equal(blocked.status,'blocked-slope');assert.equal(blocked.anchorIndex,0);
-  assert.equal(blocked.points,undefined);assert.equal(blocked.expandedNodes,0);
+  assert.equal(blocked.points,undefined);assert.ok(blocked.expandedNodes>0,'bounded escape search confirms there is no valid terrain');
   const allowed=createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees:55}).route(request);
   assert.equal(allowed.status,'ok');assert.ok(allowed.metrics.ascent<1e-5);
   const diagonal=scene(41,41,(x,y)=>100+0.8*x+0.8*y);
@@ -285,13 +285,15 @@ test('routes detour around a finite cliff and smoothing never cuts back through 
   }
 });
 
-test('over-limit exact waypoints fail unless all their adjacent legs are explicit overrides',async()=>{
+test('local slope escapes do not bypass the remaining cliff between ordinary route legs',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(41,33,x=>x===19?103:100);
   const router=createTerrainRouter(s.grid,s.buffer);
   const request={start:s.coordinate(8,16),end:s.coordinate(32,16),waypoints:[s.coordinate(18.5,16)]};
   for(const straightLegs of [[false,false],[true,false],[false,true]]) {
     const result=router.route({...request,straightLegs});
-    assert.equal(result.status,'blocked-slope');assert.equal(result.anchorIndex,1);assert.equal(result.points,undefined);
+    assert.equal(result.status,straightLegs[1]?'ok':'no-route',result.message);
+    assert.equal(result.anchorEscapes[0].anchorIndex,1);
+    if(!straightLegs[1])assert.equal(result.points,undefined);
   }
   const explicit=router.route({...request,straightLegs:[true,true]});
   assert.equal(explicit.status,'ok');assert.deepEqual(explicit.points,[request.start,...request.waypoints,request.end]);
@@ -299,9 +301,9 @@ test('over-limit exact waypoints fail unless all their adjacent legs are explici
   const crossing={...request,waypoints:[s.coordinate(16,16),s.coordinate(22,16)],straightLegs:[false,true,false]};
   const partial=router.route(crossing);
   assert.equal(partial.status,'ok');assert.equal(partial.overrides.length,1);
-  assert.equal(router.route(request).status,'blocked-slope','override cannot alter cached normal edges');
-  assert.equal(router.route({start:request.waypoints[0],end:request.waypoints[0]}).status,'blocked-slope',
-    'coincident anchors must not bypass the hard limit');
+  assert.equal(router.route(request).status,'no-route','override cannot alter cached normal edges');
+  const coincident=router.route({start:request.waypoints[0],end:request.waypoints[0]});
+  assert.equal(coincident.status,'ok');assert.equal(coincident.anchorEscapes.length,2,'coincident blocked anchors still carry explicit escape warnings');
 });
 
 test('slope limit validation does not accept missing numeric meaning or a disabled cutoff',async()=>{

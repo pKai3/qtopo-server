@@ -15,13 +15,13 @@ test('exclusive routing modes round-trip existing profiles and synchronize overl
   assert.equal(routingMode({useTrails:true,useHeatmap:true}).id,'both','legacy combined profiles remain explicit');
   assert.throws(()=>withRoutingMode(routingSettings(),'unknown'),/Unknown/);
 });
-test('routing mode overlay visibility preserves independently selected display source and activity',async()=>{
+test('routing mode shares heatmap source and activity while preserving display styling',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
   const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24),heatmapActivity:'sport_Hike'});
   const display={heatmapSource:'global',heatmapRevision:'',heatmapActivity:'run',heatmapColor:'orange',heatmapOpacity:.4};
   const overlay=routingOverlaySettings(display,settings);
-  assert.deepEqual(overlay,{...display,heatmap:true});
+  assert.deepEqual(overlay,{...display,heatmap:true,heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24),heatmapActivity:'sport_Hike'});
   overlay.heatmapSource='other';assert.equal(settings.heatmapSource,'my-hikes');
 });
 test('switching away from Strava cancels its worker and excludes cached heat from the new request',async t=>{

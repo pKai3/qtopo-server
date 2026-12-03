@@ -94,7 +94,7 @@ export function createRecordedScoreQueue({makeWorker,onUpdate=()=>{},delay=300})
       // Explicit dataKey still carries revisions, trail sources and activity.
       const inputs=routingPreferenceData(value,settings);
       const dataIdentity=[dataKey,identity(value.buffer),identity(value.recording),identity(value.trails),identity(value.heatmap),
-        identity(inputs.glaciers),identity(inputs.copernicus),inputs.copernicus?.provenance,
+        identity(inputs.glaciers),identity(inputs.vegetation),identity(inputs.copernicus),inputs.copernicus?.provenance,
         inputs.copernicus?.tiles?.map(tile=>[tile.z,tile.x,tile.y,identity(tile.pixels)])];
       const sections=value.sections.map(s=>({id:s.id,start:s.start,end:s.end,waypoints:s.waypoints||[]}));
       const nextSignature=JSON.stringify([value.caseId,dataIdentity,settings,sections]);
@@ -105,7 +105,7 @@ export function createRecordedScoreQueue({makeWorker,onUpdate=()=>{},delay=300})
       for(const job of jobs)if(!cache.has(job.key))pending.set(job.key,{status:'queued',metrics:null,feasible:null,message:'Recorded cost queued…'});
       reservation=pending.size?{id:epoch,active:true,bytes:recordedScoreMemoryBytes({bufferBytes:value.buffer.byteLength,
         sharedBuffer:isShared(value.buffer),recordedPoints:value.recording.points.length,
-        heatmapBytes:value.heatmap?.data?.byteLength||0,copernicusBytes:copernicusInputBytes(inputs.copernicus),settings}),until:new Promise(resolve=>{releaseMemory=resolve;})}:null;
+        heatmapBytes:value.heatmap?.data?.byteLength||0,copernicusBytes:copernicusInputBytes(inputs.copernicus,{waterBufferMeters:settings.useCopernicusWater?settings.satelliteWaterBufferMeters:0}),settings}),until:new Promise(resolve=>{releaseMemory=resolve;})}:null;
       onUpdate();timer=setTimeout(start,delay);
     },
     memoryReservation(){return reservation;},

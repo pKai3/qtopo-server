@@ -225,6 +225,21 @@ test('routing trail planning reads one native index and retains the original det
   assert.equal(calls.length,before,'invalid or excessive plans never reach upstream');
 });
 
+test('existing studies load bounded mapped vegetation through the native basemap cache',async t=>{
+  const fixture=require('./fixtures/canada-ape-trail-index.json'),calls=[];
+  const bytes=await fs.readFile(path.join(__dirname,'fixtures/canada-banff-z14.pbf'));
+  const cache={stats:{},async get(job){calls.push(job);await atomicWrite(job.file,job.kind==='json'?JSON.stringify({index:fixture.index}):bytes);return {path:job.file};}};
+  const s=await server(t,{cache,renderer:{stats:{},close(){}}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const query='?bounds='+fixture.bounds.join(','),base=s.url+'/api/routing/vegetation/canada/';
+  const response=await fetch(base+'plan'+query);assert.equal(response.status,200);
+  const plan=await response.json();assert.equal(plan.tiles.length,39);assert.equal(plan.recipe,'mapped-vegetation-v1');assert.equal(calls.length,1);
+  const tile=plan.tiles.find(t=>t.z===14),url=base+`${tile.z}/${tile.x}/${tile.y}.json`+query;
+  const result=await fetch(url);assert.equal(result.status,200);assert.equal((await result.json()).type,'FeatureCollection');
+  assert.equal((await fetch(base+`16/${tile.x*4}/${tile.y*4}.json`+query)).status,409,'clients cannot silently mix native source revisions');
+  assert.equal((await fetch(base+'plan?bounds=0,,1,1')).status,400);
+  assert.equal((await fetch(s.url+'/routing/vegetation.mjs')).status,200,'the browser loader is served by integrated routing');
+});
+
 test('routing trails reuse basemap tile files and Strava variants use bounded, distinct cached sources',async t=>{
   const calls=[],downloaded=new Set();let downloads=0;
   const cache={stats:{active:0,queued:0},async get(job){

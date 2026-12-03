@@ -1,5 +1,6 @@
 import {HEATMAP_ACTIVITIES,HEATMAP_GROUPS,HEATMAP_COLORS,overlaySettings,overlayTileURL,isHeatmapSource,copernicusDateError,satelliteTileURLs,satelliteSettings} from './heatmap-options.mjs';
 import {copyIcon} from './copy-icon.mjs';
+import {SCENE_CLASSES,isSceneClassificationLayer} from './scene-classification-legend.mjs';
 import {satelliteAcquisitionText} from './satellite-acquisition.mjs';
 
 export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={}) {
@@ -48,6 +49,10 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   const acquisitionNote=node('small','satellite-acquisition overlay-subtitle');acquisitionNote.setAttribute('role','status');
   acquisitionNote.title='Acquisition date at the map centre. Different scenes may be used elsewhere in the mosaic.';
   const copernicusOptions=node('div','copernicus-options'),layerLabel=node('label','satellite-field','Layer'),layerSelect=node('select'),layerRow=node('div','satellite-layer-row'),refreshLayers=node('button','satellite-refresh copy-icon'),refreshError=node('small','satellite-refresh-error overlay-subtitle');
+  const sceneKey=node('details','scene-classification-key'),sceneSummary=node('summary','','Scene classification colour key'),sceneItems=node('div','scene-classification-items');
+  sceneKey.append(sceneSummary,sceneItems);
+  for(const [value,label,color] of SCENE_CLASSES){const item=node('span'),swatch=node('i');swatch.style.background=color;swatch.setAttribute('aria-hidden','true');item.append(swatch,node('span','',`${value} · ${label}`));sceneItems.append(item);}
+  const sceneSource=node('a','','Sentinel Hub colour reference ↗');sceneSource.href='https://custom-scripts.sentinel-hub.com/custom-scripts/sentinel-2/scene-classification/';sceneSource.target='_blank';sceneSource.rel='noopener noreferrer';sceneKey.append(sceneSource);
   layerSelect.setAttribute('aria-label','Copernicus layer');layerLabel.append(layerSelect);
   refreshLayers.type='button';refreshLayers.title='Refresh Copernicus layers';refreshLayers.setAttribute('aria-label','Refresh Copernicus layers');refreshLayers.hidden=typeof onRefreshSatelliteSources!=='function';
   refreshLayers.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M5.5 8a7 7 0 0 1 11.6-3L20 8M4 16l2.9 3a7 7 0 0 0 11.6-3"/></svg>';
@@ -104,7 +109,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   const heatStatus=node('small','overlay-subtitle');heatStatus.setAttribute('role','status');
   heatOptions.append(sourceLabel,activity);if(study)heatOptions.append(heatView,heatStatus);heatOptions.append(colorTitle,colors,heatOpacity.row);
   const shadeNote=node('small','overlay-subtitle');
-  element.replaceChildren(satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,shadeTitle,shade,shadeOpacity.row,shadeNote,heatLabel,groups,heatOptions);
+  element.replaceChildren(satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,sceneKey,shadeTitle,shade,shadeOpacity.row,shadeNote,heatLabel,groups,heatOptions);
   function syncRefresh(){const pending=refreshingLayers||!!imagerySources.find(source=>source.id==='copernicus')?.pending;refreshLayers.disabled=pending;refreshLayers.setAttribute('aria-busy',String(pending));}
   function syncAcquisition(){acquisitionNote.hidden=settings.satellite!=='copernicus'||!acquisitionInfo;acquisitionNote.textContent=acquisitionNote.hidden?'':satelliteAcquisitionText(acquisitionInfo);}
   function sync({preserveDraft=false}={}) {
@@ -130,6 +135,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     satelliteNote.title=imagery?.setupHint||'';
     copernicusOptions.hidden=settings.satellite!=='copernicus'||!copernicus?.available;
     const selectedLayer=copernicus?.layers?.find(layer=>layer.id===settings.copernicusLayer),layers=copernicus?.layers||[];
+    sceneKey.hidden=settings.satellite!=='copernicus'||!imageryAvailable||!isSceneClassificationLayer(selectedLayer);
     const layerChoices=selectedLayer||!settings.copernicusLayer?layers:[...layers,{id:settings.copernicusLayer,label:`Unavailable layer (${settings.copernicusLayer})`}];
     layerSelect.replaceChildren(...layerChoices.map(layer=>{const option=node('option','',layer.label||layer.id);option.value=layer.id;return option;}));layerSelect.value=settings.copernicusLayer;
     if(!draftDates){from.value=settings.copernicusFrom||'';to.value=settings.copernicusTo||'';}

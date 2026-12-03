@@ -677,6 +677,21 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const data=result.empty?{type:'FeatureCollection',features:[]}:await require('./lib/routing-trails').decodeTrails(await fs.readFile(result.path),p.id,tile);
     signal.throwIfAborted();headers(res,result.empty?Math.floor(config.emptyTTL/1000):3600);res.json(data);
   }));
+  if(routeReview)app.get('/api/routing/vegetation/:provider/plan',fileRequest(async(req,res,signal)=>{
+    const p=providerFor(req,'vector'),{vegetationBounds,planVegetationTiles}=require('./lib/routing-vegetation');
+    const bounds=vegetationBounds(req.query.bounds),plan=await planVegetationTiles(bounds,p,nativeZoom,{signal});
+    signal.throwIfAborted();headers(res,3600);res.json(plan);
+  }));
+  if(routeReview)app.get('/api/routing/vegetation/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
+    const p=providerFor(req,'vector'),tile=coordinates(req,p),{vegetationBounds,decodeVegetation,LAYERS}=require('./lib/routing-vegetation');
+    const bounds=vegetationBounds(req.query.bounds);
+    if(!LAYERS[p.id]||tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid vegetation source or zoom',400);
+    if(p.tileMap&&await nativeZoom(p,tile)!==tile.z)throw httpError('Vegetation coverage changed; reload and retry',409);
+    const result=await vectorTile(p,tile);signal.throwIfAborted();
+    if(result.empty)throw httpError('Mapped vegetation tile is unavailable',422);
+    const data=await decodeVegetation(await fs.readFile(result.path),p.id,tile,bounds);
+    signal.throwIfAborted();headers(res,3600);res.json(data);
+  }));
   app.get('/vector/:provider/:z/:x/:y.pbf', vector);
   app.get('/vector/:z/:x/:y.pbf', vector);
   app.get('/raster/:profile/:provider/:z/:x/:y.png', raster);
