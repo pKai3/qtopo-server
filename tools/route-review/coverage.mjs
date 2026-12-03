@@ -28,6 +28,12 @@ export function hasWaterCoverage(c) {
       &&/^[a-f0-9]{64}$/.test(record.sha256||'')));
   return !!c.files?.['water.geojson']&&!!water&&contains(water.coverageBounds,c.bounds)&&(water.featureCount>0||completeEmpty||completeTiles);
 }
+function waterProviderUnavailable(c) {
+  const status=c.waterCoverage;
+  return !c.water&&!c.files?.['water.geojson']&&c.source?.id==='mapterhorn'
+    &&status?.state==='unavailable'&&status.reason==='no-provider'&&contains(status.coverageBounds,c.bounds)
+    &&![[-139,48,-110,60],[138,-29.5,155,-9],[140.9,-37.6,154,-28.15]].some(bounds=>contains(bounds,c.bounds));
+}
 
 // Send ranges, not a shortened copy of the recording. The server reconstructs
 // every selected original point and retains coverage for all selected sections.
@@ -49,7 +55,9 @@ export function coveragePlan(c,sections,data,{outsideAttempt=false}={}) {
       if(missingTerrain)break;
     }
   }
-  const missingWater=!hasWaterCoverage(c);
+  // A validated no-provider result cannot be repaired by downloading again.
+  // Keep hasWaterCoverage false so the UI still reports absent water barriers.
+  const missingWater=!hasWaterCoverage(c)&&!waterProviderUnavailable(c);
   return {caseId:c.id,revision:c.assetRevision,key,request,needs:!!sections.length&&(missingTerrain||missingWater||outsideAttempt),missingTerrain,missingWater,outsideAttempt};
 }
 

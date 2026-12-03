@@ -9,10 +9,11 @@ export const MAX_ROUTE_METRES = 500000;
 export const isEndpointCase = c => c.kind === 'endpoints';
 export const sourceResolution = c => c.source.resolutionKind==='tile-grid'?`Mapterhorn DEM (${Number(c.source.nativeSpacingMetres.toFixed(1))} m grid)`:`${c.source.nativeSpacingMetres} m DEM`;
 export const contourIntervals = c => [1, 5, 10].map(n => n * (c.contourIntervalMetres ?? 1));
-export function visibleContourInterval(c, zoom, requested) {
+export function visibleContourInterval(c, zoom, requested='auto') {
   const levels=c.contourLevels??[{minZoom:12,intervalMetres:50},{minZoom:14,intervalMetres:10},{minZoom:15,intervalMetres:1}];
   const available=levels.filter(level=>zoom>=level.minZoom).sort((a,b)=>a.minZoom-b.minZoom).at(-1);
-  return zoom<(c.contourMinZoom??12)||!available?null:Math.max(available.intervalMetres,requested);
+  const interval=requested==='auto'?(c.contourIntervalMetres??1):requested;
+  return zoom<(c.contourMinZoom??12)||!available?null:Math.max(available.intervalMetres,interval);
 }
 
 export function sectionEndpoints(c, section, recording) {

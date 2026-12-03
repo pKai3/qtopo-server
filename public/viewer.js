@@ -1,4 +1,4 @@
-import {createMapOverlays,isBasemap,hillshadeProfile} from './map-overlays.mjs';
+import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from './map-overlays.mjs';
 import {attachOverlayControls} from './overlay-controls.mjs';
 import {overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from '/vendor/maplibre/maplibre-gl.mjs';
@@ -42,8 +42,22 @@ import {attachMapTerrain} from './map-terrain.mjs';
     $('profile').value = profile.id;
     let overlays;
     const initialOverlays=basemapOverlaySettings(profile,overlaysFromParams(params),{initial:true,mode:params.get('mode'),params});
-    const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,heatmapSources:catalog.heatmapSources,onChange:()=>{if(selection)void switchStyle();}});
+    let satelliteWatcher;
+    const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,heatmapSources:catalog.heatmapSources,satelliteSources:catalog.satelliteSources,onChange:()=>{if(selection)void switchStyle();},onRefreshSatelliteSources:async()=>{
+      const response=await fetch('/api/providers?refreshSatellite=1',{cache:'no-store',signal:AbortSignal.timeout(10000)});
+      if(!response.ok)throw new Error('Could not refresh Copernicus layers.');
+      const fresh=await response.json(),failed=fresh.satelliteSources?.find(source=>source.id==='copernicus'&&source.refreshFailed);
+      if(failed)throw new Error(failed.setupHint||'Could not refresh Copernicus layers.');
+      if(!Array.isArray(fresh.satelliteSources))throw new Error('Could not read the refreshed layer list.');
+      catalog.satelliteSources=fresh.satelliteSources;watchImagerySources();return fresh.satelliteSources;
+    }});
     let selection, currentStyle, currentBase, shownRelief, reliefChanged=false, revision = 0, stateSelector;
+    function watchImagerySources(){
+      satelliteWatcher?.stop();satelliteWatcher=watchSatelliteSources(catalog.satelliteSources,{onSources:sources=>{
+        catalog.satelliteSources=sources;overlayControls.setSatelliteSources(sources);if(selection)void switchStyle();
+      }});
+    }
+    watchImagerySources();
     const requestedRasterTiles=new Map();
     $('mode').value = params.get('mode') === 'raster' ? 'raster' : 'vector';
     provider = providerForPreviewMode(catalog.providers, provider, $('mode').value);
@@ -87,12 +101,18 @@ import {attachMapTerrain} from './map-terrain.mjs';
         return {url};
       } });
     activeMap=map;
+    map.on('remove',()=>satelliteWatcher?.stop());
     attachRegionalTileRefresh(map);
-    overlays=createMapOverlays(map);
+    let heatmapNotice='';
+    overlays=createMapOverlays(map,{onSatelliteAcquisition:info=>overlayControls.setSatelliteAcquisition(info),onHeatmapStatus:message=>{
+      if(message){$('status').textContent=message;$('status').className='error';}
+      else if($('status').textContent===heatmapNotice){$('status').textContent='';$('status').className='';}
+      heatmapNotice=message;
+    }});
     const applyOverlays=async()=>{if(!selection)return;const selected=selection,value=basemapDisplayOverlays(selected.provider,overlayControls.value);try{
       const providerId=selected.provider.id==='auto'&&value.hillshade!=='compute'?(await loadStateSelector())(map.getCenter()):selected.provider.id;
       if(selection!==selected)return;
-      return await overlays.update({provider:providerId,...value,profiles:catalog.profiles,heatmapSources:catalog.heatmapSources});
+      return await overlays.update({provider:providerId,...value,profiles:catalog.profiles,heatmapSources:catalog.heatmapSources,satelliteSources:catalog.satelliteSources});
     }catch(error){$('status').textContent=error.message;$('status').className='error';}};
     function loadStateSelector(){return stateSelector ||= fetch('/assets/basemap-regions.geojson').then(async response=>{
       if(!response.ok)throw new Error('Could not load the state boundary.');return createStateSelector(await response.json());
@@ -188,7 +208,7 @@ import {attachMapTerrain} from './map-terrain.mjs';
       }
     }
     map.on('style.load', () => { applyLayers(); showRegions();applyOverlays(); });
-    map.on('error', e => {console.error(e.error); $('status').textContent = e.sourceId==='strava-heatmap'?'Strava overlay could not load. Try again shortly.':'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
+    map.on('error', e => {if(e.sourceId==='strava-heatmap')return;console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
     attachMapCoordinates({ map, element: $('coordinates') });
     map.on('moveend', () => {
       // Selective refresh only touches visible tiles. On the next pan, discard

@@ -6,8 +6,146 @@ function fakeMap(){
   return {style,added,getStyle:()=>style,getLayer:id=>style.layers.find(l=>l.id===id),getSource:id=>style.sources[id],
     addSource(id,s){style.sources[id]=structuredClone(s);added.push(id);},removeSource(id){delete style.sources[id];},
     addLayer(l,before){const i=style.layers.findIndex(l=>l.id===before);if(i<0)style.layers.push(l);else style.layers.splice(i,0,l);},
+    moveLayer(id,before){const layer=this.getLayer(id);this.removeLayer(id);this.addLayer(layer,before);},
     removeLayer(id){style.layers=style.layers.filter(l=>l.id!==id);},setPaintProperty(id,k,v){this.getLayer(id).paint[k]=v;}};
 }
+
+function recoveryMap(){
+  const listeners=new Map(),timers=new Map(),messages=[],refreshes=[];
+  let source={tiles:['/strava/one/{z}/{x}/{y}.png']},serial=0;
+  const map={getSource:()=>source,on:(event,fn)=>listeners.set(event,fn),off:event=>listeners.delete(event),refreshTiles:id=>refreshes.push(id)};
+  const event=(name,overrides={})=>listeners.get(name)?.({sourceId:'strava-heatmap',source:{tiles:source?.tiles},...overrides});
+  return {map,messages,refreshes,listeners,timers,event,get source(){return source;},set source(next){source=next;},
+    options:{onStatus:text=>messages.push(text),schedule:(fn,delay)=>{const key=++serial;timers.set(key,{fn,delay});return key;},cancel:key=>timers.delete(key)},
+    retry(){const [key,timer]=timers.entries().next().value;timers.delete(key);timer.fn();},
+  };
+}
+
+test('Strava tile error bursts trigger one bounded retry and successful replacement clears the warning',async()=>{
+  const {createHeatmapRecovery}=await import('../public/map-overlays.mjs'),fixture=recoveryMap();
+  const control=createHeatmapRecovery(fixture.map,fixture.options);control.update(fixture.source);
+  for(const key of [1,2,3])fixture.event('error',{error:{status:502},tile:{tileID:{key}}});
+  assert.equal(fixture.timers.size,1);assert.equal([...fixture.timers.values()][0].delay,1000);
+  fixture.retry();assert.deepEqual(fixture.refreshes,['strava-heatmap']);
+  fixture.event('sourcedata',{sourceDataType:'content',isSourceLoaded:true,tile:{state:'loaded',tileID:{key:3}}});
+  assert.equal(fixture.messages.at(-1),'');assert.equal(fixture.timers.size,0);
+  control.dispose();assert.equal(fixture.listeners.size,0);
+});
+
+test('persistent Strava failures remain visible after two retries and unrelated successful tiles do not hide them',async()=>{
+  const {createHeatmapRecovery}=await import('../public/map-overlays.mjs'),fixture=recoveryMap();
+  const control=createHeatmapRecovery(fixture.map,fixture.options);control.update(fixture.source);
+  for(let attempt=0;attempt<3;attempt++) {
+    fixture.event('error',{error:{status:503},tile:{tileID:{key:1}}});
+    fixture.event('sourcedata',{sourceDataType:'content',isSourceLoaded:true,tile:{state:'loaded',tileID:{key:2}}});
+    assert.notEqual(fixture.messages.at(-1),'');
+    if(attempt<2)fixture.retry();
+  }
+  assert.equal(fixture.refreshes.length,2);assert.equal(fixture.timers.size,0);assert.match(fixture.messages.at(-1),/off and on/);
+  fixture.event('sourcedata',{sourceDataType:'content',isSourceLoaded:true,tile:{state:'loaded',tileID:{key:1}}});
+  assert.equal(fixture.messages.at(-1),'');control.dispose();
+});
+
+test('Strava retries and late errors cannot survive a source change, switching off or style replacement',async()=>{
+  const {createHeatmapRecovery}=await import('../public/map-overlays.mjs'),fixture=recoveryMap();
+  const control=createHeatmapRecovery(fixture.map,fixture.options);control.update(fixture.source);
+  const old=fixture.source;fixture.event('error',{error:{status:502}});assert.equal(fixture.timers.size,1);
+  fixture.source={tiles:['/strava/two/{z}/{x}/{y}.png']};control.update(fixture.source);
+  assert.equal(fixture.timers.size,0);assert.equal(fixture.messages.at(-1),'');
+  fixture.event('error',{source:old,error:{status:502}});assert.equal(fixture.timers.size,0);
+  fixture.event('error',{error:{status:502}});control.update(null);
+  fixture.event('error',{error:{status:502}});assert.equal(fixture.timers.size,0);assert.equal(fixture.messages.at(-1),'');
+  control.update(fixture.source);fixture.event('error',{error:{status:502}});fixture.source=null;fixture.event('styledata');
+  assert.equal(fixture.timers.size,0);assert.equal(fixture.messages.at(-1),'');control.dispose();
+});
+
+test('Strava authorization failures are reported without automatic retries',async()=>{
+  const {createHeatmapRecovery}=await import('../public/map-overlays.mjs'),fixture=recoveryMap();
+  const control=createHeatmapRecovery(fixture.map,fixture.options);control.update(fixture.source);
+  fixture.event('error',{error:{status:403}});assert.equal(fixture.timers.size,0);assert.match(fixture.messages.at(-1),/selected heatmap source/);
+  control.dispose();
+});
+
+test('satellite imagery blends above regional fills while contours, routes and labels remain above it',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const map=fakeMap();map.style.metadata={'qtopo:combined':true};
+  map.style.sources={base:{type:'vector',tiles:['/base/{z}/{x}/{y}.pbf']},route:{type:'geojson',data:{type:'FeatureCollection',features:[]}}};
+  map.style.layers=[{id:'land',type:'fill',source:'base'},{id:'contours',type:'line',source:'base'},
+    {id:'regional-land',type:'fill',source:'base'},{id:'roads',type:'line',source:'base'},
+    {id:'labels',type:'symbol',source:'base'},{id:'route',type:'line',source:'route'}];
+  const original=map.style.layers.map(layer=>layer.id),controller=createMapOverlays(map);
+  const sources=[{id:'world-imagery',label:'World Imagery',available:true,tiles:['/satellite/world-imagery/{z}/{x}/{y}.jpg'],tileSize:256,maxzoom:23,attribution:'Esri'},
+    {id:'copernicus',label:'Copernicus',available:false,tiles:[]}];
+  await controller.update({satellite:'world-imagery',satelliteSources:sources,satelliteOpacity:.45,heatmap:false});
+  const source=map.getSource('satellite-imagery');assert.equal(source.maxzoom,23);assert.equal(source.attribution,'Esri');
+  assert.deepEqual(map.style.layers.map(layer=>layer.id),['land','regional-land','satellite-imagery','contours','roads','labels','route']);
+  assert.equal(map.getLayer('satellite-imagery').paint['raster-opacity'],.45);
+  let moves=0;const moveLayer=map.moveLayer;map.moveLayer=function(...args){moves++;return moveLayer.apply(this,args);};
+  await controller.update({satelliteOpacity:.25});assert.equal(map.getSource('satellite-imagery'),source,'opacity reuses loaded tiles');assert.equal(moves,0,'opacity changes do not reorder the basemap');
+  await controller.update({satellite:'off'});assert.equal(map.getSource('satellite-imagery'),undefined);assert.deepEqual(map.style.layers.map(layer=>layer.id),original);
+  await controller.update({satellite:'copernicus'});assert.equal(map.getSource('satellite-imagery'),undefined,'unconfigured Copernicus never falls back silently');
+});
+
+test('Copernicus layers and date/cloud filters change imagery tiles while opacity and basemap changes preserve choices',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const {overlaySettings,overlaysToParams,overlaysFromParams,satelliteTileURLs}=await import('../public/heatmap-options.mjs');
+  const {basemapOverlaySettings}=await import('../public/preview.mjs');
+  const source={id:'copernicus',label:'Copernicus',available:true,tiles:['/satellite/copernicus/{z}/{x}/{y}.png?v=config'],tileSize:256,minzoom:6,maxzoom:16,
+    layers:[{id:'TRUE-COLOR',label:'True colour'},{id:'NDSI',label:'Snow index'}],defaultLayer:'TRUE-COLOR'};
+  const value=overlaySettings({satellite:'copernicus',satelliteOpacity:.68,copernicusLayer:'NDSI',copernicusFrom:'2026-06-01',copernicusTo:'2026-08-31',copernicusCloudCover:15});
+  assert.deepEqual(overlaysFromParams(overlaysToParams(new URLSearchParams(),value)),value);
+  assert.deepEqual(overlaysFromParams(overlaysToParams(new URLSearchParams(),{...value,satellite:'off'})),{...value,satellite:'off'});
+  assert.equal(basemapOverlaySettings({id:'default'},value),value);
+  const map=fakeMap(),controller=createMapOverlays(map);await controller.update({...value,satelliteSources:[source],heatmap:false});
+  const first=map.getSource('satellite-imagery'),url=first.tiles[0];assert.match(url,/v=config/);assert.match(url,/layer=NDSI/);assert.match(url,/from=2026-06-01/);assert.match(url,/to=2026-08-31/);assert.match(url,/cloudCover=15/);
+  await controller.update({copernicusLayer:'TRUE-COLOR'});assert.notEqual(map.getSource('satellite-imagery'),first);
+  assert.equal(map.style.layers.filter(layer=>layer.id==='satellite-imagery').length,1);
+  assert.deepEqual(satelliteTileURLs(source,{...value,copernicusFrom:'2026-09-01'}),[],'reversed ranges cannot send requests');
+  assert.deepEqual(satelliteTileURLs(source,{...value,copernicusLayer:'NOT-CONFIGURED'}),[],'only configured layers are requested');
+  const latest=satelliteTileURLs(source,{satellite:'copernicus'})[0];assert.match(latest,/layer=TRUE-COLOR/);assert.match(latest,/from=&to=$/,'Latest overrides a server default date window');
+});
+
+test('satellite survives style replacement and keeps new shading ordered when it is switched off',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const map=fakeMap(),controller=createMapOverlays(map),satelliteSources=[{id:'world-imagery',available:true,tiles:['/imagery/{z}/{x}/{y}.jpg']}];
+  map.style.layers.unshift({id:'land',type:'fill',source:'base'});
+  await controller.update({satellite:'world-imagery',satelliteSources,heatmap:false});
+  await controller.update({hillshade:'light'});await controller.update({satellite:'off'});
+  assert.deepEqual(map.style.layers.map(layer=>layer.id),['land','world-hillshade','labels']);
+  await controller.update({satellite:'world-imagery'});
+  map.style.sources={};map.style.layers=[{id:'other-land',type:'fill',source:'base'},{id:'other-labels',type:'symbol',source:'base'}];
+  await controller.update();assert.ok(map.getLayer('satellite-imagery'));
+  await controller.update({satellite:'off'});assert.deepEqual(map.style.layers.map(layer=>layer.id),['other-land','world-hillshade','other-labels']);
+});
+
+test('processed Strava and study geometry remain above satellite and restore on Off',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const map=fakeMap(),controller=createMapOverlays(map),satelliteSources=[{id:'world-imagery',available:true,tiles:['/imagery/{z}/{x}/{y}.jpg']}];
+  map.style.sources={land:{type:'vector'},'strava-processed':{type:'raster'},'study-downloads':{type:'geojson'}};
+  map.style.layers=[{id:'land',type:'fill',source:'land'},{id:'contours',type:'line',source:'land'},
+    {id:'strava-processed',type:'raster',source:'strava-processed'},{id:'labels',type:'symbol',source:'land'},
+    {id:'study-download-fill',type:'fill',source:'study-downloads'},{id:'study-boundary',type:'line',source:'study-downloads'}];
+  const original=map.style.layers.map(layer=>layer.id);
+  await controller.update({satellite:'world-imagery',satelliteSources,heatmap:false});
+  const ids=map.style.layers.map(layer=>layer.id),image=ids.indexOf('satellite-imagery');
+  for(const id of ['contours','strava-processed','labels','study-download-fill','study-boundary'])assert.ok(ids.indexOf(id)>image,id+' stays above satellite');
+  await controller.update({satellite:'off'});assert.deepEqual(map.style.layers.map(layer=>layer.id),original);
+});
+
+test('pending satellite catalogs self-populate and polling stops when ready or cancelled',async()=>{
+  const {watchSatelliteSources}=await import('../public/map-overlays.mjs');
+  const queue=[],updates=[],pending=[{id:'copernicus',pending:true,available:false}],ready=[{id:'copernicus',available:true,tiles:['/imagery.png']}];
+  const schedule=fn=>{queue.push(fn);return fn;},cancel=fn=>{const index=queue.indexOf(fn);if(index>=0)queue.splice(index,1);};
+  watchSatelliteSources(ready,{schedule,cancel});assert.equal(queue.length,0,'ordinary catalogs make no extra requests');
+  let attempts=0;watchSatelliteSources(pending,{schedule,cancel,onSources:value=>updates.push(value),fetchCatalog:async()=>({satelliteSources:++attempts===1?pending:ready})});
+  assert.equal(queue.length,1);await queue.shift()();assert.equal(queue.length,1);await queue.shift()();assert.equal(queue.length,0);assert.deepEqual(updates,[pending,ready]);
+  const watcher=watchSatelliteSources(pending,{schedule,cancel});watcher.stop();assert.equal(queue.length,0);
+  watchSatelliteSources(pending,{schedule,cancel,onSources:value=>updates.push(value),fetchCatalog:async()=>{throw Error('offline');}});
+  for(let i=0;i<3;i++)await queue.shift()();assert.equal(queue.length,0);assert.equal(updates.at(-1)[0].pending,false);assert.match(updates.at(-1)[0].setupHint,/retry/);
+  watchSatelliteSources(ready.map(source=>({...source,pending:true})),{schedule,cancel,onSources:value=>updates.push(value),fetchCatalog:async()=>{throw Error('offline');}});
+  for(let i=0;i<3;i++)await queue.shift()();
+  assert.equal(updates.at(-1)[0].available,true,'a failed layer refresh does not discard working imagery');assert.equal(updates.at(-1)[0].refreshFailed,true);
+});
 test('Mapterhorn hillshade caps DEM detail, preserves its cached source and has no raster export URL',async()=>{
   const {createMapOverlays}=await import('../public/map-overlays.mjs');
   const {overlaySettings,overlaysFromParams,overlaysToParams}=await import('../public/heatmap-options.mjs');
@@ -172,6 +310,8 @@ test('raster previews place cached labels above every overlay and retain them wh
   assert.equal(map.getSource('topo-labels'),labels);assert.equal(map.added.length,sources);
   assert.equal(splitRasterLabels({type:'vector'},{hillshade:'light'}),true);
   assert.equal(splitRasterLabels({type:'vector'},{hillshade:'off',heatmap:false}),false);
+  assert.equal(splitRasterLabels({type:'vector'},{hillshade:'off',heatmap:false,satellite:'world-imagery'}),true,'satellite alone keeps raster-preview labels above imagery');
+  assert.equal(splitRasterLabels({type:'vector'},{hillshade:'off',heatmap:false,satellite:'off'}),false);
   assert.equal(splitRasterLabels({type:'raster'},{hillshade:'light'}),false,'external raster images already contain their labels');
   assert.deepEqual(Object.keys(rasterPreviewStyle(options).sources),['topo'],'no overlay keeps the normal single tile');
 });

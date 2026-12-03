@@ -1,0 +1,174 @@
+# Satellite imagery
+
+The **Satellite imagery** controls in Map and Routing offer **Off**, **World
+Imagery**, and **Copernicus**, with opacity. These controls change the display.
+Separate routing consideration controls can use Copernicus water and vegetation
+indices, with the same selected dates and cloud limit. They do not replace the
+routing DEM or mapped water and glacier boundaries.
+
+World Imagery works without configuration. It uses the public Esri
+[World Imagery item](https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9)
+and its [MapServer](https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer),
+with 256-pixel JPEG tiles at levels 0–23. Local imagery detail varies. QTopo
+retains attribution and fetches viewed tiles on demand; this is not an offline
+imagery export feature.
+
+## Enable Copernicus
+
+1. Register or sign in to the [Copernicus Data Space Ecosystem](https://dataspace.copernicus.eu/).
+2. Open the [Sentinel Hub Dashboard Configuration Utility](https://shapps.dataspace.copernicus.eu/dashboard/#/configurations).
+   Create a configuration, or use the existing Simple WMS Instance.
+3. Add the imagery layers you want. Start with **Sentinel-2 L2A / True Color**;
+   add configured layers for false colour, NDVI, NDWI, NDSI, moisture, SWIR or
+   scene classification as desired. Each must have its own layer ID and script
+   in that configuration. Custom configured layers are supported too. QTopo
+   lists the actual layers from the instance, so it does not claim unsupported
+   presets are available.
+4. Copy the **Instance ID** into the server's `COPERNICUS_INSTANCE_ID` environment
+   variable. Set `COPERNICUS_LAYER` to the preferred default layer ID if it is
+   not `TRUE-COLOR` (the Simple Sentinel-2 L2A template uses `TRUE_COLOR`).
+   Recreate/restart the container with those settings.
+
+**An OAuth client or client secret is not needed for this OGC integration.**
+The configuration instance ID authenticates these requests, according to the
+[CDSE OGC documentation](https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/OGC.html#configuration-instance-and-authentication).
+Keep the instance ID in server configuration. The browser sees same-origin
+QTopo URLs, not the CDSE instance URL; no separate browser CORS setup is needed
+for this proxy. The configured account's OGC usage limits still apply.
+
+The minimum value needed from the account owner is the **Instance ID**. The
+optional default **layer ID** helps select True Color initially. QTopo discovers
+layer IDs and titles through `GetCapabilities`, caching the catalog for one
+minute. Reload after that interval, or use the refresh icon beside the layer
+selector to discover dashboard changes immediately. Refreshes share an active
+request and are limited to one request per five seconds. A slow discovery
+returns a pending catalog within two seconds while the lookup continues, so it
+cannot delay the rest of the map. Known layers remain usable during refresh or
+an upstream failure. If initial discovery fails, Copernicus remains unavailable
+while World Imagery and the rest of the map remain usable.
+
+## Server settings
+
+```env
+COPERNICUS_INSTANCE_ID=your-configuration-instance-uuid
+COPERNICUS_LAYER=TRUE-COLOR
+COPERNICUS_MAX_CLOUD=20
+# Optional default date range; blank means newest suitable imagery in the last 90 days.
+COPERNICUS_TIME=
+# Optional explicit list instead of automatic capabilities discovery.
+# COPERNICUS_LAYERS=[{"id":"TRUE-COLOR","label":"True colour"},{"id":"NDVI","label":"Vegetation"}]
+```
+
+`COPERNICUS_LAYERS` accepts a JSON array of unique layer IDs or `{id,label}`
+objects. Use it only for layers configured in the instance. Without it, all
+named imagery layers in the capabilities response are available. When the
+preferred default is absent, a True Color layer is preferred, then the first
+available layer.
+
+The map controls select a layer, date range and maximum cloud cover. Supply
+both dates, or use **Latest** (both blank) for the newest qualifying imagery in
+the last **90 UTC calendar days**, including today. Latest sends an explicit
+rolling date range, overriding any narrow absolute dates saved in the layer's
+dashboard configuration. It does not search the entire archive. If no suitable
+scene exists in that period, select a wider date range or raise the cloud limit.
+The installed imagery URL fixes a shared UTC-hour cutoff. Latest is resolved
+against that cutoff, so adjacent tiles and capture-date checks use the same
+time window; refreshing the map catalog makes newer acquisitions eligible.
+For example,
+`COPERNICUS_TIME=2026-06-01/2026-08-31` sets a default summer range; individual
+map selections can override it. The service chooses the newest qualifying
+scenes in the range. The cloud percentage is a **scene average**, not a promise
+that the current viewport is cloud-free. For a stable cloudless view, configure
+a supported cloudless mosaic collection as an additional layer.
+
+The [WMS documentation](https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/OGC/WMS.html)
+defines date-range behavior, and the
+[additional parameters documentation](https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/OGC/AdditionalRequestParameters.html)
+defines `MAXCC` and scene priority. No arbitrary evalscript or upstream URL can
+be supplied through the browser; custom visualizations belong in the trusted
+CDSE configuration.
+
+## Routing inputs
+
+Copernicus routing requires a configured **Sentinel-2 L2A** layer with scene
+classification (SCL), normally `TRUE_COLOR`. It does not require separate NDWI
+or NDVI dashboard layers. QTopo uses a fixed server-side evalscript to compute
+NDWI from B03/B08 and NDVI from B08/B04. It never derives routing values from
+the colours of the displayed imagery. NDVI is a greenness measure, not a direct
+measurement of vegetation density or walkability; NDWI is a potential-water
+indicator, not a replacement for mapped water boundaries.
+
+The numeric request uses the imagery controls' date range, cloud limit and
+shared UTC-hour cutoff. These dates describe the selected mosaic window, not
+the acquisition date of every pixel. Turning the display overlay off or choosing
+a different visualisation does not disable an enabled routing consideration.
+Changing the dates or cloud limit changes the routing input identity.
+
+The server's fixed RGBA recipe, `s2l2a-indices-v2`, encodes NDWI and NDVI in red
+and green (`index = channel / 127.5 - 1`), SCL in blue, and validity in alpha.
+Opaque SCL 4/5/6 pixels provide numeric indices. Opaque SCL 11 pixels represent
+observed snow/ice only; their red and green channels are not indices. Transparent
+pixels represent unknown, cloud, shadow or missing data and are never treated
+as dry ground. Mapped glaciers suppress the satellite water penalty, and
+observed snow/ice does not become a water penalty.
+
+The study is covered completely using 256-pixel Mercator tiles at zoom 13, or
+zoom 12 when necessary to stay within 64 tiles. Larger areas require a smaller
+study; missing requests fail explicitly. Coverage counts include only the study
+area. A study with no clear or snow/ice observations asks for different dates or
+cloud settings instead of silently omitting the enabled input. Partial unknown
+coverage is retained for the routing engine to handle explicitly.
+
+B03/B04/B08 are 10 m source bands; SCL is 20 m. The output grid spacing also
+depends on latitude and chosen tile zoom. Resampling uses nearest neighbours;
+the output's channel precision does not imply finer satellite resolution. See
+the official [Sentinel-2 L2A bands and classification](https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Data/S2L2A.html)
+and [evalscript request parameters](https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/OGC/AdditionalRequestParameters.html).
+
+## Delivery and caching
+
+`GET /api/providers` publishes a `satelliteSources` array. The Copernicus entry
+includes `layers`, `defaultLayer` and `defaults: {from,to,cloudCover}`, plus a
+setup hint when unavailable. Tiles are served from:
+
+- `/satellite/world-imagery/{z}/{x}/{y}.jpg`
+- `/satellite/copernicus/{z}/{x}/{y}.png?layer=NDVI&from=2026-06-01&to=2026-08-31&cloudCover=20`
+
+`GET /api/providers?refreshSatellite=1` requests fresh layer discovery with the
+same bounded response time. The source reports `pending` while fetching or
+`refreshFailed` with a setup hint after failure. Explicit `COPERNICUS_LAYERS`
+configuration remains authoritative and does not perform discovery.
+
+The Copernicus catalog's `routingEnvironment` descriptor gives the numeric
+tile template, recipe, layer and tile limits. Numeric tiles use
+`/satellite/copernicus-environment/{z}/{x}/{y}.png`, with the descriptor's
+revision/cutoff and validated dates/cloud filter. `X-QTopo-Environment` contains
+the recipe, clear/snow/observed pixel counts, time selection and actual PNG hash.
+The browser checks these before supplying tiles to the routing engine. Numeric
+tiles have a separate cache namespace from display imagery; requests never
+accept a browser-supplied evalscript or arbitrary upstream URL.
+
+Copernicus uses fixed-origin WMS 1.3.0 requests in EPSG:3857, 256-pixel PNGs,
+zoom 6–16, and the instance's configured processing. Higher map zooms enlarge
+the final source zoom; this does not imply finer satellite measurements. Layer,
+dates (including UTC day rollover for Latest), cloud filter and instance each
+contribute to the cache identity. Requests
+are bounded and validated; upstream errors and XML error documents are not
+saved as imagery. The instance ID is omitted from request logging.
+
+The capture-date label describes the point at the **map centre**, not the whole
+mosaic. The matching `.json` endpoint retains the image URL's complete query
+and adds `i` and `j` (pixel coordinates 0–255). It queries WMS `GetFeatureInfo`,
+then verifies the reported date by rendering that day with the same layer,
+cloud filter, tile geometry and cutoff. The date is shown only when that image
+matches the cached PNG or its queried pixel. Verification images are cached,
+and metadata identity includes the cached PNG's hash. Temporal composites,
+missing cached pixels, unsupported metadata and mismatches return
+`status: "unavailable"`; confirmed transparent pixels return `"no-data"`.
+Upstream errors remain HTTP errors. A mosaic may show a different date at
+another point. See the official
+[WMS feature-info documentation](https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/OGC/WMS.html).
+
+Viewed World Imagery tiles are cached for 72 hours and Copernicus tiles for 24
+hours in the existing disposable resource cache. Browser retention is at most
+one hour. These files share the normal cache-size and free-space limits.

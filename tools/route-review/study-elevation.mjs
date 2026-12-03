@@ -1,0 +1,29 @@
+// Planned acquisition only: survey discovery and numeric coverage validation
+// still run during preparation. Keep these bounds/priorities aligned with
+// selected_dem_source and regional discovery in prepare-route-study.py.
+const datasets=[
+  {id:'canada-mrdem-30',name:'NRCan MRDEM30',bounds:[-139,48,-110,60],
+    url:'https://open.canada.ca/data/en/dataset/18752265-bda3-498c-a4ba-9dfe68cb98da',resolution:'30 m',note:'30 m terrain; coverage checked during preparation.'},
+  {id:'qld',name:'Queensland elevation surveys',bounds:[138,-29.5,155,-9],
+    url:'https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/DEM_TimeSeries_AllUsers/ImageServer',resolution:'1 m public surveys; availability checked during preparation',note:'Survey and coverage selected during preparation.'},
+  {id:'nsw',name:'NSW elevation',bounds:[140.9,-37.6,154,-28.15],
+    url:'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_5M_Elevation/ImageServer',resolution:'nominal 5 m',note:'Coverage checked during preparation.'},
+  {id:'mapterhorn',name:'Mapterhorn',url:'https://mapterhorn.com/data-access/',
+    resolution:'varies by location; 30 m global baseline, finer local data',
+    links:[{name:'Coverage',url:'https://mapterhorn.com/coverage/'},{name:'Source attribution',url:'https://mapterhorn.com/attribution/'}],
+    note:'Global terrain; underlying resolution varies by location.'},
+];
+const valid=b=>Array.isArray(b)&&b.length===4&&b.every(Number.isFinite)&&b[0]<b[2]&&b[1]<b[3]
+  &&b[0]>=-180&&b[2]<=180&&b[1]>-85.051129&&b[3]<85.051129;
+const contains=(a,b)=>a[0]<=b[0]&&a[1]<=b[1]&&a[2]>=b[2]&&a[3]>=b[3];
+
+export function studyElevationPlan(bounds,choice,supportedFetchProviders=[]) {
+  const area=valid(bounds),available=datasets.filter(dataset=>supportedFetchProviders.includes(dataset.id)
+    &&(!area||!dataset.bounds||contains(dataset.bounds,bounds)));
+  if(!['auto','mapterhorn'].includes(choice))return {message:'Choose an elevation dataset.',available};
+  if(choice==='auto'&&!area)return {message:'Set the route or area to see the planned Automatic dataset.',available};
+  const dataset=choice==='mapterhorn'?available.find(dataset=>dataset.id==='mapterhorn'):available[0];
+  if(!dataset)return {message:'No downloadable elevation dataset is configured for this area.',available};
+  const overlap=choice==='auto'&&dataset.id==='qld'&&available.some(item=>item.id==='nsw');
+  return {id:dataset.id,message:`Planned: ${dataset.name}. ${overlap?'Survey coverage checked during preparation; NSW elevation may be used here.':dataset.note}`,available};
+}

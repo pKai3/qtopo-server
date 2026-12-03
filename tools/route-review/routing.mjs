@@ -6,6 +6,7 @@ import {heatmapTraceSamplers,HEATMAP_INPUT_COLOR,HEATMAP_TRACE_THRESHOLD,HEATMAP
 import {createHeatmapFollowing,HEAT_FOLLOWING} from './heatmap-following.mjs';
 import {HeatStateIndex,heatStateLimit} from './heat-state-index.mjs';
 import { createWaterBarrier } from './water.mjs';
+import {createCopernicusSampler,COPERNICUS_COST_MODEL} from './environmental-costs.mjs';
 
 const MERCATOR = 6378137;
 const EARTH = 6371008.8;
@@ -22,6 +23,8 @@ const longitude = x => x / MERCATOR * 180 / Math.PI;
 const latitude = y => Math.atan(Math.sinh(y / MERCATOR)) * 180 / Math.PI;
 const validCoordinate = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)
   && Math.abs(p[0]) <= 180 && Math.abs(p[1]) < 85.051129;
+const withEnvironmentCoverage=metrics=>({...metrics,copernicusCoveragePercent:metrics.copernicusKnownLength+metrics.copernicusUnknownLength>0
+  ?100*metrics.copernicusKnownLength/(metrics.copernicusKnownLength+metrics.copernicusUnknownLength):null});
 
 class MinHeap {
   items = [];
@@ -86,7 +89,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const spacing = options.latticeSpacingMetres ?? 4;
   const configuredMaxExpanded = options.maxExpandedNodes;
   const maxLatticeNodes=options.maxLatticeNodes??2000000;
-  const settings=routingSettings({weights:{...DEFAULT_WEIGHTS,...options.weights},smoothing:options.smoothing??true,maxSlopeDegrees:options.maxSlopeDegrees,maxRouteSlopeDegrees:options.maxRouteSlopeDegrees,useTrails:options.useTrails,useHeatmap:options.useHeatmap,heatmapActivity:options.heatmapActivity,heatmapSource:options.heatmapSource,heatmapRevision:options.heatmapRevision});
+  const settings=routingSettings({...options,weights:{...DEFAULT_WEIGHTS,...options.weights},smoothing:options.smoothing??true});
   const weights=Object.freeze(settings.weights);
   const maxGroundGrade=Math.tan(radians(settings.maxSlopeDegrees));
   const maxRouteGrade=Math.tan(radians(settings.maxRouteSlopeDegrees));
@@ -95,7 +98,10 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const heatCenterAt=weights.heatmapCenter?heatSamples.center:()=>0;
   const heatCenter=v=>heatCenterAt(x0+(v.x+.5)*dx,y0+(v.y+.5)*dy);
   const heatStrengthAt=v=>heatAt(x0+(v.x+.5)*dx,y0+(v.y+.5)*dy);
-  const water=options.water===undefined?null:createWaterBarrier(options.water);
+  const water=!settings.useWater||options.water===undefined?null:createWaterBarrier(options.water);
+  const glaciers=(settings.useGlaciers||settings.useCopernicusWater)&&options.glaciers!=null?createWaterBarrier(options.glaciers):null;
+  const copernicus=settings.useCopernicusWater||settings.useCopernicusVegetation?createCopernicusSampler(options.copernicus):null;
+  const unknownCostPerMetre=Math.min(COPERNICUS_COST_MODEL.unknownMaxCostPerMetre,COPERNICUS_COST_MODEL.unknownWeightFraction*((settings.useCopernicusWater?weights.copernicusWater:0)+(settings.useCopernicusVegetation?weights.copernicusVegetation:0)));
   if (!Number.isFinite(spacing) || spacing < 1 || spacing > 20
       || (configuredMaxExpanded!==undefined&&(!Number.isInteger(configuredMaxExpanded)||configuredMaxExpanded<1||configuredMaxExpanded>MAX_EXPANDED))
       || !Number.isInteger(maxLatticeNodes)||maxLatticeNodes<16||maxLatticeNodes>2000000) {
@@ -189,7 +195,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   let generation = 0;
 
   const assumptions = Object.freeze({
-    version: 13,
+    version: 14,
     kind: trails.nodes.length||settings.useHeatmap?'provisional-terrain-and-trail-baseline':'provisional-terrain-only-baseline',
     algorithm: 'A* on an 8-neighbour lattice with 24 additional switchback headings near blocked edges, plus explicit mapped-trail edges and separate mapped-trail/Strava-following arrival states; admissible spherical ground-distance plus unavoidable net elevation-cost lower bound scaled by the lowest enabled travel multiplier; independent ordered waypoint legs',
     source: 'Float32 LE review DEM in EPSG:3857; original resolution and processing are recorded in case metadata; no recorded-line attraction or learned weights',
@@ -199,6 +205,12 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     maxExpandedNodes: configuredMaxExpanded??MAX_EXPANDED,
     budget: configuredMaxExpanded===undefined?'Shared request cap: 10,000,000 node expansions across all terrain-routed legs; straight overrides need no search budget; no partial route on exhaustion':'Explicit shared node-expansion cap across all legs of one request; no partial route on exhaustion',
     weights,
+    environment:{glaciers:{enabled:settings.useGlaciers,available:!!glaciers,polygonCount:glaciers?.polygonCount??null,costPerMetre:weights.glaciers},
+      copernicus:{waterEnabled:settings.useCopernicusWater,vegetationEnabled:settings.useCopernicusVegetation,
+        available:!!(copernicus?.validPixels||copernicus?.snowPixels),tiles:copernicus?.tileCount??0,validPixels:copernicus?.validPixels??0,snowPixels:copernicus?.snowPixels??0,unknownPixels:copernicus?.unknownPixels??0,
+        provenance:copernicus?.provenance??null,model:COPERNICUS_COST_MODEL,unknownCostPerMetre,
+        unknown:'Cloud, shadow, invalid and missing pixels have no inferred class; half of the enabled satellite weights, capped together at 2 per metre, is charged separately. SCL11 snow/ice has no spectral water, vegetation or unknown penalty.'},
+      costs:'Per-ground-metre additive penalties, including mapped trail edges. Trail and heat discounts never discount environmental costs. Exact glacier polygon intersections and satellite pixel-boundary intervals are evaluated again during smoothing and recorded scoring.'},
     costFormula: 'Leaving a mapped trail adds leaveTrail once per departure. A Strava exit adds leaveHeatmap only after roughly 24 m of longitudinal progress within about 4 m of a local trace centre above 0.4642 effective strength. Fixed 4 m spatial progress bins preserve short-edge continuity. Gaps aligned within 30 degrees of the last tangent tolerate roughly 8 m; transverse exits charge immediately once committed. Starts, required waypoints and mapped-trail edges reset Strava commitment. heatmapDepartures counts charged committed exits; disabling leaveHeatmap disables this state. Strava centre preference adds heatmapCenter times the integral of local transverse distance from the heat centre, measured in trace widths. Mapped trail edges pay trailCost times distance, ascent and descent; hillside, gully, spur and steep-grade penalties apply only off trail. Heat elsewhere multiplies terrain components by 1-(1-heatmapCost)*strength. Travel strength is at least linear alpha/255; local transverse linear-opacity mass may boost broad traces, attenuated towards the edges and capped at1. Components: distance*ground metres + ascent*cumulative rise + descent*cumulative fall + steepGrade*integral(max(0,abs(along-grade)-0.35)^2 ds) + crossSlope*integral(abs(cross-slope grade) ds) + gully*integral(local gully strength ds) + spur*integral(flank penalty ds)',
     grade: 'Rise/run in ground metres; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade',
     maxSlopeDegrees: settings.maxSlopeDegrees,
@@ -216,10 +228,10 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     validation: 'Every lattice edge and exact-anchor connector samples at at most half the smaller native pixel spacing; every touched native interpolation cell is checked for the hard ground-slope limit and complete elevation support, including diagonal corners',
     anchors: 'Exact start, end and required waypoints in supplied order; native-verified connectors to nearby lattice nodes; no straight-line fallback. Explicit user-selected straight legs bypass search and checks only between their two anchors.',
     nativeMissingCells: missingCells,
-    water: water?`Mapped water is a hard vector barrier (${water.polygonCount} polygon parts). Shoreline intersections, anchors, lattice edges and smoothed edges are rejected; island holes remain land. No automatic bridge or ford exceptions. Explicit straight-line overrides bypass the barrier only on the chosen legs.`:'Water polygons were not supplied for this case; no water exclusion is available.',
+    water: !settings.useWater?'Mapped-water avoidance is disabled.':water?`Mapped water is a hard vector barrier (${water.polygonCount} polygon parts). Shoreline intersections, anchors, lattice edges and smoothed edges are rejected; island holes remain land. No automatic bridge or ford exceptions. Explicit straight-line overrides bypass the barrier only on the chosen legs.`:'Water polygons were not supplied for this case; no water exclusion is available.',
     straightOverrides: Object.freeze({legIndices:[],validation:'Explicit straight legs are user-directed geometry, not searched or terrain/water-verified. Their cost and gain/loss are excluded from verified terrain metrics.'}),
     approximation: 'Coarse lattice can miss narrow passages or better routes; native DEM noise can inflate climb cost; incomplete gully stencils omit unavailable bank pairs; crest preference requires coverage on both flanks and can miss or misclassify terrain forms',
-    limitations: 'No vegetation, verified cliff passability, water flow, land access or safety model; not a safe-route or continuous-terrain optimality claim',
+    limitations: 'Satellite indices are dated land-cover proxies, not verified vegetation passability or water depth. Glacier outlines do not establish glacier safety. No verified cliff passability, water flow, land access or safety model; not a safe-route or continuous-terrain optimality claim',
   });
 
   function sample(x, y) {
@@ -388,7 +400,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     let previousZ = sample(a.x, a.y);
     if (previousZ === null || sample(b.x, b.y) === null || !supportsPassable(a, b,onTrail,violations)) return null;
     const length = distance(a.coordinate, b.coordinate);
-    if (length < 1e-9) return { forward: 0, reverse: 0, length: 0, ascent: 0, descent: 0, maxGrade:0,maxGully:0,breakdown:{distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveHeatmap:0},trailLength:0,heatmapLength:0,heatmapDepartures:0 };
+    if (length < 1e-9) return { forward: 0, reverse: 0, length: 0, ascent: 0, descent: 0, maxGrade:0,maxGully:0,breakdown:{distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveHeatmap:0,glaciers:0,copernicusWater:0,copernicusVegetation:0,copernicusUnknown:0},trailLength:0,heatmapLength:0,heatmapDepartures:0,glacierLength:0,copernicusKnownLength:0,copernicusUnknownLength:0,copernicusSnowLength:0 };
     const px = (b.x - a.x) * dx, py = (b.y - a.y) * dy;
     const projected = Math.hypot(px, py), scale = length / projected;
     const east = px / projected, north = py / projected;
@@ -437,11 +449,17 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       spurIntegral+=(previousSpur+s)*0.5*length/terrainSteps;
       maxGully=Math.max(maxGully,g);previousGully=g;previousSpur=s;
     }
+    const glacierLength=glaciers?length*glaciers.segmentFraction(a.coordinate,b.coordinate):0;
+    const environment=copernicus?.segment([x0+(a.x+.5)*dx,y0+(a.y+.5)*dy],[x0+(b.x+.5)*dx,y0+(b.y+.5)*dy],
+      glaciers&&settings.useCopernicusWater?(from,to)=>glaciers.segmentFraction(interpolate(a,b,from).coordinate,interpolate(a,b,to).coordinate):undefined);
+    const copernicusKnownLength=length*(environment?.known??0),copernicusUnknownLength=length*(environment?.unknown??0),copernicusSnowLength=length*(environment?.snow??0);
     const breakdown={distance:weights.distance*paidLength,ascent:weights.ascent*paidAscent,descent:weights.descent*paidDescent,
-      steepGrade:weights.steepGrade*steep,crossSlope:weights.crossSlope*cross,gully:weights.gully*gullyIntegral,spur:weights.spur*spurIntegral,leaveHeatmap:0,heatmapCenter:weights.heatmapCenter*centerIntegral};
+      steepGrade:weights.steepGrade*steep,crossSlope:weights.crossSlope*cross,gully:weights.gully*gullyIntegral,spur:weights.spur*spurIntegral,leaveHeatmap:0,heatmapCenter:weights.heatmapCenter*centerIntegral,
+      glaciers:settings.useGlaciers?weights.glaciers*glacierLength:0,copernicusWater:settings.useCopernicusWater?weights.copernicusWater*length*(environment?.water??0):0,
+      copernicusVegetation:settings.useCopernicusVegetation?weights.copernicusVegetation*length*(environment?.vegetation??0):0,copernicusUnknown:unknownCostPerMetre*copernicusUnknownLength};
     const forward=Object.values(breakdown).reduce((a,b)=>a+b,0);
     return {forward,reverse:forward-breakdown.ascent-breakdown.descent+weights.ascent*paidDescent+weights.descent*paidAscent,
-      length,ascent,descent,maxGrade,maxGully,breakdown,trailLength:onTrail?length:0,heatmapLength,heatmapDepartures:0};
+      length,ascent,descent,maxGrade,maxGully,breakdown,trailLength:onTrail?length:0,heatmapLength,heatmapDepartures:0,glacierLength,copernicusKnownLength,copernicusUnknownLength,copernicusSnowLength};
   }
 
   function neighbourCost(id, next, direction) {
@@ -679,7 +697,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         return result('blocked-slope',{message:`Required anchor ${i+1} touches ground above the ${settings.maxSlopeDegrees}° slope limit. Move the anchor or change the limit; it has not been snapped automatically.`,anchorIndex:i,maxSlopeDegrees:settings.maxSlopeDegrees});
       }
       const vertices = [], waypointIndices = [0],overrides=[];
-      const metrics = { length: 0, ascent: 0, descent: 0, cost: 0,trailLength:0,trailDepartures:0,heatmapLength:0,heatmapDepartures:0,breakdown:{distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveTrail:0,leaveHeatmap:0,heatmapCenter:0} };
+      const metrics = { length: 0, ascent: 0, descent: 0, cost: 0,trailLength:0,trailDepartures:0,heatmapLength:0,heatmapDepartures:0,glacierLength:0,copernicusKnownLength:0,copernicusUnknownLength:0,copernicusSnowLength:0,breakdown:{distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveTrail:0,leaveHeatmap:0,heatmapCenter:0,glaciers:0,copernicusWater:0,copernicusVegetation:0,copernicusUnknown:0} };
       const travelSegments=[];
       const addTravel=(segments,i,mode)=>{
         const previous=segments.at(-1);
@@ -717,6 +735,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
             mode=b.trailFromPrevious?'trail':settings.useHeatmap&&edge.length>0&&edge.heatmapLength/edge.length>=HEATMAP_TRACE_THRESHOLD?'heatmap':'bushbash';
             metrics.length+=edge.length;metrics.ascent+=edge.ascent;metrics.descent+=edge.descent;
             metrics.cost+=edge.forward+weights.leaveHeatmap*departures;metrics.trailLength+=edge.trailLength;metrics.heatmapLength+=edge.heatmapLength;metrics.heatmapDepartures+=departures;
+            for(const key of ['glacierLength','copernicusKnownLength','copernicusUnknownLength','copernicusSnowLength'])metrics[key]+=edge[key];
             for(const [key,value]of Object.entries(edge.breakdown))metrics.breakdown[key]+=value;
             metrics.breakdown.leaveHeatmap+=weights.leaveHeatmap*departures;
             const wasOnTrail=j===1?trails.onTrail(a.coordinate):!!a.trailFromPrevious;
@@ -733,14 +752,14 @@ export function createTerrainRouter(grid, buffer, options = {}) {
           legMetrics.breakdown = Object.fromEntries(Object.entries(metrics.breakdown).map(([key, value]) => [key, value - before.breakdown[key]]));
           onLeg(i-1,{status:'ok',points:legVertices.map(v=>[...v.coordinate]),travelSegments:legTravel,overrides:legOverrides,
             expandedNodes:state.expanded-beforeExpanded, assumptions:requestAssumptions,
-            metrics:straight?{length:directLength-beforeDirect,ascent:null,descent:null,cost:null}:legMetrics,
-            ...(straight?{verifiedTerrainMetrics:legMetrics}:{})});
+            metrics:straight?{length:directLength-beforeDirect,ascent:null,descent:null,cost:null}:withEnvironmentCoverage(legMetrics),
+            ...(straight?{verifiedTerrainMetrics:withEnvironmentCoverage(legMetrics)}:{})});
         }
       }
       if(metrics.length+directLength>MAX_ROUTE_METRES)return result('error',{message:'Review routes are limited to 500 km; no partial route is returned.'});
       return result('ok', { points: vertices.map(v => [...v.coordinate]), waypointIndices, overrides, travelSegments,
-        metrics:overrides.length?{length:metrics.length+directLength,ascent:null,descent:null,cost:null}:metrics,
-        ...(overrides.length?{verifiedTerrainMetrics:metrics}:{}) });
+        metrics:overrides.length?{length:metrics.length+directLength,ascent:null,descent:null,cost:null}:withEnvironmentCoverage(metrics),
+        ...(overrides.length?{verifiedTerrainMetrics:withEnvironmentCoverage(metrics)}:{}) });
     } catch (error) {
       return result('error', { message: error instanceof Error ? error.message : String(error) });
     }
@@ -766,8 +785,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       let length=0;
       for(let i=1;i<points.length;i++)length+=distance(points[i-1],points[i]);
       if(length>MAX_ROUTE_METRES)return result('error',{message:'Recorded comparisons are limited to 500 km.'});
-      const metrics={length:0,ascent:0,descent:0,cost:0,trailLength:0,trailDepartures:0,heatmapLength:0,heatmapDepartures:0,
-        breakdown:{distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveTrail:0,leaveHeatmap:0,heatmapCenter:0}};
+      const metrics={length:0,ascent:0,descent:0,cost:0,trailLength:0,trailDepartures:0,heatmapLength:0,heatmapDepartures:0,glacierLength:0,copernicusKnownLength:0,copernicusUnknownLength:0,copernicusSnowLength:0,
+        breakdown:{distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveTrail:0,leaveHeatmap:0,heatmapCenter:0,glaciers:0,copernicusWater:0,copernicusVegetation:0,copernicusUnknown:0}};
       const violations=[],violationKinds=new Set();let heatState=0,wasOnTrail=trails.onTrail(vertices[0].coordinate),violationCount=0;
       for(let i=1;i<vertices.length;i++) {
         if(resets.has(i-1)){heatState=0;wasOnTrail=trails.onTrail(vertices[i-1].coordinate);}
@@ -782,6 +801,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
           heatState=heat%HEAT_FOLLOWING.stateCount;
           metrics.length+=edge.length;metrics.ascent+=edge.ascent;metrics.descent+=edge.descent;metrics.cost+=edge.forward+weights.leaveHeatmap*departures;
           metrics.trailLength+=edge.trailLength;metrics.heatmapLength+=edge.heatmapLength;metrics.heatmapDepartures+=departures;
+          for(const key of ['glacierLength','copernicusKnownLength','copernicusUnknownLength','copernicusSnowLength'])metrics[key]+=edge[key];
           for(const [key,value]of Object.entries(edge.breakdown))metrics.breakdown[key]+=value;
           metrics.breakdown.leaveHeatmap+=weights.leaveHeatmap*departures;
           if(wasOnTrail&&!onTrail){metrics.trailDepartures++;metrics.breakdown.leaveTrail+=weights.leaveTrail;metrics.cost+=weights.leaveTrail;}
@@ -790,7 +810,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         if(i%256===0||i===vertices.length-1)onProgress?.({completedSegments:i,segments:vertices.length-1});
       }
       const descriptions=[violationKinds.has('water')?'mapped water':null,violationKinds.has('ground-slope')?'the ground-slope limit':null,violationKinds.has('route-slope')?'the route-slope limit':null].filter(Boolean);
-      return result('ok',{metrics,feasible:!violations.length,violations,violationCount,
+      return result('ok',{metrics:withEnvironmentCoverage(metrics),feasible:!violations.length,violations,violationCount,
         message:descriptions.length?`The recorded line crosses ${descriptions.join(' and ')}. Cost is evaluated as plotted, but this line does not meet the current routing constraints.`:'Cost evaluated on the recorded line using the current routing settings.'});
     } catch(error) {return result('error',{message:error instanceof Error?error.message:String(error)});}
   }
@@ -830,8 +850,8 @@ export function mergeRouteLegResults(request, legs, { expandedNodes, workers = 1
       || !leg.points[0].every((v, k) => v === anchors[i][k]) || !leg.points.at(-1).every((v, k) => v === anchors[i + 1][k])) return failure('error', 'A routed leg did not preserve its exact anchors; no partial route is returned.');
   }
   const points = [], waypointIndices = [0], overrides = [], travelSegments = [];
-  const metrics = { length: 0, ascent: 0, descent: 0, cost: 0, trailLength: 0, trailDepartures: 0, heatmapLength: 0, heatmapDepartures: 0,
-    breakdown: { distance: 0, ascent: 0, descent: 0, steepGrade: 0, crossSlope: 0, gully: 0, spur: 0, leaveTrail: 0, leaveHeatmap: 0, heatmapCenter: 0 } };
+  const metrics = { length: 0, ascent: 0, descent: 0, cost: 0, trailLength: 0, trailDepartures: 0, heatmapLength: 0, heatmapDepartures: 0,glacierLength:0,copernicusKnownLength:0,copernicusUnknownLength:0,copernicusSnowLength:0,
+    breakdown: { distance: 0, ascent: 0, descent: 0, steepGrade: 0, crossSlope: 0, gully: 0, spur: 0, leaveTrail: 0, leaveHeatmap: 0, heatmapCenter: 0,glaciers:0,copernicusWater:0,copernicusVegetation:0,copernicusUnknown:0 } };
   let length = 0;
   for (let i = 0; i < legs.length; i++) {
     const leg = legs[i], offset = Math.max(0, points.length - 1), verified = leg.verifiedTerrainMetrics || leg.metrics;
@@ -857,6 +877,6 @@ export function mergeRouteLegResults(request, legs, { expandedNodes, workers = 1
   return { status: 'ok', points, waypointIndices, overrides, travelSegments, expandedNodes: totalExpanded,
     assumptions: { ...base, straightOverrides: { ...base?.straightOverrides, legIndices: overrides.map(leg => leg.legIndex) },
       execution: { mode: workers > 1 ? 'parallel-waypoint-legs' : workers ? 'sequential-waypoint-legs' : 'cached-waypoint-legs', workers, sharedSearchBudget: workers > 1 } },
-    metrics: overrides.length ? { length, ascent: null, descent: null, cost: null } : metrics,
-    ...(overrides.length ? { verifiedTerrainMetrics: metrics } : {}) };
+    metrics: overrides.length ? { length, ascent: null, descent: null, cost: null } : withEnvironmentCoverage(metrics),
+    ...(overrides.length ? { verifiedTerrainMetrics: withEnvironmentCoverage(metrics) } : {}) };
 }

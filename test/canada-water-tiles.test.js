@@ -4,7 +4,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const os=require('node:os');
 const {gzipSync}=require('node:zlib');
-const {planTiles,checkedPlan,checkedCoverage,decodeTile,decodePlan,tileBounds,SOURCE_LAYERS}=require('../scripts/canada-water-tiles');
+const {planTiles,checkedPlan,checkedCoverage,decodeTile,decodePlan,tileBounds,SOURCE_LAYERS,GLACIER_LAYERS}=require('../scripts/canada-water-tiles');
 const INDEX_SHA='a'.repeat(64);
 function leafIndex({z,x,y},leaf=1) {
   let child=leaf;
@@ -92,6 +92,23 @@ test('real Garibaldi and Banff CBMT fixtures retain published water polygons and
     assert.ok(result.features.every(f=>f.geometry.type==='Polygon'&&f.properties.sourceLayer===SOURCE_LAYERS[0]));
     assert.equal(result.proof.bytes,bytes.length);assert.match(result.proof.sha256,/^[a-f0-9]{64}$/);
   }
+});
+
+test('glacier polygons remain separate from water and keep their native outlines',async()=>{
+  const tile={z:13,x:1297,y:2780,id:'13/1297/2780',clipBounds:tileBounds({z:13,x:1297,y:2780})};
+  const bytes=await fixture([{name:SOURCE_LAYERS[0],rings:[OUTER,HOLE]},{name:GLACIER_LAYERS[0],symbol:2,rings:[HOLE.slice().reverse()]}]);
+  const water=await decodeTile(bytes,tile),ice=await decodeTile(bytes,tile,{kind:'glaciers'});
+  assert.deepEqual(water.features.map(f=>f.properties.sourceLayer),SOURCE_LAYERS.slice(0,1));
+  assert.deepEqual(ice.features.map(f=>f.properties.sourceLayer),GLACIER_LAYERS);
+  assert.equal(water.proof.sha256,ice.proof.sha256,'both collections come from exactly the same bytes');
+  const {createWaterBarrier}=await import('../tools/route-review/water.mjs');
+  const [w,s,e,n]=tileBounds(tile),point=[(w+e)/2,(s+n)/2];
+  assert.equal(createWaterBarrier({type:'FeatureCollection',features:water.features}).pointBlocked(point),false,'glacier inside island hole does not become water');
+  const real=await decodeTile(await fs.readFile(path.join(__dirname,'fixtures/canada-garibaldi-islands-z13.pbf')),tile,{kind:'glaciers'});
+  assert.equal(real.features.length,1);assert.equal(real.proof.vertexCount,58);
+  assert.equal(real.proof.sourceExtents[GLACIER_LAYERS[0]],524288);
+  const style=require('../styles/canada.style.json');
+  assert.ok(style.layers.some(l=>l.type==='fill'&&l['source-layer']===GLACIER_LAYERS[0]&&l.minzoom<=16));
 });
 
 test('actual island rings and a decoded empty tile survive the Garibaldi and divide cases',async()=>{

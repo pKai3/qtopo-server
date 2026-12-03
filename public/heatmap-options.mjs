@@ -36,29 +36,73 @@ export function heatmapURL(activity='all',color='bluered',source='global',revisi
   return `${prefix}/${activity}/${color}/{z}/{x}/{y}.png${revision?'?rev='+revision:''}`;
 }
 export const LIGHT_HILLSHADE_TILE='/overlays/hillshade/light-v3/{z}/{x}/{y}.png';
+export const isCopernicusLayer=id=>typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(id);
+export function isCopernicusDate(value) {
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const date=new Date(value+'T00:00:00Z');return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value;
+}
+export function copernicusDateError(from,to) {
+  if(!from&&!to)return '';
+  if(!from||!to)return 'Choose both dates, or use Latest.';
+  if(!isCopernicusDate(from)||!isCopernicusDate(to))return 'Enter valid imagery dates.';
+  return from>to?'From must be on or before To.':'';
+}
+export function satelliteSettings(value,source) {
+  const settings=overlaySettings(value);if(source?.id!=='copernicus')return settings;
+  const defaults=source.defaults||{},inheritDates=settings.copernicusFrom===null&&settings.copernicusTo===null;
+  return {...settings,copernicusLayer:settings.copernicusLayer||source.defaultLayer||'',
+    copernicusFrom:inheritDates?(isCopernicusDate(defaults.from)?defaults.from:''):settings.copernicusFrom||'',
+    copernicusTo:inheritDates?(isCopernicusDate(defaults.to)?defaults.to:''):settings.copernicusTo||'',
+    copernicusCloudCover:settings.copernicusCloudCover??(Number.isFinite(defaults.cloudCover)?Math.max(0,Math.min(100,Math.round(defaults.cloudCover))):20)};
+}
+export function satelliteTileURLs(source,value) {
+  if(!source?.available||!source.tiles?.length)return [];
+  if(source.id!=='copernicus')return [...source.tiles];
+  const settings=satelliteSettings(value,source),layer=settings.copernicusLayer;
+  if(!isCopernicusLayer(layer)||!source.layers?.some(item=>item.id===layer)||copernicusDateError(settings.copernicusFrom,settings.copernicusTo))return [];
+  return source.tiles.map(tile=>{
+    const [path,query]=tile.split('?'),params=new URLSearchParams(query||'');
+    params.set('layer',layer);params.set('cloudCover',String(settings.copernicusCloudCover));
+    // Explicit empty dates also override a configured server date window.
+    params.set('from',settings.copernicusFrom);params.set('to',settings.copernicusTo);
+    return `${path}?${params}`;
+  });
+}
 export function overlayTileURL(kind,value,origin=globalThis.location?.origin||'') {
   const s=overlaySettings(value);
   const tile=kind==='strava'?(s.heatmap?heatmapURL(s.heatmapActivity,s.heatmapColor,s.heatmapSource,s.heatmapRevision):null)
     :kind==='hillshade'?({light:LIGHT_HILLSHADE_TILE,'global-vector':'/overlays/hillshade/global-vector-v3/{z}/{x}/{y}.png',compute:'/ready/hillshade-overlay/{z}/{x}/{y}.png'}[s.hillshade]||null):null;
   return tile?origin.replace(/\/$/,'')+tile:null;
 }
-export const DEFAULT_OVERLAYS=Object.freeze({hillshade:'off',hillshadeOpacity:0.6,heatmap:true,heatmapOpacity:0.7,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapView:'original'});
+// Null inherits the installation's imagery defaults; empty dates explicitly
+// select Latest and must survive saved settings and shared links.
+export const DEFAULT_OVERLAYS=Object.freeze({satellite:'off',satelliteOpacity:0.7,copernicusLayer:'',copernicusFrom:null,copernicusTo:null,copernicusCloudCover:null,hillshade:'off',hillshadeOpacity:0.6,heatmap:true,heatmapOpacity:0.7,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapView:'original'});
 export function overlaySettings(value={}) {
   const opacity=(key)=>Number.isFinite(value[key])?Math.max(0,Math.min(1,value[key])):DEFAULT_OVERLAYS[key];
-  return {hillshade:['light','global-vector','compute','mapterhorn'].includes(value.hillshade)?value.hillshade:'off',hillshadeOpacity:opacity('hillshadeOpacity'),
+  return {satellite:['world-imagery','copernicus'].includes(value.satellite)?value.satellite:'off',satelliteOpacity:opacity('satelliteOpacity'),
+    copernicusLayer:isCopernicusLayer(value.copernicusLayer)?value.copernicusLayer:'',
+    copernicusFrom:value.copernicusFrom==null?null:isCopernicusDate(value.copernicusFrom)?value.copernicusFrom:'',copernicusTo:value.copernicusTo==null?null:isCopernicusDate(value.copernicusTo)?value.copernicusTo:'',
+    copernicusCloudCover:Number.isFinite(value.copernicusCloudCover)?Math.max(0,Math.min(100,Math.round(value.copernicusCloudCover))):DEFAULT_OVERLAYS.copernicusCloudCover,
+    hillshade:['light','global-vector','compute','mapterhorn'].includes(value.hillshade)?value.hillshade:'off',hillshadeOpacity:opacity('hillshadeOpacity'),
     heatmap:typeof value.heatmap==='boolean'?value.heatmap:DEFAULT_OVERLAYS.heatmap,heatmapOpacity:opacity('heatmapOpacity'),
     heatmapSource:isHeatmapSource(value.heatmapSource)?value.heatmapSource:'global',heatmapRevision:isHeatmapRevision(value.heatmapRevision)?value.heatmapRevision:'',
     heatmapActivity:isHeatmapActivity(value.heatmapActivity)?value.heatmapActivity:'all',heatmapColor:isHeatmapColor(value.heatmapColor)?value.heatmapColor:DEFAULT_OVERLAYS.heatmapColor,
     heatmapView:value.heatmapView==='processed'?'processed':'original'};
 }
 export function overlaysFromParams(params) {
-  return overlaySettings({hillshade:params.get('hillshade'),heatmap:params.has('strava')?params.get('strava')==='1':undefined,
+  return overlaySettings({satellite:params.get('satellite'),satelliteOpacity:params.has('satelliteOpacity')?Number(params.get('satelliteOpacity'))/100:undefined,
+    copernicusLayer:params.get('copernicusLayer'),copernicusFrom:params.get('copernicusFrom'),copernicusTo:params.get('copernicusTo'),
+    copernicusCloudCover:params.has('copernicusCloudCover')?Number(params.get('copernicusCloudCover')):undefined,
+    hillshade:params.get('hillshade'),heatmap:params.has('strava')?params.get('strava')==='1':undefined,
     hillshadeOpacity:params.has('shadeOpacity')?Number(params.get('shadeOpacity'))/100:undefined,
     heatmapOpacity:params.has('stravaOpacity')?Number(params.get('stravaOpacity'))/100:undefined,
     heatmapSource:params.get('stravaSource'),heatmapRevision:params.get('stravaRevision'),heatmapActivity:params.get('stravaActivity'),heatmapColor:params.get('stravaColor'),heatmapView:params.get('stravaView')});
 }
 export function overlaysToParams(params,value) {
-  const s=overlaySettings(value),values={hillshade:s.hillshade,strava:s.heatmap?'1':'0',
+  const s=overlaySettings(value),values={satellite:s.satellite==='off'?null:s.satellite,
+    copernicusLayer:s.copernicusLayer||null,copernicusFrom:s.copernicusFrom,copernicusTo:s.copernicusTo,
+    copernicusCloudCover:s.copernicusCloudCover,
+    satelliteOpacity:s.satelliteOpacity===DEFAULT_OVERLAYS.satelliteOpacity?null:Math.round(s.satelliteOpacity*100),hillshade:s.hillshade,strava:s.heatmap?'1':'0',
     shadeOpacity:s.hillshadeOpacity===DEFAULT_OVERLAYS.hillshadeOpacity?null:Math.round(s.hillshadeOpacity*100),
     stravaOpacity:s.heatmapOpacity===DEFAULT_OVERLAYS.heatmapOpacity?null:Math.round(s.heatmapOpacity*100),
     stravaSource:s.heatmapSource==='global'?null:s.heatmapSource,stravaRevision:s.heatmapRevision||null,

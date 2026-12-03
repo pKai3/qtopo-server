@@ -1,7 +1,44 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {gzipSync}=require('node:zlib');
-const {decodeTrails}=require('../lib/routing-trails');
+const {decodeTrails,planTrailTiles}=require('../lib/routing-trails');
+const {resolveIndex}=require('../lib/tile-index');
+test('Ape Lake keeps every native trail tile while replacing 1170 duplicate cells with 39 downloads',async()=>{
+  const fixture=require('./fixtures/canada-ape-trail-index.json');let lookups=0;
+  const plan=await planTrailTiles(fixture.bounds,{tileMap:true},(_p,t)=>{lookups++;return resolveIndex(fixture.index,t);});
+  assert.equal(plan.candidates,fixture.expectedCandidates);assert.equal(lookups,1170);
+  assert.equal(plan.tiles.length,fixture.expectedNativeTiles);assert.deepEqual([...new Set(plan.tiles.map(t=>t.z))].sort(),[13,14]);
+  const original=new Set();
+  const rad=Math.PI/180,xy=([lon,lat])=>[(lon+180)/360*65536,(1-Math.asinh(Math.tan(lat*rad))/Math.PI)/2*65536];
+  const[w,s,e,n]=fixture.bounds,[x0,y1]=xy([w,s]),[x1,y0]=xy([e,n]);
+  for(let y=Math.floor(y0);y<=Math.floor(y1);y++)for(let x=Math.floor(x0);x<=Math.floor(x1);x++){
+    const z=resolveIndex(fixture.index,{z:16,x,y});if(z!==null)original.add(`${z}/${Math.floor(x/2**(16-z))}/${Math.floor(y/2**(16-z))}`);
+  }
+  assert.deepEqual(new Set(plan.tiles.map(t=>`${t.z}/${t.x}/${t.y}`)),original,'identical native geometry to the previous z16 endpoint');
+  await assert.rejects(()=>planTrailTiles(fixture.bounds,{},()=>16),/too large/,'a non-indexed source retains its 1,024 tile limit');
+  await assert.rejects(()=>planTrailTiles(fixture.bounds,{tileMap:true},()=>16),/too large/,'a genuinely large native set remains bounded');
+  const {trailTiles}=await import('../tools/route-review/trails.mjs');
+  assert.throws(()=>trailTiles(fixture.bounds),/too large/,'explicit tile enumeration remains bounded');
+  assert.equal(trailTiles(fixture.bounds,15).length,300,'heatmaps keep their explicit z15 grid');
+});
+test('trail planning preserves finer native areas and rejects malformed, excessive or aborted work',async()=>{
+  const bounds=[0,-.005,.02,.005],seen=[];
+  const plan=await planTrailTiles(bounds,{tileMap:true},(_p,t)=>{seen.push(t);return t.x%2?16:14;});
+  assert.deepEqual([...new Set(plan.tiles.map(t=>t.z))].sort(),[14,16]);
+  assert.equal(plan.tiles.filter(t=>t.z===16).length,seen.filter(t=>t.x%2).length,'fine trail data is never replaced by a coarser fallback');
+  for(const bad of [[0,0,0,1],[1,0,0,1],[0,1,1,0],[0,-90,1,1],[0,0,181,1],[0,0,1,Infinity],['0',0,1,1],null])await assert.rejects(()=>planTrailTiles(bad,{tileMap:true},()=>16),/Invalid trail bounds/);
+  let calls=0;await assert.rejects(()=>planTrailTiles([-20,-20,20,20],{tileMap:true},()=>{calls++;return 0;}),/too large/);assert.equal(calls,0);
+  const controller=new AbortController();controller.abort();await assert.rejects(()=>planTrailTiles(bounds,{tileMap:true},()=>16,{signal:controller.signal}),{name:'AbortError'});
+});
+test('browser fetches planned native tiles once and preserves geometry and progress',async t=>{
+  const {fetchTrails}=await import('../tools/route-review/trails.mjs');
+  const fixture=require('./fixtures/canada-ape-trail-index.json'),plan=await planTrailTiles(fixture.bounds,{tileMap:true},(_p,t)=>resolveIndex(fixture.index,t));
+  const calls=[],progress=[],feature={type:'Feature',properties:{sourceLayer:'Trail/Long/(13-24)'},geometry:{type:'LineString',coordinates:[[-126.3,52.2],[-126.29,52.21]]}};
+  t.mock.method(global,'fetch',async url=>{calls.push(url);return Response.json(url.includes('/plan?')?plan:{type:'FeatureCollection',features:[feature]});});
+  const result=await fetchTrails(fixture.bounds,'canada',{onProgress:(done,total)=>progress.push([done,total])});
+  assert.equal(calls.length,40);assert.equal(new Set(calls).size,40);assert.deepEqual(progress.at(-1),[39,39]);assert.deepEqual(result.features,[feature]);
+  assert.ok(calls.slice(1).every(url=>/\/canada\/1[34]\//.test(url)));
+});
 test('real CBMT trails reach routing without roads, labels or inferred connections',async()=>{
   const fs=require('node:fs/promises'),path=require('node:path');
   for(const [area,z,x,y,expected]of [

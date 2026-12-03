@@ -1,0 +1,10 @@
+// Display preferences are independent of routing data and preparation jobs.
+export function routingDisplaySettings({contours,overlays}={}) {
+  const object=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:{};
+  contours=object(contours);
+  return {
+    contours:{source:contours.source==='base'?'base':'dem',intervals:Object.fromEntries(
+      Object.entries(object(contours.intervals)).filter(([,value])=>Number.isFinite(value)&&value>0&&value<=10000))},
+    overlays:{hillshade:'compute',hillshadeOpacity:0.7,...object(overlays)},
+  };
+}

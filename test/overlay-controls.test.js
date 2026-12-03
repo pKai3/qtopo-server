@@ -11,6 +11,123 @@ function documentFixture() {
   return {root,find:predicate=>find(root,predicate)};
 }
 
+test('satellite choices expose configuration availability and keep the selected source and blend across changes',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const sources=[{id:'world-imagery',label:'World Imagery',available:true,tiles:['/world/{z}/{x}/{y}.jpg']},
+    {id:'copernicus',label:'Copernicus',available:false,tiles:[],setupHint:'Configure a CDSE instance and layers'}];
+  const f=documentFixture(),changes=[],control=attachOverlayControls(f.root,{satelliteSources:sources,onChange:value=>changes.push(value)});
+  const buttons=f.find(node=>node.attributes['aria-label']==='Satellite imagery').children,input=f.find(node=>node.attributes['aria-label']==='Satellite opacity');
+  assert.deepEqual(buttons.map(button=>[button.textContent,button.disabled]),[['Off',false],['World Imagery',false],['Copernicus',true]]);
+  assert.match(buttons[2].title,/CDSE/);buttons[2].onclick();assert.equal(control.value.satellite,'off');assert.equal(changes.length,0);
+  buttons[1].onclick();assert.equal(control.value.satellite,'world-imagery');input.value=46;input.oninput();assert.equal(control.value.satelliteOpacity,.46);
+  buttons[0].onclick();assert.equal(control.value.satellite,'off');assert.equal(control.value.satelliteOpacity,.46);
+  buttons[1].onclick();assert.equal(Number(input.value),46);
+  control.setSatelliteSources(sources.map(source=>({...source,available:false})));assert.equal(control.value.satellite,'world-imagery','temporarily unavailable services retain the preference');
+  assert.equal(input.disabled,true);assert.equal(f.find(node=>node.className==='satellite-status overlay-subtitle').textContent,'Satellite imagery unavailable');
+});
+
+test('Copernicus controls use configured layers, validate dates and preserve filters through provider switches',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const {overlaysToParams,overlaysFromParams}=await import('../public/heatmap-options.mjs');
+  const sources=[{id:'world-imagery',available:true,tiles:['/world/{z}/{x}/{y}.jpg']},{id:'copernicus',available:true,tiles:['/copernicus/{z}/{x}/{y}.png'],
+    defaultLayer:'TRUE-COLOR',layers:[{id:'TRUE-COLOR',label:'True colour'},{id:'SNOW-INDEX',label:'NDSI'},{id:'my-custom',label:'My custom layer'}]}];
+  const f=documentFixture(),changes=[],control=attachOverlayControls(f.root,{satelliteSources:sources,onChange:value=>changes.push(value)});
+  const buttons=f.find(node=>node.attributes['aria-label']==='Satellite imagery').children,options=f.find(node=>node.className==='copernicus-options');
+  const select=f.find(node=>node.attributes['aria-label']==='Copernicus layer'),from=f.find(node=>node.attributes['aria-label']==='Copernicus from date'),to=f.find(node=>node.attributes['aria-label']==='Copernicus to date');
+  assert.equal(options.hidden,true);buttons[2].onclick();assert.equal(options.hidden,false);assert.equal(select.value,'TRUE-COLOR');
+  assert.deepEqual(select.children.map(option=>option.textContent),['True colour','NDSI','My custom layer']);
+  select.value='SNOW-INDEX';select.onchange();assert.equal(control.value.copernicusLayer,'SNOW-INDEX');
+  const previous=changes.length;from.value='2026-06-01';from.onchange();assert.equal(changes.length,previous,'an incomplete range does not load imagery');
+  to.value='2026-05-01';to.onchange();assert.equal(changes.length,previous,'a reversed range does not load imagery');
+  assert.match(f.find(node=>node.attributes.role==='alert').textContent,/on or before/);
+  to.value='2026-07-31';to.onchange();assert.equal(control.value.copernicusFrom,'2026-06-01');assert.equal(control.value.copernicusTo,'2026-07-31');
+  const cloud=f.find(node=>node.attributes['aria-label']==='Copernicus maximum cloud cover');cloud.value=35;cloud.oninput();const beforeRelease=changes.length;cloud.onchange();
+  assert.equal(changes.length,beforeRelease+1,'cloud adjustment fetches only on release');assert.equal(control.value.copernicusCloudCover,35);
+  for(const button of [buttons[1],buttons[0],buttons[2]])button.onclick();
+  assert.equal(control.value.copernicusLayer,'SNOW-INDEX');assert.equal(control.value.copernicusFrom,'2026-06-01');assert.equal(control.value.copernicusCloudCover,35);
+  assert.deepEqual(overlaysFromParams(overlaysToParams(new URLSearchParams(),control.value)),control.value);
+  const latest=f.find(node=>node.tagName==='button'&&node.textContent==='Latest');assert.equal(latest.title,'Newest suitable imagery from the last 90 days');
+  latest.onclick();assert.equal(control.value.copernicusFrom,'');assert.equal(control.value.copernicusTo,'');
+});
+
+test('Copernicus refresh icon publishes fresh layers without interrupting pending date or cloud edits',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const source={id:'copernicus',available:true,tiles:['/copernicus/{z}/{x}/{y}.png'],defaultLayer:'TRUE_COLOR',layers:[{id:'TRUE_COLOR'}]};
+  let finish,calls=0;const f=documentFixture(),changes=[];
+  const control=attachOverlayControls(f.root,{value:{satellite:'copernicus',copernicusFrom:'2024-07-01',copernicusTo:'2024-08-31',copernicusCloudCover:20},satelliteSources:[source],
+    onChange:value=>changes.push(value),onRefreshSatelliteSources:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}});
+  const button=f.find(node=>node.attributes['aria-label']==='Refresh Copernicus layers'),select=f.find(node=>node.attributes['aria-label']==='Copernicus layer');
+  const from=f.find(node=>node.attributes['aria-label']==='Copernicus from date'),to=f.find(node=>node.attributes['aria-label']==='Copernicus to date'),cloud=f.find(node=>node.attributes['aria-label']==='Copernicus maximum cloud cover');
+  assert.equal(button.hidden,false);assert.match(button.innerHTML,/<svg/);
+  const loading=button.onclick();assert.equal(button.disabled,true);assert.equal(button.attributes['aria-busy'],'true');
+  await button.onclick();assert.equal(calls,1,'repeated clicks cannot start overlapping refreshes');
+  from.value='2025-07-01';to.value='';cloud.value='35';cloud.oninput();
+  finish([{...source,layers:[{id:'TRUE_COLOR'},{id:'SCENE_CLASSIFICATION',label:'Scene classification'}]}]);await loading;
+  assert.equal(button.disabled,false);assert.equal(button.attributes['aria-busy'],'false');
+  assert.equal(select.children.length,2);assert.equal(select.value,'TRUE_COLOR');
+  assert.equal(from.value,'2025-07-01');assert.equal(to.value,'');assert.equal(cloud.value,'35');
+  assert.equal(control.value.copernicusFrom,'2024-07-01');assert.equal(control.value.copernicusTo,'2024-08-31');assert.equal(control.value.copernicusCloudCover,20);
+  assert.equal(changes.length,1,'new catalog triggers one reapplication of committed imagery settings');
+});
+
+test('a failed layer refresh retains available layers and exposes a retryable inline error',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const f=documentFixture(),source={id:'copernicus',available:true,tiles:['/copernicus/{z}/{x}/{y}.png'],defaultLayer:'TRUE_COLOR',layers:[{id:'TRUE_COLOR'}]};
+  const controls=attachOverlayControls(f.root,{value:{satellite:'copernicus'},satelliteSources:[source],onRefreshSatelliteSources:async()=>{throw new Error('temporary upstream failure');}});
+  const button=f.find(node=>node.attributes['aria-label']==='Refresh Copernicus layers');await button.onclick();
+  assert.equal(button.disabled,false);assert.equal(controls.value.copernicusLayer,'TRUE_COLOR');
+  const error=f.find(node=>node.className==='satellite-refresh-error overlay-subtitle');assert.equal(error.hidden,false);assert.match(error.textContent,/Try again/);
+});
+
+test('bounded refresh stays pending until discovery completes and preserves edits through polling',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const f=documentFixture(),source={id:'copernicus',available:true,tiles:['/copernicus/{z}/{x}/{y}.png'],defaultLayer:'TRUE_COLOR',layers:[{id:'TRUE_COLOR'}]};
+  const controls=attachOverlayControls(f.root,{value:{satellite:'copernicus'},satelliteSources:[source],onRefreshSatelliteSources:async()=>[{...source,pending:true}]});
+  const button=f.find(node=>node.attributes['aria-label']==='Refresh Copernicus layers'),from=f.find(node=>node.attributes['aria-label']==='Copernicus from date');
+  await button.onclick();assert.equal(button.disabled,true);assert.equal(button.attributes['aria-busy'],'true');
+  from.value='2024-07-01';
+  controls.setSatelliteSources([{...source,layers:[...source.layers,{id:'SCL'}]}]);
+  assert.equal(button.disabled,false);assert.equal(from.value,'2024-07-01');
+  controls.setSatelliteSources([{...source,refreshFailed:true,setupHint:'Layer discovery unavailable.'}]);
+  const error=f.find(node=>node.className==='satellite-refresh-error overlay-subtitle');assert.equal(error.hidden,false);assert.match(error.textContent,/discovery/);
+  controls.setSatelliteSources([source]);assert.equal(error.hidden,true);
+});
+
+test('Copernicus installation defaults initialize fresh controls while explicit Latest and cloud choices survive reloads',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const {overlaysToParams,overlaysFromParams,satelliteTileURLs}=await import('../public/heatmap-options.mjs');
+  const source={id:'copernicus',available:true,tiles:['/copernicus/{z}/{x}/{y}.png'],defaultLayer:'TRUE_COLOR',layers:[{id:'TRUE_COLOR',label:'True colour'}],
+    defaults:{from:'2026-06-01',to:'2026-08-31',cloudCover:65}};
+  const f=documentFixture(),control=attachOverlayControls(f.root,{value:overlaysFromParams(new URLSearchParams('satellite=copernicus')),
+    satelliteSources:[{...source,available:false,pending:true,layers:[],defaultLayer:''}]});
+  assert.equal(control.value.copernicusFrom,null,'an unfinished catalog does not overwrite inherited defaults');
+  control.setSatelliteSources([source]);assert.equal(control.value.copernicusLayer,'TRUE_COLOR');assert.equal(control.value.copernicusFrom,'2026-06-01');assert.equal(control.value.copernicusTo,'2026-08-31');assert.equal(control.value.copernicusCloudCover,65);
+  f.find(node=>node.tagName==='button'&&node.textContent==='Latest').onclick();
+  const cloud=f.find(node=>node.attributes['aria-label']==='Copernicus maximum cloud cover');cloud.value=20;cloud.onchange();
+  const saved=control.value,params=overlaysToParams(new URLSearchParams(),saved);
+  assert.equal(params.get('copernicusFrom'),'');assert.equal(params.get('copernicusTo'),'');assert.equal(params.get('copernicusCloudCover'),'20');
+  const changedSource={...source,defaults:{from:'2020-01-01',to:'2020-12-31',cloudCover:80}};
+  for(const restored of [JSON.parse(JSON.stringify(saved)),overlaysFromParams(params)]) {
+    const fresh=documentFixture(),loaded=attachOverlayControls(fresh.root,{value:restored,satelliteSources:[changedSource]});
+    assert.equal(loaded.value.copernicusFrom,'');assert.equal(loaded.value.copernicusTo,'');assert.equal(loaded.value.copernicusCloudCover,20);
+    const url=satelliteTileURLs(changedSource,loaded.value)[0];assert.match(url,/from=&to=$/);assert.match(url,/cloudCover=20/);
+  }
+  const onlyCloud=documentFixture(),partial=attachOverlayControls(onlyCloud.root,{value:overlaysFromParams(new URLSearchParams('copernicusCloudCover=0')),satelliteSources:[source]});
+  assert.equal(partial.value.copernicusFrom,'2026-06-01');assert.equal(partial.value.copernicusCloudCover,0);
+});
+
+test('actual acquisition dates are scoped to the map centre and cleared when source selections change',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const satelliteSources=[{id:'copernicus',available:true,tiles:['/copernicus/{z}/{x}/{y}.png'],defaultLayer:'TRUE_COLOR',layers:[{id:'TRUE_COLOR'},{id:'SWIR'}]}];
+  const f=documentFixture(),controls=attachOverlayControls(f.root,{value:{satellite:'copernicus'},satelliteSources});
+  const note=f.find(node=>node.className==='satellite-acquisition overlay-subtitle');assert.equal(note.hidden,true);
+  controls.setSatelliteAcquisition({state:'ready',dates:['2024-08-28']});assert.equal(note.textContent,'Image at map centre: 28 Aug 2024');assert.equal(note.hidden,false);assert.match(note.title,/Different scenes/);
+  controls.set({...controls.value,copernicusLayer:'SWIR'});assert.equal(note.hidden,true,'old layer date does not describe a new selection');
+  controls.setSatelliteAcquisition({state:'no-data'});assert.equal(note.textContent,'No imagery at map centre');
+  controls.set({...controls.value,satellite:'off'});assert.equal(note.hidden,true);
+  controls.setSatelliteAcquisition({state:'ready',dates:['2024-08-28']});assert.equal(note.hidden,true,'late callbacks cannot expose dates while switched off');
+});
+
 test('hillshade sources are available on the options while opacity retains the full 0–100% range',async()=>{
   const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
   const f=documentFixture(),changes=[],control=attachOverlayControls(f.root,{study:true,value:{hillshade:'compute',hillshadeOpacity:1},onChange:value=>changes.push(value)});

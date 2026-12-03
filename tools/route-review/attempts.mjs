@@ -1,6 +1,7 @@
 import {routingPreferenceData} from './routing-mode.mjs';
 import {MAX_EXPANDED, createSharedRouteBudget, mergeRouteLegResults} from './routing.mjs';
 import {heatStateLimit,heatStateMemoryBytes} from './heat-state-index.mjs';
+import {copernicusInputBytes} from './environmental-costs.mjs';
 
 const MiB = 1024 * 1024;
 const LEG_CACHE_BYTES = 32 * MiB;
@@ -9,7 +10,7 @@ const isShared = buffer => typeof SharedArrayBuffer !== 'undefined' && buffer in
 // The DEM and native-cell slope memo are shared; search arrays and heaps are
 // private to each router. This is a conservative admission estimate, not a
 // claim about browser memory availability. Never copy a large DEM per leg.
-export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, heatmapBytes = 0, reservedBytes = 0, retainedBytes = 0,
+export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, heatmapBytes = 0, copernicusBytes = 0, reservedBytes = 0, retainedBytes = 0,
   sharedMemory = typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true,
   maxWorkers = Math.min(4, globalThis.navigator?.hardwareConcurrency || 2),
   memoryBudgetBytes = Math.min(2048 * MiB, (globalThis.navigator?.deviceMemory || 8) * 1024 * MiB * 0.3)} = {}) {
@@ -31,7 +32,7 @@ export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCo
   // Sustained trace following adds a bounded sparse search-state/transition
   // reserve and a one-byte direction memo per heat pixel.
   const heatCommitment=settings.useHeatmap&&(settings.weights?.leaveHeatmap??100)>0;
-  const baseWorkerBytes = nodes() * 192 + 32 * MiB + heatmapBytes * (heatCommitment?4:3);
+  const baseWorkerBytes = nodes() * 192 + 32 * MiB + heatmapBytes * (heatCommitment?4:3) + copernicusBytes;
   reservedBytes=Number.isFinite(reservedBytes)?Math.max(0,reservedBytes):0;
   retainedBytes=Number.isFinite(retainedBytes)?Math.max(0,retainedBytes):0;
   let maxHeatStates=heatCommitment?heatStateLimit(nodes(),settings.maxHeatStates):0;
@@ -307,7 +308,8 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
         taskCount, settings:plan.settings,
         // Reserve the bounded cache's possible growth while workers run, not
         // just the legs retained before this generation started.
-        heatmapBytes:routingPreferenceData(plan, plan.settings).heatmap?.data?.byteLength || 0, reservedBytes, retainedBytes:LEG_CACHE_BYTES, sharedMemory, maxWorkers, memoryBudgetBytes});
+        heatmapBytes:routingPreferenceData(plan, plan.settings).heatmap?.data?.byteLength || 0,
+        copernicusBytes:copernicusInputBytes(routingPreferenceData(plan,plan.settings).copernicus),reservedBytes, retainedBytes:LEG_CACHE_BYTES, sharedMemory, maxWorkers, memoryBudgetBytes});
       if(admission.waitingForMemory) {
         for(const job of jobs)if(!cache.has(job.key))pending.set(job.key,{status:'queued',message:'Scoring the recording before route calculation…'});
         onUpdate();
@@ -336,7 +338,9 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       const dataKey = value.dataKey ?? JSON.stringify([value.grid, value.water ?? null]);
       const inputs = routingPreferenceData(value, value.settings);
       const scope = JSON.stringify([value.caseId, dataKey, value.grid, value.settings, inputId(value.buffer), inputId(value.water), inputId(inputs.trails),
-        inputId(inputs.heatmap), inputId(inputs.heatmap?.data), inputs.heatmap && [inputs.heatmap.source, inputs.heatmap.revision, inputs.heatmap.activity]]);
+        inputId(inputs.heatmap), inputId(inputs.heatmap?.data), inputs.heatmap && [inputs.heatmap.source, inputs.heatmap.revision, inputs.heatmap.activity],
+        inputId(inputs.glaciers),inputId(inputs.copernicus),inputs.copernicus?.provenance,
+        inputs.copernicus?.tiles?.map(tile=>[tile.z,tile.x,tile.y,inputId(tile.pixels)])]);
       // Resource changes restart only unfinished work; completed route cache
       // keys stay independent of scheduling. A new scorer must not start next
       // to a pool admitted after an earlier scorer had already finished.
