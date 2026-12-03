@@ -1,6 +1,37 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
+test('routing retains native v20 weak values, blank background and source identity after server colour conversion', async t => {
+  let createCanvas, loadImage;
+  try { ({ createCanvas, loadImage } = require('canvas')); } catch { t.skip('Native canvas is unavailable'); return; }
+  const { colorizeGrayscaleHeatmap } = require('../lib/heatmap-grayscale');
+  const { heatmapSources } = require('../lib/heatmap-sources');
+  const { fetchHeatmap, heatmapSampler } = await import('../tools/route-review/heatmap.mjs');
+  const source = heatmapSources().find(source => source.id === 'global-v20');
+  const originals = { createImageBitmap: global.createImageBitmap, OffscreenCanvas: global.OffscreenCanvas };
+  t.after(() => Object.assign(global, originals));
+  const canvas = createCanvas(512,512), ctx = canvas.getContext('2d'), input = ctx.createImageData(512,512);
+  for (let i=3;i<input.data.length;i+=4) input.data[i]=255;
+  const levels = [0,1,10,24,38,128,243,255];
+  levels.forEach((v,i) => input.data.set([v,v,v,255],i*4)); ctx.putImageData(input,0,0);
+  global.createImageBitmap = async blob => { const image = await loadImage(Buffer.from(await blob.arrayBuffer())); image.close=()=>{}; return image; };
+  global.OffscreenCanvas = class { constructor(w,h) { return createCanvas(w,h); } };
+  const headers = {'X-QTopo-Heatmap-Source':source.id,'X-QTopo-Heatmap-Revision':source.revision};
+  let previous;
+  for (const color of ['purple','hot']) {
+    const bytes = await colorizeGrayscaleHeatmap(canvas.toBuffer('image/png'),color);
+    const heat = await fetchHeatmap([152.6957,-28.2703,152.6958,-28.2702], {source:source.id,revision:source.revision,
+      fetchImpl:async url=>{ assert.match(url,/\/sources\/global-v20\/all\/purple\//); return new Response(bytes,{headers}); }});
+    assert.deepEqual([...heat.data.slice(0,levels.length)],levels);
+    assert.ok(heat.data.subarray(levels.length).every(v=>v===0),'black background never becomes maximum strength');
+    assert.equal(heat.source,source.id); assert.equal(heat.revision,source.revision); assert.equal(heat.missing,0);
+    const world=2*Math.PI*6378137,step=world/(2**15*512);
+    const sample=heatmapSampler(heat);
+    assert.equal(sample((heat.minX*512+1.5)*step-world/2,world/2-(heat.minY*512+.5)*step),1/255);
+    if(previous)assert.deepEqual(heat.data,previous,'display palette cannot change routing strength'); previous=heat.data;
+  }
+});
+
 test('routing fetch selects the personal source and normalizes 256-pixel tiles to the existing 512 grid', async t => {
   const { fetchHeatmap } = await import('../tools/route-review/heatmap.mjs');
   const old={fetch:global.fetch,createImageBitmap:global.createImageBitmap,OffscreenCanvas:global.OffscreenCanvas},urls=[],draws=[];

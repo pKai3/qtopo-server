@@ -284,7 +284,7 @@ test('configured personal Strava sources retain query filters and isolate owner/
     {NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0',STRAVA_HEATMAP_SOURCES:JSON.stringify([
       {id:'mine',name:'My tracks',urlTemplate},{id:'friend',name:'Friend tracks',urlTemplate},{id:'disabled',enabled:false}])});
   const catalog=await(await fetch(s.url+'/api/providers')).json();
-  assert.deepEqual(catalog.heatmapSources.map(source=>source.id),['global','combined','mine','friend']);
+  assert.deepEqual(catalog.heatmapSources.map(source=>source.id),['global','global-v20','combined','mine','friend']);
   assert.ok(!JSON.stringify(catalog).includes('private-proxy')&&!JSON.stringify(catalog).includes('secret'));
   const mine=catalog.heatmapSources.find(source=>source.id==='mine');
   const route='/overlays/strava/sources/mine/sport_Hike/purple/12/3789/2373.png';
@@ -304,6 +304,36 @@ test('configured personal Strava sources retain query filters and isolate owner/
   assert.equal((await fetch(s.url+route.replace('/mine/','/disabled/'))).status,404);
   assert.equal((await fetch(s.url+route.replace('/mine/','/missing/'))).status,404);
   assert.equal(calls.length,count);
+});
+
+test('v20 HTTP tiles preserve grayscale strength, share raw downloads across palettes and leave v19 untouched',async t=>{
+  let createCanvas,loadImage;try{({createCanvas,loadImage}=require('canvas'));}catch{t.skip('Native canvas is unavailable');return;}
+  const canvas=createCanvas(512,512),ctx=canvas.getContext('2d'),pixels=ctx.createImageData(512,512);
+  for(let i=3;i<pixels.data.length;i+=4)pixels.data[i]=255;
+  [1,10,128,255].forEach((v,i)=>pixels.data.set([v,v,v,255],i*4));ctx.putImageData(pixels,0,0);
+  const raw=canvas.toBuffer('image/png'),requests=[];
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{requests.push(url);return url.includes('/30281/')?new Response(null,{status:404}):new Response(url.includes('/grayscale/')?raw:PNG);}});
+  const s=await server(t,{cache,renderer:{stats:{},close(){}}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const catalog=await(await fetch(s.url+'/api/providers')).json(),source=catalog.heatmapSources.find(source=>source.id==='global-v20');
+  assert.ok(source);const route='/overlays/strava/sources/global-v20/run/purple/15/30283/19070.png?rev='+source.revision;
+  for(const color of ['purple','hot']) {
+    const response=await fetch(s.url+route.replace('/purple/','/'+color+'/'));
+    assert.equal(response.status,200);assert.equal(response.headers.get('x-qtopo-heatmap-source'),'global-v20');
+    assert.equal(response.headers.get('x-qtopo-heatmap-revision'),source.revision);
+    ctx.clearRect(0,0,512,512);ctx.drawImage(await loadImage(Buffer.from(await response.arrayBuffer())),0,0);
+    assert.deepEqual([0,1,2,3,4].map(x=>ctx.getImageData(x,0,1,1).data[3]),[1,10,128,255,0]);
+  }
+  assert.deepEqual(requests,['https://strava.csinger.com/run/grayscale/15/30283/19070.png?v=20']);
+  const old=await fetch(s.url+'/overlays/strava/run/purple/15/30283/19070.png');
+  assert.equal(old.headers.get('x-qtopo-heatmap-source'),'global');assert.deepEqual(Buffer.from(await old.arrayBuffer()),PNG);
+  assert.equal(requests.length,2);assert.equal(requests[1],'https://strava.csinger.com/run/purple/15/30283/19070.png');
+  assert.equal((await fetch(s.url+route.replace(source.revision,'0'.repeat(24)))).status,409);
+  assert.equal((await fetch(s.url+route.replace('/purple/','/unknown/'))).status,400);
+  assert.equal(requests.length,2);
+  const empty=await fetch(s.url+route.replace('/30283/','/30281/'));
+  assert.equal(empty.status,200);assert.equal(empty.headers.get('x-qtopo-empty'),'1');
+  assert.equal(empty.headers.get('x-qtopo-heatmap-source'),'global-v20');
+  assert.equal(empty.headers.get('x-qtopo-heatmap-revision'),source.revision);
 });
 
 test('combined Strava endpoint reinforces global and multiple personals with correct provenance, freshness and failure semantics',async t=>{
