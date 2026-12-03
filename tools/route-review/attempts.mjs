@@ -2,6 +2,8 @@ import {routingPreferenceData} from './routing-mode.mjs';
 import {MAX_EXPANDED, createSharedRouteBudget, mergeRouteLegResults} from './routing.mjs';
 import {heatStateLimit,heatStateMemoryBytes} from './heat-state-index.mjs';
 import {copernicusInputBytes} from './environmental-costs.mjs';
+import {streamInputBytes,createStreamCrossings} from './streams.mjs';
+import {intermittentWaterInputBytes} from './intermittent-water.mjs';
 
 const MiB = 1024 * 1024;
 const LEG_CACHE_BYTES = 32 * MiB;
@@ -10,7 +12,7 @@ const isShared = buffer => typeof SharedArrayBuffer !== 'undefined' && buffer in
 // The DEM and native-cell slope memo are shared; search arrays and heaps are
 // private to each router. This is a conservative admission estimate, not a
 // claim about browser memory availability. Never copy a large DEM per leg.
-export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, heatmapBytes = 0, copernicusBytes = 0, reservedBytes = 0, retainedBytes = 0,
+export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, heatmapBytes = 0, copernicusBytes = 0, streamBytes = 0, intermittentWaterBytes = 0, reservedBytes = 0, retainedBytes = 0,
   sharedMemory = typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true,
   maxWorkers = Math.min(4, globalThis.navigator?.hardwareConcurrency || 2),
   memoryBudgetBytes = Math.min(2048 * MiB, (globalThis.navigator?.deviceMemory || 8) * 1024 * MiB * 0.3)} = {}) {
@@ -32,7 +34,7 @@ export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCo
   // Sustained trace following adds a bounded sparse search-state/transition
   // reserve and a one-byte direction memo per heat pixel.
   const heatCommitment=settings.useHeatmap&&(settings.weights?.leaveHeatmap??100)>0;
-  const baseWorkerBytes = nodes() * 192 + 32 * MiB + heatmapBytes * (heatCommitment?4:3) + copernicusBytes;
+  const baseWorkerBytes = nodes() * 192 + 32 * MiB + heatmapBytes * (heatCommitment?4:3) + copernicusBytes + (settings.useStreamCrossings?streamBytes:0) + (settings.useIntermittentWater!==false?intermittentWaterBytes:0);
   reservedBytes=Number.isFinite(reservedBytes)?Math.max(0,reservedBytes):0;
   retainedBytes=Number.isFinite(retainedBytes)?Math.max(0,retainedBytes):0;
   let maxHeatStates=heatCommitment?heatStateLimit(nodes(),settings.maxHeatStates):0;
@@ -74,7 +76,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
   let legCacheBytes = 0, nextInputId = 0;
   let plan = null, signature = '', worker = null, timer, epoch = 0, active = null;
   let jobs = [], pending = new Map(), slots = [], sections = [], tasks = [];
-  let sharedData = null;
+  let sharedData = null,streamCounter=null,streamCounterInput=null;
   const inputId = value => {
     if (!value || typeof value !== 'object') return null;
     if (!inputIds.has(value)) inputIds.set(value, ++nextInputId);
@@ -208,7 +210,8 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     const base = first?.assumptions || section.assumptions;
     const assumptions = {...base, maxExpandedNodes,
       straightOverrides:{...base?.straightOverrides, legIndices:section.straightLegs.flatMap((enabled, index) => enabled ? [index] : [])}};
-    const result = mergeRouteLegResults(section.job, section.results, {expandedNodes, workers:slots.length, assumptions});
+    if(plan.settings?.useStreamCrossings&&plan.streams!==streamCounterInput){streamCounter=createStreamCrossings(plan.streams);streamCounterInput=plan.streams;}
+    const result = mergeRouteLegResults(section.job, section.results, {expandedNodes, workers:slots.length, assumptions,streamCounter:plan.settings?.useStreamCrossings?streamCounter:null});
     store(section.job.key, {...result, requestId:section.job.key,...(result.status==='ok'?{}:{completedLegs:section.completedLegs})});
   }
   function dispatch() {
@@ -306,11 +309,11 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       const reservation=plan.memoryReservation;
       const reservedBytes=!ignoreReservation&&reservation?.active!==false&&typeof reservation?.until?.then==='function'?reservation.bytes:0;
       const admission = routeWorkerPlan({grid:plan.grid, bufferBytes:plan.buffer.byteLength, sharedBuffer:isShared(plan.buffer),
-        taskCount, settings:plan.settings,
+        taskCount, settings:plan.settings, intermittentWaterBytes:intermittentWaterInputBytes(routingPreferenceData(plan,plan.settings).intermittentWater), streamBytes:streamInputBytes(routingPreferenceData(plan,plan.settings).streams),
         // Reserve the bounded cache's possible growth while workers run, not
         // just the legs retained before this generation started.
         heatmapBytes:routingPreferenceData(plan, plan.settings).heatmap?.data?.byteLength || 0,
-        copernicusBytes:copernicusInputBytes(routingPreferenceData(plan,plan.settings).copernicus,{waterBufferMeters:plan.settings?.useCopernicusWater?plan.settings.satelliteWaterBufferMeters:0}),reservedBytes, retainedBytes:LEG_CACHE_BYTES, sharedMemory, maxWorkers, memoryBudgetBytes});
+        copernicusBytes:copernicusInputBytes(routingPreferenceData(plan,plan.settings).copernicus,{waterBufferMeters:plan.settings?.useCopernicusWater?plan.settings.satelliteWaterBufferMeters:0}),reservedBytes, retainedBytes:LEG_CACHE_BYTES+streamInputBytes(routingPreferenceData(plan,plan.settings).streams), sharedMemory, maxWorkers, memoryBudgetBytes});
       if(admission.waitingForMemory) {
         for(const job of jobs)if(!cache.has(job.key))pending.set(job.key,{status:'queued',message:'Scoring the recording before route calculation…'});
         onUpdate();
@@ -338,9 +341,10 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     update(value, retry = false) {
       const dataKey = value.dataKey ?? JSON.stringify([value.grid, value.water ?? null]);
       const inputs = routingPreferenceData(value, value.settings);
+      if(inputs.streams!==streamCounterInput){streamCounter=null;streamCounterInput=null;}
       const scope = JSON.stringify([value.caseId, dataKey, value.grid, value.settings, inputId(value.buffer), inputId(value.water), inputId(inputs.trails),
         inputId(inputs.heatmap), inputId(inputs.heatmap?.data), inputs.heatmap && [inputs.heatmap.source, inputs.heatmap.revision, inputs.heatmap.activity],
-        inputId(inputs.glaciers),inputId(inputs.vegetation),inputId(inputs.copernicus),inputs.copernicus?.provenance,
+        inputId(inputs.intermittentWater),inputId(inputs.streams),inputId(inputs.glaciers),inputId(inputs.vegetation),inputId(inputs.copernicus),inputs.copernicus?.provenance,
         inputs.copernicus?.tiles?.map(tile=>[tile.z,tile.x,tile.y,inputId(tile.pixels)])]);
       // Resource changes restart only unfinished work; completed route cache
       // keys stay independent of scheduling. A new scorer must not start next
@@ -363,6 +367,6 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       const job = jobs.find(j => j.id === sectionId);
       return job ? cache.get(job.key) || pending.get(job.key) : null;
     },
-    reset() { stop(); plan = null; sharedData = null; signature = ''; jobs = []; pending.clear(); onUpdate(); },
+    reset() { stop(); plan = null; sharedData = null;streamCounter=null;streamCounterInput=null; signature = ''; jobs = []; pending.clear(); onUpdate(); },
   };
 }

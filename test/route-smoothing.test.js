@@ -133,3 +133,16 @@ test('optional diagnostics are not invented and uncertifiable input is left unch
     assert.deepEqual(smoothRouteLeg(raw, { ...options, evaluateEdge }), raw);
   }
 });
+
+test('smoothing strength scales movement and displacement while retaining checked edges and exact anchors',async()=>{
+  const {smoothTerrainRoute}=await smoothing,raw=[vertex(0,0),vertex(40,0),vertex(40,40)];
+  assert.deepEqual(smoothTerrainRoute(raw,{...options,strength:0}),raw);
+  assert.deepEqual(smoothTerrainRoute(raw,{...options,strength:1}),smoothTerrainRoute(raw,options));
+  let previous=0;
+  for(const strength of [.25,.5,1]){
+    const checked=new Set(),result=smoothTerrainRoute(raw,{...options,strength,evaluateEdge(a,b){checked.add(key(a,b));return flatEdge(a,b);}}),movement=distance(raw[1],result[1]);
+    assert.ok(movement>previous&&movement<=4*strength);previous=movement;
+    assert.equal(result[0],raw[0]);assert.equal(result[2],raw[2]);assert.ok(checked.has(key(result[0],result[1]))&&checked.has(key(result[1],result[2])));
+  }
+  for(const strength of [-1,1.1,NaN])assert.throws(()=>smoothTerrainRoute(raw,{...options,strength}),/strength/);
+});

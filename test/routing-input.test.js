@@ -9,6 +9,12 @@ function harness(loadCopernicusInput) {
     fetchInput:(_bounds,options)=>new Promise((resolve,reject)=>calls.push({options,resolve,reject}))};
   return {data,calls,updates,options,load:()=>loadCopernicusInput(data,options)};
 }
+test('routing defaults to five percent cloud cover without overriding explicit imagery choices',async()=>{
+  const {copernicusInputSettings}=await input;
+  assert.deepEqual(copernicusInputSettings(),{from:'',to:'',cloudCover:5});
+  assert.equal(copernicusInputSettings({copernicusCloudCover:null}).cloudCover,5);
+  for(const cloudCover of [0,20,65])assert.equal(copernicusInputSettings({copernicusCloudCover:cloudCover}).cloudCover,cloudCover);
+});
 test('satellite inputs only load when enabled and reuse ready data for slider changes',async()=>{
   const {loadCopernicusInput}=await input,h=harness(loadCopernicusInput);
   h.options.settings={};h.load();await flush();assert.equal(h.calls.length,0);

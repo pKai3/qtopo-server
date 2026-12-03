@@ -12,7 +12,7 @@ async function setup(t, options = {}, diskOptions = {}) {
     vectorTTL: 0, rasterTTL: 0, resourceTTL: 0, emptyTTL: 1000, cleanupInterval: 0,
     cacheMaxBytes: 100, cacheMinFreeBytes: 0, ...options };
   for (const dir of [config.vectorDir, config.rasterDir, config.resourceDir]) await fs.mkdir(path.join(dir, 'v2'), { recursive: true });
-  const files = createCacheFiles();
+  const files = createCacheFiles({ isPinned: options.isPinned });
   const storage = createCacheStorage(config, undefined, { files, autoStart: false, statfs: async () => ({ bavail: 10000, bsize: 1 }), ...diskOptions });
   t.after(async () => { await storage.close(); await fs.rm(root, { recursive: true, force: true }); });
   const put = async (name, size, age = 10000, directory = config.rasterDir) => {
@@ -30,6 +30,54 @@ test('maximum cache size evicts oldest files down to a recovery margin', async t
   const status = await s.storage.check();
   assert.equal(await exists(old), false); assert.equal(await exists(fresh), true);
   assert.equal(status.cacheBytes, 60); assert.equal(status.removed, 1); assert.equal(status.blocked, false);
+});
+
+test('study pins may exceed the ordinary budget and release returns tiles to normal eviction', async t => {
+  const pins = new Set();
+  const s = await setup(t, { isPinned: file => pins.has(file), rasterTTL: 1000, cleanupInterval: 1 });
+  const study = await s.put('study.png', 200, 30000), ordinary = await s.put('ordinary.png', 40, 500);
+  pins.add(study);
+  const pinned = await s.storage.check();
+  assert.equal(pinned.cacheBytes, 240); assert.equal(pinned.pinnedBytes, 200); assert.equal(pinned.evictableBytes, 40);
+  assert.equal(pinned.blocked, false); assert.equal(await exists(study), true); assert.equal(await exists(ordinary), true);
+  assert.equal(await s.files.evict(study, () => { throw new Error('Pinned study must not be removed'); }), false);
+  pins.delete(study);
+  assert.equal(await exists(study), true, 'releasing a pin does not delete a tile');
+  const released = await s.storage.check();
+  assert.equal(released.pinnedBytes, 0); assert.equal(await exists(study), false); assert.equal(await exists(ordinary), true);
+});
+
+test('pinned studies do not bypass the physical free-disk floor', async t => {
+  const pins = new Set();
+  const s = await setup(t, { isPinned: file => pins.has(file), cacheMinFreeBytes: 100 },
+    { statfs: async () => ({ bavail: 50, bsize: 1 }) });
+  const tile = await s.put('study.png', 200); pins.add(tile);
+  const status = await s.storage.check();
+  assert.equal(status.pinnedBytes, 200); assert.equal(status.blocked, true); assert.equal(await exists(tile), true);
+});
+
+test('source hillshade JPEGs count toward the shared budget and active readers stay protected', async t => {
+  const s = await setup(t);
+  const source = await s.put('light-hillshade/source/12/100/200.jpg', 120, 30000, s.config.resourceDir);
+  const release = await s.files.hold(source);
+  const held = await s.storage.check();
+  assert.equal(held.cacheBytes, 120); assert.equal(held.blocked, true); assert.equal(await exists(source), true);
+  release();
+  const reclaimed = await s.storage.check();
+  assert.equal(reclaimed.cacheBytes, 0); assert.equal(reclaimed.reclaimedBytes, 120);
+  assert.equal(reclaimed.blocked, false); assert.equal(await exists(source), false);
+});
+
+test('generated Copernicus metadata expires without touching unrelated JSON files', async t => {
+  const s = await setup(t, { cacheMaxBytes: 0, resourceTTL: 1000, cleanupInterval: 1 });
+  const generated = await Promise.all(['layers', 'acquisition'].map(name =>
+    s.put(`satellite/copernicus/abcdef0123456789/${name}.json`, 30, 10000, s.config.resourceDir)));
+  const unrelated = await s.put('notes/acquisition.json', 500, 10000, s.config.resourceDir);
+  const outside = path.join(s.root, 'acquisition.json'); await fs.writeFile(outside, '{}');
+  const state = await s.storage.check();
+  assert.equal(state.removed, 2); assert.equal(state.reclaimedBytes, 60); assert.equal(state.cacheBytes, 0);
+  for (const file of generated) assert.equal(await exists(file), false);
+  assert.equal(await exists(unrelated), true); assert.equal(await exists(outside), true);
 });
 
 test('bounded terrain admission can reclaim headroom before its download starts', async t => {

@@ -2,6 +2,8 @@ import {distance,recordingDistances} from './core.mjs';
 import {resolveGpxAnchor,waypointIsSnapped} from './waypoints.mjs';
 import {routingPreferenceData} from './routing-mode.mjs';
 import {copernicusInputBytes} from './environmental-costs.mjs';
+import {streamInputBytes} from './streams.mjs';
+import {intermittentWaterInputBytes} from './intermittent-water.mjs';
 
 // Preserve every recorded vertex. Only already shared waypoint positions may
 // be inserted, so history-dependent costs reset at the same actual locations.
@@ -46,10 +48,10 @@ const MiB=1024*1024;
 // Include a worker DEM copy when it cannot be shared, the heat input plus its
 // strength/direction memos, GPX clones/vertices, and a bounded graph/runtime
 // reserve. There is no search lattice or A* state in this worker.
-export function recordedScoreMemoryBytes({bufferBytes=0,sharedBuffer=false,recordedPoints=0,heatmapBytes=0,copernicusBytes=0,settings={}}={}) {
+export function recordedScoreMemoryBytes({bufferBytes=0,sharedBuffer=false,recordedPoints=0,heatmapBytes=0,copernicusBytes=0,streamBytes=0,intermittentWaterBytes=0,settings={}}={}) {
   if(!(recordedPoints>0))return 0;
   const heat=settings.useHeatmap===true?heatmapBytes*((settings.weights?.leaveHeatmap??100)>0?4:3):0;
-  return (sharedBuffer?0:bufferBytes)+heat+copernicusBytes+recordedPoints*256+64*MiB;
+  return (sharedBuffer?0:bufferBytes)+heat+copernicusBytes+(settings.useStreamCrossings?streamBytes:0)+(settings.useIntermittentWater!==false?intermittentWaterBytes:0)+recordedPoints*256+64*MiB;
 }
 
 // One scoring worker, no A* arrays, no requests to source services. Each edit
@@ -94,7 +96,7 @@ export function createRecordedScoreQueue({makeWorker,onUpdate=()=>{},delay=300})
       // Explicit dataKey still carries revisions, trail sources and activity.
       const inputs=routingPreferenceData(value,settings);
       const dataIdentity=[dataKey,identity(value.buffer),identity(value.recording),identity(value.trails),identity(value.heatmap),
-        identity(inputs.glaciers),identity(inputs.vegetation),identity(inputs.copernicus),inputs.copernicus?.provenance,
+        identity(inputs.intermittentWater),identity(inputs.streams),identity(inputs.glaciers),identity(inputs.vegetation),identity(inputs.copernicus),inputs.copernicus?.provenance,
         inputs.copernicus?.tiles?.map(tile=>[tile.z,tile.x,tile.y,identity(tile.pixels)])];
       const sections=value.sections.map(s=>({id:s.id,start:s.start,end:s.end,waypoints:s.waypoints||[]}));
       const nextSignature=JSON.stringify([value.caseId,dataIdentity,settings,sections]);
@@ -105,7 +107,7 @@ export function createRecordedScoreQueue({makeWorker,onUpdate=()=>{},delay=300})
       for(const job of jobs)if(!cache.has(job.key))pending.set(job.key,{status:'queued',metrics:null,feasible:null,message:'Recorded cost queued…'});
       reservation=pending.size?{id:epoch,active:true,bytes:recordedScoreMemoryBytes({bufferBytes:value.buffer.byteLength,
         sharedBuffer:isShared(value.buffer),recordedPoints:value.recording.points.length,
-        heatmapBytes:value.heatmap?.data?.byteLength||0,copernicusBytes:copernicusInputBytes(inputs.copernicus,{waterBufferMeters:settings.useCopernicusWater?settings.satelliteWaterBufferMeters:0}),settings}),until:new Promise(resolve=>{releaseMemory=resolve;})}:null;
+        heatmapBytes:value.heatmap?.data?.byteLength||0,streamBytes:streamInputBytes(inputs.streams),intermittentWaterBytes:intermittentWaterInputBytes(inputs.intermittentWater),copernicusBytes:copernicusInputBytes(inputs.copernicus,{waterBufferMeters:settings.useCopernicusWater?settings.satelliteWaterBufferMeters:0}),settings}),until:new Promise(resolve=>{releaseMemory=resolve;})}:null;
       onUpdate();timer=setTimeout(start,delay);
     },
     memoryReservation(){return reservation;},

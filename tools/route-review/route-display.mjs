@@ -1,9 +1,24 @@
 import {recordingDistances} from './core.mjs';
-export const ROUTE_COLORS=Object.freeze({trail:'#216fbb',heatmap:'#df8a1d',bushbash:'#7550b3','anchor-escape':'#c76516'});
+export const ROUTE_COLORS=Object.freeze({trail:'#4b2b69',heatmap:'#df8a1d',bushbash:'#7550b3','anchor-escape':'#c76516'});
 export const OVERRIDE_COLOR='#a34268';
-export const PENDING_ROUTE_COLOR='#7550b3';
+export const PENDING_ROUTE_COLOR='#8426d4';
 export const ENDPOINT_COLOR='#c26a31';
 export const GPX_SECTION_COLOR='#c3356a';
+export function routeAnchorLabel(index,waypointCount) {
+  if(!Number.isInteger(index)||index<0||index>waypointCount+1)return null;
+  return index===0?'Start A':index===waypointCount+1?'End B':`Waypoint ${index}`;
+}
+export function routeAnchorMessage(item,waypointCount) {
+  const label=routeAnchorLabel(item?.anchorIndex,waypointCount);
+  return typeof item?.message==='string'?(label?item.message.replace(/Required anchor \d+/,label):item.message):'';
+}
+export function routeWarningMessages(result,waypointCount) {
+  // Partial results use leg-local indices (0/1); completed results already
+  // use the ordered route indices. Never expose those internal numbers.
+  const warnings=result?.warnings?.length?result.warnings:
+    (result?.completedLegs||[]).flatMap((leg,index)=>(leg?.warnings||[]).map(w=>({...w,anchorIndex:index+w.anchorIndex})));
+  return [...new Set(warnings.map(w=>routeAnchorMessage(w,waypointCount)).filter(Boolean))];
+}
 export function routeProfileRanges(result) {
   const distances=recordingDistances(result.points);
   return (result.travelSegments||[{startPointIndex:0,endPointIndex:result.points.length-1,mode:'bushbash'}])

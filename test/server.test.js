@@ -34,6 +34,21 @@ async function server(t, dependencies = {}, env = {}) {
 }
 const actionHeaders = { 'Content-Type': 'application/json', 'X-QTopo-Action': 'status-page' };
 
+test('public status reads a cached retained-storage aggregate without starting scans', async t => {
+  let scans = 0;
+  const aggregate = { categories: { nswArchives: 12, nswPrepared: 23, nswPublished: 34, nswWork: 5, nswOther: 1, routingStudies: 9 },
+    bytes: 84, complete: true, measuredAt: '2026-01-01T00:00:00Z', running: false };
+  const s = await server(t, { renderer: { stats: {}, close() {} },
+    dataStorage: { get stats() { return aggregate; }, scan() { scans++; }, close() {} } },
+  { NSW_CONTOURS_ENABLED: '0', RELIEF_AUTO_ENABLED: '0' });
+  for (let i = 0; i < 3; i++) {
+    const data = await (await fetch(s.url + '/readyz')).json();
+    assert.deepEqual(data.dataStorage, aggregate);
+    assert.equal(JSON.stringify(data.dataStorage).includes(s.config.dataDir), false);
+  }
+  assert.equal(scans, 0);
+});
+
 test('satellite catalog and proxy keep instance authentication private and validate tile queries',async t=>{
   const instance='12345678-1234-1234-1234-123456789abc',seen=[];
   const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(url.includes('GetFeatureInfo')?JSON.stringify({type:'FeatureCollection',features:[{properties:{date:'2026-08-28',time:'19:40:20.981',out4:'1'}}]}):PNG);}});
@@ -795,7 +810,7 @@ test('browser preview loads its MapLibre module from an existing JavaScript asse
   assert.equal(viewer.status, 200);
   const imported = (await viewer.text()).match(/import \* as maplibregl from ['"]([^'"]+)['"]/);
   assert.ok(imported, 'MapLibre is explicitly imported');
-  const library = await fetch(new URL(imported[1], s.url));
+  const library = await fetch(new URL(imported[1], viewer.url));
   assert.equal(library.status, 200);
   assert.match(library.headers.get('content-type'), /javascript/);
 });

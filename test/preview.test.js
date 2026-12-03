@@ -28,6 +28,17 @@ test('automatic vector preview keeps all regional providers regardless of camera
 });
 
 const origin='https://topo.example';
+test('Automatic selects Canadian topographic data in both preview modes and returns to the combined map elsewhere',async()=>{
+  const {automaticPreviewProvider,selectPreview}=await import('../public/preview.mjs');
+  const auto={id:'auto',type:'vector'},canada={id:'canada',type:'vector'},world={id:'world',type:'vector'},providers=[auto,canada,world];
+  for(const mode of ['vector','raster']) {
+    for(const lng of [-115.57,244.43])assert.equal(selectPreview(automaticPreviewProvider(auto,providers,{lng,lat:51.18}),mode).provider,canada);
+    assert.equal(automaticPreviewProvider(auto,providers,{lng:153,lat:-28}),auto);
+    assert.equal(automaticPreviewProvider(auto,providers,{lng:11,lat:47}),auto);
+    assert.equal(automaticPreviewProvider(world,providers,{lng:-115.57,lat:51.18}),world,'explicit choices remain fixed');
+    assert.equal(automaticPreviewProvider(auto,[auto,world],{lng:-115.57,lat:51.18}),auto,'older catalogs retain the working fallback');
+  }
+});
 const vectorProfile={id:'default-vector-hillshade',name:'Default + vector hillshade',
   raster:`${origin}/default-vector-hillshade/{z}/{x}/{y}.png`,
   rasterNoHillshade:`${origin}/default-no-hillshade/{z}/{x}/{y}.png`,
@@ -73,7 +84,7 @@ test('shaded profiles preview the metadata-supplied unshaded raster for automati
   const original=structuredClone(vectorProfile);
   for(const profile of [vectorProfile,{...vectorProfile,id:'default',hillshadeMode:'light',rasterShade:{mode:'light',opacity:.7}}]) {
     assert.equal(basemapRasterPreviewURL(profile,{id:'auto'},origin),profile.rasterNoHillshade);
-    for(const id of ['qld','nsw','world','nsw-topo'])assert.equal(basemapRasterPreviewURL(profile,{id},origin),`${origin}/raster/default-no-hillshade/${id}/{z}/{x}/{y}.png`);
+    for(const id of ['qld','nsw','world','canada','nsw-topo'])assert.equal(basemapRasterPreviewURL(profile,{id},origin),`${origin}/raster/default-no-hillshade/${id}/{z}/{x}/{y}.png`);
   }
   const custom={id:'my-style',raster:`${origin}/my-style/{z}/{x}/{y}.png`};
   assert.equal(basemapRasterPreviewURL(custom,{id:'auto'},origin),custom.raster);

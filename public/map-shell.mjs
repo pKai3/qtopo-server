@@ -15,10 +15,18 @@ export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-m
   };
   let opened = savedOpen();
   function listen(target, name, fn) { target.addEventListener(name, fn); listeners.push(() => target.removeEventListener(name, fn)); }
+  function positionHandle() {
+    const rect=panel.getBoundingClientRect?.();
+    if(rect)toggle.style.top=`${rect.top+rect.height/2}px`;
+  }
+  const panelObserver=win.ResizeObserver?new win.ResizeObserver(positionHandle):null;
+  panelObserver?.observe(panel);
+  const toolbar=document.querySelector('#map-toolbar');
+  if(toolbar)panelObserver?.observe(toolbar);
   function resize() {
     win.cancelAnimationFrame(resizeFrame); win.clearTimeout(resizeTimer);
-    resizeFrame = win.requestAnimationFrame(() => { if (!destroyed) onResize(); });
-    resizeTimer = win.setTimeout(() => { if (!destroyed) onResize(); }, 240);
+    resizeFrame = win.requestAnimationFrame(() => { if (!destroyed) {positionHandle();onResize();} });
+    resizeTimer = win.setTimeout(() => { if (!destroyed) {positionHandle();onResize();} }, 240);
   }
   function apply() {
     // Move focus before making the old control inert (also dismisses a phone keyboard).
@@ -90,6 +98,7 @@ export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-m
     get isOpen() { return opened; }, get isFullscreen() { return expanded; }, get isPhone() { return phone.matches; },
     destroy() {
       destroyed = true; listeners.forEach(remove => remove());
+      panelObserver?.disconnect();toggle.style?.removeProperty('top');
       void releaseNativeFullscreen(); expanded = false;
       win.cancelAnimationFrame(resizeFrame); win.clearTimeout(resizeTimer);
       panel.inert = false; panel.removeAttribute('aria-hidden');

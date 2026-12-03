@@ -1,0 +1,12 @@
+{
+  "file": "world-canada-overview-z6.pbf",
+  "purpose": "Offline regression fixture for the published low-zoom vegetation classes and separate forest/park designations; broad Vancouver Island overview, unrelated to a routing study.",
+  "source": "https://basemaps.arcgis.com/arcgis/rest/services/World_Basemap_v2/VectorTileServer/tile/6/21/9.pbf",
+  "serviceItem": "https://www.arcgis.com/home/item.html?id=088172c517074c3884aeebcc95a3278f",
+  "referenceStyle": "https://www.arcgis.com/sharing/rest/content/items/6d0ed88458c6429d99331260fb7bf2b0/resources/styles/root.json",
+  "retrieved": "2026-12-03",
+  "sha256": "7164fe96b06c26ed784a98fb134d44c3ce928945552e2a70ed9d2687c7ba4eca",
+  "attribution": "Sources: Esri, TomTom, Garmin, FAO, NOAA, USGS, © OpenStreetMap contributors, and the GIS User Community",
+  "license": "Esri Master License Agreement; third-party map data is not covered by this repository's ISC license or the Canadian Open Government Licence.",
+  "terms": "https://goto.arcgis.com/termsofuse/viewtermsofuse"
+}

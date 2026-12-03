@@ -9,15 +9,14 @@ export function createPendingRouteAnimation({map,isVisible=()=>true,
   requestFrame=globalThis.requestAnimationFrame,cancelFrame=globalThis.cancelAnimationFrame,
   document=globalThis.document,motion=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')}={}) {
   let pending=false,frame=null,lastStep=null,destroyed=false;
-  const layers=['attempts-pending','attempts-pending-halo'];
+  const layers=['attempts-pending','attempts-pending-halo','attempts-provisional','attempts-provisional-halo'];
   const visible=()=>pending&&!destroyed&&!document?.hidden&&isVisible()
-    &&layers.every(id=>map.getLayer(id)&&map.getLayoutProperty?.(id,'visibility')!=='none');
+    &&layers.some(id=>map.getLayer(id)&&map.getLayoutProperty?.(id,'visibility')!=='none');
   function stop(){if(frame!==null){cancelFrame?.(frame);frame=null;}}
   function paint(step) {
     if(step===lastStep)return;
     const dash=pendingDash(step*6/20);
-    map.setPaintProperty(layers[0],'line-dasharray',dash);
-    map.setPaintProperty(layers[1],'line-dasharray',dash.map(value=>value/2));
+    for(let i=0;i<layers.length;i++)if(map.getLayer(layers[i]))map.setPaintProperty(layers[i],'line-dasharray',i%2?dash.map(value=>value/2):dash);
     lastStep=step;
   }
   function tick(time) {

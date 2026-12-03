@@ -6,7 +6,7 @@ self.onmessage=({data})=>{
   if(data?.type==='init') {
     scorer=null;recording=null;
     try {
-      scorer=createTerrainRouter(data.grid,data.buffer,{...data.settings,water:data.water??undefined,trails:data.trails,heatmap:data.heatmap,glaciers:data.glaciers,vegetation:data.vegetation,copernicus:data.copernicus,scoringOnly:true});
+      scorer=createTerrainRouter(data.grid,data.buffer,{...data.settings,water:data.water??undefined,trails:data.trails,intermittentWater:data.intermittentWater,streams:data.streams,heatmap:data.heatmap,glaciers:data.glaciers,vegetation:data.vegetation,copernicus:data.copernicus,scoringOnly:true});
       recording=data.recording;self.postMessage({type:'ready'});
     }catch(error){self.postMessage({type:'error',message:error instanceof Error?error.message:String(error)});}
   }else if(data?.type==='score') {

@@ -68,15 +68,15 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     finally{refreshingLayers=false;syncRefresh();}
   };
   layerSelect.onchange=()=>{const source=imagerySources.find(s=>s.id==='copernicus');if(!source?.layers?.some(layer=>layer.id===layerSelect.value))return;settings.copernicusLayer=layerSelect.value;changed();};
-  const dates=node('div','satellite-dates'),fromLabel=node('label','satellite-field','From'),toLabel=node('label','satellite-field','To'),from=node('input'),to=node('input'),latest=node('button','','Latest');
+  const dates=node('div','satellite-dates'),fromLabel=node('label','satellite-field','From'),toLabel=node('label','satellite-field','To'),from=node('input'),to=node('input'),latest=node('button','','Clear dates');
   from.type=to.type='date';from.setAttribute('aria-label','Copernicus from date');to.setAttribute('aria-label','Copernicus to date');
-  fromLabel.append(from);toLabel.append(to);latest.type='button';latest.title='Newest suitable imagery from the last 90 days';dates.append(fromLabel,toLabel,latest);
+  fromLabel.append(from);toLabel.append(to);latest.type='button';latest.title='Clear the date restriction and use the newest imagery meeting the current cloud limit';dates.append(fromLabel,toLabel,latest);
   const dateError=node('small','satellite-validation overlay-subtitle');dateError.setAttribute('role','alert');
   from.onchange=to.onchange=()=>{
     const error=copernicusDateError(from.value,to.value);dateError.textContent=error;dateError.hidden=!error;
     if(error)return;settings.copernicusFrom=from.value;settings.copernicusTo=to.value;changed();
   };
-  latest.onclick=()=>{settings.copernicusFrom='';settings.copernicusTo='';changed();};
+  latest.onclick=()=>{settings.copernicusFrom='';settings.copernicusTo='';settings.copernicusCloudCover=Number(cloud.value);changed();};
   const cloudLabel=node('label','satellite-cloud'),cloudCaption=node('span','','Max cloud'),cloud=node('input'),cloudOutput=node('output');
   cloud.type='range';cloud.min=0;cloud.max=100;cloud.step=1;cloud.setAttribute('aria-label','Copernicus maximum cloud cover');cloud.title='Maximum cloud coverage of each source scene';
   cloud.oninput=()=>{cloudOutput.value=`${cloud.value}%`;};cloud.onchange=()=>{settings.copernicusCloudCover=Number(cloud.value);changed();};
@@ -114,7 +114,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   function syncAcquisition(){acquisitionNote.hidden=settings.satellite!=='copernicus'||!acquisitionInfo;acquisitionNote.textContent=acquisitionNote.hidden?'':satelliteAcquisitionText(acquisitionInfo);}
   function sync({preserveDraft=false}={}) {
     const draftDates=preserveDraft&&(from.value!==(settings.copernicusFrom||'')||to.value!==(settings.copernicusTo||''));
-    const draftCloud=preserveDraft&&Number(cloud.value)!==(settings.copernicusCloudCover??20);
+    const draftCloud=preserveDraft&&Number(cloud.value)!==(settings.copernicusCloudCover??5);
     const imagery=imagerySources.find(s=>s.id===settings.satellite),copernicus=imagerySources.find(s=>s.id==='copernicus');
     syncRefresh();
     if(copernicus?.refreshFailed){refreshError.textContent=copernicus.setupHint||'Could not refresh layers. Try again.';refreshError.hidden=false;}
@@ -141,7 +141,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     if(!draftDates){from.value=settings.copernicusFrom||'';to.value=settings.copernicusTo||'';}
     dateError.textContent=copernicusDateError(from.value,to.value);dateError.hidden=!dateError.textContent;
     if(copernicus?.available&&!imageryAvailable&&settings.satellite==='copernicus')satelliteNote.textContent=dateError.textContent?'Choose a valid imagery date range':'Choose an available Copernicus layer';
-    if(!draftCloud)cloud.value=settings.copernicusCloudCover??20;cloudOutput.value=`${cloud.value}%`;
+    if(!draftCloud)cloud.value=settings.copernicusCloudCover??5;cloudOutput.value=`${cloud.value}%`;
     const selected=sources.find(s=>s.id===settings.heatmapSource);
     if(selected)settings.heatmapRevision=selected.revision||'';
     const choices=selected?sources:[...sources,{id:settings.heatmapSource,name:`Unavailable source (${settings.heatmapSource})`}];
@@ -168,7 +168,14 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     if(!sources.some(s=>s.id==='global'))sources=[{id:'global',name:'Global heatmap',revision:''},...sources];
     sync();
   }
-  setHeatmapSources(heatmapSources);return {get value(){return {...settings};},set(value){settings=overlaySettings(value);sync();},setHeatmapSources,setSatelliteSources(value){imagerySources=value||[];sync({preserveDraft:true});},setSatelliteAcquisition(info){acquisitionInfo=info;syncAcquisition();},setHillshadeIncluded(value){const next=!!value;if(next===hillshadeIncluded)return;hillshadeIncluded=next;sync();},setHeatmapStatus(text){heatStatus.textContent=text;}};
+  function setStudyMode(value) {
+    const next=!!value;if(next===study)return;study=next;
+    shadeDescriptions.compute=study?'Study DEM hillshade':'Regional elevation data · raster fallback elsewhere';
+    const button=[...shade.children].find(button=>button.dataset.value==='compute');
+    if(button){button.textContent=study?'Study DEM':'Compute';button.title=shadeDescriptions.compute;}
+    sync({preserveDraft:true});
+  }
+  setHeatmapSources(heatmapSources);return {setStudyMode,get value(){return {...settings};},set(value){settings=overlaySettings(value);sync();},setHeatmapSources,setSatelliteSources(value){imagerySources=value||[];sync({preserveDraft:true});},setSatelliteAcquisition(info){acquisitionInfo=info;syncAcquisition();},setHillshadeIncluded(value){const next=!!value;if(next===hillshadeIncluded)return;hillshadeIncluded=next;sync();},setHeatmapStatus(text){heatStatus.textContent=text;}};
 }
 
 // Additional local layers use the same compact opacity control.

@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {randomUUID,createHash} = require('node:crypto');
-const {spawn,spawnSync} = require('node:child_process');
+const {spawn,spawnSync,execFile} = require('node:child_process');
+const runFile = require('node:util').promisify(execFile);
 const {checkedCoverage:checkedCanadianTileCoverage}=require('./canada-water-tiles');
 
 const MAX_REQUEST_BYTES = 25 * 1024 ** 2;
@@ -159,11 +160,11 @@ function validateRequest(value) {
     ...(recording?{gpx:value.gpx}:{endpoints:{start:[...value.endpoints.start],end:[...value.endpoints.end]},...(value.waypoints?.length?{waypoints:value.waypoints.map(p=>[...p])}:{})})};
 }
 
-function defaultRunner({jobDir,basePack,workerScript,fetcherDir,studiesDir,maxRetainedBytes,minFreeBytes,signal}) {
+function defaultRunner({jobDir,basePack,workerScript,fetcherDir,studiesDir,studyCacheDir,maxRetainedBytes,minFreeBytes,signal}) {
   return new Promise((resolve,reject)=>{
     const args=['-u',workerScript,'--job-dir',jobDir,'--base-pack',basePack,'--studies-dir',studiesDir];
     if(fetcherDir)args.push('--fetcher-dir',fetcherDir);
-    const child=spawn('python3',args,{env:{...process.env,REVIEW_STUDIES_MAX_BYTES:String(maxRetainedBytes),REVIEW_STUDIES_MIN_FREE_BYTES:String(minFreeBytes)},stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'});
+    const child=spawn('python3',args,{env:{...process.env,QTOPO_STUDY_CACHE_DIR:studyCacheDir,REVIEW_STUDIES_MAX_BYTES:String(maxRetainedBytes),REVIEW_STUDIES_MIN_FREE_BYTES:String(minFreeBytes)},stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'});
     const log=fs.openSync(path.join(jobDir,'worker.log'),'a',0o600);
     let written=0;
     const record=chunk=>{if(written>=1024**2)return;const kept=chunk.subarray(0,1024**2-written);written+=kept.length;fs.writeSync(log,kept);};
@@ -189,6 +190,11 @@ function defaultRunner({jobDir,basePack,workerScript,fetcherDir,studiesDir,maxRe
       }catch(e){reject(e);}
     });
   });
+}
+
+async function retainStudySources({jobDir,studyCacheDir}) {
+  await runFile('python3',[path.join(__dirname,'study_source_pool.py'),'--pool',studyCacheDir,'--adopt-study',jobDir],
+    {env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},timeout:10*60*1000,maxBuffer:128*1024});
 }
 
 function processIdentity(pid) {
@@ -238,8 +244,8 @@ async function settleSavedWorker(directory) {
   fs.unlinkSync(file);
 }
 
-function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'prepare-route-study.py'),fetcherDir,
-  maxRetainedBytes=20*GiB,minFreeBytes=5*GiB,maxStudies=50,onReady=()=>{},onDelete=()=>{},runner=defaultRunner,
+function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'prepare-route-study.py'),fetcherDir,studyCacheDir=path.join(path.dirname(studiesDir),'study-cache'),
+  maxRetainedBytes=20*GiB,minFreeBytes=5*GiB,maxStudies=50,onReady=()=>{},onDelete=()=>{},onStorageChanged=()=>{},runner=defaultRunner,retainSources=retainStudySources,
   statfs=directory=>fs.statfsSync(directory),initialCaseCount=0,initialCaseIds=[],getCaseSnapshot=()=>null,maxCoverageJobs=200}) {
   if(!Number.isSafeInteger(maxRetainedBytes)||maxRetainedBytes<1||!Number.isSafeInteger(minFreeBytes)||minFreeBytes<0)throw new Error('Invalid study storage limits');
   fs.mkdirSync(studiesDir,{recursive:true,mode:0o700});
@@ -378,7 +384,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
         if(closed||deletedCase(job)||controller.signal.aborted)return;
         if(safeProgress(job).phase==='display')try{publish(job,{requireInputProof:true});}catch{/* Validate again at the next atomic publication. */}
       },500);publicationTimer.unref?.();
-      const code=await runner({jobDir:jobDir(job.id),basePack,workerScript,fetcherDir,studiesDir:root,maxRetainedBytes,minFreeBytes,signal:controller.signal});
+      const code=await runner({jobDir:jobDir(job.id),basePack,workerScript,fetcherDir,studiesDir:root,studyCacheDir,maxRetainedBytes,minFreeBytes,signal:controller.signal});
       if(deletedCase(job))return;
       if(closed||controller.signal.aborted)throw new Error(closed?'Preparation was interrupted. Retry to continue.':'Preparation exceeded two hours. Retry to continue.');
       if(code!==0){try{publish(job,{requireInputProof:true});}catch{}throw new Error(safeProgress(job).message||'Terrain preparation failed. Retry to continue.');}
@@ -389,6 +395,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       if(!closed&&!deletedCase(job))set(job,{state:'error',phase:'error',message:clean(e.message)});
     } finally {
       clearTimeout(timeout);clearInterval(publicationTimer);active=null;settled();
+      onStorageChanged();
       if(!closed)setImmediate(drain);
     }
   }
@@ -417,11 +424,15 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       // settled before its files (or a terrain donor) can be unlinked.
       for(const job of jobs.values())await settleSavedWorker(jobDir(job.id));
       const directories=(item.jobs||[]).map(id=>[id,removalDirectory(id,item.id)]);
+      // Retain verified raw inputs from older studies before deleting their
+      // owner links. A failed adoption leaves every job directory retryable.
+      for(const [,directory]of directories)if(directory)await retainSources({jobDir:directory,studyCacheDir});
       for(const [id,directory]of directories) {
         if(directory)await fs.promises.rm(directory,{recursive:true,force:true});
         jobs.delete(id);
       }
       item.state='complete';delete item.jobs;saveDeleted();
+      onStorageChanged();
       return {id:item.id,deleted:true,permanent:true,pending:false};
     }).catch(e=>{
       item.state='error';try{saveDeleted();}catch{}
@@ -471,6 +482,8 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   }
   for(const item of deleted.values())if(['pending','error'].includes(item.state))scheduleRemoval(item);
   return {
+    cacheStudyIds(){return [...new Set([...jobs.values()].filter(job=>!deletedCase(job)).map(job=>job.targetCaseId||job.id))];},
+    isLiveCacheStudy(id){return [...jobs.values()].some(job=>!deletedCase(job)&&(job.targetCaseId||job.id)===id);},
     list(){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)).map(summary),deletedCaseIds:[...deleted.keys()],deletionCleanup:deletionCleanup(),
       fetchingConfigured:true,supportedFetchProviders:[...(fetcherDir?['qld','nsw']:[]),'canada-mrdem-30','mapterhorn'],reusePreparedTerrain:true,
       limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxStudies:Math.max(0,maxStudies-baseCount()),maxRetainedBytes,minFreeBytes}};},

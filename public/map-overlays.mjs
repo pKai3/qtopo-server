@@ -92,7 +92,7 @@ export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={
       satelliteOrder=null;satelliteStackKey='';return;
     }
     const source={type:'raster',tiles,tileSize:selected.tileSize||256,
-      minzoom:selected.minzoom??0,maxzoom:selected.maxzoom??18,attribution:selected.attribution||selected.label};
+      minzoom:selected.minzoom??0,maxzoom:selected.id==='world-imagery'?Math.min(selected.maxzoom??17,17):selected.maxzoom??18,attribution:selected.attribution||selected.label};
     const previous=style.sources[id];
     satelliteOrder||=style.layers.filter(layer=>layer.id!==id).map(layer=>layer.id);
     if(previous&&JSON.stringify(previous)!==JSON.stringify(source))remove(id);

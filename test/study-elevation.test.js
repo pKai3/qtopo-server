@@ -35,20 +35,28 @@ test('Australian plans identify official datasets without promising an undiscove
   assert.match(plan([-126.34,52.09,-126.17,52.23],'auto',all).available[0].url,/18752265-bda3-498c-a4ba-9dfe68cb98da/);
 });
 
-test('no-area plans wait for an area while exposing configured dataset links',async()=>{
+test('missing or invalid bounds expose no dataset choices or source links',async()=>{
   const {studyElevationPlan:plan}=await helper;
-  for(const bounds of [null,[],[1,1,1,2],[0,0,Infinity,2]]){
-    assert.equal(plan(bounds,'auto',all).id,undefined);assert.match(plan(bounds,'auto',all).message,/Set the route or area/);
+  for(const bounds of [null,[],[1,1,1,2],[0,0,Infinity,2]])for(const choice of ['auto','mapterhorn','']){
+    const result=plan(bounds,choice,all);
+    assert.equal(result.id,undefined);assert.match(result.message,/Set route bounds first/);
+    assert.deepEqual(result.choices,[]);assert.deepEqual(result.available,[]);assert.equal(result.hasBounds,false);
   }
-  assert.deepEqual(plan(null,'auto',['canada-mrdem-30','mapterhorn']).available.map(dataset=>dataset.id),['canada-mrdem-30','mapterhorn']);
-  assert.equal(plan(null,'mapterhorn',all).id,'mapterhorn');assert.equal(plan([0,0,1,1],'',all).id,undefined);
 });
 
-test('resolution comparison is available before choosing and distinguishes source detail from downloaded tiles',async()=>{
+test('available choices follow configured coverage and reject unavailable selections',async()=>{
+  const {studyElevationPlan:plan}=await helper;
+  assert.deepEqual(plan([152,-28,152.1,-27.9],'auto',['qld']).choices.map(option=>option.id),['auto']);
+  const outside=plan([137,-28,152.1,-27.9],'auto',['qld']);
+  assert.equal(outside.id,undefined);assert.deepEqual(outside.choices,[]);assert.match(outside.message,/No downloadable/);
+  assert.equal(plan([152,-28,152.1,-27.9],'mapterhorn',['qld']).id,undefined);
+});
+
+test('resolution comparison is available before choosing within the defined region',async()=>{
   const {studyElevationPlan:plan}=await helper;
   for(const choice of ['', 'auto', 'mapterhorn']) {
-    const {available}=plan(null,choice,all),byId=Object.fromEntries(available.map(dataset=>[dataset.id,dataset]));
-    assert.equal(byId['canada-mrdem-30'].resolution,'30 m');
+    const {available}=plan([152,-28.4,152.1,-28.3],choice,all),byId=Object.fromEntries(available.map(dataset=>[dataset.id,dataset]));
+    assert.equal(byId['canada-mrdem-30'],undefined);
     assert.equal(byId.qld.resolution,'1 m public surveys; availability checked during preparation');
     assert.equal(byId.nsw.resolution,'nominal 5 m');
     assert.match(byId.mapterhorn.resolution,/varies by location; 30 m global baseline, finer local data/);

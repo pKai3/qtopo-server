@@ -85,3 +85,10 @@ test('personal routing source identity survives review/profile export and reject
   assert.deepEqual(readRoutingProfileExport(routingProfileExport([combined])),[combined]);
   review.routing=combined.settings;assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest).routing,combined.settings);
 });
+
+test('smoothing strength survives settings serialization and defaults to the previous full effect',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const settings=routingSettings();assert.equal(settings.smoothingStrength,100);
+  for(const value of [0,35,100])assert.equal(routingSettings(JSON.parse(JSON.stringify({...settings,smoothingStrength:value}))).smoothingStrength,value);
+  for(const value of [-1,101,NaN,'35'])assert.throws(()=>routingSettings({...settings,smoothingStrength:value}),/Smoothing strength/);
+});

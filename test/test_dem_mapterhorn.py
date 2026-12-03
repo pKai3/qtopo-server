@@ -157,6 +157,33 @@ class NumericTests(unittest.TestCase):
             self.assertFalse(list((root/'parallel').rglob('*.part*')))
 
     @unittest.skipUnless(gdal,'GDAL Python bindings required')
+    def test_shared_encoded_and_decoded_tiles_survive_deleted_study(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);image=root/'fixture.webp';pool=root/'pool'
+            mem=gdal.GetDriverByName('MEM').Create('',512,512,3,gdal.GDT_Byte)
+            for index,value in enumerate([128,23,128],1):mem.GetRasterBand(index).Fill(value)
+            gdal.GetDriverByName('WEBP').CreateCopy(str(image),mem,options=['LOSSLESS=YES'])
+            def download(http,url,params,destination):
+                shutil.copyfile(image,destination)
+                http.downloaded+=image.stat().st_size;http.on_progress(None)
+            bounds=[152.699,-28.281,152.701,-28.279]
+            with patch.dict(os.environ,{'QTOPO_STUDY_CACHE_DIR':str(pool)}),patch.object(dem,'worker_counts',return_value=(2,2)):
+                with patch.object(dem.dem_arcgis._HTTPBudget,'get',download):
+                    first=dem.fetch_region(bounds,root/'first',max_download_bytes=10_000_000)
+                keys=[json.loads(file.read_text()) for file in (pool/'keys').glob('*.json')]
+                self.assertEqual({key['identity']['kind'] for key in keys},{'mapterhorn-tile','mapterhorn-decoded-v1'})
+                objects=list((pool/'objects').glob('*.blob'))
+                self.assertTrue(all(file.stat().st_nlink>1 for file in objects))
+                shutil.rmtree(root/'first')
+                self.assertTrue(all(file.stat().st_nlink==1 for file in objects))
+                with patch.object(dem.dem_arcgis._HTTPBudget,'get',side_effect=AssertionError('shared tiles must not download')):
+                    second=dem.fetch_region(bounds,root/'second',max_download_bytes=10_000_000)
+                self.assertEqual(second['crop'],first['crop'])
+                self.assertEqual(second['download']['body_bytes'],0)
+                self.assertEqual(second['download']['reused_tiles'],len(first['tiles']))
+                self.assertTrue(all(file.stat().st_nlink>1 for file in objects))
+
+    @unittest.skipUnless(gdal,'GDAL Python bindings required')
     def test_failed_parallel_decode_never_publishes_a_partial_grid(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);image=root/'invalid.webp'

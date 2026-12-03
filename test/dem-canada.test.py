@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -52,6 +53,19 @@ class RangeTests(unittest.TestCase):
         (self.root/reader.key/'0-15.bin').write_bytes(b'x'*16)
         reader.opener=lambda *_args,**_kw:Response(b'0123456789abcdef',headers={'Content-Length':'16','Content-Range':'bytes 0-15/83854027098','ETag':'"version-a"'})
         self.assertEqual(reader.read(0,15),b'0123456789abcdef'); self.assertEqual(reader.downloaded,32)
+
+    def test_shared_versioned_ranges_survive_study_deletion(self):
+        with patch.dict(os.environ,{'QTOPO_STUDY_CACHE_DIR':str(self.root/'pool')}):
+            reader=self.reader(Response(b'0123456789abcdef',headers={'Content-Length':'16','Content-Range':'bytes 0-15/83854027098','ETag':'"version-a"'}))
+            self.assertEqual(reader.read(0,15),b'0123456789abcdef')
+            obj=next((self.root/'pool'/'objects').glob('*.blob'))
+            self.assertEqual(obj.stat().st_nlink,2)
+            shutil.rmtree(self.root/reader.key);self.assertEqual(obj.stat().st_nlink,1)
+            reused=dem.RangeReader(self.root/'second',16,opener=lambda *a,**k:(_ for _ in ()).throw(AssertionError('No download expected')))
+            reused.version=reader.version.copy();reused.key=reader.key
+            self.assertEqual(reused.read(0,15),b'0123456789abcdef')
+            self.assertEqual(reused.reused_bytes,16);self.assertEqual(reused.downloaded,0)
+            self.assertEqual(obj.stat().st_nlink,2)
     def test_changed_version_encoding_and_oversize_fail_closed(self):
         for extra,pattern in [({'ETag':'"changed"'},'version changed'),({'Content-Encoding':'gzip'},'identity')]:
             headers={'Content-Length':'16','Content-Range':'bytes 0-15/83854027098','ETag':'"version-a"',**extra}

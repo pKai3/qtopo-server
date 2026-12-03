@@ -124,3 +124,27 @@ test('nearby switchback arms keep separate transverse mass and centres',async()=
   assert.equal(b.travel(...two.point(256)),0,'the gap stays unheated');
   assert.equal(b.travel(...two.point(262)),b.travel(...two.point(250)));
 });
+
+test('optional roads include detailed road lines and retain trails while excluding waterways, rail and ferries',async()=>{
+  const {PbfWriter}=await import('pbf'),writer=new PbfWriter();
+  const definitions=[['Paths',0],['Roads (High Detail)',0],['Road Bridge/Overpass',0],['Roads (Low Detail)',0],['Sports Tracks',0],['RoadAgg_M',8],['RoadAgg_M',7],['RoadSegment Bridge',5],['RoadSegment Tunnel',1],['RoadAgg_M',99],['RoadSegment UnderConstruction',0],['Trail/Long/(13-24)',0],['Road/Large/(10-15)',4],['Road/Large/(15-24)',5],['Road/Tunnel/(12-15)',4],['Road/Tunnel/Large/(15-24)',5],['Road Ferry/(6-24)',0],['Atlas Winter Roads (9-24)',0],['Rail/Track/(13-24)',0],['Stream',0]];
+  const grouped=Map.groupBy(definitions,d=>d[0]);
+  for(const [name,features]of grouped)writer.writeMessage(3,(_,layer)=>{
+    layer.writeStringField(1,name);layer.writeVarintField(15,2);layer.writeVarintField(5,4096);layer.writeStringField(3,'_symbol');
+    for(const [,symbol]of features)layer.writeMessage(4,(_,v)=>v.writeVarintField(4,symbol));
+    features.forEach((_,i)=>layer.writeMessage(2,(_,f)=>{f.writePackedVarint(2,[0,i]);f.writeVarintField(3,2);f.writePackedVarint(4,[9,20,40,10,4,6]);}));
+  });
+  const bytes=Buffer.from(writer.finish()),coords={z:16,x:32768,y:32768};
+  for(const [provider,expected]of [['qld',['Roads (High Detail)','Road Bridge/Overpass']],['nsw',['RoadAgg_M','RoadSegment Bridge','RoadSegment Tunnel']],['canada',['Road/Large/(10-15)','Road/Large/(15-24)','Road/Tunnel/(12-15)','Road/Tunnel/Large/(15-24)']]]){
+    const trails=await decodeTrails(bytes,provider,coords),both=await decodeTrails(bytes,provider,coords,{includeRoads:true});
+    assert.deepEqual(both.features.filter(f=>f.properties.kind==='road').map(f=>f.properties.sourceLayer),expected);
+    assert.deepEqual(both.features.filter(f=>f.properties.kind!=='road'),trails.features,'existing trail-only data is unchanged');
+  }
+});
+
+test('roads use a distinct request URL so cached trail-only data cannot mask them',async t=>{
+  const {fetchTrails}=await import('../tools/route-review/trails.mjs'),urls=[];
+  t.mock.method(global,'fetch',async url=>{urls.push(url);return Response.json(url.includes('/plan?')?{tiles:[{z:16,x:32768,y:32768}]}:{type:'FeatureCollection',features:[]});});
+  await fetchTrails([0,-.01,.01,0],'canada');await fetchTrails([0,-.01,.01,0],'canada',{includeRoads:true});
+  assert.equal(urls[1],'/api/routing/trails/canada/16/32768/32768.json');assert.equal(urls[3],urls[1]+'?roads=1');
+});

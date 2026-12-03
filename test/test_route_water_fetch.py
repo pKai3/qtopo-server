@@ -309,6 +309,22 @@ class TransferTests(TemporaryTest):
 
 @unittest.skipUnless(shutil.which('ogr2ogr') and shutil.which('node'),'Node decoding and GDAL topology fixtures')
 class CanadianTileIntegrationTests(TemporaryTest):
+    def test_shared_native_tiles_survive_deleted_study_and_reuse_without_network(self):
+        bounds,serve,calls=self.source(glacier=True)
+        with patch.dict(os.environ,{'QTOPO_STUDY_CACHE_DIR':str(self.root/'pool')}):
+            with patch.object(water.urllib.request,'urlopen',side_effect=serve):
+                first,meta=water.fetch_cbmt_cache(bounds,self.cache,lambda *a,**k:None,lambda *a:None)
+            objects=list((self.root/'pool'/'objects').glob('*.blob'))
+            self.assertTrue(objects);self.assertTrue(all(file.stat().st_nlink>1 for file in objects))
+            shutil.rmtree(self.cache);self.cache.mkdir()
+            self.assertTrue(all(file.stat().st_nlink==1 for file in objects))
+            with patch.object(water.urllib.request,'urlopen',side_effect=AssertionError('Shared source must avoid network')) as network:
+                second,reused=water.fetch_cbmt_cache(bounds,self.cache,lambda *a,**k:None,lambda *a:None)
+            network.assert_not_called();self.assertEqual(reused['downloadedBytes'],0)
+            self.assertGreater(reused['reusedBytes'],0)
+            self.assertEqual(reused['tileCoverage']['tiles'],meta['tileCoverage']['tiles'])
+            self.assertTrue(all(file.stat().st_nlink>1 for file in objects))
+
     def source(self,dry_only=False,missing=False,glacier=False):
         native=[(13,1297,2780)] if glacier else [(13,1449,2725)] if dry_only else [(13,1449,2725),(13,1450,2725)]
         index=[0,0,0,0]

@@ -79,9 +79,12 @@ test('shared coverage proof requires exact complete tile identities, byte hashes
 
 test('permanent water and holes survive decoding; intermittent and ocean backing do not become barriers',async()=>{
   const tile={z:14,x:2932,y:5471,id:'14/2932/5471',clipBounds:tileBounds({z:14,x:2932,y:5471})};
-  const bytes=await fixture([{name:SOURCE_LAYERS[0],rings:[OUTER,HOLE]}, {name:'Background/Waterbody/Oceans/(1-7)',rings:[OUTER]}]);
+  const bytes=await fixture([{name:SOURCE_LAYERS[0],rings:[OUTER,HOLE]}, {name:'Background/Waterbody/Oceans/(1-7)',rings:[OUTER]},
+    {name:'Waterbody/Large/Sparse/(7-10)',rings:[OUTER]}, {name:'Island/(7-10)',rings:[HOLE.slice().reverse()]},
+    {name:'Woods/Island/(9-11)',rings:[HOLE.slice().reverse()]}]);
   const result=await decodeTile(gzipSync(bytes),tile);
   assert.equal(result.features.length,1);assert.equal(result.features[0].geometry.coordinates.length,2);
+  assert.equal(result.features[0].properties.sourceLayer,SOURCE_LAYERS[0],'coarse display masks never override detailed routing water or island holes');
   assert.equal(result.proof.vertexCount,10);assert.deepEqual(result.features[0].properties.clipBounds,tile.clipBounds);
   const {createWaterBarrier}=await import('../tools/route-review/water.mjs'),barrier=createWaterBarrier({type:'FeatureCollection',features:result.features});
   const [w,s,e,n]=tileBounds(tile);assert.equal(barrier.pointBlocked([(w+e)/2,(s+n)/2]),false,'island remains land');

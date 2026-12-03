@@ -21,7 +21,7 @@ export function heatStrength(alpha){return alpha/255;}
 // Sharpen only the transverse centre estimate; faint traces still receive the
 // full linear travel discount, independently of whether a core is inferred.
 export function heatCenterStrength(alpha){return (alpha/255)**3;}
-export async function fetchHeatmap(bounds,{signal,onProgress=()=>{},activity='all',source='global',revision=''}={}) {
+export async function fetchHeatmap(bounds,{signal,onProgress=()=>{},activity='all',source='global',revision='',fetchImpl=fetch}={}) {
   const template=heatmapURL(activity,HEATMAP_INPUT_COLOR,source,revision);
   const tiles=trailTiles(bounds,HEATMAP_ZOOM),tileSize=512;
   if(tiles.length>512)throw new Error('Heatmap routing is limited to 512 tiles per study.');
@@ -32,7 +32,7 @@ export async function fetchHeatmap(bounds,{signal,onProgress=()=>{},activity='al
   await Promise.all(Array.from({length:Math.min(8,tiles.length)},async()=>{
     while(next<tiles.length){
       const t=tiles[next++],url=template.replace('{z}',t.z).replace('{x}',t.x).replace('{y}',t.y);
-      const response=await fetch(url,{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000)});
+      const response=await fetchImpl(url,{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(25000)]):AbortSignal.timeout(25000)});
       if(response.status===404&&source!=='global')throw new Error('Selected Strava heatmap source is unavailable. Reload the map or choose another source.');
       if(!response.ok&&response.status!==404)throw new Error('Strava heatmap could not load. Retry or disable heatmap routing.');
       const returnedSource=response.headers.get('X-QTopo-Heatmap-Source'),returnedRevision=response.headers.get('X-QTopo-Heatmap-Revision');

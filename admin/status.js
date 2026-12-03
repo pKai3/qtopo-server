@@ -17,6 +17,26 @@ function rows(element, values, definition = false) {
   const cells = definition ? [...element.children] : [...element.querySelectorAll('td')];
   values.flat().forEach((value, index) => text(cells[index], value));
 }
+function renderStorage(storage = {}, retained) {
+  text($('storage-status'), storage.readFailed ? 'Disk checks failed.' : storage.running ? 'Removing expired or old cached files where needed.' : storage.blocked ? 'Limits exceeded. Active files and non-cache data are protected.' : 'Old cached files are removed when either cache limit is reached.');
+  const amount = value => Number.isFinite(value) && value >= 0 ? bytes(value) : 'Checking';
+  rows($('storage'), [['Ordinary cache / limit', `${amount(storage.evictableBytes ?? storage.cacheBytes)} / ${storage.maxBytes ? bytes(storage.maxBytes) : 'No size limit'}`],
+    ['Protected by saved studies', amount(storage.pinnedBytes || 0)], ['All managed cached files', amount(storage.cacheBytes)],
+    ['Least free space across cache disks', amount(storage.freeBytes)], ['Minimum free space', storage.minFreeBytes ? bytes(storage.minFreeBytes) : 'Disabled'],
+    ['Space reclaimed this session', amount(storage.reclaimedBytes || 0)], ['Last cache scan', storage.lastScanAt ? new Date(storage.lastScanAt).toLocaleString() : 'Pending']], true);
+  const partial = retained?.measuredAt && !retained.complete;
+  rows($('data-storage'), [['NSW source archives', 'nswArchives'], ['NSW prepared sheets', 'nswPrepared'],
+    ['NSW published maps', 'nswPublished'], ['NSW temporary work', 'nswWork'], ['NSW metadata and other files', 'nswOther'],
+    ['Saved routing studies', 'routingStudies']].map(([label, id]) => [label,
+    `${partial ? 'At least ' : ''}${amount(retained?.categories?.[id])}`]), true);
+  const detail = !retained?.measuredAt ? 'Measuring retained files in the background.'
+    : `${retained.running ? 'Refreshing; showing previous measurement. ' : ''}${partial ? 'Partial measurement: some files could not be counted. ' : ''}Measured ${new Date(retained.measuredAt).toLocaleString()}.`;
+  text($('data-storage-status'), detail);
+  const totalReady = retained?.complete && !retained.overlapsCache && !storage.sourcePoolPinnedBytes && storage.lastScanAt && !storage.readFailed
+    && Number.isFinite(storage.cacheBytes) && Number.isFinite(retained.bytes);
+  text($('storage-total'), totalReady ? `Tracked storage: ${bytes(storage.cacheBytes + retained.bytes)} · managed cache + retained data`
+    : retained?.overlapsCache || storage.sourcePoolPinnedBytes ? 'Tracked total unavailable because shared storage areas overlap.' : 'Tracked total available after complete measurements.');
+}
 function renderContours(contours) {
   $('contours-panel').hidden = !contours;
   if (!contours) return;
@@ -158,11 +178,7 @@ async function refresh() {
     text($('updated'), `Updated ${new Date().toLocaleTimeString()}`);
     $('error').hidden = data.health?.ready !== false;
     if (data.health?.ready === false) text($('error'), data.health.reasons.map(reason => reason.message).join(' '));
-    const storage = data.storage || {};
-    text($('storage-status'), storage.readFailed ? 'Disk checks failed.' : storage.running ? 'Removing expired or old cached files where needed.' : storage.blocked ? 'Limits exceeded. Active files and non-cache data are protected.' : 'Old cached files are removed when either storage limit is reached.');
-    rows($('storage'), [['Estimated cache size', bytes(storage.cacheBytes || 0)], ['Maximum cache', storage.maxBytes ? bytes(storage.maxBytes) : 'Disabled'],
-      ['Least free space across cache disks', storage.freeBytes == null ? 'Checking' : bytes(storage.freeBytes)], ['Minimum free space', storage.minFreeBytes ? bytes(storage.minFreeBytes) : 'Disabled'],
-      ['Space reclaimed this session', bytes(storage.reclaimedBytes || 0)], ['Last cache scan', storage.lastScanAt ? new Date(storage.lastScanAt).toLocaleString() : 'Pending']], true);
+    renderStorage(data.storage, data.dataStorage);
     $('workers').textContent = `${r.active} / ${r.concurrency}`;
     $('workers-detail').textContent = r.active ? `${r.workers} processes · ${r.idleWorkers ?? 0} idle · peak ${r.peakActive} busy` : `${r.idleWorkers ?? r.workers} workers kept ready · peak ${r.peakActive} busy`;
     $('memory-detail').textContent = r.memory?.enabled

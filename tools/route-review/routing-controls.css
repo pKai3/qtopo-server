@@ -1,6 +1,7 @@
 /* Compact study controls and the map's shared progress/key corner. */
 .case-picker { display:flex;align-items:center;gap:8px; }
 .case-picker select { min-width:0;flex:1; }
+#routing-map-source,#routing-basemap { padding:6px 8px;font-size:12px; }
 .case-picker button { flex:none;white-space:nowrap; }
 #map-panel>.case-section { padding:10px 16px 8px; }
 .case-section #case-detail { margin:5px 0 0; }
@@ -65,7 +66,7 @@
 .consideration-display input[type=checkbox]:checked { background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23265e48' stroke-width='1.7'%3E%3Cpath d='M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
 .consideration-display input[type=checkbox]:hover { background-color:#e4eddf; }
 .consideration-display input[type=checkbox]:disabled { opacity:.4;cursor:default; }
-@media(min-width:481px) { .consideration-right { grid-column:2; } }
+@media(min-width:481px) { .consideration-left { grid-column:1; } .consideration-right { grid-column:2; } }
 @media(max-width:480px) { #routing-slope-controls { grid-template-columns:1fr; } }
 
 .route-status.warning { background:#fff5e9;border-color:#c98146; }
@@ -73,4 +74,9 @@
 #route-status-warning[hidden] { display:none; }
 .swatch.anchor-escape { background:none;border-top:3px dashed #c76516; }
 .swatch.override { background:none;border-top:3px dashed #a34268; }
-.swatch.pending { background:none;border-top:3px dashed #7550b3; }
+.swatch.pending { background:none;border-top:3px dashed #8426d4; }
+
+.consideration-summary{position:relative;padding-right:32px}
+.consideration-master{position:absolute;right:0;top:0;margin:0}
+
+.smoothing-settings{margin:12px 0;max-width:240px}

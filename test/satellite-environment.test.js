@@ -16,7 +16,7 @@ function transport({pixels=rgba(),modify=()=>{},status=200}={}) {
 }
 test('satellite routing identity includes spectral recipe, source configuration, dates and clouds but no display colours',async()=>{
   const {routingEnvironmentIdentity}=await import('../public/satellite-environment.mjs');
-  const latest=routingEnvironmentIdentity({},source),explicit=routingEnvironmentIdentity({from:'2026-09-05',to:'2026-12-03',cloudCover:20},source);
+  const latest=routingEnvironmentIdentity({},source),explicit=routingEnvironmentIdentity({from:'2015-01-01',to:'2026-12-03',cloudCover:5},source);
   assert.equal(latest,explicit);assert.equal(routingEnvironmentIdentity({displayLayer:'NDWI',opacity:.4},source),latest);
   assert.notEqual(routingEnvironmentIdentity({cloudCover:50},source),latest);
   assert.notEqual(routingEnvironmentIdentity({from:'2024-07-01',to:'2024-08-31'},source),latest);
@@ -24,6 +24,13 @@ test('satellite routing identity includes spectral recipe, source configuration,
   assert.throws(()=>routingEnvironmentIdentity({from:'2024-01-01'},source),/both/);
   assert.throws(()=>routingEnvironmentIdentity({from:'2024-02-30',to:'2024-03-01'},source),/valid/);
   assert.throws(()=>routingEnvironmentIdentity({cloudCover:101},source),/cloud/);
+});
+test('automatic numeric routing requests the full archive with the same cloud limit and cutoff as imagery',async()=>{
+  const {fetchRoutingEnvironment}=await import('../public/satellite-environment.mjs'),network=transport();
+  const value=await fetchRoutingEnvironment(bounds,{source,...network});
+  const query=new URL(network.urls[0],'http://local.test').searchParams;
+  assert.equal(query.get('from'),'2015-01-01');assert.equal(query.get('to'),'2026-12-03');assert.equal(query.get('cloudCover'),'5');
+  assert.equal(query.get('asOf'),ASOF);assert.equal(value.provenance.from,'2015-01-01');assert.equal(value.provenance.cloudCover,5);assert.equal(value.provenance.mosaic,'mostRecent');
 });
 test('satellite routing tile plan fits complete areas within a fixed budget without silently dropping tiles',async()=>{
   const {routingEnvironmentTiles}=await import('../public/satellite-environment.mjs');

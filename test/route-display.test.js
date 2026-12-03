@@ -50,3 +50,13 @@ test('a live search prefix replaces only its unfinished connector and never appe
   assert.equal(previewOnly.completed.length,0,'preview refreshes need not copy unchanged completed paths');
   assert.equal(previewOnly.provisional.length,1);assert.equal(previewOnly.pending.length,2);
 });
+test('water warning labels match markers in complete and partially calculated routes',async()=>{
+  const {routeWarningMessages,routeAnchorMessage}=await import('../tools/route-review/route-display.mjs');
+  const warning=(anchorIndex)=>({kind:'anchor-escape',anchorIndex,message:`Required anchor ${anchorIndex+1} is in a mapped water polygon.`});
+  assert.deepEqual(routeWarningMessages({warnings:[warning(1)]},5),['Waypoint 1 is in a mapped water polygon.']);
+  assert.deepEqual(routeWarningMessages({warnings:[warning(0),warning(6)]},5),['Start A is in a mapped water polygon.','End B is in a mapped water polygon.']);
+  const completedLegs=[undefined,undefined,{warnings:[warning(1)]},{warnings:[warning(0)]}];
+  assert.deepEqual(routeWarningMessages({completedLegs},5),['Waypoint 3 is in a mapped water polygon.']);
+  assert.deepEqual(routeWarningMessages({warnings:[warning(3)],completedLegs},5),['Waypoint 3 is in a mapped water polygon.']);
+  assert.equal(routeAnchorMessage({anchorIndex:1,message:'Required anchor 2 is outside the DEM.'},0),'End B is outside the DEM.');
+});

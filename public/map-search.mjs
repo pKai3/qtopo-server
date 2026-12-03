@@ -106,6 +106,16 @@ export function attachMapSearch({ map, Marker, document = globalThis.document, l
   const form = document.getElementById('map-search'), input = document.getElementById('map-search-input');
   const list = document.getElementById('map-search-results'), message = document.getElementById('map-search-message');
   const clear = document.getElementById('map-search-clear');
+  const shell=document.getElementById('map-search-shell'),toggle=document.getElementById('map-search-toggle');
+  if(shell&&toggle) {
+    toggle.addEventListener('click',()=>{
+      const closed=toggle.getAttribute('aria-expanded')==='true';
+      shell.classList.toggle('search-closed',closed);form.inert=closed;form.setAttribute('aria-hidden',String(closed));
+      toggle.setAttribute('aria-expanded',String(!closed));
+      const label=closed?'Show location search':'Hide location search';toggle.setAttribute('aria-label',label);toggle.title=label;
+      if(closed)toggle.focus();else input.focus({preventScroll:true});
+    });
+  }
   let marker, revision = 0;
   function reset() {
     revision++; lookup.cancel(); list.replaceChildren(); list.hidden = true;

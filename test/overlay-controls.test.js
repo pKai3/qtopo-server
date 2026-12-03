@@ -35,6 +35,7 @@ test('Copernicus controls use configured layers, validate dates and preserve fil
   const buttons=f.find(node=>node.attributes['aria-label']==='Satellite imagery').children,options=f.find(node=>node.className==='copernicus-options');
   const select=f.find(node=>node.attributes['aria-label']==='Copernicus layer'),from=f.find(node=>node.attributes['aria-label']==='Copernicus from date'),to=f.find(node=>node.attributes['aria-label']==='Copernicus to date');
   assert.equal(options.hidden,true);buttons[2].onclick();assert.equal(options.hidden,false);assert.equal(select.value,'TRUE-COLOR');
+  assert.equal(control.value.copernicusCloudCover,5,'fresh controls use the default cloud limit');
   assert.deepEqual(select.children.map(option=>option.textContent),['True colour','NDSI','My custom layer']);
   select.value='SNOW-INDEX';select.onchange();assert.equal(control.value.copernicusLayer,'SNOW-INDEX');
   const previous=changes.length;from.value='2026-06-01';from.onchange();assert.equal(changes.length,previous,'an incomplete range does not load imagery');
@@ -46,8 +47,8 @@ test('Copernicus controls use configured layers, validate dates and preserve fil
   for(const button of [buttons[1],buttons[0],buttons[2]])button.onclick();
   assert.equal(control.value.copernicusLayer,'SNOW-INDEX');assert.equal(control.value.copernicusFrom,'2026-06-01');assert.equal(control.value.copernicusCloudCover,35);
   assert.deepEqual(overlaysFromParams(overlaysToParams(new URLSearchParams(),control.value)),control.value);
-  const latest=f.find(node=>node.tagName==='button'&&node.textContent==='Latest');assert.equal(latest.title,'Newest suitable imagery from the last 90 days');
-  latest.onclick();assert.equal(control.value.copernicusFrom,'');assert.equal(control.value.copernicusTo,'');
+  const latest=f.find(node=>node.tagName==='button'&&node.textContent==='Clear dates');assert.match(latest.title,/newest imagery meeting the current cloud limit/);
+  cloud.value=10;cloud.oninput();latest.onclick();assert.equal(control.value.copernicusFrom,'');assert.equal(control.value.copernicusTo,'');assert.equal(control.value.copernicusCloudCover,10,'clearing dates also applies the visible cloud value');
 });
 
 test('Copernicus refresh icon publishes fresh layers without interrupting pending date or cloud edits',async()=>{
@@ -102,7 +103,7 @@ test('Copernicus installation defaults initialize fresh controls while explicit 
     satelliteSources:[{...source,available:false,pending:true,layers:[],defaultLayer:''}]});
   assert.equal(control.value.copernicusFrom,null,'an unfinished catalog does not overwrite inherited defaults');
   control.setSatelliteSources([source]);assert.equal(control.value.copernicusLayer,'TRUE_COLOR');assert.equal(control.value.copernicusFrom,'2026-06-01');assert.equal(control.value.copernicusTo,'2026-08-31');assert.equal(control.value.copernicusCloudCover,65);
-  f.find(node=>node.tagName==='button'&&node.textContent==='Latest').onclick();
+  f.find(node=>node.tagName==='button'&&node.textContent==='Clear dates').onclick();
   const cloud=f.find(node=>node.attributes['aria-label']==='Copernicus maximum cloud cover');cloud.value=20;cloud.onchange();
   const saved=control.value,params=overlaysToParams(new URLSearchParams(),saved);
   assert.equal(params.get('copernicusFrom'),'');assert.equal(params.get('copernicusTo'),'');assert.equal(params.get('copernicusCloudCover'),'20');
@@ -190,7 +191,7 @@ test('the combined source uses the existing selector and survives saved links an
   const {overlaysToParams,overlaysFromParams,overlayTileURL,heatmapInputKey}=await import('../public/heatmap-options.mjs');
   const sources=[{id:'global',name:'Global heatmap',revision:''},{id:'combined',name:'Global + personal heatmaps',revision:'a'.repeat(24)},
     {id:'mine',name:'My heatmap',revision:'b'.repeat(24)},{id:'friend',name:'Friend heatmap',revision:'c'.repeat(24)}];
-  const f=documentFixture(),control=attachOverlayControls(f.root,{heatmapSources:sources,value:{heatmapActivity:'sport_Hike',heatmapColor:'purple'}});
+  const f=documentFixture(),control=attachOverlayControls(f.root,{heatmapSources:sources,value:{heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'purple'}});
   const select=f.find(node=>node.attributes['aria-label']==='Map Strava source');
   assert.deepEqual(select.children.map(option=>[option.value,option.textContent]),sources.map(source=>[source.id,source.name]));
   select.value='combined';select.onchange();
@@ -201,4 +202,21 @@ test('the combined source uses the existing selector and survives saved links an
   control.setHeatmapSources(sources.map(source=>source.id==='combined'?{...source,revision:'d'.repeat(24)}:source));
   assert.equal(control.value.heatmapSource,'combined');assert.notEqual(heatmapInputKey(control.value),before,'adding a personal member cannot reuse the old combined input');
   assert.equal(control.value.heatmapActivity,'sport_Hike');assert.equal(control.value.heatmapColor,'purple');
+});
+
+test('fresh and reset overlay controls keep Strava off while a saved on choice is preserved',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const {routingDisplaySettings}=await import('../tools/route-review/display-settings.mjs');
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  for(const value of [undefined,routingDisplaySettings().overlays]) {
+    const f=documentFixture(),control=attachOverlayControls(f.root,{value});
+    assert.equal(control.value.heatmap,false);
+    const group=f.find(node=>node.attributes['aria-label']==='Strava activity group');
+    assert.equal(group.children.find(button=>button.dataset.value==='off').attributes['aria-pressed'],'true');
+    control.set({...control.value,heatmap:true});assert.equal(control.value.heatmap,true);
+    control.set({});assert.equal(control.value.heatmap,false);
+  }
+  const saved=attachOverlayControls(documentFixture().root,{value:{heatmap:true,heatmapActivity:'run'}});
+  assert.equal(saved.value.heatmap,true);assert.equal(saved.value.heatmapActivity,'run');
+  assert.equal(routingSettings().useHeatmap,false,'reset routing costs also leave Strava disabled');
 });

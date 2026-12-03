@@ -5,10 +5,12 @@ const path=require('node:path');
 const os=require('node:os');
 const http=require('node:http');
 const {gunzipSync}=require('node:zlib');
-const {validateStyleMin}=require('@maplibre/maplibre-gl-style-spec');
+const {validateStyleMin,expression,latest}=require('@maplibre/maplibre-gl-style-spec');
 const {loadConfig}=require('../lib/config');
 const {createProviders,tileURL}=require('../lib/providers');
 const {seedStyles,getStyle,createStyleCache,absoluteStyle}=require('../lib/styles');
+const {retainCanadaLandFallbacks,normalizeCanadaPalette,canadaGroundColor,orderCanadaIslandRelief}=require('../lib/canada-palette');
+const {CANADA_OVERVIEW_SOURCE}=require('../lib/canada-overview');
 const {atomicWrite}=require('../lib/utils');
 const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/YYbL4QAAAAASUVORK5CYII=','base64');
 async function setup(t) {
@@ -41,14 +43,14 @@ test('CBMT styles normalize relative resources, retain published detail and supp
   relative.sources.esri.url='../../';relative.sources.esri.tiles=['../../tile/{z}/{y}/{x}.pbf'];
   relative.glyphs='../fonts/{fontstack}/{range}.pbf';relative.sprite='../sprites/sprite';
   const style=await getStyle(config,p,relative),live=absoluteStyle(style,'https://maps.example');
-  assert.deepEqual(validateStyleMin(style),[]);assert.equal(style.layers.length,raw.layers.length+1);
+  assert.deepEqual(validateStyleMin(style),[]);assert.equal(style.layers.length,raw.layers.length+5);
   assert.equal(style.sources.esri.url,undefined);assert.deepEqual(style.sources.esri.tiles,['/vector/canada/{z}/{x}/{y}.pbf']);
   assert.equal(style.sources.esri.maxzoom,23);assert.equal(style.sources.esri.attribution,p.attribution);
   assert.equal(style.sprite,'/resources/canada/sprites/sprite');assert.equal(style.glyphs,'/resources/canada/fonts/{fontstack}/{range}.pbf');
   assert.equal(live.sprite,'https://maps.example/resources/canada/sprites/sprite');
   assert.equal(live.glyphs,'https://maps.example/resources/canada/fonts/{fontstack}/{range}.pbf');
-  assert.deepEqual(style.layers[0],{id:'qtopo-canada-background',type:'background',paint:{'background-color':'#F1F1F1'}});
-  assert.deepEqual(style.layers.slice(1),raw.layers,'normalization retains original labels, symbols and feature drawing order');
+  assert.deepEqual(style.layers[0],{id:'qtopo-canada-background',type:'background',paint:{'background-color':canadaGroundColor()}});
+  assert.deepEqual(style.layers.slice(1).filter(layer=>layer.source!==CANADA_OVERVIEW_SOURCE),orderCanadaIslandRelief(normalizeCanadaPalette(retainCanadaLandFallbacks(structuredClone(raw)))).layers,'native detail remains, with known palette, fallback coverage and island relief adjustments');
   assert.match(style.metadata['qtopo:provenance'].license,/open-government-licence-canada$/);
   assert.match(style.metadata['qtopo:provenance'].sha256,/^[a-f0-9]{64}$/);
   const prepared=await createStyleCache(config).get(p,'default-no-hillshade');
@@ -110,6 +112,121 @@ test('Canadian HTTP paths use versioned sprites, local glyphs and sparse native 
   tile=await fetch(url+'/raster/default-no-hillshade/canada/14/2592/5560.png');assert.equal(tile.status,200);await tile.arrayBuffer();
   const job=jobs.at(-1);assert.equal(job.kind,'vector');assert.equal(job.style.sources.esri.maxzoom,13);
   assert.equal(job.style.glyphs,url+'/resources/canada/fonts/{fontstack}/{range}.pbf');
-  assert.equal(job.style.layers[0].paint['background-color'],'#F1F1F1');
+  assert.deepEqual(job.style.layers[0].paint['background-color'],canadaGroundColor());
   assert.equal(job.style.sprite,url+'/resources/canada/sprites/sprite');
+});
+
+test('installed Canadian palettes migrate shipped fills without overwriting customized styles or changing water and glacier zoom rules',async t=>{
+  const {config,providers}=await setup(t),provider=providers.canada;
+  const legacy=JSON.parse(await fs.readFile(provider.stylePath)),layer=id=>legacy.layers.find(l=>l.id===id);
+  const ground='Administrative Features/Geopolitical Boundary/(12-24)/Canada',overview='Administrative Features/Geopolitical Region/250K/(10-12)/Canada';
+  const wood='Land Features/Wooded Area/(9-24)',customWood='Land Features/Wooded Area/(11-24)',ice='Snow and Ice/Glaciers/(9-24)/2',largeIce='Snow and Ice/Glaciers_Large/(6-9)/2',worldIce='World/Glaciers/World/(5-12)/2';
+  for(const id of [ground,overview,ice,largeIce])layer(id).paint['fill-color']='#FAFAF5';
+  layer(worldIce).paint['fill-color']='rgba(250,250,250,0.2)';layer(wood).paint['fill-color']='#E4F1E1';
+  layer(customWood).paint['fill-color']='#3B7329';layer(ice).paint['fill-opacity']=.8;
+  legacy.layers.unshift({id:'qtopo-canada-background',type:'background',paint:{'background-color':'#F1F1F1'}});
+  legacy.name='Installed customized Canadian map';const original=JSON.stringify(legacy);await fs.writeFile(provider.stylePath,original);await seedStyles(config,providers);
+  assert.equal(await fs.readFile(provider.stylePath,'utf8'),original,'startup never overwrites the installed file');
+  const normalized=await getStyle(config,provider),normalizedLayer=id=>normalized.layers.find(l=>l.id===id);
+  assert.deepEqual(validateStyleMin(normalized),[]);assert.equal(normalized.name,legacy.name);
+  assert.equal(normalizedLayer(ground).paint['fill-color'],'#D5D7D4');assert.equal(normalizedLayer(overview).paint['fill-color'],'#D5D7D4');
+  assert.equal(normalizedLayer(wood).paint['fill-color'],'#B6D7A8');assert.equal(normalizedLayer(customWood).paint['fill-color'],'#3B7329');
+  for(const id of [ice,largeIce,worldIce])assert.equal(normalizedLayer(id).paint['fill-color'],'#ECF5F8');
+  assert.equal(normalizedLayer(ice).paint['fill-opacity'],.8);assert.deepEqual(normalized.layers[0].paint['background-color'],canadaGroundColor());
+  assert.deepEqual(normalized.layers.filter(l=>l.source!==CANADA_OVERVIEW_SOURCE).map(l=>[l.id,l.minzoom,l.maxzoom]),orderCanadaIslandRelief(retainCanadaLandFallbacks(structuredClone(legacy))).layers.map(l=>[l.id,l.minzoom,l.maxzoom]),'native-parent fallback extends only its known land masks');
+  for(const originalLayer of legacy.layers.filter(l=>/Waterbody|Watercourse/.test(l['source-layer']||'')||l.paint?.['fill-pattern']))assert.deepEqual(normalizedLayer(originalLayer.id),originalLayer,'real water and glacier hatching remain unchanged');
+  const custom=structuredClone(legacy);custom.layers[0].paint['background-color']='#EFEAE0';custom.layers.find(l=>l.id===ground).paint['fill-color']=['case',['has','custom'],'#112233','#445566'];
+  const customResult=await getStyle(config,provider,custom);
+  assert.deepEqual(customResult.layers.find(l=>l.id===ground).paint,custom.layers.find(l=>l.id===ground).paint);assert.equal(customResult.layers[0].paint['background-color'],'#EFEAE0');
+  assert.equal(JSON.stringify(legacy),original,'runtime normalization leaves caller-owned data intact');
+  const prepared=await createStyleCache(config).get(provider,'default-no-hillshade');
+  assert.equal(prepared.atZoom(8).style.layers.find(l=>l.id===largeIce).maxzoom,9);
+  assert.equal(prepared.atZoom(13).style.layers.find(l=>l.id===largeIce).maxzoom,9);
+});
+
+test('cached Canadian parent tiles keep land above their ocean until detailed children replace them',async t=>{
+  const {config,providers}=await setup(t),raw=JSON.parse(await fs.readFile(providers.canada.stylePath)),style=await getStyle(config,providers.canada);
+  const ocean=raw.layers.find(layer=>layer.id==='Background/Waterbody/Oceans/(1-7)/1');
+  const ids=['Canada/(0-2)','Small/(2-3)/Canada','Small/(2-3)/International','Medium/(5-7)/Canada',
+    'Medium/(5-7)/International','Large/(7-10)/Canada','Large/(7-10)/International','250K/(10-12)/Canada'];
+  // Model the renderer's two zooms using synthetic native tile coverage: buckets
+  // are built at the parent tile zoom, then filtered at the newer camera zoom.
+  const visible=(layer,zoom)=>(layer.minzoom??0)<=zoom&&(layer.maxzoom??24)>zoom&&layer.layout?.visibility!=='none';
+  const colorAt=(color,zoom)=>Array.isArray(color)?expression.createPropertyExpression(color,'fill-color',latest.paint_fill['fill-color']).value.evaluate({zoom}).toString():color;
+  const painted=(layers,tile,point,tileZoom,cameraZoom)=>layers.filter(layer=>layer.type==='fill'&&visible(layer,tileZoom)&&visible(layer,cameraZoom)
+    &&tile[layer['source-layer']]?.some(feature=>(!layer.filter||feature.symbol===layer.filter[2])&&feature.contains(point))).map(layer=>colorAt(layer.paint['fill-color'],cameraZoom)).at(-1);
+  const landPoint=[1,1],seaPoint=[7,1],whole=()=>true,coast=([x])=>x<4;
+  for(const suffix of ids) {
+    const original=raw.layers.find(layer=>layer.id==='Administrative Features/Geopolitical Region/'+suffix),updated=style.layers.find(layer=>layer.id===original.id);
+    const parentZoom=original.minzoom??0,cameraZoom=original.maxzoom+1.2;
+    const tile={[ocean['source-layer']]:[{contains:whole}],[original['source-layer']]:[{symbol:original.filter?.[2],contains:coast}]};
+    assert.equal(painted([ocean,original],tile,landPoint,parentZoom,cameraZoom),'#BFE9FF',`${suffix}: old parent exposes full-tile ocean`);
+    assert.equal(painted([ocean,updated],tile,landPoint,parentZoom,cameraZoom),colorAt(updated.paint['fill-color'],cameraZoom),`${suffix}: parent preserves inland land mask`);
+    assert.notEqual(painted([ocean,updated],tile,landPoint,parentZoom,cameraZoom),'#BFE9FF');
+    assert.equal(painted([ocean,updated],tile,seaPoint,parentZoom,cameraZoom),'#BFE9FF',`${suffix}: actual sea stays blue`);
+    assert.equal(updated.minzoom,original.minzoom,'lower zoom entry remains unchanged');
+  }
+  const parent=style.layers.find(layer=>layer.id.endsWith('Region/Large/(7-10)/Canada'));
+  const detailed=style.layers.find(layer=>layer.id.endsWith('Region/250K/(10-12)/Canada'));
+  const point=[3,1],old={[ocean['source-layer']]:[{contains:whole}],[parent['source-layer']]:[{symbol:0,contains:coast}]};
+  const child={[ocean['source-layer']]:[{contains:whole}],[detailed['source-layer']]:[{contains:([x])=>x<2}]};
+  assert.equal(painted([ocean,parent,detailed],old,point,8,11.2),'rgba(213,215,212,1)');
+  assert.equal(painted([ocean,parent,detailed],child,point,11,11.2),'#BFE9FF','child tile replaces coarse coastline; parent geometry is not retained');
+  assert.ok(style.layers.indexOf(detailed)>style.layers.indexOf(parent),'native finer-over-coarser drawing order remains');
+  assert.deepEqual(style.layers.find(layer=>layer.id===ocean.id),ocean,'the ocean fill is never hidden or recolored');
+  assert.deepEqual(validateStyleMin(style),[]);
+});
+
+test('Canadian land fallback repair honors customized ranges, sources, colors and visibility',()=>{
+  const id='Administrative Features/Geopolitical Region/Large/(7-10)/Canada';
+  const native={id,type:'fill',source:'esri','source-layer':'Geopolitical Region/Large/(7-10)',minzoom:7,maxzoom:10,
+    filter:['==','_symbol',0],layout:{visibility:'none'},paint:{'fill-color':'#123456','fill-opacity':.6}};
+  for(const change of [{minzoom:8},{maxzoom:11},{source:'custom'},{'source-layer':'custom'},{type:'line'},{id:id+' custom'}]) {
+    const layer={...structuredClone(native),...change},before=structuredClone(layer);
+    retainCanadaLandFallbacks({layers:[layer]});assert.deepEqual(layer,before,'custom source and zoom choices remain untouched');
+  }
+  const style={layers:[structuredClone(native)]};retainCanadaLandFallbacks(style);
+  const expected=structuredClone(native);delete expected.maxzoom;
+  assert.deepEqual(style.layers[0],expected,'only the shipped upper zoom changes, retaining local paint, filter and visibility');
+  retainCanadaLandFallbacks(style);assert.deepEqual(style.layers[0],expected,'normalization is idempotent');
+});
+
+test('Canadian lake islands share the land palette and remain below every browser and PNG hillshade mode',async t=>{
+  const {config,providers}=await setup(t),raw=JSON.parse(await fs.readFile(providers.canada.stylePath)),style=await getStyle(config,providers.canada);
+  const islandId='Land Features/Island/(7-10)',woodsId='Land Features/Woods/Island/(9-11)';
+  const island=style.layers.find(layer=>layer.id===islandId),woods=style.layers.find(layer=>layer.id===woodsId);
+  assert.deepEqual(island.paint['fill-color'],canadaGroundColor());assert.equal(woods.paint['fill-color'],'#B6D7A8');
+  assert.equal(island.maxzoom,10,'native water/island replacement hierarchy is retained');
+  assert.deepEqual(style.layers.filter(layer=>layer.source==='esri'&&layer.type==='fill').map(layer=>layer.id),
+    raw.layers.filter(layer=>layer.source==='esri'&&layer.type==='fill').map(layer=>layer.id),'water stays below islands and nested island lakes stay above');
+  const once=structuredClone(style);orderCanadaIslandRelief(style);assert.deepEqual(style,once);
+  const legacy=structuredClone(raw);legacy.layers.find(layer=>layer.id===islandId).paint['fill-color']='#FAFAFA';
+  legacy.layers.find(layer=>layer.id===woodsId).paint['fill-color']='#E4F1E1';normalizeCanadaPalette(legacy);
+  assert.deepEqual(legacy.layers.find(layer=>layer.id===islandId).paint,island.paint);
+  assert.deepEqual(legacy.layers.find(layer=>layer.id===woodsId).paint,woods.paint);
+  const custom=structuredClone(raw);custom.layers.find(layer=>layer.id===islandId).paint['fill-color']='#123456';
+  normalizeCanadaPalette(custom);assert.equal(custom.layers.find(layer=>layer.id===islandId).paint['fill-color'],'#123456');
+  const earlyDetails=raw.layers.slice(0,raw.layers.findIndex(layer=>layer.id===islandId)).filter(layer=>['line','symbol'].includes(layer.type)).map(layer=>layer.id);
+  function assertShading(layers,shade) {
+    const index=id=>layers.findIndex(layer=>layer.id===id),shadeIndex=index(shade);
+    assert.ok(index(islandId)<shadeIndex);assert.ok(index(woodsId)<shadeIndex);
+    for(const id of earlyDetails)assert.ok(index(id)>shadeIndex,`${id} remains above ${shade}`);
+  }
+  for(const id of ['readable','default-vector-hillshade','default-computed-hillshade']) {
+    const dataset={tiles:'/relief/{z}/{x}/{y}.png',revision:'test',bounds:[-180,-85,180,85],minzoom:0,maxzoom:17};
+    const profile=id==='default-computed-hillshade'?{id,rasterLayers:'all',reliefDatasets:{canada:dataset}}:{id,rasterLayers:'all'};
+    const prepared=await createStyleCache(config).get(providers.canada,profile);
+    const shade=prepared.style.layers.find(layer=>layer.id==='qtopo-default-global-hillshade'||layer.id==='qtopo-relief');
+    assert.ok(shade,`${id} contains shading`);assertShading(prepared.style.layers,shade.id);
+  }
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  for(const [mode,id]of [['light','world-hillshade'],['global-vector','global-vector-hillshade'],['mapterhorn','mapterhorn-hillshade'],['compute','qtopo-relief']]) {
+    const current=structuredClone(style),map={getStyle:()=>current,getLayer:id=>current.layers.find(layer=>layer.id===id),getSource:id=>current.sources[id],
+      addSource(id,source){current.sources[id]=source;},removeSource(id){delete current.sources[id];},removeLayer(id){current.layers=current.layers.filter(layer=>layer.id!==id);},
+      addLayer(layer,before){const i=current.layers.findIndex(value=>value.id===before);current.layers.splice(i<0?current.layers.length:i,0,layer);},
+      setPaintProperty(id,key,value){this.getLayer(id).paint[key]=value;}};
+    const overlay=createMapOverlays(map);await overlay.update({hillshade:mode,provider:'canada',heatmap:false,
+      profiles:[{id:'hillshade-overlay',relief:{canada:{tiles:'/relief/{z}/{x}/{y}.png',revision:'test',minzoom:0,maxzoom:17}}}]});
+    assertShading(current.layers,id);assert.deepEqual(validateStyleMin(current),[]);
+  }
 });

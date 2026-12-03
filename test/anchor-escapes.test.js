@@ -86,3 +86,15 @@ test('streamed and parallel legs retain and validate exceptional ranges and dedu
   const changed=structuredClone(separate);changed[0].anchorEscapes[0].ranges[0].startPointIndex++;
   assert.equal(mergeRouteLegResults(request,changed).status,'error','mismatched connector ranges are never cached/exported');
 });
+test('anchor warnings distinguish shoreline clearance from mapped and intermittent water polygons',async()=>{
+  const {createTerrainRouter}=await engine,s=scene(),collection=water(rectangle(30,25,55,55));
+  const options={weights:plain,water:collection,waterBufferMeters:10,useTrails:false};
+  const router=createTerrainRouter(s.grid,s.buffer,options);
+  const margin=router.route({start:ll(25,40),end:ll(5,40)});
+  assert.equal(margin.status,'ok');assert.match(margin.warnings[0].message,/the 10 m clearance around mapped water/);
+  assert.doesNotMatch(margin.warnings[0].message,/in a mapped water polygon/);
+  const wet=router.route({start:ll(34,40),end:ll(5,40)});
+  assert.match(wet.warnings[0].message,/in a mapped water polygon/);
+  const intermittent=createTerrainRouter(s.grid,s.buffer,{weights:plain,useWater:false,useTrails:false,intermittentWater:collection}).route({start:ll(34,40),end:ll(5,40)});
+  assert.equal(intermittent.status,'ok');assert.match(intermittent.warnings[0].message,/in a mapped intermittent water polygon/);
+});
