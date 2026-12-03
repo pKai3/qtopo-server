@@ -8,6 +8,19 @@ const interpolate=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
 
 export const waypointIsSnapped=waypoint=>waypoint?.positionMode==='gpx';
 
+// Cheapest insertion using only straight-line ground distances. Stable ties
+// choose the first leg, so repeated coordinates and loops remain predictable.
+export function smartWaypointIndex(point,{start,end},waypoints=[]) {
+  const anchors=[start,...waypoints.map(w=>w.point),end];
+  if(!validPoint(point)||!anchors.every(validPoint))throw new Error('Choose valid route anchors before inserting a waypoint');
+  let best=0,minimum=Infinity;
+  for(let i=0;i<anchors.length-1;i++) {
+    const added=distance(anchors[i],point)+distance(point,anchors[i+1])-distance(anchors[i],anchors[i+1]);
+    if(added<minimum-1e-6){minimum=added;best=i;}
+  }
+  return best;
+}
+
 // This resolves stored provenance; it never finds a different nearby segment.
 // Invalid provenance can be converted to Free without moving the chosen point.
 export function resolveGpxAnchor(waypoint,recording,section,distances) {

@@ -21,7 +21,7 @@ import { createAttemptQueue, routeSearchProgress } from './attempts.mjs';
 import { createRecordedScoreQueue } from './recorded-score.mjs';
 import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarningMessages, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
 import {createPendingRouteAnimation} from './pending-route.mjs';
-import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings } from './routing-config.mjs';
+import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
 import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData } from './routing-mode.mjs';
 import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
@@ -30,7 +30,7 @@ import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
 import { createStudyEditor, parseStudyCoordinate, studyProgress } from './studies.mjs';
 import { studyAreaDraft } from './study-draft.mjs';
 import { caseAssetBase, caseDataKey, coverageRequest, coveragePlan, coverageMessage, createCoverageCoordinator } from './coverage.mjs';
-import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped } from './waypoints.mjs';
+import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped, smartWaypointIndex } from './waypoints.mjs';
 import {createStudyContext,setStudyStyle} from './study-context.mjs';
 import {attachSidebarTabs} from './sidebar.mjs';
 import {createWaypointReorder,reorderWaypoints} from './waypoint-reorder.mjs';
@@ -330,7 +330,7 @@ function notice(message, error = false, temporary = false) {
   $('notice').classList.toggle('error', error);
   $('notice').hidden = !message;
   positionNotice();
-  if (temporary) noticeTimer = setTimeout(() => notice(''), 4500);
+  if (temporary) noticeTimer = setTimeout(() => notice(''), typeof temporary === 'number' ? temporary : 4500);
 }
 function positionNotice() {
   const element=$('notice');if(element.hidden)return;
@@ -835,9 +835,9 @@ function setLayerOpacity(id,opacity) {
     const base=originalOpacities.get(key);map.setPaintProperty(id,prop,typeof base==='number'?base*opacity:['*',base,opacity]);}
 }
 function updateQldContext() {
-  $('context-detail').hidden=!state.manifest.application?.qtopo;
+  $('context-detail').hidden=!state.data?.basemapError;
   $('retry-context').hidden=!state.data?.basemapError;
-  $('context-detail').textContent=state.data?.basemapError||'Full QTopo basemap, including trails and place labels.';
+  $('context-detail').textContent=state.data?.basemapError||'';
 }
 
 async function providerFor(point) {
@@ -1263,6 +1263,13 @@ function renderWeightControls() {
     renderWeightControls();syncRoutingEvidence();
   }});
   considerationControls.update(state.review.routing,routingConsiderationAvailability(),{...evidenceDisplay,heatmap:overlayControls?.value.heatmap===true});
+  const requested=state.review.routing.latticeSpacingMetres;
+  $('search-grid').value=requested??'';
+  $('search-grid-auto').disabled=requested===null;
+  const grid=state.c?.grid?routeGridPlan(state.c.grid,state.review.routing):null;
+  const gridSize=values=>{const rounded=values.map(n=>Number(n.toFixed(1)));return `${rounded[0]===rounded[1]?rounded[0]:rounded.join(' × ')} m`;};
+  $('search-grid').placeholder=grid?`Auto · ${gridSize(grid.approximateGroundMetres)}`:'Auto';
+  $('search-grid-actual').textContent=grid?`Using ${gridSize(grid.approximateGroundMetres)}${grid.coarsened?' · Auto area limit':''} · DEM minimum: ${gridSize(grid.nativeGroundMetres)}`:'';
   $('smooth-attempt').checked=state.review.routing.smoothing;
   for(const id of ['smooth-strength','smooth-strength-slider']){$(id).value=state.review.routing.smoothingStrength;$(id).disabled=!state.review.routing.smoothing;}
   renderRoutingEnvironmentStatus();
@@ -1319,12 +1326,7 @@ function renderWaypoints() {
     const handle=document.createElement('button');handle.type='button';handle.className='waypoint-reorder';handle.dataset.waypointReorder='';
     handle.setAttribute('aria-label',`Reorder waypoint ${i+1}`);handle.title='Drag to reorder; Space and arrow keys also work';handle.disabled=s.waypoints.length<2;
     const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',`Remove waypoint ${i+1}`);
-    remove.onclick=()=>{
-      checkpoint();
-      if(state.data.recording)Object.assign(s,removeRequiredWaypoint(s,w.id,state.data.summits,state.data.recording.points,state.data.distances));
-      else s.waypoints=s.waypoints.filter(item=>item.id!==w.id);
-      changed();
-    };
+    remove.onclick=()=>removeWaypoint(w.id);
     row.append(number,label,handle,remove);
     $('waypoint-list').append(row);
   });
@@ -1527,7 +1529,7 @@ for(const boundary of ['start','end']) {
 }
 $('section-name').oninput=e=>{const s=section();if(!s)return;s.name=e.target.value;save();const row=$('section-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=s.name||'Untitled section';};
 function waypointPlacementNotice() {
-  notice(state.picking?.positionMode==='gpx'?'Click near the selected GPX section to add a snapped stop. Recording gaps are excluded. Escape cancels.':'Click anywhere on the map to add a free stop. Escape cancels.');
+  notice(state.picking?.positionMode==='gpx'?'Click near the GPX to place a waypoint. Esc cancels.':'Click the map to place a waypoint. Esc cancels.');
 }
 $('new-waypoint-mode').onchange=()=>{
   if(state.picking?.type!=='waypoint')return;
@@ -1562,6 +1564,11 @@ for(const id of ['smooth-strength','smooth-strength-slider'])$(id)[id.endsWith('
   try{const value=e.target.value===''?NaN:Number(e.target.value);applyRoutingSettings({...state.review.routing,smoothingStrength:value});e.target.setCustomValidity('');}
   catch(error){e.target.setCustomValidity(error.message);notice(error.message,true,true);}
 };
+$('search-grid').onchange=event=>{
+  try{applyRoutingSettings({...state.review.routing,latticeSpacingMetres:event.target.value===''?null:Number(event.target.value)});event.target.setCustomValidity('');}
+  catch(error){event.target.setCustomValidity(error.message);notice(error.message,true,2200);}
+};
+$('search-grid-auto').onclick=()=>{ $('search-grid').setCustomValidity('');applyRoutingSettings({...state.review.routing,latticeSpacingMetres:null}); };
 $('reset-weights').onclick=()=>applyRoutingSettings();
 $('export-attempt').onclick=()=>{
   const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return;
@@ -1717,15 +1724,28 @@ function nearestRecordingIndex(coordinate, pixel) {
   return Math.hypot(projected.x-pixel.x,projected.y-pixel.y)<=20?best:null;
 }
 
-function pickSectionPoint(event) {
-  if(state.picking.type==='waypoint') {
-    const s=section();if(!s)return;
-    const point=[event.lngLat.lng,event.lngLat.lat],base={id:reviewId(),name:`Stop ${s.waypoints.length+1}`,point};
-    const waypoint=state.picking.positionMode==='gpx'?snapWaypointToGpx(base,point,state.data.recording,s):freeWaypoint(base,point);
+let lastWaypointPlacement=-Infinity;
+function removeWaypoint(id) {
+  const s=section(),index=s?.waypoints.findIndex(w=>w.id===id)??-1;
+  if(index<0)return;
+  checkpoint();
+  if(state.data.recording)Object.assign(s,removeRequiredWaypoint(s,id,state.data.summits,state.data.recording.points,state.data.distances));
+  else s.waypoints=s.waypoints.filter(w=>w.id!==id);
+  changed();notice(`Waypoint ${index+1} removed`,false,2200);
+}
+function addSmartWaypoint(point,positionMode='free') {
+    const s=section();if(!s||s.waypoints.length>=20)return;
+    const base={id:reviewId(),name:`Stop ${s.waypoints.length+1}`,point};
+    const waypoint=positionMode==='gpx'?snapWaypointToGpx(base,point,state.data.recording,s):freeWaypoint(base,point);
     if(!waypoint)return notice('This section has no continuous GPX segment to snap to. Choose Free or another section.',true);
-    checkpoint();s.waypoints.push(waypoint);
-    state.picking=null;notice('');changed();return;
-  }
+    const index=smartWaypointIndex(waypoint.point,sectionEndpoints(state.c,s,state.data.recording),s.waypoints);
+    waypoint.name=`Stop ${index+1}`;
+    checkpoint();s.waypoints.splice(index,0,waypoint);
+    lastWaypointPlacement=performance.now();
+    state.picking=null;changed();notice(`Waypoint ${index+1} added`,false,2200);
+}
+function pickSectionPoint(event) {
+  if(state.picking.type==='waypoint')return addSmartWaypoint([event.lngLat.lng,event.lngLat.lat],state.picking.positionMode);
   if(['start','end'].includes(state.picking.type)) {
     if(!section())return;
     const s=section(),point=[event.lngLat.lng,event.lngLat.lat],boundary=state.picking.type;
@@ -1900,6 +1920,8 @@ async function start() {
   map.on('error',e=>{if(e.sourceId!=='strava-heatmap')notice(`Map error: ${e.error?.message||'Could not render terrain'}`,true);});
   map.on('click',e=>{
     if(state.applicationMode==='map')return;
+    // The second click belongs to the double-click gesture, not another edit.
+    if(e.originalEvent?.detail>1){e.preventDefault();return;}
     if(studyEditor.active||state.picking||state.drawing||drag||suppressClick)e.preventDefault();
     if(studyEditor.active){if(suppressClick){suppressClick=false;return;}studyEditor.pick([e.lngLat.lng,e.lngLat.lat]);return;}
     if(!state.ready||drag)return;
@@ -1918,6 +1940,15 @@ async function start() {
     catch(error){return notice(error.message,true,true);}
     if(!proposed.complete)return notice('This segment crosses missing elevation data.',true,true);
     checkpoint();route.points.push(point);changed();
+  });
+  map.on('dblclick',e=>{
+    if(state.applicationMode!=='routing')return;
+    e.preventDefault();
+    if(!state.ready||studyEditor.active||state.picking||state.drawing||drag||suppressClick||performance.now()-lastWaypointPlacement<600)return;
+    const point=[e.lngLat.lng,e.lngLat.lat];
+    if(!section()||state.data.sample(point)===null)return;
+    if(map.queryRenderedFeatures(e.point,{layers:['ends','waypoints']}).length)return;
+    addSmartWaypoint(point,state.data.recording?$('new-waypoint-mode').value:'free');
   });
   map.on('mousedown','vertices',e=>{
     if(!state.ready||state.picking||!alternative()||e.originalEvent.button!==0)return;
@@ -1952,6 +1983,11 @@ async function start() {
     map.on('mouseenter',layer,()=>{if(state.ready&&section()&&!drag&&!state.picking)map.getCanvas().style.cursor='grab';});
     map.on('mouseleave',layer,()=>{if(!drag)map.getCanvas().style.cursor=state.picking?PICK_CURSOR:'';});
   }
+  map.on('contextmenu','waypoints',e=>{
+    if(state.applicationMode!=='routing'||!state.ready||studyEditor.active||state.picking||state.drawing||drag)return;
+    e.preventDefault();e.originalEvent?.preventDefault();
+    removeWaypoint(e.features[0].properties.id);
+  });
   map.on('mousedown','waypoints',e=>{
     if(!state.ready||state.picking||drag||!section()||e.originalEvent.button!==0)return;
     e.preventDefault();checkpoint();coverage.deactivate();drag={waypointId:e.features[0].properties.id};

@@ -322,6 +322,21 @@ test('route slope permits switchbacks while the separate ground limit remains en
   for(let i=1;i<r.points.length;i++)assert.ok(Math.abs(sample(r.points[i])-sample(r.points[i-1]))/distance(r.points[i-1],r.points[i])<=Math.tan(20*Math.PI/180)+1e-5);
   assert.equal(createTerrainRouter(s.grid,s.buffer,{maxRouteSlopeDegrees:20,maxSlopeDegrees:25}).route({start,end}).status,'blocked-slope');
 });
+test('switchback cost reuse preserves directed routes and Strava history across repeated legs',async()=>{
+  const {createTerrainRouter}=await routerModule;
+  const s=scene(81,81,(_x,y)=>100+.7*y),a=s.coordinate(40,5),b=s.coordinate(40,74),c=s.coordinate(16,40);
+  const heatmap=patternedHeat(s,(x,y)=>.12*Math.exp(-(((x-40-14*Math.sin(y/16))/5)**2)));
+  const settings={heatmap,useHeatmap:true,useTrails:false,smoothing:false,maxRouteSlopeDegrees:20,maxSlopeDegrees:45};
+  const router=createTerrainRouter(s.grid,s.buffer,settings);
+  let histories=0;
+  for(const request of [{start:a,end:b},{start:b,end:a},{start:a,end:b,waypoints:[c]},{start:a,end:b}]){
+    const cached=router.route(request),fresh=createTerrainRouter(s.grid,s.buffer,settings).route(request);
+    assert.equal(cached.status,'ok',cached.message);assert.deepEqual(cached,fresh);
+    histories+=cached.extraStateCount;
+    assert.ok(cached.metrics.length>100,'the steep hillside requires switchback headings');
+  }
+  assert.ok(histories>0,'the searches revisit locations with distinct Strava following histories');
+});
 test('mapped lines have lower horizontal and vertical cost and alone bypass slope limits',async()=>{
   const {createTerrainRouter}=await routerModule;const s=scene(61,21,x=>100+.8*x),start=s.coordinate(5,10),end=s.coordinate(55,10);
   const trails=trailCollection([start,end]);

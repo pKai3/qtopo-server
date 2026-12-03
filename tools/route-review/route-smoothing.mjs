@@ -1,21 +1,40 @@
 const COST_TOLERANCE = 0.005;
-const GRADE_TOLERANCE = 0.02;
-const GULLY_TOLERANCE = 0.01;
 const MOVEMENT_EPSILON = 1e-6;
 
 const validEdge = edge => edge && Number.isFinite(edge.forward) && edge.forward >= 0;
 const withinCost = (candidate, original) => candidate <= original * (1 + COST_TOLERANCE)
   + 1e-9 * Math.max(1, original);
 
-function withinMetric(edges, name, tolerance) {
-  const values = edges.map(edge => edge[name]);
-  // Tests or other callers may supply costs without terrain diagnostics. If a
-  // diagnostic is supplied at all, unknown/nonfinite values cannot certify it.
-  if (values.every(value => value === undefined)) return true;
-  if (!values.every(value => Number.isFinite(value) && value >= 0)) return false;
-  const [oldA, oldB, originalA, originalB, newA, newB] = values;
-  return Math.max(newA, newB) <= Math.min(Math.max(oldA, oldB), Math.max(originalA, originalB))
-    + tolerance + 1e-12;
+// A move can change a history-dependent penalty several edges downstream.
+// Recheck until the history rejoins the accepted path, then reuse its suffix.
+// Commit cached states only when the move does not add a departure. This keeps
+// a conflicting corner from cancelling valid smoothing elsewhere in the leg.
+export function smoothingHistoryGuard(vertices, transition, stateCount) {
+  const points = vertices.slice(), states = new Uint32Array(points.length), charges = new Uint32Array(points.length);
+  for (let i = 1; i < points.length; i++) {
+    const value = transition(states[i - 1], points[i - 1], points[i]);
+    states[i] = value % stateCount;
+    charges[i] = Math.floor(value / stateCount);
+  }
+  return (index, candidates) => {
+    const end = index + candidates.length;
+    const point = i => i >= index && i < end ? candidates[i - index] : points[i];
+    let state = states[index - 1], extra = 0;
+    const updates = [];
+    for (let i = index; i < points.length; i++) {
+      const a = point(i - 1), b = point(i);
+      const value = transition(state, a, b), charge = Math.floor(value / stateCount);
+      state = value % stateCount;
+      extra += charge - charges[i];
+      updates.push([i, state, charge]);
+      // Visit every changed edge, including the connector after the span.
+      if (i >= end && state === states[i]) break;
+    }
+    if (extra > 0) return false;
+    points.splice(index, candidates.length, ...candidates);
+    for (const [i, next, charge] of updates) { states[i] = next; charges[i] = charge; }
+    return true;
+  };
 }
 
 function alreadyStraight(a, b, c) {
@@ -44,26 +63,21 @@ function limitDisplacement(original, proposed, maximum, interpolate, distance) {
 }
 
 /**
- * Mild, terrain-checked smoothing of one leg between exact required anchors.
+ * Remove lattice steps within a bounded corridor, then round remaining bends.
+ * Retains vertex count/order and exact anchors. Nearby bends can move together
+ * onto a checked chord; this permits arbitrary headings without expanding the
+ * search lattice. Each moved vertex stays within the displacement cap measured
+ * from the input. The same edge validator enforces coverage and user-selected
+ * terrain/water limits. Local and whole-run costs stay within 0.5% of baseline.
  *
- * Retains the number and order of vertices: each interior vertex moves halfway
- * towards its neighbours' projected midpoint, at most 2 ground metres from its
- * original position by default. Passes alternate direction to reduce sweep
- * bias. There are no splines, vertex removals, or unchecked shortcut edges.
- *
- * Both changed edges must pass evaluateEdge. Their combined cost may increase
- * by at most 0.5%, and the whole leg has the same 0.5% ceiling relative to the
- * input. Supplied maximum-grade/gully diagnostics may increase by at most 0.02
- * / 0.01 relative to both the current and original neighbouring edges, so the
- * tolerances cannot accumulate over passes. Entirely omitted diagnostics are
- * not inferred. Invalid input edges leave the leg unchanged.
- *
- * interpolate(a,b,f) returns a fresh projected-grid vertex with id=-1;
- * distance(a,b) returns ground metres. Inputs and exact endpoint objects are
- * never mutated. Work is O(vertices * passes), with at most eight passes.
+ * There is no additional hidden grade/gully limit relative to the raw lattice:
+ * those preferences already contribute to edge cost and the selected slope
+ * limits. acceptPathChange(index,candidates) checks and commits path history
+ * after geometric/cost checks. Windows are bounded to eight edges, followed by
+ * at most eight averaging passes; histories can propagate down the suffix.
  */
 export function smoothRouteLeg(vertices, {
-  evaluateEdge, interpolate, distance, maxDisplacementMetres = 2, passes = 2, averagingFraction = 0.5,
+  evaluateEdge, interpolate, distance, acceptPathChange, traceThreshold, maxDisplacementMetres = 2, passes = 2, averagingFraction = 0.5,
 } = {}) {
   if (!Array.isArray(vertices)) throw new TypeError('Route vertices must be an array');
   if (!Number.isFinite(maxDisplacementMetres) || maxDisplacementMetres < 0
@@ -85,8 +99,48 @@ export function smoothRouteLeg(vertices, {
     originalCost += edge.forward;
   }
   if (!Number.isFinite(originalCost)) return result;
-  const originalEdges = edges.slice();
   let totalCost = originalCost;
+  function replaceSpan(start, candidates) {
+    const end = start + candidates.length, changedEdges = [];
+    let oldCost = 0, newCost = 0;
+    for (let i = start; i <= end; i++) {
+      const a = i === start ? result[i - 1] : candidates[i - start - 1];
+      const b = i === end ? result[i] : candidates[i - start];
+      const edge = evaluateEdge(a, b);
+      if (!validEdge(edge)) return false;
+      oldCost += edges[i - 1].forward; newCost += edge.forward;
+      changedEdges.push(edge);
+    }
+    // Keep a continuously followed trace continuous through refinement.
+    // Mixed/off-trail spans remain governed by costs and following history.
+    const onTrace = edge => edge.length > 0 && edge.heatmapLength / edge.length >= traceThreshold;
+    if (traceThreshold !== undefined && edges.slice(start-1,end).every(onTrace) && !changedEdges.every(onTrace)) return false;
+    const nextTotal = totalCost + newCost - oldCost;
+    if (!withinCost(newCost, oldCost) || !withinCost(nextTotal, originalCost)) return false;
+    if (acceptPathChange && !acceptPathChange(start, candidates)) return false;
+    result.splice(start, candidates.length, ...candidates);
+    edges.splice(start - 1, changedEdges.length, ...changedEdges);
+    totalCost = nextTotal;
+    return true;
+  }
+  // Joint moves avoid freezing a staircase because moving one corner alone
+  // briefly leaves a narrow trace. Only monotone, nearby spans are straightened.
+  for (const window of [8, 4, 2]) for (let start = 0; start + window < result.length; start++) {
+    const a = result[start], b = result[start + window], vx = b.x - a.x, vy = b.y - a.y, squared = vx * vx + vy * vy;
+    if (squared < 1e-12) continue;
+    const candidates = []; let last = 0, moved = false;
+    for (let j = 1; j < window; j++) {
+      const current = result[start + j], t = ((current.x - a.x) * vx + (current.y - a.y) * vy) / squared;
+      if (t <= last || t >= 1) break;
+      last = t;
+      const candidate = interpolate(current, interpolate(a, b, t), 2 * averagingFraction);
+      const displacement = distance(vertices[start + j], candidate), movement = distance(current, candidate);
+      if (!Number.isFinite(displacement) || displacement > maxDisplacementMetres || !Number.isFinite(movement)) break;
+      moved ||= movement > MOVEMENT_EPSILON;
+      candidates.push(candidate);
+    }
+    if (moved && candidates.length === window - 1) replaceSpan(start + 1, candidates);
+  }
   for (let pass = 0; pass < passes; pass++) {
     const direction = pass % 2 ? -1 : 1;
     let changed = false;
@@ -100,22 +154,7 @@ export function smoothRouteLeg(vertices, {
       const displacement = distance(vertices[i], candidate), movement = distance(current, candidate);
       if (!Number.isFinite(displacement) || displacement < 0 || displacement > maxDisplacementMetres
           || !Number.isFinite(movement) || movement < MOVEMENT_EPSILON) continue;
-      const left = evaluateEdge(a, candidate);
-      if (!validEdge(left)) continue;
-      const right = evaluateEdge(candidate, b);
-      if (!validEdge(right)) continue;
-      const oldCost = edges[i - 1].forward + edges[i].forward;
-      const newCost = left.forward + right.forward;
-      const nextTotal = totalCost + newCost - oldCost;
-      if (!withinCost(newCost, oldCost) || !withinCost(nextTotal, originalCost)) continue;
-      const compared = [edges[i - 1], edges[i], originalEdges[i - 1], originalEdges[i], left, right];
-      if (!withinMetric(compared, 'maxGrade', GRADE_TOLERANCE)
-          || !withinMetric(compared, 'maxGully', GULLY_TOLERANCE)) continue;
-      result[i] = candidate;
-      edges[i - 1] = left;
-      edges[i] = right;
-      totalCost = nextTotal;
-      changed = true;
+      if (replaceSpan(i, [candidate])) changed = true;
     }
     if (!changed) break;
   }
@@ -133,6 +172,7 @@ export function smoothTerrainRoute(vertices, options={}) {
     if(i<vertices.length&&!vertices[i].trailFromPrevious)continue;
     if(i-start>2)result.splice(start,i-start,...smoothRouteLeg(vertices.slice(start,i),{
       ...options,passes:6,maxDisplacementMetres:4*strength,averagingFraction:.5*strength,
+      acceptPathChange:options.acceptPathChange?(index,candidates)=>options.acceptPathChange(start+index,candidates):undefined,
     }));
     start=i;
   }

@@ -7,18 +7,18 @@ export function heatStateLimit(nodes,maximum=MAX_HEAT_STATES) {
   return Math.max(1,Math.min(maximum,Math.floor(nodes)*48));
 }
 function slotsFor(limit) {return 2**Math.ceil(Math.log2(Math.max(2,limit*4/3)));}
-export function heatStateMemoryBytes(limit) {
+export function heatStateMemoryBytes(limit,{wideKeys=false}={}) {
   // 24 bytes: score/parent/generations and reverse key. The index uses two
   // uint32 tables below75% occupancy. Reserve heap growth and the bounded
   // transition/profile cache separately; this is an admission estimate.
-  return limit*(24+128)+slotsFor(limit)*8+16*MiB;
+  return limit*(24+128+(wideKeys?4:0))+slotsFor(limit)*(wideKeys?12:8)+16*MiB;
 }
 export class HeatStateIndex {
-  constructor(limit) {
+  constructor(limit,{wideKeys=false}={}) {
     if(!Number.isInteger(limit)||limit<1||limit>MAX_HEAT_STATES)throw new Error('Invalid bounded heat-state capacity');
     this.limit=limit;this.size=0;
     const slots=slotsFor(limit);this.mask=slots-1;
-    this.keys=new Uint32Array(slots);this.values=new Uint32Array(slots);
+    this.keys=new (wideKeys?Float64Array:Uint32Array)(slots);this.values=new Uint32Array(slots);
   }
   get byteLength(){return this.keys.byteLength+this.values.byteLength;}
   slot(key) {

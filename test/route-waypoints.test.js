@@ -2,6 +2,18 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const waypoints=import('../tools/route-review/waypoints.mjs');
 const core=import('../tools/route-review/core.mjs');
+
+test('smart insertion chooses the least added distance between ordered anchors, including A and B',async()=>{
+  const {smartWaypointIndex}=await waypoints;
+  const endpoints={start:[152,-28],end:[152.03,-28]},stops=[{point:[152.01,-28]},{point:[152.02,-28]}];
+  assert.equal(smartWaypointIndex([152.005,-28.0001],endpoints,stops),0);
+  assert.equal(smartWaypointIndex([152.015,-28.0001],endpoints,stops),1);
+  assert.equal(smartWaypointIndex([152.025,-28.0001],endpoints,stops),2);
+  assert.equal(smartWaypointIndex([152.015,-28],endpoints,[]),0);
+  assert.equal(smartWaypointIndex([152.015,-28],{start:endpoints.end,end:endpoints.start},stops.toReversed()),1);
+  assert.equal(smartWaypointIndex(stops[0].point,endpoints,stops),0,'ties are stable');
+  assert.throws(()=>smartWaypointIndex([NaN,0],endpoints,stops),/valid route anchors/);
+});
 const alignment=import('../tools/route-review/profile-alignment.mjs');
 const profile=import('../tools/route-review/profile.mjs');
 const point=(x,y=0)=>[x/111195.08,y/111195.08];

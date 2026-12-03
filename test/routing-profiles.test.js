@@ -7,7 +7,7 @@ const core = import('../tools/route-review/core.mjs');
 test('named routing profiles snapshot all preferences and can be updated without mutating the source', async () => {
   const {saveRoutingProfile} = await profiles, {routingSettings} = await config;
   const settings = routingSettings();
-  Object.assign(settings, {useTrails:false, useHeatmap:true, heatmapActivity:'run',heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24), maxRouteSlopeDegrees:22, maxSlopeDegrees:35, smoothing:false});
+  Object.assign(settings, {useTrails:false, useHeatmap:true, latticeSpacingMetres:8,heatmapActivity:'run',heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24), maxRouteSlopeDegrees:22, maxSlopeDegrees:35, smoothing:false});
   settings.weights.leaveTrail = 175;settings.weights.spur = 21;
   const saved = saveRoutingProfile([], {id:'qld', name:' QLD rainforest ', settings});
   assert.equal(saved[0].name, 'QLD rainforest');

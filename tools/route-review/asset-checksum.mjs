@@ -1,9 +1,22 @@
+// Keep background asset preparation off chained timers, which browsers can
+// throttle to one task per second/minute. These task queues still yield to UI
+// work; they cannot prevent the browser freezing the entire page.
+export function yieldAssetTask({scheduler = globalThis.scheduler, MessageChannel = globalThis.MessageChannel, setTimer = setTimeout} = {}) {
+  if (typeof scheduler?.yield === 'function') return scheduler.yield();
+  if (typeof MessageChannel === 'function') return new Promise(resolve => {
+    const {port1,port2} = new MessageChannel();
+    port1.onmessage = () => {port1.close();port2.close();resolve();};
+    port2.postMessage(null);
+  });
+  return new Promise(resolve => setTimer(resolve, 0));
+}
+
 // Web Crypto is unavailable on plain HTTP LAN addresses. Keep the same SHA-256
 // validation there, yielding between chunks so large DEMs do not freeze the UI.
 export async function sha256Hex(buffer, {
   signal, subtle = globalThis.crypto?.subtle,
   loadFallback = () => import('./vendor/hashes/sha2.js'),
-  yieldTask = () => new Promise(resolve => setTimeout(resolve, 0)),
+  yieldTask = yieldAssetTask,
 } = {}) {
   signal?.throwIfAborted();
   let digest;

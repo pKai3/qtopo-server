@@ -124,6 +124,28 @@ test('the actual route graph keeps a wispy curved route and its short break clas
     assert.equal(route.metrics.heatmapDepartures,0);
   }
 });
+test('sustained faint ridges accumulate evidence along the line, without brightening uniform haze or isolated speckles',async()=>{
+  const {heatmapTraceSamplers,HEATMAP_TRACE_THRESHOLD}=await import('../tools/route-review/heatmap.mjs');
+  for(const amplitude of [12,24,48]) {
+    const curve=y=>Math.round(256+4*Math.sin((y-200)/25));
+    const {heat,point}=scene((x,y)=>x===curve(y)?amplitude:0),s=heatmapTraceSamplers(heat);
+    for(let y=100;y<400;y+=7)assert.ok(s.travel(...point(curve(y),y))>=HEATMAP_TRACE_THRESHOLD,`connected alpha ${amplitude}, row ${y}`);
+    assert.equal(s.raw(...point(curve(256),256)),amplitude/255);
+    const haze=scene(()=>amplitude),h=heatmapTraceSamplers(haze.heat);
+    assert.equal(h.travel(...haze.point(256,256)),amplitude/255,'uniform heat gains no line evidence');
+    const dot=scene((x,y)=>x===256&&y===256?amplitude:0),d=heatmapTraceSamplers(dot.heat);
+    assert.equal(d.travel(...dot.point(256,256)),amplitude/255,'isolated pixel gains no line evidence');
+  }
+});
+test('routing follows a faint curved strand continuously at the ordinary Strava multiplier',async()=>{
+  const {createTerrainRouter}=await import('../tools/route-review/routing.mjs');
+  const curve=y=>Math.round(256+4*Math.sin((y-200)/25));
+  const {heat}=scene((x,y)=>x===curve(y)?12:0),t=terrain(heat);
+  const route=createTerrainRouter(t.grid,t.buffer,{heatmap:heat,useHeatmap:true,useTrails:false,smoothing:true}).route({start:t.coordinate(curve(210),210),end:t.coordinate(curve(310),310)});
+  assert.equal(route.status,'ok');
+  assert.deepEqual(route.travelSegments.map(s=>s.mode),['heatmap']);
+  assert.equal(route.metrics.heatmapDepartures,0);
+});
 test('even a recovered maximum-strength gap never grants the router a slope exception',async()=>{
   const {createTerrainRouter}=await import('../tools/route-review/routing.mjs');
   const {heat,point}=scene((x,y)=>y>=252&&y<=260?0:x===256?255:0),t=terrain(heat,(x,y)=>100+x*2);

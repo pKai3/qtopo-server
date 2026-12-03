@@ -2,6 +2,13 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const modulePromise=import('../tools/route-review/heat-state-index.mjs');
 
+test('wide heat keys retain distinct histories beyond uint32 grids',async()=>{
+  const {HeatStateIndex,heatStateMemoryBytes}=await modulePromise,index=new HeatStateIndex(32,{wideKeys:true});
+  for(const [key,value]of [[0,1],[2**32,2],[2**32+49,3],[5*2**32+49,4]])index.set(key,value);
+  for(const [key,value]of [[0,1],[2**32,2],[2**32+49,3],[5*2**32+49,4]])assert.equal(index.get(key),value);
+  assert.equal(index.size,4);assert.ok(heatStateMemoryBytes(32,{wideKeys:true})>heatStateMemoryBytes(32));
+});
+
 test('typed following index preserves more than the former 262144 histories without unbounded growth',async()=>{
   const {HeatStateIndex,heatStateMemoryBytes}=await modulePromise;
   const count=300000,index=new HeatStateIndex(count),bytes=index.byteLength;
