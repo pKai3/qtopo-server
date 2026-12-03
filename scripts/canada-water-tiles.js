@@ -10,7 +10,9 @@ const {resolveIndex}=require('../lib/tile-index');
 const {fields,varint}=require('../lib/vector-values');
 const SOURCE=createProviders({styleDir:path.join(__dirname,'../styles'),stylePath:'unused',defaultProvider:'qld'}).canada;
 const RECIPE='cbmt-inland-z16-v1',PROVIDER='canada-cbmt-water',ZOOM=16;
-const MAX_REQUESTED=4096,MAX_TILES=240,MAX_BYTES=16*1024**2,MAX_INFLATED=32*1024**2,MAX_FEATURES=10000,MAX_VERTICES=2000000;
+// Match the trail/vegetation planner. Requested z16 cells are coverage checks;
+// only their unique native ancestors are downloaded and decoded.
+const MAX_REQUESTED=16384,MAX_TILES=1024,MAX_BYTES=16*1024**2,MAX_INFLATED=32*1024**2,MAX_FEATURES=10000,MAX_VERTICES=2000000;
 const MAX_TOTAL_BYTES=128*1024**2;
 const SOURCE_LAYERS=['Waterbody/50k/(12-24)','Waterbody Hole Fill/(9-24)','Waterbody/USA/(4-24)'];
 const GLACIER_LAYERS=['Glaciers/(9-24)'];
@@ -29,7 +31,7 @@ const intersection=(a,b)=>[Math.max(a[0],b[0]),Math.max(a[1],b[1]),Math.min(a[2]
 function requestedTiles(bounds) {
   checkedBounds(bounds);const n=2**ZOOM,x=lon=>(lon+180)/360*n,y=lat=>(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n;
   const left=Math.floor(x(bounds[0])),right=Math.ceil(x(bounds[2]))-1,top=Math.floor(y(bounds[3])),bottom=Math.ceil(y(bounds[1]))-1;
-  if((right-left+1)*(bottom-top+1)>MAX_REQUESTED)throw new Error('Canadian water area exceeds 4096 requested tiles; use a smaller terrain box');
+  if((right-left+1)*(bottom-top+1)>MAX_REQUESTED)throw new Error(`Canadian basemap area exceeds ${MAX_REQUESTED} coverage cells; use a smaller terrain box`);
   const tiles=[];for(let row=top;row<=bottom;row++)for(let col=left;col<=right;col++)tiles.push({z:ZOOM,x:col,y:row});
   return tiles;
 }
@@ -42,9 +44,10 @@ function planTiles(bounds,index,indexSha256) {
     const z=resolveIndex(index,tile);
     if(z===null)throw new Error(`Canadian basemap tile ${tileId(tile)} is unavailable; missing coverage is not empty water`);
     const scale=2**(tile.z-z),native={z,x:Math.floor(tile.x/scale),y:Math.floor(tile.y/scale)},id=tileId(native);
-    tiles.set(id,descriptor(native,bounds));return {...tile,native:id};
+    if(!tiles.has(id))tiles.set(id,descriptor(native,bounds));
+    if(tiles.size>MAX_TILES)throw new Error(`Canadian basemap area exceeds ${MAX_TILES} source tiles; use a smaller terrain box`);
+    return {...tile,native:id};
   });
-  if(tiles.size>MAX_TILES)throw new Error('Canadian water area exceeds 240 native tiles; use a smaller terrain box');
   return {version:1,provider:PROVIDER,recipe:RECIPE,bounds:[...bounds],requestedZoom:ZOOM,indexUrl:SOURCE.tileMap,indexSha256,
     requestedTiles:requested,tiles:[...tiles.values()].sort((a,b)=>a.z-b.z||a.y-b.y||a.x-b.x),sourceLayers:[...SOURCE_LAYERS]};
 }

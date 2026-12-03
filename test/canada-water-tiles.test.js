@@ -39,10 +39,23 @@ test('fixed z16 plan deduplicates sparse parents and covers every requested cell
   const foreign=structuredClone(plan);foreign.tiles[0].url='https://example.test/tile';assert.throws(()=>checkedPlan(foreign),/identity/);
   assert.throws(()=>planTiles(bounds,leafIndex(tile,0),INDEX_SHA),/unavailable/);
   assert.throws(()=>planTiles(bounds,leafIndex(tile,2),INDEX_SHA),/Unsupported/);
-  assert.throws(()=>planTiles([-139,48,-110,60],1,INDEX_SHA),/4096/);
+  assert.throws(()=>planTiles([-139,48,-110,60],1,INDEX_SHA),/16384 coverage cells/);
   assert.equal(planTiles(bounds,1,INDEX_SHA).tiles[0].z,0,'a sparse leaf zoom is not an assumed geometry resolution');
   let dense=1;for(let z=0;z<16;z++)dense=[dense,dense,dense,dense];
-  assert.throws(()=>planTiles([-123.2,49.6,-123.1,49.7],dense,INDEX_SHA),/240 native tiles/);
+  assert.throws(()=>planTiles([-123.2,49.6,-123,49.8],dense,INDEX_SHA),/1024 source tiles/);
+});
+
+test('large sparse areas retain detailed coverage above both old limits with bounded native downloads',()=>{
+  // Synthetic 20 × 20 source-tile rectangle near the public Banff fixture.
+  const nw=tileBounds({z:14,x:2932,y:5471}),se=tileBounds({z:14,x:2951,y:5490});
+  const bounds=[nw[0]+1e-8,se[1]+1e-8,se[2]-1e-8,nw[3]-1e-8];
+  let index=1;for(let z=0;z<14;z++)index=[index,index,index,index];
+  const plan=planTiles(bounds,index,INDEX_SHA);
+  assert.equal(plan.requestedTiles.length,6400);assert.equal(plan.tiles.length,400);
+  assert.ok(plan.tiles.every(tile=>tile.z===14));assert.equal(checkedPlan(plan),plan);
+  const proof={complete:true,plan,index:{bytes:100,sha256:INDEX_SHA},tiles:plan.tiles.map(tile=>({id:tile.id,complete:true,bytes:100,sha256:'b'.repeat(64),featureCount:0,vertexCount:0,sourceExtents:{}}))};
+  assert.equal(checkedCoverage(proof,bounds),proof);
+  proof.tiles.pop();assert.throws(()=>checkedCoverage(proof,bounds),/proof/,'expanded coverage still requires every tile');
 });
 
 test('selection matches the maintained basemap inland fill families at view zoom16',()=>{

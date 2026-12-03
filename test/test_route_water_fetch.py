@@ -197,6 +197,31 @@ class CanadianReuseTests(TemporaryTest):
 
 
 class ParallelTests(TemporaryTest):
+    def test_large_verified_tile_plan_budgets_every_cached_or_downloaded_source(self):
+        tiles=[{'id':str(i),'file':f'tile-{i}.pbf','url':f'https://tiles.test/{i}.pbf','clipBounds':BOUNDS} for i in range(400)]
+        plan={'tiles':tiles,'bounds':BOUNDS}
+        empty={'type':'FeatureCollection','features':[]}
+        def command(*args):
+            if args[0]=='plan':return plan
+            self.assertEqual(args[0],'decode')
+            Path(args[args.index('--output')+1]).write_text(json.dumps(empty))
+            return {'tiles':[{'id':tile['id']} for tile in tiles],'featureCount':0}
+        def assemble(plan,raw,output):
+            output.write_text(raw.read_text());return 0,0
+        raw=self.root/'raw.pbf';raw.write_bytes(b'tile')
+        for cached in (False,True):
+            with self.subTest(cached=cached),patch.object(water,'map_cache_paths',return_value=(raw if cached else self.root/'missing',168)),\
+                    patch.object(water.urllib.request,'urlopen',side_effect=lambda *a,**k:Response(b'tile')) as network,\
+                    patch.object(water,'cbmt_command',side_effect=command),patch.object(water,'checked_tile_coverage',return_value=True),\
+                    patch.object(water,'assemble_cbmt',side_effect=assemble):
+                directory,meta=water.fetch_cbmt_cache(BOUNDS,self.cache,lambda *a,**k:None,lambda _:None)
+            self.assertEqual(len(meta['responses']),401)
+            self.assertEqual(network.call_count,0 if cached else 401)
+            self.assertEqual(meta['reusedBytes' if cached else 'downloadedBytes'],401*4)
+            self.assertTrue(all(item['complete'] for item in meta['responses']))
+            self.assertTrue((directory/'water.geojson').exists())
+        self.assertEqual(water.RegionalClient(self.cache,lambda _:None,lambda *a,**k:None).max_requests,250,'other query services keep their existing request cap')
+
     def test_independent_water_layers_are_fetched_concurrently(self):
         barrier=threading.Barrier(5,timeout=3)
         completed=[]
@@ -215,6 +240,15 @@ class ParallelTests(TemporaryTest):
 class TransferTests(TemporaryTest):
     def client(self):
         return water.RegionalClient(self.cache,lambda n=0:None,lambda *a,**k:None)
+
+    def test_request_budget_still_bounds_cached_and_downloaded_responses(self):
+        client=self.client();client.max_requests=2;raw=self.root/'raw.pbf';raw.write_bytes(b'tile')
+        client.reuse_binary(raw,water.CBMT_URL,0)
+        with patch.object(water.urllib.request,'urlopen',return_value=Response(b'tile')) as network:
+            client.get(water.CBMT_URL,binary=True)
+            with self.assertRaisesRegex(water.WaterError,'request/time limit'):client.get(water.CBMT_URL,binary=True)
+        self.assertEqual(network.call_count,1)
+        with self.assertRaisesRegex(water.WaterError,'size/request limit'):client.reuse_binary(raw,water.CBMT_URL,0)
 
     def test_service_errors_and_transfer_limit_never_become_empty(self):
         for response in ({'error':{'message':'Unavailable'}},{'exceededTransferLimit':True,'features':[]},{'remark':'timeout'}):

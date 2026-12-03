@@ -332,3 +332,29 @@ test('normal routing updates the exterior with the painted map frame and avoids 
   controller.setOutside([1,2,3,4],false);assert.equal(children[0].hidden,true);
   controller.setOutside(null,true);assert.equal(children[0].hidden,true,'no stale mask when a study is deselected');
 });
+
+test('new study clears the old shading immediately and waits for A and B, while cancellation restores it',async t=>{
+  const {createStudyMap}=await import('../tools/route-review/study-map.mjs');
+  const original=global.document,children=[],events={};let loaded;
+  global.document={createElement:()=>({style:{},classList:{toggle(){}},setAttribute(){},addEventListener(){}})};
+  t.after(()=>{global.document=original;});
+  const container={clientWidth:800,clientHeight:600,append:el=>children.push(el)};
+  const style={version:8,sources:{},layers:[]},canvas={style:{}};
+  const map={on:(event,fn)=>events[event]=fn,once:(_event,fn)=>{loaded=fn;},setStyle(){},getStyle:()=>style,
+    getContainer:()=>container,project:([x,y])=>({x:x*10,y:y*10}),getCenter:()=>({lng:10,lat:20}),getZoom:()=>10,
+    getCanvas:()=>canvas,getSource:()=>null,jumpTo(){}};
+  class Marker {setLngLat(){return this;}addTo(){return this;}on(){return this;}remove(){}}
+  const controller=createStudyMap({map,Marker,onError:error=>assert.fail(error)});
+  controller.setOutside([1,2,3,4],true);const exterior=children[0],oldClip=exterior.style.clipPath;
+  assert.equal(exterior.hidden,false);
+  const starting=controller.begin(false);
+  assert.equal(exterior.hidden,true,'clear the old mask before waiting for style loading');
+  loaded();await starting;
+  const options={greyOutside:true,bounds:[10,20,30,40]};
+  controller.update([[11,21]],options);events.render();assert.equal(exterior.hidden,true,'one point must not grey the rest of the map');
+  controller.setOutside([1,2,3,4],true);assert.equal(exterior.hidden,true,'ordinary display updates cannot reinstate the old mask');
+  controller.update([[11,21],[29,39]],options);assert.equal(exterior.hidden,false);assert.notEqual(exterior.style.clipPath,oldClip);
+  controller.update([[11,21]],options);assert.equal(exterior.hidden,true,'undoing B removes the mask again');
+  controller.update([],{...options,areaOnly:true});assert.equal(exterior.hidden,false,'editing an existing terrain area needs no new anchors');
+  const closing=controller.end();assert.equal(exterior.hidden,false);assert.equal(exterior.style.clipPath,oldClip);loaded();await closing;
+});
