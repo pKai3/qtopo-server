@@ -66,6 +66,8 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   }
   for (const name of ['index.html', 'review.css', 'routing-controls.css', 'review.mjs', 'display-settings.mjs', 'routing-considerations.mjs', 'routing-evidence-display.mjs', 'routing-evidence-raster.mjs', 'routing-evidence-worker.mjs', 'environmental-costs.mjs', 'profile.mjs', 'profile-alignment.mjs', 'waypoints.mjs', 'waypoint-reorder.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs', 'routing-config.mjs', 'routing-profiles.mjs', 'route-smoothing.mjs', 'route-display.mjs', 'pending-route.mjs', 'summits.mjs', 'water.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
   for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
+  add('/asset-checksum.mjs', path.join(ROOT, 'tools/route-review'), 'asset-checksum.mjs');
+  for (const name of ['sha2.js', '_md.js', '_u64.js', 'utils.js']) add(`/vendor/hashes/${name}`, path.join(ROOT, 'node_modules/@noble/hashes'), name);
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');

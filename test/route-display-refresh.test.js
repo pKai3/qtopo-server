@@ -649,7 +649,7 @@ function numericLoadHarness({deferDigest=false, cached=false}={}) {
   const basemapPromise=new Promise(resolve=>{resolveBasemap=resolve;});
   const {loadData}=functions(['fetchAsset','loadData'],{
     fetch:async()=>({ok:true,arrayBuffer:async()=>original}),
-    crypto:{subtle:{digest(){markHashStarted();return deferDigest?new Promise(resolve=>{resolveDigest=resolve;}):Promise.resolve(new Uint8Array(32).buffer);}}},
+    sha256Hex(){markHashStarted();return deferDigest?new Promise(resolve=>{resolveDigest=resolve;}):Promise.resolve('00'.repeat(32));},
     reviewPath:value=>value,caseAssetBase:c=>`/data/${c.id}`,caseDataKey:c=>`${c.id}@${c.assetRevision}`,
     isEndpointCase:()=>true,loadBasemap:()=>basemapPromise,cache,elevationSampler:()=>()=>0,
     findRecordedSummits:()=>[],globalThis:{crossOriginIsolated:true},
@@ -657,7 +657,7 @@ function numericLoadHarness({deferDigest=false, cached=false}={}) {
   });
   return {c,controller,cache,allocations,cachedData,basemapPromise,hashStarted,
     load:()=>loadData(c,controller.signal,{basemapPromise}),
-    finishDigest:()=>resolveDigest(new Uint8Array(32).buffer),finishBasemap:()=>resolveBasemap({name:'Late map'}),};
+    finishDigest:()=>resolveDigest('00'.repeat(32)),finishBasemap:()=>resolveBasemap({name:'Late map'}),};
 }
 
 test('cancelling a downloaded DEM during checksum prevents shared allocation and stale caching',async()=>{

@@ -83,7 +83,7 @@ test('public routing supports studies without management access and shares the n
   const page=await get('/routing/');assert.equal(page.status,200);assert.match(await page.text(),/src="\.\/review.mjs"/);
   assert.equal(page.headers.get('access-control-allow-origin'),null);
   const manifest=await (await get('/routing/data/manifest.json')).json();assert.equal(manifest.application.qtopo,true);assert.equal(manifest.datasetId,'a'.repeat(64));
-  for(const p of ['review.mjs','urls.mjs','qld-context.mjs','studies.mjs','study-map.mjs','study-draft.mjs','map-search.mjs','preview.mjs','routing-worker.mjs','vendor/maplibre-gl.mjs','data/one/elevation.f32'])assert.equal((await get('/routing/'+p)).status,200,p);
+  for(const p of ['asset-checksum.mjs','vendor/hashes/sha2.js','vendor/hashes/_md.js','vendor/hashes/_u64.js','vendor/hashes/utils.js','review.mjs','urls.mjs','qld-context.mjs','studies.mjs','study-map.mjs','study-draft.mjs','map-search.mjs','preview.mjs','routing-worker.mjs','vendor/maplibre-gl.mjs','data/one/elevation.f32'])assert.equal((await get('/routing/'+p)).status,200,p);
   for(const module of ['map-search.mjs','preview.mjs'])assert.equal(await (await get('/routing/'+module)).text(),await (await get('/'+module)).text(),'both pages share search and state selection');
   assert.equal((await get('/data/one/elevation.f32')).status,404);
   assert.equal((await get('/routing/data/one/contours.mbtiles')).status,404);

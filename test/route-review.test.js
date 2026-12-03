@@ -329,6 +329,10 @@ test('local server serves only review assets and rejects foreign hosts, writes a
   assert.equal((await request('/data/endpoints/full-route.json')).status,404);
   assert.equal((await request('/data/endpoints/recorded.geojson')).status,404);
   assert.equal((await request('/vendor/maplibre-gl-worker.mjs?v=6.19.0')).status,200);
+  for (const name of ['asset-checksum.mjs', 'vendor/hashes/sha2.js', 'vendor/hashes/_md.js', 'vendor/hashes/_u64.js', 'vendor/hashes/utils.js']) {
+    const response=await request('/'+name);assert.equal(response.status,200,name);
+    assert.match(response.headers['content-type'],/javascript/);
+  }
   const coordinates=await request('/map-coordinates.mjs');assert.equal(coordinates.status,200);
   assert.match(coordinates.body,/export function attachMapCoordinates/);
   const worker=await request('/routing-worker.mjs');assert.equal(worker.status,200);

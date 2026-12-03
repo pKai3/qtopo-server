@@ -1,4 +1,5 @@
 import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from './map-overlays.mjs';
+import {sha256Hex} from './asset-checksum.mjs';
 import {attachOverlayControls,attachLayerOpacity} from './overlay-controls.mjs';
 import {copyIcon} from './copy-icon.mjs';
 import {HEATMAP_ACTIVITIES,heatmapInputKey} from './heatmap-options.mjs';
@@ -12,7 +13,7 @@ import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
 import { createStateSelector, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, basemapRasterExportURL, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL, regionalTileURL, attachRegionalTileRefresh } from './preview.mjs';
 import { rasterPreviewStyle } from './raster-preview.mjs';
 import { createStudyMap, composeDraftStyle, composeReviewStyle, syncStudyContours, PICK_CURSOR, studyMapProvider, studyBasemapProvider, downloadChunkLayers } from './study-map.mjs';
-import { elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg, waypointName, normalizeWaypointNames } from './core.mjs';
+import { reviewId, elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg, waypointName, normalizeWaypointNames } from './core.mjs';
 import { createAttemptQueue, routeSearchProgress } from './attempts.mjs';
 import { createRecordedScoreQueue } from './recorded-score.mjs';
 import { routeAttemptFeatures, routeProfileRanges, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
@@ -305,7 +306,7 @@ $('load-routing-profile').onclick=()=>{
 };
 function saveNamedProfile(update) {
   try {
-    const id=update?$('routing-profile').value:crypto.randomUUID();if(!id)return;
+    const id=update?$('routing-profile').value:reviewId();if(!id)return;
     state.review.routingProfiles=saveRoutingProfile(state.review.routingProfiles,{id,name:$('routing-profile-name').value,settings:state.review.routing});
     renderRoutingProfiles(id);saveProfileLibrary(`${update?'Updated':'Saved'} “${$('routing-profile-name').value}” for use across studies.`);
   } catch(error){profileNotice(error.message,true);}
@@ -364,7 +365,7 @@ async function fetchAsset(c, name, signal) {
   if (!response.ok) throw new Error(`Could not load ${name}`);
   const buffer = await response.arrayBuffer();
   signal?.throwIfAborted();
-  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const digest = await sha256Hex(buffer, {signal});
   signal?.throwIfAborted();
   if (buffer.byteLength !== c.files[name].bytes || digest !== c.files[name].sha256) throw new Error(`Terrain pack checksum mismatch: ${name}`);
   return buffer;
@@ -1522,7 +1523,7 @@ $('new-route').onclick = () => {
   if (!state.ready) return;
   if (currentEntry().routes.length >= 50) return notice('This case already has 50 alternatives. Export a backup before removing any.',true,true);
   checkpoint();
-  const route = { id:crypto.randomUUID(),name:`Alternative ${currentEntry().routes.length+1}`,notes:'',draft:true,points:[] };
+  const route = { id:reviewId(),name:`Alternative ${currentEntry().routes.length+1}`,notes:'',draft:true,points:[] };
   currentEntry().routes.push(route); state.selected=route.id; state.drawing=true; state.picking=null;changed();
   routingLayout.beginMapInteraction();
 };
@@ -1570,11 +1571,11 @@ $('merge-import').onclick = () => {
     if(new Blob([text]).size>5*1024*1024)throw new Error('Review files must be smaller than 5 MiB');
     const imported=JSON.parse(text);
     if(imported?.type===PROFILE_EXPORT_TYPE) {
-      state.review.routingProfiles=mergeRoutingProfiles(state.review.routingProfiles,readRoutingProfileExport(imported),()=>crypto.randomUUID());
+      state.review.routingProfiles=mergeRoutingProfiles(state.review.routingProfiles,readRoutingProfileExport(imported),()=>reviewId());
       renderRoutingProfiles();saveProfileLibrary('Profiles imported. Choose one and Load to use it.');
       notice('Routing profiles imported. Current route settings are unchanged.',false,true);
     } else {
-      state.review=mergeReviews(state.review,imported,state.manifest,()=>crypto.randomUUID());
+      state.review=mergeReviews(state.review,imported,state.manifest,()=>reviewId());
       state.histories.clear();renderRoutingProfiles();renderWeightControls();showRoutingHeatmap();changed();
       saveProfileLibrary('Review and its saved profiles imported.');notice('Review imported. Existing notes, alternatives and saved profiles have been kept.',false,true);
     }
@@ -1603,7 +1604,7 @@ function nearestRecordingIndex(coordinate, pixel) {
 function pickSectionPoint(event) {
   if(state.picking.type==='waypoint') {
     const s=section();if(!s)return;
-    const point=[event.lngLat.lng,event.lngLat.lat],base={id:crypto.randomUUID(),name:`Stop ${s.waypoints.length+1}`,point};
+    const point=[event.lngLat.lng,event.lngLat.lat],base={id:reviewId(),name:`Stop ${s.waypoints.length+1}`,point};
     const waypoint=state.picking.positionMode==='gpx'?snapWaypointToGpx(base,point,state.data.recording,s):freeWaypoint(base,point);
     if(!waypoint)return notice('This section has no continuous GPX segment to snap to. Choose Free or another section.',true);
     checkpoint();s.waypoints.push(waypoint);
@@ -1622,7 +1623,7 @@ function pickSectionPoint(event) {
     if(state.picking.start===null){state.picking.start=index;return notice(`Start: ${(state.data.distances[index]/1000).toFixed(2)} km. Now click the END of this section.`);}
     if(index===state.picking.start)return notice('Choose a different point for the end.');
     checkpoint();
-    const s={id:crypto.randomUUID(),name:`Section ${currentEntry().segments.length+1}`,notes:'',waypoints:[],start:Math.min(index,state.picking.start),end:Math.max(index,state.picking.start)};
+    const s={id:reviewId(),name:`Section ${currentEntry().segments.length+1}`,notes:'',waypoints:[],start:Math.min(index,state.picking.start),end:Math.max(index,state.picking.start)};
     currentEntry().segments.push(s);state.selected=`section:${s.id}`;
   } else {
     const s=section(),boundary=state.picking.type;
