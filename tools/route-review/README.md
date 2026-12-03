@@ -196,6 +196,16 @@ full strength: repeated traces become stronger while disjoint traces retain
 their original strength. **Processed** display and saved routing profiles
 support the same combined choice.
 
+**Strava Global Heatmap v20** selects the alternative native grayscale input.
+QTopo keeps its brightness unchanged as alpha for the existing routing sampler;
+black becomes transparent and low positive values are retained. The default
+Global source and Global + personal combination keep their v19 inputs. v20's
+brightness scale differs from v19's displayed opacity, so identical weights and
+trace thresholds need not yield the same routes. Switching source or revision
+invalidates the corresponding routing inputs; display colour never changes
+strength. Original scalar downloads remain separate from coloured output and
+the Processed view, with no per-tile contrast normalization.
+
 Travel strength starts at linear `alpha / 255`. A broad, faint trace can receive
 additional strength from its width: a bounded transverse section sums linear
 opacity above its local background and divides by a four-pixel reference width

@@ -7,15 +7,27 @@ const personal = { id: 'my-tracks', name: 'My tracks', tileSize: 256,
 
 test('personal heatmap configuration retains the global default and publishes only source metadata', () => {
   const global = heatmapSources();
-  assert.equal(global.length, 1); assert.equal(global[0].id, 'global');
+  assert.deepEqual(global.map(source => source.id), ['global', 'global-v20']);
   const sources = loadConfig({ STRAVA_HEATMAP_SOURCES: JSON.stringify([personal, { id: 'unused', enabled: false }]) }).heatmapSources;
-  assert.deepEqual(sources[0], global[0]); assert.equal(sources.length, 3);
+  assert.deepEqual(sources[0], global[0]); assert.equal(sources.length, 4);
   assert.equal(sources[1].tileSize, 256); assert.equal(sources[1].ttlHours, 1);
   const catalog = heatmapCatalog(sources), published = JSON.stringify(catalog);
-  assert.deepEqual(catalog.map(source => source.id), ['global', 'combined', 'my-tracks']);
-  assert.equal(catalog[2].name, 'My tracks'); assert.match(catalog[2].revision, /^[a-f0-9]{24}$/);
+  assert.deepEqual(catalog.map(source => source.id), ['global', 'global-v20', 'combined', 'my-tracks']);
+  assert.equal(catalog[3].name, 'My tracks'); assert.match(catalog[3].revision, /^[a-f0-9]{24}$/);
   assert.ok(!published.includes('personal-proxy') && !published.includes('secret') && !published.includes('urlTemplate'));
   assert.equal(heatmapTemplate(sources[1], 'sport_Hike', 'purple'), personal.urlTemplate.replace('{activity}', 'sport_Hike').replace('{color}', 'purple'));
+});
+
+test('v20 is an opt-in scalar source while v19 identity and the existing union stay unchanged', () => {
+  const sources = heatmapSources(JSON.stringify([personal]));
+  const legacy = sources.find(source => source.id === 'global'), v20 = sources.find(source => source.id === 'global-v20');
+  assert.equal(legacy.revision, '68aed60b8adeb6091e0ee62b');
+  assert.equal(heatmapTemplate(legacy, 'run', 'purple'), 'https://strava.csinger.com/run/purple/{z}/{x}/{y}.png');
+  assert.equal(v20.encoding, 'grayscale-v20'); assert.notEqual(v20.revision, legacy.revision);
+  assert.equal(heatmapTemplate(v20, 'sport_Hike', 'hot'), 'https://strava.csinger.com/sport_Hike/grayscale/{z}/{x}/{y}.png?v=20');
+  assert.equal(heatmapTemplate(v20, 'run', 'hot'), heatmapTemplate(v20, 'run', 'purple'));
+  assert.deepEqual(sources.find(source => source.id === 'combined').children.map(source => source.id), ['global', 'my-tracks']);
+  assert.throws(() => heatmapSources(JSON.stringify([{ ...personal, id: 'global-v20' }])), /reserved/);
 });
 
 test('heatmap source identity changes with owner, privacy filters, dimensions or explicit content revision', () => {
@@ -68,7 +80,7 @@ test('source selection round-trips shared URLs and distinguishes routing input i
   assert.deepEqual(overlaysFromParams(overlaysToParams(new URLSearchParams(), value)), value);
   assert.equal(heatmapURL('all', 'purple'), '/overlays/strava/all/purple/{z}/{x}/{y}.png');
   assert.equal(heatmapURL('sport_Hike', 'purple', value.heatmapSource, value.heatmapRevision), `/overlays/strava/sources/my-tracks/sport_Hike/purple/{z}/{x}/{y}.png?rev=${'a'.repeat(24)}`);
-  for (const patch of [{ heatmapSource: 'friend' }, { heatmapRevision: 'b'.repeat(24) }, { heatmapActivity: 'all' }]) {
+  for (const patch of [{ heatmapSource: 'friend' }, { heatmapSource: 'global-v20' }, { heatmapRevision: 'b'.repeat(24) }, { heatmapActivity: 'all' }]) {
     assert.notEqual(heatmapInputKey({ ...value, ...patch }), heatmapInputKey(value));
   }
   assert.equal(heatmapInputKey({ ...value, heatmapColor: 'hot', heatmapOpacity: .2 }), heatmapInputKey(value));

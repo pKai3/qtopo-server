@@ -170,6 +170,23 @@ closer zooms. Empty tiles stay transparent. Main-map URLs retain overlay
 settings. These display controls do not change routing weights or routing's
 separate activity selection.
 
+**Strava Global Heatmap v20** is an opt-in source in both selectors. The existing
+Global source remains the precoloured v19 default, with the same URLs and cache
+identity. v20 requests `/{activity}/grayscale/{z}/{x}/{y}.png?v=20` from the same
+proxy. QTopo retains that original scalar PNG once per activity/tile, then makes
+separately cached colour tiles. Grayscale brightness becomes alpha exactly:
+black is empty, and even intensity 1 remains nonzero. All six fixed QTopo
+palettes preserve the same alpha; there is no per-tile contrast adjustment.
+
+v20 brightness and v19 displayed opacity are different strength scales. Routing
+and the Processed view use the selected source's values without recalibration;
+the same routing weights can therefore produce different results. Keep v19 for
+existing comparisons, and select v20 explicitly when evaluating native scalar
+evidence. Switching source/revision separates cached routing inputs. The
+existing **Global + personal heatmaps** choice continues to use v19 and does not
+double-count the alternative v20 source. See the
+[Strava URL history](https://wiki.openstreetmap.org/wiki/Strava#URL_history).
+
 Additional personal Strava proxies can be added with `STRAVA_HEATMAP_SOURCES`,
 a JSON array. No personal source is enabled by default. Each enabled entry is
 a named source available in the map and routing selectors; selecting it for
@@ -194,7 +211,7 @@ its owner's heatmap target, the environment value can be:
 ```
 
 Add another entry for each separately configured owner/proxy. The existing
-`global` source is unchanged; `global` and `combined` are reserved IDs. IDs use lowercase letters, digits
+`global` source is unchanged; `global`, `global-v20` and `combined` are reserved IDs. IDs use lowercase letters, digits
 and hyphens, beginning with a letter. Templates require `{z}`, `{x}` and `{y}`;
 `{activity}` and `{color}` are optional substitutions. Use the exact tile path
 and query supported by that proxy; fixed query values remain fixed when the
@@ -562,7 +579,7 @@ Additional endpoints:
 | ADMIN_ALLOWED_NETWORKS | empty (web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; map, routing and status are public |
 | ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
 | REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
-| STRAVA_HEATMAP_SOURCES | empty (global only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
+| STRAVA_HEATMAP_SOURCES | empty (v19/v20 global sources only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
 | COPERNICUS_INSTANCE_ID | empty (disabled) | CDSE configuration instance UUID for satellite imagery; kept server-side |
 | COPERNICUS_LAYER | TRUE-COLOR | Preferred default configured layer ID; also recognizes TRUE_COLOR, then falls back to the first available layer |
 | COPERNICUS_LAYERS | empty (discover) | Optional JSON array of layer IDs or `{id,label}` objects instead of automatic GetCapabilities discovery |
