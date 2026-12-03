@@ -46,7 +46,7 @@
 #map-search .map-search-fields input:focus-visible { outline:2px solid #285b45;outline-offset:-2px; }
 #map-search #map-search-clear { flex:none;width:36px;height:40px;margin:0;padding:0;border:0;background:transparent;color:#606660;font:24px/1 system-ui,sans-serif;cursor:pointer; }
 #map-search [hidden] { display:none; }
-#map-search-feedback { position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:5;padding:10px;border-radius:8px;background:rgb(255 255 255 / 94%);box-shadow:0 3px 12px #20352e24; }
+#map-search-feedback { position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:5;box-sizing:border-box;max-height:calc(100dvh - var(--map-toolbar-top) - var(--map-toolbar-height,150px) - 20px - env(safe-area-inset-bottom));overflow-y:auto;overscroll-behavior:contain;padding:10px;border-radius:8px;background:rgb(255 255 255 / 94%);box-shadow:0 3px 12px #20352e24; }
 #map-search #map-search-results { margin:0;max-height:min(240px,35dvh); }
 #map-search #map-search-message { margin:4px 0;font-size:12px; }
 #map-search .map-search-credit { margin-top:6px;font-size:10px; }
