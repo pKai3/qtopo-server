@@ -106,13 +106,15 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   const heatOpacity=opacity('Strava opacity','heatmapOpacity');
   const heatCopy=copyURL('strava','Copy Strava overlay URL');heatLabel.append(heatCopy.row);
   const heatView=segments('Strava display',[{id:'original',label:'Original'},{id:'processed',label:'Processed'}],'heatmapView');
+  const heatProcessingNote=node('small','heatmap-processing-note overlay-subtitle','v20 uses original intensity');
   const heatStatus=node('small','overlay-subtitle');heatStatus.setAttribute('role','status');
-  heatOptions.append(sourceLabel,activity);if(study)heatOptions.append(heatView,heatStatus);heatOptions.append(colorTitle,colors,heatOpacity.row);
+  heatOptions.append(sourceLabel,activity);if(study)heatOptions.append(heatView,heatProcessingNote,heatStatus);heatOptions.append(colorTitle,colors,heatOpacity.row);
   const shadeNote=node('small','overlay-subtitle');
   element.replaceChildren(satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,sceneKey,shadeTitle,shade,shadeOpacity.row,shadeNote,heatLabel,groups,heatOptions);
   function syncRefresh(){const pending=refreshingLayers||!!imagerySources.find(source=>source.id==='copernicus')?.pending;refreshLayers.disabled=pending;refreshLayers.setAttribute('aria-busy',String(pending));}
   function syncAcquisition(){acquisitionNote.hidden=settings.satellite!=='copernicus'||!acquisitionInfo;acquisitionNote.textContent=acquisitionNote.hidden?'':satelliteAcquisitionText(acquisitionInfo);}
   function sync({preserveDraft=false}={}) {
+    settings=overlaySettings(settings);
     const draftDates=preserveDraft&&(from.value!==(settings.copernicusFrom||'')||to.value!==(settings.copernicusTo||''));
     const draftCloud=preserveDraft&&Number(cloud.value)!==(settings.copernicusCloudCover??5);
     const imagery=imagerySources.find(s=>s.id===settings.satellite),copernicus=imagerySources.find(s=>s.id==='copernicus');
@@ -150,7 +152,8 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     const activityGroup=settings.heatmap?HEATMAP_ACTIVITIES.find(a=>a.id===settings.heatmapActivity)?.group:'off';
     for(const [group,value]of [[shade,settings.hillshade],[groups,activityGroup]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
     palette.set(settings.heatmapColor);
-    for(const button of heatView.children)button.setAttribute('aria-pressed',String(button.dataset.value===settings.heatmapView));
+    for(const button of heatView.children){button.setAttribute('aria-pressed',String(button.dataset.value===settings.heatmapView));button.disabled=settings.heatmapSource==='global-v20'&&button.dataset.value==='processed';}
+    heatProcessingNote.hidden=!study||settings.heatmapSource!=='global-v20';
     heatStatus.hidden=!study||settings.heatmapView!=='processed';
     heatOptions.hidden=!settings.heatmap;activity.value=settings.heatmapActivity;
     shade.hidden=hillshadeIncluded;

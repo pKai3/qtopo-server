@@ -37,7 +37,7 @@ export function routeGridPlan(grid, {latticeSpacingMetres = null, maxLatticeNode
   return {nativeGroundMetres:[dx*scale,-dy*scale],requestedGroundMetres,initialStride,strideCells:[sx,sy],approximateGroundMetres:[sx*dx*scale,-sy*dy*scale],nodes:nodes(),coarsened:sx!==initialStride[0]||sy!==initialStride[1]};
 }
 export function routingSettings(value) {
-  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,smoothingStrength:100,latticeSpacingMetres:null,maxSlopeDegrees:SLOPE_LIMIT.value,maxRouteSlopeDegrees:30,useTrails:true,includeRoads:false,trailVegetationPercent:0,useHeatmap:false,useWater:true,useIntermittentWater:true,useStreamCrossings:false,useGlaciers:false,useVegetation:false,useCopernicusWater:false,useCopernicusVegetation:false,useCopernicusSnow:false,waterBufferMeters:0,intermittentWaterBufferMeters:0,satelliteWaterBufferMeters:0,heatmapActivity:'all',heatmapSource:'global',heatmapRevision:''};
+  if(value===undefined)return {weights:{...DEFAULT_WEIGHTS},smoothing:true,smoothingStrength:100,latticeSpacingMetres:null,maxSlopeDegrees:SLOPE_LIMIT.value,maxRouteSlopeDegrees:30,useTrails:true,includeRoads:false,trailVegetationPercent:0,useHeatmap:false,useWater:true,useIntermittentWater:true,useStreamCrossings:false,useGlaciers:false,useVegetation:false,useCopernicusWater:false,useCopernicusVegetation:false,useCopernicusSnow:false,waterBufferMeters:0,intermittentWaterBufferMeters:0,satelliteWaterBufferMeters:0,heatmapActivity:'all',heatmapSource:'global',heatmapRevision:'',heatmapProcessing:'processed',heatmapAreaIntegration:false,heatmapIntegrationWidthMetres:10};
   if(!value||typeof value!=='object'||Array.isArray(value)||!value.weights||typeof value.weights!=='object'
     ||Array.isArray(value.weights)||typeof value.smoothing!=='boolean')throw new Error('Invalid routing settings');
   if(Object.keys(value.weights).some(k=>!WEIGHT_FIELDS.some(f=>f.key===k)))throw new Error('Unknown routing weight');
@@ -55,7 +55,7 @@ export function routingSettings(value) {
     throw new Error(`Maximum ground slope must be between ${SLOPE_LIMIT.min}° and ${SLOPE_LIMIT.max}°`);
   const maxRouteSlopeDegrees=value.maxRouteSlopeDegrees??30;
   if(!Number.isFinite(maxRouteSlopeDegrees)||maxRouteSlopeDegrees<1||maxRouteSlopeDegrees>89)throw new Error('Maximum route slope must be between 1° and 89°');
-  for(const key of ['includeRoads','useTrails','useHeatmap','useWater','useIntermittentWater','useStreamCrossings','useGlaciers','useVegetation','useCopernicusWater','useCopernicusVegetation','useCopernicusSnow'])if(value[key]!==undefined&&typeof value[key]!=='boolean')throw new Error('Invalid routing consideration setting');
+  for(const key of ['includeRoads','useTrails','useHeatmap','useWater','useIntermittentWater','useStreamCrossings','useGlaciers','useVegetation','useCopernicusWater','useCopernicusVegetation','useCopernicusSnow','heatmapAreaIntegration'])if(value[key]!==undefined&&typeof value[key]!=='boolean')throw new Error('Invalid routing consideration setting');
   const latticeSpacingMetres=value.latticeSpacingMetres??null;
   if(latticeSpacingMetres!==null&&(!Number.isFinite(latticeSpacingMetres)||latticeSpacingMetres<1||latticeSpacingMetres>200))throw new Error('Search grid spacing must be between 1 and 200 metres, or Auto');
   const smoothingStrength=value.smoothingStrength??100;
@@ -71,9 +71,14 @@ export function routingSettings(value) {
   const heatmapActivity=value.heatmapActivity??'all';if(!isHeatmapActivity(heatmapActivity))throw new Error('Unknown heatmap routing activity');
   const heatmapSource=value.heatmapSource??'global',heatmapRevision=value.heatmapRevision??'';
   if(!isHeatmapSource(heatmapSource)||!isHeatmapRevision(heatmapRevision))throw new Error('Invalid heatmap routing source or revision');
-  return {weights,smoothing:value.smoothing,smoothingStrength,latticeSpacingMetres,maxSlopeDegrees,maxRouteSlopeDegrees,useTrails:value.useTrails??true,includeRoads:value.includeRoads??false,trailVegetationPercent,useHeatmap:value.useHeatmap??false,useWater:value.useWater??true,useIntermittentWater:value.useIntermittentWater??true,useStreamCrossings:value.useStreamCrossings??false,useGlaciers:value.useGlaciers??false,useVegetation:value.useVegetation??false,useCopernicusWater:value.useCopernicusWater??false,useCopernicusVegetation:value.useCopernicusVegetation??false,useCopernicusSnow:value.useCopernicusSnow??false,...margins,heatmapActivity,heatmapSource,heatmapRevision};
+  const requestedHeatmapProcessing=value.heatmapProcessing===undefined?'processed':value.heatmapProcessing;
+  if(!['original','processed'].includes(requestedHeatmapProcessing))throw new Error('Choose Original or Processed heatmap routing input');
+  const heatmapProcessing=heatmapProcessingForSource(heatmapSource,requestedHeatmapProcessing);
+  const heatmapIntegrationWidthMetres=value.heatmapIntegrationWidthMetres===undefined?10:value.heatmapIntegrationWidthMetres;
+  if(!Number.isFinite(heatmapIntegrationWidthMetres)||heatmapIntegrationWidthMetres<1||heatmapIntegrationWidthMetres>30)throw new Error('Heat integration width must be between 1 and 30 metres');
+  return {weights,smoothing:value.smoothing,smoothingStrength,latticeSpacingMetres,maxSlopeDegrees,maxRouteSlopeDegrees,useTrails:value.useTrails??true,includeRoads:value.includeRoads??false,trailVegetationPercent,useHeatmap:value.useHeatmap??false,useWater:value.useWater??true,useIntermittentWater:value.useIntermittentWater??true,useStreamCrossings:value.useStreamCrossings??false,useGlaciers:value.useGlaciers??false,useVegetation:value.useVegetation??false,useCopernicusWater:value.useCopernicusWater??false,useCopernicusVegetation:value.useCopernicusVegetation??false,useCopernicusSnow:value.useCopernicusSnow??false,...margins,heatmapActivity,heatmapSource,heatmapRevision,heatmapProcessing,heatmapAreaIntegration:value.heatmapAreaIntegration??false,heatmapIntegrationWidthMetres};
 }
-import {isHeatmapActivity,isHeatmapSource,isHeatmapRevision} from './heatmap-options.mjs';
+import {isHeatmapActivity,isHeatmapSource,isHeatmapRevision,heatmapProcessingForSource} from './heatmap-options.mjs';
 
 // All water sources share the same percentage curve; 100 is a barrier.
 export const waterAvoidanceCost = percent => percent >= 100 ? 0 : 100 * percent / (100 - percent);

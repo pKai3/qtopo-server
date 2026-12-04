@@ -11,6 +11,25 @@ function documentFixture() {
   return {root,find:predicate=>find(root,predicate)};
 }
 
+test('v20 display bypasses processing on restore and source changes while v19 retains both choices',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const {overlaySettings,overlaysFromParams,overlaysToParams}=await import('../public/heatmap-options.mjs');
+  const stale={heatmap:true,heatmapSource:'global-v20',heatmapView:'processed',heatmapColor:'hot',heatmapOpacity:.42};
+  assert.equal(overlaySettings(stale).heatmapView,'original');
+  assert.equal(overlaysFromParams(new URLSearchParams('stravaSource=global-v20&stravaView=processed')).heatmapView,'original');
+  assert.equal(overlaysToParams(new URLSearchParams(),stale).has('stravaView'),false,'saved v20 links do not retain Processed');
+  const f=documentFixture(),changes=[],control=attachOverlayControls(f.root,{study:true,value:stale,onChange:value=>changes.push(value),heatmapSources:[{id:'global',name:'v19'},{id:'global-v20',name:'v20'}]});
+  const source=f.find(node=>node.attributes['aria-label']==='Map Strava source'),view=f.find(node=>node.attributes['aria-label']==='Strava display');
+  const processed=view.children.find(button=>button.dataset.value==='processed'),note=f.find(node=>node.className==='heatmap-processing-note overlay-subtitle');
+  assert.equal(control.value.heatmapView,'original');assert.equal(processed.disabled,true);assert.equal(note.hidden,false);
+  processed.onclick();assert.equal(changes.length,0,'disabled Processed cannot change v20 input');
+  source.value='global';source.onchange();assert.equal(processed.disabled,false);assert.equal(note.hidden,true);
+  processed.onclick();assert.equal(control.value.heatmapView,'processed');
+  source.value='global-v20';source.onchange();assert.equal(control.value.heatmapView,'original');assert.equal(changes.at(-1).heatmapView,'original');
+  assert.equal(control.value.heatmapColor,'hot');assert.equal(control.value.heatmapOpacity,.42);
+  control.set(stale);assert.equal(control.value.heatmapView,'original');assert.equal(processed.disabled,true);
+});
+
 test('satellite choices expose configuration availability and keep the selected source and blend across changes',async()=>{
   const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
   const sources=[{id:'world-imagery',label:'World Imagery',available:true,tiles:['/world/{z}/{x}/{y}.jpg']},

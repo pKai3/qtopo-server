@@ -1,4 +1,5 @@
 import {routingSettings} from './routing-config.mjs';
+import {heatmapProcessingForSource} from './heatmap-options.mjs';
 
 export const ROUTING_MODES=Object.freeze([
   {id:'terrain',label:'Terrain only',useTrails:false,useHeatmap:false},
@@ -15,7 +16,7 @@ export function withRoutingMode(settings,id) {
   return routingSettings({...settings,useTrails:mode.useTrails,useHeatmap:mode.useHeatmap});
 }
 export function routingOverlaySettings(overlays,settings) {
-  return {...overlays,heatmap:settings.useHeatmap===true,heatmapSource:settings.heatmapSource,heatmapRevision:settings.heatmapRevision,heatmapActivity:settings.heatmapActivity};
+  return {...overlays,heatmap:settings.useHeatmap===true,heatmapSource:settings.heatmapSource,heatmapRevision:settings.heatmapRevision,heatmapActivity:settings.heatmapActivity,heatmapView:heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing??'processed')};
 }
 // Disabled sources never cross the worker boundary, even if already downloaded.
 export function routingPreferenceData(data,settings={}) {

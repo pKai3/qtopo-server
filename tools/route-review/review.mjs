@@ -2,7 +2,7 @@ import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from
 import {sha256Hex} from './asset-checksum.mjs';
 import {attachOverlayControls,attachLayerOpacity} from './overlay-controls.mjs';
 import {copyIcon} from './copy-icon.mjs';
-import {HEATMAP_ACTIVITIES,heatmapInputKey,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
+import {HEATMAP_ACTIVITIES,heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import {fetchTrails} from './trails.mjs';
 import {fetchStreams} from './streams.mjs';
@@ -644,8 +644,9 @@ function renderRoutingEnvironmentStatus() {
 function routingOverlayChanged(value) {
   if(state.applicationMode)rememberMapDisplay();
   try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(value));}catch{}
-  const routing=state.review?.routing,heatChanged=routing&&heatmapInputKey(routing)!==heatmapInputKey(value);
-  if(heatChanged){state.review.routing=routingSettings({...routing,heatmapSource:value.heatmapSource,heatmapRevision:value.heatmapRevision,heatmapActivity:value.heatmapActivity});save();}
+  const routing=state.review?.routing,heatmapProcessing=heatmapProcessingForSource(value.heatmapSource,value.heatmapView??routing?.heatmapProcessing);
+  const heatChanged=routing&&(heatmapInputKey(routing)!==heatmapInputKey(value)||routing.heatmapProcessing!==heatmapProcessing);
+  if(heatChanged){state.review.routing=routingSettings({...routing,heatmapSource:value.heatmapSource,heatmapRevision:value.heatmapRevision,heatmapActivity:value.heatmapActivity,heatmapProcessing});save();}
   if(state.review)renderWeightControls();
   void applyMapOverlays();
   const key=JSON.stringify(copernicusInputSettings(value)),changed=environmentSelectionKey!==key;
@@ -1236,11 +1237,28 @@ function enforceRoutingAvailability() {
   if(!result.warnings.length)return false;
   state.review.routing=result.settings;save();notice(result.warnings.join(' '),false,true);return true;
 }
+function renderHeatmapProcessingControls() {
+  const settings=state.review.routing,v20=settings.heatmapSource==='global-v20';
+  $('routing-heatmap-processing').value=heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing);
+  $('routing-heatmap-processing').disabled=v20;
+  $('routing-heatmap-processing-note').hidden=!v20;
+}
+function renderHeatmapIntegrationControls() {
+  const settings=state.review.routing;
+  $('routing-heatmap-integration').checked=settings.heatmapAreaIntegration;
+  for(const id of ['routing-heatmap-integration-width','routing-heatmap-integration-width-slider']) {
+    $(id).value=settings.heatmapIntegrationWidthMetres;$(id).disabled=!settings.heatmapAreaIntegration;
+  }
+  const input=heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing)==='processed'?'Processed':'Original';
+  $('routing-heatmap-integration-help').textContent=`${input} heat · ${settings.heatmapIntegrationWidthMetres/2} m each side · costs only`;
+}
 function renderWeightControls() {
   enforceRoutingAvailability();
   renderRoutingHeatmapSources();
   for(const button of $('routing-mode').children)button.setAttribute('aria-pressed',String(button.dataset.mode===routingMode(state.review.routing).id));
   $('routing-heatmap-activity').value=state.review.routing.heatmapActivity;$('routing-heatmap-options').hidden=!state.review.routing.useHeatmap;
+  renderHeatmapProcessingControls();
+  renderHeatmapIntegrationControls();
   for(const [id,key]of [['max-route-slope','maxRouteSlopeDegrees'],['max-slope','maxSlopeDegrees']]) {
     const limit=$(id),slider=$(id+'-slider');
     for(const input of [limit,slider]) {
@@ -1550,6 +1568,12 @@ function showRoutingHeatmap(visible=overlayControls.value.heatmap) {
   void applyMapOverlays();
 }
 $('routing-heatmap-activity').onchange=e=>applyRoutingSettings({...state.review.routing,heatmapActivity:e.target.value});
+$('routing-heatmap-processing').onchange=e=>applyRoutingSettings({...state.review.routing,heatmapProcessing:e.target.value});
+$('routing-heatmap-integration').onchange=e=>applyRoutingSettings({...state.review.routing,heatmapAreaIntegration:e.target.checked});
+for(const id of ['routing-heatmap-integration-width','routing-heatmap-integration-width-slider'])$(id)[id.endsWith('slider')?'oninput':'onchange']=e=>{
+  try{const value=e.target.value===''?NaN:Number(e.target.value);applyRoutingSettings({...state.review.routing,heatmapIntegrationWidthMetres:value});e.target.setCustomValidity('');}
+  catch(error){e.target.setCustomValidity(error.message);notice(error.message,true,true);}
+};
 $('routing-heatmap-source').onchange=e=>{
   const source=overlayCatalog?.heatmapSources?.find(source=>source.id===e.target.value);if(!source)return;
   applyRoutingSettings({...state.review.routing,heatmapSource:source.id,heatmapRevision:source.revision||''});

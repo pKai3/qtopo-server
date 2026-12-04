@@ -94,7 +94,11 @@ export function heatmapSampler(heat) {
 // Results share a lazy two-byte/pixel cache and reusable scratch arrays.
 // Following optionally adds one byte for local tangent and half-pixel offset;
 // it never changes the cached travel/centre values or raw slope exceptions.
-export function heatmapTraceSamplers(heat,{directions=false}={}) {
+export function heatmapTraceSamplers(heat,{directions=false,processing='processed'}={}) {
+  if(!['original','processed'].includes(processing))throw new Error('Unknown heatmap processing mode');
+  // v20 is a scalar source with different radiometry. The legacy width/ridge
+  // processor is calibrated for v19; retain original intensity for v20.
+  const processed=processing==='processed'&&heat?.source!=='global-v20';
   const raw=heatmapSampler(heat);
   if(!heat)return {raw,travel:raw,center:raw,direction:()=>-1,hasHeat:false};
   const {minX,minY,columns,rows,tileSize,data,z}=heat,width=columns*tileSize,height=rows*tileSize;
@@ -205,7 +209,7 @@ export function heatmapTraceSamplers(heat,{directions=false}={}) {
         bestTravel=Math.min(1,opacityMass/HEATMAP_REFERENCE_WIDTH_PIXELS*relativePeak);
       }
     }
-    let travel=Math.max(data[index],Math.round(255*bestTravel));
+    let travel=processed?Math.max(data[index],Math.round(255*bestTravel)):data[index];
     // An isolated roughly round patch has no preferred tangent. It may keep
     // its raw/width utility, but cannot serve as evidence for a new connector.
     let traceAxis=(bestDirection&7)!==5&&(validAxes<4||maxSpread>minSpread*1.25),fineTangent=0;
@@ -237,7 +241,7 @@ export function heatmapTraceSamplers(heat,{directions=false}={}) {
         let normal=0,alignment=Infinity;
         for(let i=0;i<axes.length;i++){const dot=Math.abs(vx*axes[i][0]+vy*axes[i][1]);if(dot<alignment){alignment=dot;normal=i;}}
         bestDirection=(bestDirection&248)|(normal+1);
-        if(data[index]>=8) {
+        if(processed&&data[index]>=8) {
           const a=ridgeSupport(x,y,vx,vy,data[index]),b=ridgeSupport(x,y,-vx,-vy,data[index]);
           // Evidence comes from both directions on measured, connected pixels.
           // Its strength rises gradually with supported length and opacity;
@@ -359,6 +363,13 @@ export function heatmapTraceSamplers(heat,{directions=false}={}) {
     if(!inside(x,y))return 1;
     const index=y*width+x;if(cache[index])return cache[index];
     let result=baseScore(x,y),travel=(result>>>8)&255;
+    // Original input keeps the measured scalar unchanged. Transverse centre
+    // and tangent analysis still supplies the separate centre/exit controls,
+    // but no width/ridge boost, shoulder or gap fill changes travel strength.
+    if(!processed) {
+      if(directionCache)directionCache[index]=result>>>16;
+      cache[index]=result&65535;return cache[index];
+    }
     const current=data[index];
     const widened=shoulder(x,y,travel);
     if(widened){result=widened;travel=(widened>>>8)&255;}
