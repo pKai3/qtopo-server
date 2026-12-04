@@ -37,9 +37,16 @@ const fieldGroups=[
 ];
 
 // Keep inputs mounted while values change so sliders retain pointer and keyboard focus.
-export function createRoutingConsiderations(container,{onChange,onError=()=>{},onUnavailable=onError,onDisplayChange=()=>{},sections={},afterSections={},heatmapOptions}) {
+export function createRoutingConsiderations(container,{onChange,onError=()=>{},onUnavailable=onError,onDisplayChange=()=>{},sections={},afterSections={},heatmapIntegration,storage}) {
   const doc=container.ownerDocument,rows=[],margins=[],displays=[],curveButtons=[],remembered=new Map();
   let settings,availability={},display={};
+  const disclosureKey='qtopo-routing-consideration-groups';
+  let disclosureState={};
+  try {
+    storage??=globalThis.localStorage;
+    const saved=JSON.parse(storage?.getItem(disclosureKey)||'{}');
+    if(saved&&typeof saved==='object'&&!Array.isArray(saved))for(const {id}of fieldGroups)if(typeof saved[id]==='boolean')disclosureState[id]=saved[id];
+  }catch{}
   const element=(tag,className)=>{const node=doc.createElement(tag);if(className)node.className=className;return node;};
   const input=(type,id)=>{const node=element('input');node.type=type;node.id=id;return node;};
   function commit(next,control) {
@@ -106,7 +113,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
       button.onclick=()=>{if(!button.disabled)commit({...settings,heatmapStrengthCurve:value});};
       group.append(button);curveButtons.push({button,value});
     }
-    row.append(caption,group);parent.append(row);addField(parent,'heatmapDrop');
+    row.append(caption,group);parent.append(row);
   }
   function addHeatmapExitOptions(card) {
     const label=element('label','compact-check consideration-trail-options');
@@ -164,6 +171,14 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     row.append(heading,slider,number,help);
     row.append(status);
     if(key==='trailCost')addTrailOptions(row);
+    if(key==='heatmapCost') {
+      row.className+=' consideration-heatmap';
+      const advanced=element('details','consideration-heatmap-advanced'),summary=element('summary'),options=element('div','consideration-heatmap-options');
+      advanced.id='consideration-heatmap-advanced';advanced.open=false;summary.textContent='Advanced';advanced.append(summary,options);
+      addHeatmapStrengthOptions(options);
+      if(heatmapIntegration)options.append(heatmapIntegration);
+      addHeatmapRoadOptions(options);addField(options,'heatmapDrop');row.append(advanced);
+    }
     if(key==='leaveHeatmap')addHeatmapExitOptions(row);
     if(key==='water')addMargin(row,'waterBufferMeters',source.flag,'Shoreline clearance');
     if(key==='intermittentWater')addMargin(row,'intermittentWaterBufferMeters',source.flag,'Avoidance margin',source.availability);
@@ -171,17 +186,21 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     parent.append(row);rows.push({field,source,row,number,slider,toggle,status,help});
   }
   for(const group of fieldGroups) {
-    const section=element('fieldset','consideration-group'),legend=element('legend'),grid=element('div','consideration-grid');
-    section.id=`consideration-group-${group.id}`;legend.textContent=group.label;section.append(legend,grid);container.append(section);
+    const section=element('details','consideration-group'),summary=element('summary'),grid=element('div','consideration-grid');
+    section.id=`consideration-group-${group.id}`;summary.textContent=group.label;section.open=disclosureState[group.id]!==false;
+    section.ontoggle=()=>{
+      disclosureState[group.id]=section.open;
+      try{storage?.setItem(disclosureKey,JSON.stringify(disclosureState));}catch{}
+    };
+    section.append(summary,grid);container.append(section);
     for(const node of sections[group.id]||[])if(node)grid.append(node);
-    if(group.id==='activity'){addHeatmapRoadOptions(heatmapOptions||grid);addHeatmapStrengthOptions(heatmapOptions||grid);}
     for(const key of group.fields)addField(grid,key);
     if(group.details) {
       const details=element('details','consideration-details'),summary=element('summary'),detailGrid=element('div','consideration-grid');
       summary.textContent='Trail and activity details';details.append(summary,detailGrid);section.append(details);
       for(const key of group.details)addField(detailGrid,key);
     }
-    for(const node of afterSections[group.id]||[])if(node)container.append(node);
+    for(const node of afterSections[group.id]||[])if(node)section.append(node);
   }
   function update(value,available={},displayValue={}) {
     settings=value;availability=available;display=displayValue;

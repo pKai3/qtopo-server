@@ -220,6 +220,15 @@ The v20 source always uses **Original** intensity for both routing and display;
 its Processed control is disabled because the legacy trace processor is calibrated
 for v19. Restored v20 settings also switch to Original. v19 retains both choices.
 
+The **Strava heatmap** routing card keeps its checkbox and weight visible.
+Its **Advanced** dropdown starts collapsed and groups the strength curve,
+averaging, road filter and strength-drop controls. Turning Strava routing off
+disables these options while retaining their values. Source and display controls
+remain shared with Map layers above the card.
+**Water & glaciers**, **Vegetation**, **Trails & activity**, and **Terrain** each
+collapse independently. They start open and remember their open/closed state in
+this browser; collapsing a group does not change its settings or recalculate.
+
 **Average heat across path** is an opt-in alternative for travel costs. The
 **Integration width (m)** slider sets the total band width from 1–30 m; its
 initial 10 m covers 5 m on each side of the route. It averages the selected

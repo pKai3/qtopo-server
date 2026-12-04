@@ -1,7 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 
-async function harness({separateHeatmapOptions=false}={}) {
+async function harness({storage}={}) {
   const {createRoutingConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const nodes=new Map();
@@ -13,10 +13,10 @@ async function harness({separateHeatmapOptions=false}={}) {
     setAttribute(key,value){this.attributes[key]=value;}setCustomValidity(value){this.validity=value;}
   }
   let settings=routingSettings(),availability={glaciers:{available:true},satellite:{available:true}},display={};
-  const container=new Element('div'),heatmapOptions=separateHeatmapOptions?new Element('div'):undefined,changes=[],displayChanges=[],errors=[];
-  const controls=createRoutingConsiderations(container,{heatmapOptions,onChange(value){settings=routingSettings(value);changes.push(settings);controls.update(settings,availability,display);},onDisplayChange(key,value){display={...display,[key]:value};displayChanges.push({key,value});controls.update(settings,availability,display);},onError:message=>errors.push(message)});
+  const container=new Element('div'),changes=[],displayChanges=[],errors=[];
+  const controls=createRoutingConsiderations(container,{storage,onChange(value){settings=routingSettings(value);changes.push(settings);controls.update(settings,availability,display);},onDisplayChange(key,value){display={...display,[key]:value};displayChanges.push({key,value});controls.update(settings,availability,display);},onError:message=>errors.push(message)});
   controls.update(settings,availability,display);
-  return {nodes,container,heatmapOptions,changes,displayChanges,errors,get settings(){return settings;},
+  return {nodes,container,changes,displayChanges,errors,get settings(){return settings;},
     update(value,available=availability,visible=display){settings=routingSettings(value);availability=available;display=visible;controls.update(settings,availability,display);},
     toggle(id,checked){const node=nodes.get(id);assert.ok(node,id);assert.equal(node.disabled===true,false,`${id} is enabled`);node.checked=checked;node.onchange();},
     input(id,value){const node=nodes.get(id);node.value=value;(node.type==='range'?node.oninput:node.onchange)();}};
@@ -37,7 +37,7 @@ test('considerations switch the engine sources and mode shortcuts while preservi
 });
 
 test('routing factors are grouped ahead of activity details without losing existing controls',async()=>{
-  const h=await harness(),groups=h.container.children.filter(node=>node.tagName==='fieldset');
+  const h=await harness(),groups=h.container.children.filter(node=>node.className==='consideration-group');
   assert.deepEqual(groups.map(node=>node.children[0].textContent),['Water & glaciers','Vegetation','Trails & activity','Terrain']);
   const descendants=node=>[node,...(node.children||[]).flatMap(child=>typeof child==='object'?descendants(child):[])];
   const groupIds=group=>new Set(descendants(group).map(node=>node.id).filter(Boolean));
@@ -50,6 +50,47 @@ test('routing factors are grouped ahead of activity details without losing exist
   assert.ok(details);assert.notEqual(details.open,true);assert.ok(groupIds(details).has('consider-leaveTrail'));
   const {WEIGHT_FIELDS}=await import('../tools/route-review/routing-config.mjs');
   for(const field of WEIGHT_FIELDS)assert.ok(h.nodes.has(`weight-${field.key}`),field.key);
+});
+
+test('routing groups remember independent disclosure choices without changing settings or remounting controls',async()=>{
+  const saved=new Map(),storage={getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)};
+  const h=await harness({storage}),group=id=>h.nodes.get(`consideration-group-${id}`);
+  for(const id of ['water','vegetation','activity','terrain'])assert.equal(group(id).open,true);
+  h.toggle('consider-heatmapCost',true);h.toggle('consider-heatmapExcludeRoads',true);h.input('consider-heatmapRoadBufferMetres','45');
+  const settings=h.settings,changes=h.changes.length,number=h.nodes.get('consider-heatmapRoadBufferMetres');
+  group('vegetation').open=false;group('vegetation').ontoggle();
+  group('activity').open=false;group('activity').ontoggle();
+  assert.equal(group('water').open,true);assert.equal(group('terrain').open,true);
+  assert.equal(h.settings,settings);assert.equal(h.changes.length,changes);
+  h.update(settings);assert.equal(group('activity').open,false);assert.equal(h.nodes.get('consider-heatmapRoadBufferMetres'),number);
+  group('activity').open=true;group('activity').ontoggle();
+  h.input('consider-heatmapRoadBufferMetres','46');assert.equal(h.settings.heatmapRoadBufferMetres,46,'mounted input retains its handler after collapsing');
+  const restored=await harness({storage});
+  assert.equal(restored.nodes.get('consideration-group-vegetation').open,false);
+  for(const id of ['water','activity','terrain'])assert.equal(restored.nodes.get(`consideration-group-${id}`).open,true,id);
+});
+
+test('malformed or unavailable disclosure storage leaves routing groups usable',async()=>{
+  for(const raw of ['not json','null','[]','{"water":"closed","vegetation":false}']) {
+    const h=await harness({storage:{getItem:()=>raw,setItem(){throw new Error('storage unavailable');}}});
+    const water=h.nodes.get('consideration-group-water');assert.equal(water.open,true);
+    water.open=false;assert.doesNotThrow(()=>water.ontoggle());
+    h.toggle('consider-useWater',false);assert.equal(h.settings.useWater,false);
+    assert.equal(h.errors.length,0,'disclosure storage must not block routing edits');
+  }
+});
+
+test('Strava advanced options start collapsed and retain edits through open and close',async()=>{
+  const h=await harness(),advanced=h.nodes.get('consideration-heatmap-advanced'),number=h.nodes.get('consider-heatmapRoadBufferMetres');
+  assert.equal(advanced.open,false);
+  h.toggle('consider-heatmapCost',true);advanced.open=true;
+  h.toggle('consider-heatmapExcludeRoads',true);h.input('consider-heatmapRoadBufferMetres','52');
+  const settings=h.settings,changes=h.changes.length;
+  advanced.open=false;h.update(settings);
+  assert.equal(advanced.open,false);assert.deepEqual(h.settings,settings);assert.equal(h.changes.length,changes);
+  advanced.open=true;h.update(settings);
+  assert.equal(advanced.open,true);assert.equal(h.nodes.get('consider-heatmapRoadBufferMetres'),number);
+  assert.equal(number.value,52);h.input('consider-heatmapRoadBufferMetres','53');assert.equal(h.settings.heatmapRoadBufferMetres,53);
 });
 
 test('map visibility defaults on and never changes routing settings or recalculates a route',async()=>{
@@ -212,7 +253,7 @@ test('gradual exits and optional refunds use settings changes without altering t
 });
 
 test('strength curve and drop controls change routing settings independently and retain disabled choices',async()=>{
-  const h=await harness({separateHeatmapOptions:true}),button=value=>h.nodes.get(`heatmap-curve-${value}`),drop=h.nodes.get('consider-heatmapDrop');
+  const h=await harness(),button=value=>h.nodes.get(`heatmap-curve-${value}`),drop=h.nodes.get('consider-heatmapDrop');
   assert.equal(button('linear').attributes['aria-pressed'],'true');assert.equal(button('sqrt').disabled,true);
   button('sqrt').onclick();assert.equal(h.changes.length,0,'disabled curves cannot change routing');
   assert.equal(drop.checked,false);assert.equal(drop.disabled,true);assert.equal(h.nodes.get('weight-heatmapDrop').value,200);
@@ -230,15 +271,12 @@ test('strength curve and drop controls change routing settings independently and
   h.toggle('consider-heatmapCost',true);assert.equal(button('fourth-root').disabled,false);assert.equal(drop.checked,true);assert.equal(h.settings.weights.heatmapDrop,425);
   assert.equal(h.displayChanges.length,0,'trial controls never emit display-only changes');
   assert.equal(h.changes.length,9,'each successful edit takes the existing route settings callback');
-  const descendants=node=>[node,...(node.children||[]).filter(child=>typeof child==='object').flatMap(descendants)];
-  assert.ok(descendants(h.heatmapOptions).includes(drop),'drop and curve controls mount with the existing heat input options');
-  assert.ok(descendants(h.heatmapOptions).includes(button('linear')));
   const mountedButton=button('linear');h.update({...h.settings,heatmapStrengthCurve:'linear'});assert.equal(button('linear'),mountedButton,'render updates retain mounted controls');
   assert.equal(button('linear').attributes['aria-pressed'],'true');
 });
 
 test('road heat exclusion is opt-in, preserves its buffer, and is independent of trail and road routing',async()=>{
-  const h=await harness({separateHeatmapOptions:true}),toggle=h.nodes.get('consider-heatmapExcludeRoads'),number=h.nodes.get('consider-heatmapRoadBufferMetres'),slider=h.nodes.get('consider-slider-heatmapRoadBufferMetres');
+  const h=await harness(),toggle=h.nodes.get('consider-heatmapExcludeRoads'),number=h.nodes.get('consider-heatmapRoadBufferMetres'),slider=h.nodes.get('consider-slider-heatmapRoadBufferMetres');
   assert.equal(toggle.checked,false);assert.equal(toggle.disabled,true);assert.equal(number.disabled,true);assert.equal(number.value,30);
   for(const control of [number,slider]){assert.equal(control.min,0);assert.equal(control.max,100);assert.equal(control.step,1);}
   h.update({...h.settings,useTrails:false,includeRoads:false,useHeatmap:true});

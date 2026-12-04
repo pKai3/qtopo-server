@@ -1241,8 +1241,9 @@ function enforceRoutingAvailability() {
 function renderHeatmapIntegrationControls() {
   const settings=state.review.routing;
   $('routing-heatmap-integration').checked=settings.heatmapAreaIntegration;
+  $('routing-heatmap-integration').disabled=!settings.useHeatmap;
   for(const id of ['routing-heatmap-integration-width','routing-heatmap-integration-width-slider']) {
-    $(id).value=settings.heatmapIntegrationWidthMetres;$(id).disabled=!settings.heatmapAreaIntegration;
+    $(id).value=settings.heatmapIntegrationWidthMetres;$(id).disabled=!settings.useHeatmap||!settings.heatmapAreaIntegration;
   }
   const input=heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing)==='processed'?'Processed':'Original';
   $('routing-heatmap-integration-help').textContent=`${input} heat · ${settings.heatmapIntegrationWidthMetres/2} m each side · costs only`;
@@ -1269,7 +1270,7 @@ function renderWeightControls() {
     limit.onchange=()=>apply(limit);slider.oninput=()=>apply(slider);
   }
   $('consider-show-all').checked=evidenceDisplay.all!==false;
-  considerationControls??=createRoutingConsiderations($('weight-controls'),{heatmapOptions:$('routing-heatmap-options'),sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onUnavailable:message=>notice(message,false,true),onDisplayChange:(key,value)=>{
+  considerationControls??=createRoutingConsiderations($('weight-controls'),{heatmapIntegration:$('routing-heatmap-integration').closest('.consideration-card'),sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onUnavailable:message=>notice(message,false,true),onDisplayChange:(key,value)=>{
     if(key==='heatmap'){showRoutingHeatmap(value);renderWeightControls();return;}
     evidenceDisplay=evidenceDisplaySettings({...evidenceDisplay,[key]:value});
     try{localStorage.setItem('qtopo-routing-evidence-display',JSON.stringify(evidenceDisplay));}catch{}
