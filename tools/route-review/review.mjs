@@ -585,7 +585,7 @@ function loadRoutePreferences() {
       ||fetchHeatmap(c.bounds,{onProgress,activity:settings.heatmapActivity,source:settings.heatmapSource,revision:settings.heatmapRevision,fetchImpl});
     data[kind+'Promise']=load;
     load.then(value=>{if(data[kind+'Key']!==key)return;data[kind]=value;data[kind+'Status']='ready';data.preferenceRevision++;if(['vegetation','intermittentWater'].includes(kind)){data.cacheBytes=(data.cacheBytes||0)+(value.cacheBytes||0);if(state.c)trimDataCache();}}).catch(error=>{if(data[kind+'Key']!==key)return;data[kind+'Status']='error';data[kind+'Error']=error.message;})
-      .finally(()=>{if(state.data===data&&state.ready){renderWeightControls();updateAttempts();renderAttempts();}});
+      .finally(()=>{if(state.data===data&&state.ready){renderWeightControls();updateAttempts();renderAttempts();if(kind==='trails'||kind==='heatmap')void applyMapOverlays();}});
   }
   loadCopernicusInput(data,{bounds:c.bounds,settings,selection:copernicusInputSettings(overlayControls?.value),fetchImpl,
     source:overlayCatalog?.satelliteSources?.find(source=>source.id==='copernicus'),
@@ -775,12 +775,13 @@ async function applyMapOverlays() {
   if(!map?.getStyle()||!overlays||!overlayControls)return;
   const settings=basemapDisplayOverlays(routingBasemapProvider(),overlayControls.value),local=settings.hillshade==='compute'&&state.applicationMode!=='map';
   if(map.getLayer('relief')){map.setLayoutProperty('relief','visibility',local?'visible':'none');map.setPaintProperty('relief','raster-opacity',settings.hillshadeOpacity*.7);}
-  const processed=settings.heatmapView==='processed';
+  const processed=settings.heatmapView==='processed',routing=state.review?.routing;
+  const roadFilter=state.ready&&state.c&&routing?.useHeatmap&&routing.heatmapExcludeRoads?{bufferMetres:routing.heatmapRoadBufferMetres,roads:state.data?.trailsStatus==='ready'&&state.data.trailsKey===routingTrailRequest(routing).key?state.data.trails:null}:null;
   const heat=state.data&&state.data.heatmapKey===heatmapInputKey(settings)?(state.data.heatmapStatus==='ready'?state.data.heatmap:state.data.heatmapStatus==='loading'?state.data.heatmapPromise:null):null;
-  processedHeatmap?.update(settings,state.ready&&state.c?{key:caseDataKey(state.c),bounds:state.c.bounds,heat}:{});
+  processedHeatmap?.update(settings,state.ready&&state.c?{key:caseDataKey(state.c),bounds:state.c.bounds,heat,roadFilter}:{});
   // Keep the saved Study DEM choice while its image is preparing. A global
   // hillshade supplies context until refreshDisplay installs the local image.
-  try{await overlays.update({...settings,provider:routingBasemapProvider().id,profiles:overlayCatalog?.profiles,heatmapSources:overlayCatalog?.heatmapSources,satelliteSources:overlayCatalog?.satelliteSources,heatmap:settings.heatmap&&!processed,hillshade:local?(map.getLayer('relief')?'off':'light'):settings.hillshade,heatmapBeforeId:map.getLayer('boundary')?'boundary':undefined});}
+  try{await overlays.update({...settings,provider:routingBasemapProvider().id,profiles:overlayCatalog?.profiles,heatmapSources:overlayCatalog?.heatmapSources,satelliteSources:overlayCatalog?.satelliteSources,heatmap:settings.heatmap&&!processed&&!roadFilter,hillshade:local?(map.getLayer('relief')?'off':'light'):settings.hillshade,heatmapBeforeId:map.getLayer('boundary')?'boundary':undefined});}
   catch(error){notice(error.message,true);}
   syncRoutingEvidence();syncRoutingOverlayVisibility();syncApplicationLayers();
 }
@@ -1886,7 +1887,7 @@ async function start() {
     if(message)notice(message,true);
     else if($('notice').textContent===heatmapNotice)notice('');
     heatmapNotice=message;
-  }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);routingHeatmapControls?.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
+  }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{fetchImpl:(url,options)=>studyCacheFetch(activeCacheStudy())(url,options),loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);routingHeatmapControls?.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
   routingEvidence=createRoutingEvidenceDisplay(map,{onStatus:renderEvidenceKey});
   if(state.manifest.application?.qtopo){const {createSharedMapExtras}=await import('/shared-map-extras.mjs');
   sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),getView:()=>{

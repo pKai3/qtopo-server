@@ -15,8 +15,8 @@ async function fixture(t,options={}) {
   const originals={OffscreenCanvas:global.OffscreenCanvas,createImageBitmap:global.createImageBitmap};
   const bitmaps=[],canvases=[],workers=[],calls=[],statuses=[],protocols=new Map();
   class Canvas {
-    constructor(width,height){this.width=width;this.height=height;this.drawn=[];this.clips=[];this.clears=[];canvases.push(this);}
-    getContext(){return {drawImage:(...args)=>this.drawn.push(args),beginPath(){},rect:(...args)=>this.clips.push(args),clip(){},clearRect:(...args)=>this.clears.push(args),save(){},restore(){}};}
+    constructor(width,height){this.width=width;this.height=height;this.drawn=[];this.clips=[];this.clears=[];this.operations=[];canvases.push(this);}
+    getContext(){const context={globalCompositeOperation:'source-over',drawImage:(...args)=>{this.drawn.push(args);this.operations.push(context.globalCompositeOperation);},beginPath(){},rect:(...args)=>this.clips.push(args),clip(){},clearRect:(...args)=>this.clears.push(args),save(){},restore(){}};return context;}
   }
   global.OffscreenCanvas=Canvas;
   global.createImageBitmap=async source=>{const bitmap={width:512,height:512,source,closed:false,close(){this.closed=true;}};bitmaps.push(bitmap);return bitmap;};
@@ -262,4 +262,52 @@ test('processed composition clips the edge tile to the selected study bounds',as
   const clears=f.canvases[0].clears,cleared=(x,y)=>clears.some(([left,top,width,height])=>x>=left&&x<left+width&&y>=top&&y<top+height);
   assert.ok(cleared(0,0)&&cleared(127,511)&&cleared(511,127),'the west/north quarter strips are excluded using the actual Mercator study box');
   assert.equal(cleared(129,129),false,'the first valid interior pixels remain visible');
+});
+
+test('Original hides road masks over the selected palette and preserves heat outside the study footprint',async t=>{
+  const fetched=[],f=await fixture(t,{fetchImpl:async(url,options)=>{fetched.push({url,options});return new Response(new Uint8Array([1]),{headers:{'Content-Type':'image/png'}});}});
+  const h=heat(1,1),roads={type:'FeatureCollection',features:[]},context={key:'one',bounds:bounds(h),heat:h,roadFilter:{roads,bufferMetres:30}};
+  const value=settings({heatmapView:'original',heatmapSource:'global-v20',heatmapRevision:'a'.repeat(24)});
+  f.display.update(value,context);await tick();assert.equal(f.map.getSource('strava-processed').bounds,undefined,'Original remains available outside the loaded study');
+  const request=f.request(15,100,100);await tick();const call=f.calls[0];
+  assert.equal(call.message.mode,'road-mask');assert.strictEqual(call.message.roads,roads);assert.equal(call.message.roadBufferMetres,30);
+  call.worker.finish(call);assert.equal((await request.result).error,undefined);
+  assert.deepEqual(f.canvases[0].operations,['source-over','destination-out']);assert.equal(f.canvases[0].clears.length,0,'no study cropping of Original');
+  assert.equal(fetched[0].url,'/overlays/strava/sources/global-v20/all/orange/15/100/100.png?rev='+ 'a'.repeat(24));
+  const outside=f.request(15,101,100);assert.equal((await outside.result).error,undefined);
+  assert.equal(f.calls.length,1,'outside footprint needs no mask job');assert.deepEqual(f.canvases[1].operations,['source-over']);
+  assert.equal(f.display.heatmapFor('one','all','global-v20','a'.repeat(24)) instanceof Promise,true,'routing borrows only the untouched source heat');
+});
+
+test('road buffers, road-data replacements, and Original/Processed switches reject stale pixels',async t=>{
+  const f=await fixture(t,{fetchImpl:async()=>new Response(new Uint8Array([1]))}),h=heat(),roads={type:'FeatureCollection',features:[]};
+  let context={key:'one',bounds:bounds(h),heat:h,roadFilter:{roads,bufferMetres:30}};
+  f.display.update(settings(),context);await tick();let old=f.request(15,100,100);let oldURL=f.map.getSource('strava-processed').tiles[0];
+  assert.equal(f.calls[0].message.mode,'processed');assert.strictEqual(f.calls[0].message.roads,roads);
+  for(const update of [()=>{context={...context,roadFilter:{roads,bufferMetres:45}};return settings();},()=>{context={...context,roadFilter:{roads:{...roads},bufferMetres:45}};return settings();},()=>settings({heatmapView:'original'})]) {
+    f.display.update(update(),context);await tick();assert.equal((await old.result).error?.name,'AbortError');
+    assert.notEqual(f.map.getSource('strava-processed').tiles[0],oldURL);oldURL=f.map.getSource('strava-processed').tiles[0];old=f.request(15,100,100);await tick();
+  }
+  const current=f.calls.at(-1);assert.equal(current.message.roadBufferMetres,45);assert.equal(current.message.mode,'road-mask');
+  current.worker.finish(current);assert.equal((await old.result).error,undefined);
+  f.display.update(settings({heatmapView:'original'}),{...context,roadFilter:null});assert.equal(f.map.getSource('strava-processed'),undefined,'the normal Original layer can resume');
+});
+
+test('road loading cannot silently display unfiltered heat and pending Original downloads are cancelled',async t=>{
+  const fetches=[],f=await fixture(t,{fetchImpl:(url,{signal})=>{const result=deferred();fetches.push({url,signal,...result});signal.addEventListener('abort',()=>result.reject(signal.reason));return result.promise;}}),h=heat(),roads={type:'FeatureCollection',features:[]};
+  const value=settings({heatmapView:'original'}),context={key:'one',bounds:bounds(h),heat:h};
+  f.display.update(value,{...context,roadFilter:{roads:null,bufferMetres:30}});await tick();assert.equal(f.map.getSource('strava-processed'),undefined);assert.match(f.statuses.at(-1),/Loading roads/);
+  f.display.update(value,{...context,roadFilter:{roads,bufferMetres:30}});await tick();
+  const old=f.request(15,100,100);await tick();assert.equal(fetches.length,1);
+  f.display.update(value,{...context,roadFilter:{roads,bufferMetres:40}});await tick();assert.equal(fetches[0].signal.aborted,true);assert.equal((await old.result).error?.name,'AbortError');assert.equal(f.calls.length,0);
+  const failed=f.request(15,100,100);await tick();fetches[1].resolve(new Response('',{status:503}));
+  assert.match((await failed.result).error?.message,/could not load/);assert.match(f.statuses.at(-1),/Heatmap unavailable/);
+});
+
+test('far overview road masks cover whole mixed pixels rather than fading to fractional opacity',async t=>{
+  const f=await fixture(t,{fetchImpl:async()=>new Response(new Uint8Array([1]))}),h=heat(1,1),roads={type:'FeatureCollection',features:[]};
+  f.display.update(settings({heatmapView:'original'}),{key:'one',bounds:bounds(h),heat:h,roadFilter:{roads,bufferMetres:30}});await tick();
+  const request=f.request(0,0,0);await tick();const call=f.calls[0];assert.equal(call.message.size,1);call.worker.finish(call);assert.equal((await request.result).error,undefined);
+  const [,left,top,width,height]=f.canvases[0].drawn[1];
+  assert.ok([left,top,width,height].every(Number.isInteger));assert.equal(width,1);assert.equal(height,1);
 });

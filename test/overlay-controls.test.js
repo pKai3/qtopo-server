@@ -30,6 +30,17 @@ test('v20 display bypasses processing on restore and source changes while v19 re
   control.set(stale);assert.equal(control.value.heatmapView,'original');assert.equal(processed.disabled,true);
 });
 
+test('Original road-filter loading and errors are visible and clear without changing heat settings',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const f=documentFixture(),control=attachOverlayControls(f.root,{study:true,value:{heatmap:true,heatmapView:'original'}});
+  control.setHeatmapStatus('Loading roads for heatmap exclusion…');
+  const status=f.find(node=>node.textContent==='Loading roads for heatmap exclusion…');
+  assert.equal(status.hidden,false);control.set({...control.value,heatmapColor:'gray'});assert.equal(status.hidden,false);
+  control.setHeatmapStatus('Heatmap unavailable: temporary failure');assert.equal(status.hidden,false);
+  control.setHeatmapStatus('');assert.equal(status.hidden,true);assert.equal(control.value.heatmapView,'original');
+  control.setStudyMode(false);control.setHeatmapStatus('Study status');assert.equal(status.hidden,true);
+});
+
 test('satellite choices expose configuration availability and keep the selected source and blend across changes',async()=>{
   const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
   const sources=[{id:'world-imagery',label:'World Imagery',available:true,tiles:['/world/{z}/{x}/{y}.jpg']},

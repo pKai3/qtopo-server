@@ -83,7 +83,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
   let roads,trailVegetation,gradualExit,exitRefund,heatmapRoadControls;
   function addHeatmapRoadOptions(parent) {
     const card=element('div','consideration-card'),label=element('label','compact-check'),toggle=input('checkbox','consider-heatmapExcludeRoads');
-    card.title='Treat all Strava heat inside the buffer around mapped roads as absent for routing, including crossings. Raw map heat stays visible. This works independently of mapped trails and Include roads.';
+    card.title='Ignore and hide all Strava heat inside the road buffer, including crossings, within the loaded study heatmap. Applies to Original and Processed, v19 and v20. Works independently of mapped trails and Include roads.';
     label.append(toggle,'Ignore heat near roads');toggle.onchange=()=>commit({...settings,heatmapExcludeRoads:toggle.checked},toggle);
     const row=element('div','consideration-margin'),caption=element('label'),number=input('number','consider-heatmapRoadBufferMetres'),slider=input('range','consider-slider-heatmapRoadBufferMetres');
     caption.htmlFor=number.id;caption.textContent='Road buffer (m)';row.title='Ground distance from each mapped road; 30 m extends 30 m on either side.';

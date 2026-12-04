@@ -8,7 +8,7 @@ test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={...routeInputHelpers,state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
+  deps={...routeInputHelpers,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
   const bodies=names.map(name=>{
     const match=new RegExp(`^(?:async )?function ${name}\\(`,'m').exec(source);
     assert.ok(match,`${name} exists`);
@@ -655,6 +655,33 @@ test('Study DEM hillshade falls back during preparation and returns to the saved
   await applyMapOverlays();assert.equal(updates.at(-1).hillshade,'light');assert.equal(overlayControls.value.hillshade,'compute');
   relief={id:'relief'};await applyMapOverlays();assert.equal(updates.at(-1).hillshade,'off');assert.equal(visibility.at(-1),'visible');
   overlayControls.value.hillshade='off';await applyMapOverlays();assert.equal(updates.at(-1).hillshade,'off');assert.equal(visibility.at(-1),'none');
+});
+
+test('road heat exclusion uses routing roads in both views and never reveals the unmasked underlay',async()=>{
+  const {heatmapInputKey}=await import('../public/heatmap-options.mjs');
+  const {basemapDisplayOverlays}=await import('../public/preview.mjs');
+  const routing={useHeatmap:true,useTrails:false,heatmapExcludeRoads:true,heatmapRoadBufferMetres:30};
+  const roads={type:'FeatureCollection',features:[]},heat={data:new Uint8Array(1)};
+  const overlayControls={value:{heatmap:true,heatmapSource:'global',heatmapActivity:'run',heatmapView:'original',heatmapColor:'hot',heatmapOpacity:1}};
+  const state={ready:true,c:makeCase(),review:{routing},data:{trailsStatus:'ready',trailsKey:routeInputHelpers.routingTrailRequest(routing).key,trails:roads,
+    heatmapStatus:'ready',heatmapKey:heatmapInputKey(overlayControls.value),heatmap:heat}};
+  const displays=[],overlays=[];
+  const {applyMapOverlays}=functions(['applyMapOverlays'],{state,overlayControls,heatmapInputKey,basemapDisplayOverlays,caseDataKey:c=>c.id,
+    map:{getStyle:()=>({}),getLayer:()=>null},overlayCatalog:null,routingBasemapProvider:()=>({id:'auto'}),notice:message=>assert.fail(message),
+    processedHeatmap:{update:(value,options)=>displays.push({value,options})},overlays:{update:async value=>overlays.push(value)}});
+  for(const view of ['original','processed']) {
+    overlayControls.value.heatmapView=view;await applyMapOverlays();
+    assert.equal(displays.at(-1).options.heat,heat);assert.equal(displays.at(-1).options.roadFilter.roads,roads);
+    assert.equal(displays.at(-1).options.roadFilter.bufferMetres,30);assert.equal(overlays.at(-1).heatmap,false);
+  }
+  state.data.trailsStatus='loading';overlayControls.value.heatmapView='original';await applyMapOverlays();
+  assert.equal(displays.at(-1).options.roadFilter.roads,null);assert.equal(overlays.at(-1).heatmap,false,'pending roads cannot flash unfiltered heat');
+  state.data.trailsStatus='ready';state.data.trailsKey='obsolete';await applyMapOverlays();
+  assert.equal(displays.at(-1).options.roadFilter.roads,null,'roads from another input cannot mask the current heat');
+  routing.heatmapExcludeRoads=false;await applyMapOverlays();
+  assert.equal(displays.at(-1).options.roadFilter,null);assert.equal(overlays.at(-1).heatmap,true,'unticking restores the normal Original source');
+  const before=structuredClone(routing);overlayControls.value.heatmapColor='gray';overlayControls.value.heatmapOpacity=.4;await applyMapOverlays();
+  assert.deepEqual(routing,before,'display controls never mutate routing settings');
 });
 
 test('combined basemap contours have one active source per region and local review fonts resolve explicitly',async()=>{

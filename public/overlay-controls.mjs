@@ -152,7 +152,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     for(const [group,value]of [[shade,settings.hillshade],[groups,activityGroup]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
     palette.set(settings.heatmapColor);
     for(const button of heatView.children){button.setAttribute('aria-pressed',String(button.dataset.value===settings.heatmapView));button.disabled=settings.heatmapSource==='global-v20'&&button.dataset.value==='processed';button.title=button.disabled?'v20 uses original intensity':'';}
-    heatStatus.hidden=!study||settings.heatmapView!=='processed';
+    heatStatus.hidden=!study||!heatStatus.textContent;
     heatOptions.hidden=!settings.heatmap;activity.value=settings.heatmapActivity;
     shade.hidden=hillshadeIncluded;
     for(const button of shade.children)button.disabled=hillshadeIncluded;
@@ -176,7 +176,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     if(button){button.textContent=study?'Study DEM':'Compute';button.title=shadeDescriptions.compute;}
     sync({preserveDraft:true});
   }
-  setHeatmapSources(heatmapSources);return {setStudyMode,get value(){return {...settings};},set(value){settings=overlaySettings(value);sync();},setHeatmapSources,setSatelliteSources(value){imagerySources=value||[];sync({preserveDraft:true});},setSatelliteAcquisition(info){acquisitionInfo=info;syncAcquisition();},setHillshadeIncluded(value){const next=!!value;if(next===hillshadeIncluded)return;hillshadeIncluded=next;sync();},setHeatmapStatus(text){heatStatus.textContent=text;}};
+  setHeatmapSources(heatmapSources);return {setStudyMode,get value(){return {...settings};},set(value){settings=overlaySettings(value);sync();},setHeatmapSources,setSatelliteSources(value){imagerySources=value||[];sync({preserveDraft:true});},setSatelliteAcquisition(info){acquisitionInfo=info;syncAcquisition();},setHillshadeIncluded(value){const next=!!value;if(next===hillshadeIncluded)return;hillshadeIncluded=next;sync();},setHeatmapStatus(text){heatStatus.textContent=text;heatStatus.hidden=!study||!text;}};
 }
 
 // Routing and Map layers mount exactly the same Strava controls and behavior.

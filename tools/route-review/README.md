@@ -230,14 +230,18 @@ centre/departure controls keep their selected input; slope exceptions still use
 raw evidence. Both the toggle and width are saved in reviews and profiles and
 recalculate routes when changed. New and older settings leave averaging off.
 
-**Ignore heat near roads** is an optional routing filter, off by default.
+**Ignore heat near roads** is an optional routing and display filter, off by default.
 **Road buffer (m)** sets the ground distance from mapped road lines, from 0–100 m
 with an initial value of 30 m on either side. All heat inside that buffer is
 treated as absent for routing, including traces crossing roads. The filter acts
 on native heat pixels before processing, band averaging, recognition, and
 Strava slope exceptions; it does not grant new slope exceptions or fill terrain
 coverage. The raster boundary is conservative by at most one native heat pixel diagonal.
-Original map heat remains visible, so the source evidence can still be inspected.
+The same checkbox hides excluded heat in v19 **Original** and **Processed**, and
+v20 **Original**. Original keeps the selected source palette and opacity
+outside the excluded pixels. Filtering covers the loaded study heatmap footprint;
+Original display outside that footprint continues normally. Disabling the filter
+restores the source heat without changing its palette or opacity.
 Road data is fetched independently of **Mapped trails** and **Include roads**;
 neither setting must be enabled. If required road data cannot be loaded, routing
 reports the problem instead of silently using unfiltered heat. Both settings
