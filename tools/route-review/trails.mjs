@@ -10,11 +10,22 @@ export function trailTiles([w,s,e,n],z=16) {
   const tiles=[];for(let y=Math.floor(y0);y<=Math.floor(y1);y++)for(let x=Math.floor(x0);x<=Math.floor(x1);x++)tiles.push({z,x,y});
   return tiles;
 }
-export async function fetchTrails(bounds,provider,{signal,onProgress=()=>{},includeRoads=false,fetchImpl=fetch}={}) {
+// Cover the entire loaded heat raster, including roads just outside it whose
+// maximum 100 m buffer intersects a pixel. Width edits can reuse this input.
+export function heatmapRoadBounds(bounds,z=15) {
+  const tiles=trailTiles(bounds,z),n=2**z;
+  const lon=x=>x/n*360-180,lat=y=>Math.atan(Math.sinh(Math.PI*(1-2*y/n)))/rad;
+  const w=lon(Math.min(...tiles.map(t=>t.x))),e=lon(Math.max(...tiles.map(t=>t.x))+1);
+  const s=lat(Math.max(...tiles.map(t=>t.y))+1),north=lat(Math.min(...tiles.map(t=>t.y)));
+  const dLat=100/6371008.8/rad,dLon=dLat/Math.cos(Math.max(Math.abs(s),Math.abs(north))*rad);
+  return [Math.max(-180,w-dLon),Math.max(-85.05112877,s-dLat),Math.min(180,e+dLon),Math.min(85.05112877,north+dLat)];
+}
+export async function fetchTrails(bounds,provider,{signal,onProgress=()=>{},includeRoads=false,roadExclusion=false,fetchImpl=fetch}={}) {
   if(!['qld','nsw','canada'].includes(provider))throw new Error('Unknown mapped trail source');
   const timeout=()=>signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000);
   const planResponse=await fetchImpl(`/api/routing/trails/${provider}/plan?bounds=${encodeURIComponent(bounds.join(','))}`,{signal:timeout()});
-  if(!planResponse.ok)throw new Error(planResponse.status===413?'Trail coverage is too large for one study.':'Mapped trails could not load. Retry, or turn off trail routing.');
+  const loadError=roadExclusion?'Mapped roads could not load. Retry, or turn off Strava road exclusion.':'Mapped trails could not load. Retry, or turn off trail routing.';
+  if(!planResponse.ok)throw new Error(planResponse.status===413?'Trail coverage is too large for one study.':loadError);
   const plan=await planResponse.json(),tiles=plan.tiles;
   if(!Array.isArray(tiles)||tiles.length>1024||tiles.some(t=>!t||!Number.isInteger(t.z)||t.z<0||t.z>16||!Number.isInteger(t.x)||!Number.isInteger(t.y)||t.x<0||t.y<0||t.x>=2**t.z||t.y>=2**t.z))throw new Error('Invalid trail tile plan');
   const features=[],seen=new Set();let next=0,done=0;
@@ -22,9 +33,9 @@ export async function fetchTrails(bounds,provider,{signal,onProgress=()=>{},incl
     while(next<tiles.length) {
       const {z,x,y}=tiles[next++];signal?.throwIfAborted();
       const r=await fetchImpl(`/api/routing/trails/${provider}/${z}/${x}/${y}.json${includeRoads?'?roads=1':''}`,{signal:timeout()});
-      if(!r.ok)throw new Error('Mapped trails could not load. Retry, or turn off trail routing.');
+      if(!r.ok)throw new Error(loadError);
       const data=await r.json();if(data.type!=='FeatureCollection'||!Array.isArray(data.features))throw new Error('Invalid trail data');
-      for(const f of data.features){const key=JSON.stringify(f.geometry);if(!seen.has(key)){seen.add(key);features.push(f);}}
+      for(const f of data.features){const key=JSON.stringify([f.properties?.kind==='road',f.geometry]);if(!seen.has(key)){seen.add(key);features.push(f);}}
       onProgress(++done,tiles.length);
     }
   }));

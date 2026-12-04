@@ -80,7 +80,22 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
     row.append(label,slider,number);card.append(row);margins.push({row,number,slider,key,flag,availabilityKey});
   }
-  let roads,trailVegetation,gradualExit,exitRefund;
+  let roads,trailVegetation,gradualExit,exitRefund,heatmapRoadControls;
+  function addHeatmapRoadOptions(parent) {
+    const card=element('div','consideration-card'),label=element('label','compact-check'),toggle=input('checkbox','consider-heatmapExcludeRoads');
+    card.title='Treat all Strava heat inside the buffer around mapped roads as absent for routing, including crossings. Raw map heat stays visible. This works independently of mapped trails and Include roads.';
+    label.append(toggle,'Ignore heat near roads');toggle.onchange=()=>commit({...settings,heatmapExcludeRoads:toggle.checked},toggle);
+    const row=element('div','consideration-margin'),caption=element('label'),number=input('number','consider-heatmapRoadBufferMetres'),slider=input('range','consider-slider-heatmapRoadBufferMetres');
+    caption.htmlFor=number.id;caption.textContent='Road buffer (m)';row.title='Ground distance from each mapped road; 30 m extends 30 m on either side.';
+    for(const control of [number,slider]){Object.assign(control,{min:0,max:100,step:1});control.setAttribute('aria-label',`Road buffer (m)${control===slider?' slider':''}`);}
+    const apply=control=>{
+      const value=control.value===''?NaN:Number(control.value);
+      if(!Number.isFinite(value)||value<0||value>100){const message='Road buffer must be between 0 and 100 metres';number.setCustomValidity(message);onError(message);return;}
+      commit({...settings,heatmapRoadBufferMetres:value},number);
+    };
+    number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
+    row.append(caption,slider,number);card.append(label,row);parent.append(card);heatmapRoadControls={toggle,number,slider};
+  }
   function addHeatmapStrengthOptions(parent) {
     const row=element('div','heatmap-options'),caption=element('div','overlay-heading'),group=element('div','overlay-segments');
     row.id='routing-heatmap-strength';caption.textContent='Strength curve';
@@ -159,7 +174,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     const section=element('fieldset','consideration-group'),legend=element('legend'),grid=element('div','consideration-grid');
     section.id=`consideration-group-${group.id}`;legend.textContent=group.label;section.append(legend,grid);container.append(section);
     for(const node of sections[group.id]||[])if(node)grid.append(node);
-    if(group.id==='activity')addHeatmapStrengthOptions(heatmapOptions||grid);
+    if(group.id==='activity'){addHeatmapRoadOptions(heatmapOptions||grid);addHeatmapStrengthOptions(heatmapOptions||grid);}
     for(const key of group.fields)addField(grid,key);
     if(group.details) {
       const details=element('details','consideration-details'),summary=element('summary'),detailGrid=element('div','consideration-grid');
@@ -173,6 +188,8 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     roads.checked=settings.includeRoads===true;roads.disabled=settings.useTrails!==true||availability.trails?.available===false;
     gradualExit.checked=settings.heatmapGradualExit===true;gradualExit.disabled=settings.useHeatmap!==true||settings.weights.leaveHeatmap===0;
     exitRefund.checked=settings.heatmapExitRefund===true;exitRefund.disabled=gradualExit.disabled||!settings.heatmapGradualExit;
+    heatmapRoadControls.toggle.checked=settings.heatmapExcludeRoads===true;heatmapRoadControls.toggle.disabled=settings.useHeatmap!==true;
+    for(const control of [heatmapRoadControls.number,heatmapRoadControls.slider]){control.value=settings.heatmapRoadBufferMetres??30;control.disabled=settings.useHeatmap!==true||!settings.heatmapExcludeRoads;}
     for(const {button,value} of curveButtons) {
       button.setAttribute('aria-pressed',String(value===(settings.heatmapStrengthCurve??'linear')));
       button.disabled=settings.useHeatmap!==true||availability.heatmap?.available===false;

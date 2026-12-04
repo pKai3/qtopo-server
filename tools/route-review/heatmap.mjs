@@ -77,10 +77,14 @@ export function heatmapSampler(heat) {
   if(!heat)return ()=>0;
   const {z,minX,minY,columns,rows,tileSize,data}=heat,width=columns*tileSize,height=rows*tileSize;
   if(z!==HEATMAP_ZOOM||tileSize!==512||![minX,minY,columns,rows].every(Number.isInteger)||minX<0||minY<0||columns<1||rows<1||minX+columns>2**z||minY+rows>2**z||columns*rows>512||!(data instanceof Uint8Array)||data.length!==width*height)throw new Error('Invalid routing heatmap');
+  const excluded=heat.excludedPixels;
+  if(excluded!==undefined&&(!(excluded instanceof Uint8Array)||excluded.length!==Math.ceil(data.length/8)))throw new Error('Invalid heatmap road exclusion mask');
   const world=2*Math.PI*6378137,scale=2**z*tileSize/world;
   return (x,y)=>{
     const px=Math.floor((x+world/2)*scale-minX*tileSize),py=Math.floor((world/2-y)*scale-minY*tileSize);
-    return px>=0&&py>=0&&px<width&&py<height?heatStrength(data[py*width+px]):0;
+    if(px<0||py<0||px>=width||py>=height)return 0;
+    const index=py*width+px;
+    return excluded&&(excluded[index>>>3]&(1<<(index&7)))?0:heatStrength(data[index]);
   };
 }
 
@@ -107,6 +111,22 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
   const raw=heatmapSampler(heat);
   if(!heat)return {raw,travel:raw,center:raw,direction:()=>-1,hasHeat:false};
   const {minX,minY,columns,rows,tileSize,data,z}=heat,width=columns*tileSize,height=rows*tileSize;
+  const excluded=heat.excludedPixels;
+  const excludedAt=(x,y)=>excluded&&x>=0&&y>=0&&x<width&&y<height&&(excluded[(y*width+x)>>>3]&(1<<((y*width+x)&7)));
+  function crossesExclusion(a,b) {
+    const dx=b.x-a.x,dy=b.y-a.y,sx=Math.sign(dx),sy=Math.sign(dy);
+    let x=a.x,y=a.y;
+    const stepX=dx?1/Math.abs(dx):Infinity,stepY=dy?1/Math.abs(dy):Infinity;
+    let tx=stepX*.5,ty=stepY*.5;
+    while(true) {
+      if(excludedAt(x,y))return true;
+      const next=Math.min(tx,ty);if(next>1)return false;
+      const crossX=tx<=next+1e-12,crossY=ty<=next+1e-12;
+      // A diagonal touching a marked cell corner cannot bridge that barrier.
+      if(crossX&&crossY&&(excludedAt(x+sx,y)||excludedAt(x,y+sy)))return true;
+      if(crossX){x+=sx;tx+=stepX;}if(crossY){y+=sy;ty+=stepY;}
+    }
+  }
   let hasHeat=false;
   for(let i=0;i<data.length;i++)if(data[i]){hasHeat=true;break;}
   if(!hasHeat)return {raw,travel:raw,center:()=>0,direction:()=>-1,hasHeat:false};
@@ -365,7 +385,7 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
     return result;
   }
   function score(x,y) {
-    if(!inside(x,y))return 1;
+    if(!inside(x,y)||excludedAt(x,y))return 1;
     const index=y*width+x;if(cache[index])return cache[index];
     let result=baseScore(x,y),travel=(result>>>8)&255;
     // Original input keeps the measured scalar unchanged. Transverse centre
@@ -391,6 +411,9 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
       if(!left||!right||left.d+right.d>HEATMAP_MAX_GAP_PIXELS)continue;
       const dx=right.x-left.x,dy=right.y-left.y,length=Math.hypot(dx,dy);
       if(!length||length>HEATMAP_MAX_GAP_PIXELS+1||!aligned(left.value,dx/length,dy/length)||!aligned(right.value,dx/length,dy/length))continue;
+      // An explicitly excluded road corridor is not a missing-pixel gap.
+      // Never let the legacy connector infer heat across its marked cells.
+      if(excluded&&crossesExclusion(left,right))continue;
       const distance=Math.abs((x-left.x)*dy-(y-left.y)*dx)/length;
       const candidate=Math.round(Math.min((left.value>>>8)&255,(right.value>>>8)&255)*(1-.12*distance));
       if(candidate<=travel)continue;
@@ -408,6 +431,7 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
   const world=2*Math.PI*6378137,scale=2**z*tileSize/world;
   const centerScore=(x,y)=>((score(x,y)&255)-1)/127;
   const center=(x,y)=>{
+    if(excludedAt(Math.floor((x+world/2)*scale-minX*tileSize),Math.floor((world/2-y)*scale-minY*tileSize)))return 0;
     const px=(x+world/2)*scale-minX*tileSize-.5,py=(world/2-y)*scale-minY*tileSize-.5;
     const ix=Math.floor(px),iy=Math.floor(py),fx=px-ix,fy=py-iy;
     return centerScore(ix,iy)*(1-fx)*(1-fy)+centerScore(ix+1,iy)*fx*(1-fy)+centerScore(ix,iy+1)*(1-fx)*fy+centerScore(ix+1,iy+1)*fx*fy;

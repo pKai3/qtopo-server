@@ -230,6 +230,20 @@ centre/departure controls keep their selected input; slope exceptions still use
 raw evidence. Both the toggle and width are saved in reviews and profiles and
 recalculate routes when changed. New and older settings leave averaging off.
 
+**Ignore heat near roads** is an optional routing filter, off by default.
+**Road buffer (m)** sets the ground distance from mapped road lines, from 0–100 m
+with an initial value of 30 m on either side. All heat inside that buffer is
+treated as absent for routing, including traces crossing roads. The filter acts
+on native heat pixels before processing, band averaging, recognition, and
+Strava slope exceptions; it does not grant new slope exceptions or fill terrain
+coverage. The raster boundary is conservative by at most one native heat pixel diagonal.
+Original map heat remains visible, so the source evidence can still be inspected.
+Road data is fetched independently of **Mapped trails** and **Include roads**;
+neither setting must be enabled. If required road data cannot be loaded, routing
+reports the problem instead of silently using unfiltered heat. Both settings
+are saved in reviews and profiles and recalculate the route when changed;
+switching the filter off retains its buffer distance.
+
 **Strength curve** offers **Linear**, **Square root**, and **Fourth root** for
 travel and vegetation discounts. The curve is applied to the selected Original
 or Processed strength after band averaging, when averaging is enabled:

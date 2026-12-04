@@ -268,6 +268,12 @@ test('memory admission bounds a 250M-cell DEM and retains sequential fallback wi
   assert.equal(withExit.workers,1);assert.ok(withExit.estimatedBytes<=options.memoryBudgetBytes);
   assert.equal(routeWorkerPlan({...options,heatmapBytes,settings:{useHeatmap:false,weights:{leaveHeatmap:100}}}).perWorkerBytes,withoutExit.perWorkerBytes,
     'disabled heat routing does not reserve commitment state');
+  const withRoads=routeWorkerPlan({...options,heatmapBytes,settings:{useHeatmap:true,heatmapExcludeRoads:true,weights:{leaveHeatmap:0}}});
+  assert.equal(withRoads.perWorkerBytes-withoutExit.perWorkerBytes,heatmapBytes+Math.ceil(heatmapBytes/8),'reserve a masked copy and one exclusion bit per pixel in every worker');
+  assert.equal(routeWorkerPlan({...options,heatmapBytes,settings:{useHeatmap:false,heatmapExcludeRoads:true}}).perWorkerBytes,withoutExit.perWorkerBytes);
+  const {recordedScoreMemoryBytes}=await import('../tools/route-review/recorded-score.mjs');
+  const scoring={recordedPoints:100,heatmapBytes,settings:{useHeatmap:true}};
+  assert.equal(recordedScoreMemoryBytes({...scoring,settings:{...scoring.settings,heatmapExcludeRoads:true}})-recordedScoreMemoryBytes(scoring),heatmapBytes+Math.ceil(heatmapBytes/8));
 });
 
 test('one section failure leaves other sections running with their own budget; a worker crash fails pending work', async t => {

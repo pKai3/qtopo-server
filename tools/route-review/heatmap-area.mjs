@@ -9,6 +9,7 @@ export function createHeatmapBandSampler(heat,{widthMetres=10,strengthAt}={}) {
   heatmapSampler(heat); // Validate the same raw-input contract as line sampling.
   if(!heat)return ()=>0;
   const {z,minX,minY,columns,rows,tileSize,data}=heat;
+  const excluded=heat.excludedPixels;
   const width=columns*tileSize,height=rows*tileSize,world=2*Math.PI*6378137;
   const pixelsPerMetre=2**z*tileSize/world;
   const originX=minX*tileSize/pixelsPerMetre-world/2,originY=world/2-minY*tileSize/pixelsPerMetre;
@@ -19,6 +20,8 @@ export function createHeatmapBandSampler(heat,{widthMetres=10,strengthAt}={}) {
     const halfPixels=widthMetres*.5/groundScale*pixelsPerMetre;
     const cx=(x+world/2)*pixelsPerMetre-minX*tileSize;
     const cy=(world/2-y)*pixelsPerMetre-minY*tileSize;
+    const centreX=Math.floor(cx),centreY=Math.floor(cy),centreIndex=centreY*width+centreX;
+    if(excluded&&centreX>=0&&centreY>=0&&centreX<width&&centreY<height&&(excluded[centreIndex>>>3]&(1<<(centreIndex&7))))return 0;
     const vx=-north*halfPixels,vy=-east*halfPixels;
     const sx=cx-vx,sy=cy-vy;
     const stepX=Math.sign(vx),stepY=Math.sign(vy);
@@ -33,7 +36,8 @@ export function createHeatmapBandSampler(heat,{widthMetres=10,strengthAt}={}) {
     while(u<1) {
       const end=Math.max(u,Math.min(1,nextX,nextY));
       if(ix>=0&&iy>=0&&ix<width&&iy<height) {
-        const value=strengthAt?strengthAt(originX+(ix+.5)/pixelsPerMetre,originY-(iy+.5)/pixelsPerMetre):data[iy*width+ix]/255;
+        const index=iy*width+ix;
+        const value=excluded&&(excluded[index>>>3]&(1<<(index&7)))?0:strengthAt?strengthAt(originX+(ix+.5)/pixelsPerMetre,originY-(iy+.5)/pixelsPerMetre):data[index]/255;
         total+=value*(primitive(end)-primitive(u));
       }
       u=end;

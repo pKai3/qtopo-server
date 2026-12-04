@@ -4,11 +4,11 @@ import {attachOverlayControls,attachHeatmapControls,attachLayerOpacity} from './
 import {copyIcon} from './copy-icon.mjs';
 import {heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from './vendor/maplibre-gl.mjs';
-import {fetchTrails} from './trails.mjs';
+import {fetchTrails,heatmapRoadBounds} from './trails.mjs';
 import {fetchStreams} from './streams.mjs';
 import {fetchIntermittentWater} from './intermittent-water.mjs';
 import {fetchVegetation} from './vegetation.mjs';
-import {fetchHeatmap} from './heatmap.mjs';
+import {fetchHeatmap,HEATMAP_ZOOM} from './heatmap.mjs';
 import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
 import { reviewPath } from './urls.mjs';
 import {createStudyCacheTracker,studyCacheFetch} from './study-cache.mjs';
@@ -22,7 +22,7 @@ import { createRecordedScoreQueue } from './recorded-score.mjs';
 import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarningMessages, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
 import {createPendingRouteAnimation} from './pending-route.mjs';
 import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
-import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData } from './routing-mode.mjs';
+import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData, routingTrailRequest } from './routing-mode.mjs';
 import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, routeAttemptProfile, createElevationChart } from './profile.mjs';
@@ -568,9 +568,9 @@ function recordingStats(start,end) {
 }
 function loadRoutePreferences() {
   const c=state.c,data=state.data,settings=state.review.routing;
-  const fetchImpl=studyCacheFetch(c.id);
-  for(const [kind,enabled]of [['trails',state.review.routing.useTrails],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap]]) {
-    const key=kind==='heatmap'?heatmapInputKey(settings):kind==='trails'?`trails:${!!settings.includeRoads}`:kind;
+  const fetchImpl=studyCacheFetch(c.id),trailRequest=routingTrailRequest(settings);
+  for(const [kind,enabled]of [['trails',routingTrailRequest(state.review.routing).enabled],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap]]) {
+    const key=kind==='heatmap'?heatmapInputKey(settings):kind==='trails'?trailRequest.key:kind;
     if(data[kind+'Key']!==key){data[kind+'Key']=key;data[kind+'Status']=undefined;}
     if(!enabled||data[kind+'Status']==='ready'||data[kind+'Status']==='error')continue;
     if(data[kind+'Status']==='loading')continue;
@@ -579,8 +579,8 @@ function loadRoutePreferences() {
     const load=kind!=='heatmap'?(state.manifest.application?.qtopo?providerFor([(c.bounds[0]+c.bounds[2])/2,(c.bounds[1]+c.bounds[3])/2]):Promise.resolve(null)).then(provider=>{
       data.routingProvider=provider;data.routingProviderKnown=true;
       if(kind==='intermittentWater')return fetchIntermittentWater(c.bounds,provider,{onProgress,fetchImpl});
-      if(!['qld','nsw','canada'].includes(provider))throw new Error(`Mapped ${kind} is unavailable for this basemap.`);
-      return (kind==='vegetation'?fetchVegetation:kind==='streams'?fetchStreams:fetchTrails)(c.bounds,provider,{onProgress,includeRoads:settings.includeRoads,fetchImpl});
+      if(!['qld','nsw','canada'].includes(provider))throw new Error(kind==='trails'&&trailRequest.roadExclusion?'Mapped roads are unavailable for this basemap. Turn off Strava road exclusion to route.':`Mapped ${kind} is unavailable for this basemap.`);
+      return (kind==='vegetation'?fetchVegetation:kind==='streams'?fetchStreams:fetchTrails)(kind==='trails'&&trailRequest.roadExclusion?heatmapRoadBounds(c.bounds,HEATMAP_ZOOM):c.bounds,provider,{onProgress,includeRoads:trailRequest.includeRoads,roadExclusion:trailRequest.roadExclusion,fetchImpl});
     }):processedHeatmap?.heatmapFor(caseDataKey(c),settings.heatmapActivity,settings.heatmapSource,settings.heatmapRevision)
       ||fetchHeatmap(c.bounds,{onProgress,activity:settings.heatmapActivity,source:settings.heatmapSource,revision:settings.heatmapRevision,fetchImpl});
     data[kind+'Promise']=load;
@@ -598,7 +598,7 @@ function loadRoutePreferences() {
 function preferenceMessage() {
   const data=state.data;if(!data)return '';
   if(state.review.routing.useGlaciers&&!data.glaciers)return 'Glacier data is unavailable. Prepare this study again or turn off the glacier consideration.';
-  const requested=[['vegetation',state.review.routing.useVegetation,'Mapped vegetation'],['trails',state.review.routing.useTrails,'Mapped trails'],['streams',state.review.routing.useStreamCrossings,'Mapped streams'],['intermittentWater',state.review.routing.useIntermittentWater,'Intermittent water'],['heatmap',state.review.routing.useHeatmap,'Strava heatmap'],['copernicus',satelliteRoutingEnabled(state.review.routing),'Copernicus routing data']].filter(([,enabled])=>enabled);
+  const requested=[['vegetation',state.review.routing.useVegetation,'Mapped vegetation'],['trails',routingTrailRequest(state.review.routing).enabled,state.review.routing.heatmapExcludeRoads?'Mapped trails and roads':'Mapped trails'],['streams',state.review.routing.useStreamCrossings,'Mapped streams'],['intermittentWater',state.review.routing.useIntermittentWater,'Intermittent water'],['heatmap',state.review.routing.useHeatmap,'Strava heatmap'],['copernicus',satelliteRoutingEnabled(state.review.routing),'Copernicus routing data']].filter(([,enabled])=>enabled);
   return requested.filter(([key])=>['loading','error'].includes(data[key+'Status'])).map(([key,,label])=>data[key+'Status']==='error'?data[key+'Error']:`Loading ${label.toLowerCase()} · ${data[key+'Progress']||'starting…'}`).join(' · ');
 }
 function renderWaterDetails() {
@@ -1085,7 +1085,7 @@ function attemptBeingEdited(id) { return drag&&(drag.boundary||drag.waypointId)&
 function renderRouteStatus(result,preparing) {
   const box=$('route-status'),pending=preferenceMessage(),failed=!!result&&!['ok','queued','running'].includes(result.status);
   box.hidden=!state.ready||studyEditor.previewing||!!preparing;
-  const prefError=[['trails',state.review.routing.useTrails],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap],['copernicus',satelliteRoutingEnabled(state.review.routing)]].some(([k,enabled])=>enabled&&state.data[k+'Status']==='error')||(state.review.routing.useGlaciers&&!state.data.glaciers);
+  const prefError=[['trails',routingTrailRequest(state.review.routing).enabled],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap],['copernicus',satelliteRoutingEnabled(state.review.routing)]].some(([k,enabled])=>enabled&&state.data[k+'Status']==='error')||(state.review.routing.useGlaciers&&!state.data.glaciers);
   box.classList.toggle('error',failed||prefError);
   const selectedMode=routingMode(state.review.routing).label;
   const completedMode=result?.assumptions?routingMode({useTrails:result.assumptions.trails?.enabled===true,useHeatmap:result.assumptions.heatmap?.enabled===true}).label:selectedMode;

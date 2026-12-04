@@ -236,3 +236,25 @@ test('strength curve and drop controls change routing settings independently and
   const mountedButton=button('linear');h.update({...h.settings,heatmapStrengthCurve:'linear'});assert.equal(button('linear'),mountedButton,'render updates retain mounted controls');
   assert.equal(button('linear').attributes['aria-pressed'],'true');
 });
+
+test('road heat exclusion is opt-in, preserves its buffer, and is independent of trail and road routing',async()=>{
+  const h=await harness({separateHeatmapOptions:true}),toggle=h.nodes.get('consider-heatmapExcludeRoads'),number=h.nodes.get('consider-heatmapRoadBufferMetres'),slider=h.nodes.get('consider-slider-heatmapRoadBufferMetres');
+  assert.equal(toggle.checked,false);assert.equal(toggle.disabled,true);assert.equal(number.disabled,true);assert.equal(number.value,30);
+  for(const control of [number,slider]){assert.equal(control.min,0);assert.equal(control.max,100);assert.equal(control.step,1);}
+  h.update({...h.settings,useTrails:false,includeRoads:false,useHeatmap:true});
+  assert.equal(toggle.disabled,false);assert.equal(slider.disabled,true);
+  const preserved={...h.settings},weights={...h.settings.weights};
+  h.toggle('consider-heatmapExcludeRoads',true);assert.equal(h.settings.heatmapExcludeRoads,true);assert.equal(number.disabled,false);
+  h.input('consider-slider-heatmapRoadBufferMetres','47');assert.equal(h.settings.heatmapRoadBufferMetres,47);assert.equal(number.value,47);
+  h.toggle('consider-heatmapExcludeRoads',false);assert.equal(number.disabled,true);assert.equal(number.value,47);
+  h.toggle('consider-heatmapExcludeRoads',true);assert.equal(number.value,47);
+  for(const key of ['useTrails','includeRoads','heatmapSource','heatmapProcessing','heatmapAreaIntegration','heatmapStrengthCurve','maxSlopeDegrees','maxRouteSlopeDegrees'])assert.equal(h.settings[key],preserved[key],key);
+  assert.deepEqual(h.settings.weights,weights);assert.equal(h.displayChanges.length,0);
+  for(const value of ['-1','101','']){const valid=h.settings;h.input('consider-heatmapRoadBufferMetres',value);assert.equal(h.settings,valid);}
+  assert.equal(h.errors.length,3);assert.match(number.validity,/0 and 100/);
+  h.input('consider-heatmapRoadBufferMetres','0');assert.equal(h.settings.heatmapRoadBufferMetres,0);assert.equal(number.validity,'');
+  h.input('consider-heatmapRoadBufferMetres','100');assert.equal(h.settings.heatmapRoadBufferMetres,100);
+  h.toggle('consider-heatmapCost',false);assert.equal(toggle.disabled,true);assert.equal(number.disabled,true);assert.equal(toggle.checked,true);
+  h.toggle('consider-heatmapCost',true);assert.equal(toggle.checked,true);assert.equal(number.disabled,false);assert.equal(number.value,100);
+  assert.equal(h.changes.length,8,'successful controls use the existing route settings callback');
+});

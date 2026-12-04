@@ -2,11 +2,13 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/review.mjs'),'utf8');
+let routeInputHelpers;
+test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review/routing-mode.mjs')),...(await import('../tools/route-review/trails.mjs')),HEATMAP_ZOOM:15};});
 
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
+  deps={...routeInputHelpers,state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
   const bodies=names.map(name=>{
     const match=new RegExp(`^(?:async )?function ${name}\\(`,'m').exec(source);
     assert.ok(match,`${name} exists`);
@@ -876,6 +878,28 @@ test('changing road inclusion reloads mapped inputs and ignores an older in-flig
   finish[0]({type:'FeatureCollection',features:[]});await new Promise(r=>setImmediate(r));assert.equal(data.trailsStatus,'loading');assert.equal(data.trails,undefined);
   const roads={type:'FeatureCollection',features:[{properties:{kind:'road'}}]};finish[1](roads);await new Promise(r=>setImmediate(r));assert.equal(data.trailsStatus,'ready');assert.equal(data.trails,roads);
   state.review.routing.trailVegetationPercent=75;loadRoutePreferences();assert.equal(requests.length,2,'cost adjustments reuse the current mapped input');
+});
+
+test('Strava road exclusion loads complete road context without trail routing and waits on failures',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const bounds=[152.7,-28.30,152.71,-28.29],data={preferenceRevision:0,heatmapKey:'heatmap',heatmapStatus:'ready'};
+  const state={c:{bounds},data,ready:true,review:{routing:routingSettings({...routingSettings(),useTrails:false,includeRoads:false,useIntermittentWater:false,useHeatmap:true,heatmapExcludeRoads:true})},manifest:{application:{qtopo:true}}};
+  const requests=[];let finish,reject;
+  const view=functions(['loadRoutePreferences','preferenceMessage'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'qld',fetchTrails:(bounds,provider,options)=>{requests.push({bounds,provider,options});return new Promise((resolve,fail)=>{finish=resolve;reject=fail;});},
+    fetchVegetation:()=>assert.fail('vegetation is off'),loadCopernicusInput(){},copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,overlayControls:{value:{}},overlayCatalog:{satelliteSources:[]},overlayCatalogFailed:false,
+    renderWeightControls(){},updateAttempts(){},renderAttempts(){}});
+  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading mapped trails and roads/);
+  await new Promise(r=>setImmediate(r));assert.equal(requests.length,1);
+  assert.equal(requests[0].options.includeRoads,true);assert.equal(requests[0].options.roadExclusion,true);
+  assert.deepEqual(requests[0].bounds,routeInputHelpers.heatmapRoadBounds(bounds));
+  reject(new Error('Road source unavailable'));await new Promise(r=>setImmediate(r));
+  assert.equal(data.trailsStatus,'error');assert.match(view.preferenceMessage(),/Road source unavailable/);assert.equal(view.loadRoutePreferences(),false);
+  data.trailsStatus=undefined;view.loadRoutePreferences();await new Promise(r=>setImmediate(r));
+  const empty={type:'FeatureCollection',features:[]};finish(empty);await new Promise(r=>setImmediate(r));
+  assert.equal(view.loadRoutePreferences(),true);assert.equal(data.trails,empty);
+  state.review.routing.heatmapRoadBufferMetres=100;assert.equal(view.loadRoutePreferences(),true);assert.equal(requests.length,2,'buffer edits reuse the full heat footprint and maximum road margin');
+  assert.equal(state.review.routing.useTrails,false);assert.equal(state.review.routing.includeRoads,false);
+  state.review.routing.heatmapExcludeRoads=false;assert.equal(view.loadRoutePreferences(),true);assert.equal(requests.length,2);
 });
 
 test('navigation bypasses study fitting while explicit study selection still fits, and drafting shares unrestricted camera zoom',()=>{

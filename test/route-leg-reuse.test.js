@@ -104,6 +104,8 @@ test('source revisions, settings and actual input changes invalidate leg reuse w
     plan => ({...plan, settings:{...plan.settings, heatmapStrengthCurve:'sqrt'}}),
     plan => ({...plan, settings:{...plan.settings, heatmapStrengthCurve:'fourth-root'}}),
     plan => ({...plan, settings:{...plan.settings, heatmapStrengthDrop:true}}),
+    plan => ({...plan, settings:{...plan.settings, heatmapExcludeRoads:true}}),
+    plan => ({...plan, settings:{...plan.settings, heatmapRoadBufferMetres:45}}),
     plan => ({...plan, settings:{...plan.settings, weights:{...plan.settings.weights,heatmapDrop:350}}}),
     plan => ({...plan, buffer:plan.buffer.slice(0)}),
     plan => ({...plan, water:{type:'FeatureCollection', features:[]}}),

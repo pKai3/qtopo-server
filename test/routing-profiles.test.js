@@ -8,7 +8,7 @@ test('strength trials survive profile and review backups with safe legacy defaul
   const {routingSettings}=await config,{routingProfileExport,readRoutingProfileExport}=await profiles;
   const {emptyReview,validateReview}=await core,manifest={datasetId:'strength-trials',cases:[]};
   for(const curve of ['linear','sqrt','fourth-root'])for(const enabled of [false,true]){
-    const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapStrengthCurve:curve,heatmapStrengthDrop:enabled,weights:{...routingSettings().weights,heatmapDrop:375}});
+    const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapStrengthCurve:curve,heatmapStrengthDrop:enabled,heatmapExcludeRoads:enabled,heatmapRoadBufferMetres:45,weights:{...routingSettings().weights,heatmapDrop:375}});
     const profile={id:'trial',name:'Strava trial',settings};
     assert.deepEqual(readRoutingProfileExport(JSON.parse(JSON.stringify(routingProfileExport([profile])))),[profile]);
     const review=emptyReview(manifest);review.routing=settings;

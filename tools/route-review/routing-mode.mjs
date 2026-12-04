@@ -18,9 +18,15 @@ export function withRoutingMode(settings,id) {
 export function routingOverlaySettings(overlays,settings) {
   return {...overlays,heatmap:settings.useHeatmap===true,heatmapSource:settings.heatmapSource,heatmapRevision:settings.heatmapRevision,heatmapActivity:settings.heatmapActivity,heatmapView:heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing??'processed')};
 }
-// Disabled sources never cross the worker boundary, even if already downloaded.
+export function routingTrailRequest(settings={}) {
+  const roadExclusion=settings.useHeatmap===true&&settings.heatmapExcludeRoads===true;
+  const includeRoads=settings.includeRoads===true||roadExclusion;
+  return {enabled:settings.useTrails!==false||roadExclusion,includeRoads,roadExclusion,
+    key:`trails:${includeRoads}${roadExclusion?':heatmap-roads':''}`};
+}
+// Road evidence is also needed by the heat filter when trail routing is off.
 export function routingPreferenceData(data,settings={}) {
-  return {intermittentWater:settings.useIntermittentWater!==false?data.intermittentWater:null,streams:settings.useStreamCrossings===true?data.streams:null,trails:settings.useTrails!==false?data.trails:null,heatmap:settings.useHeatmap===true?data.heatmap:null,
+  return {intermittentWater:settings.useIntermittentWater!==false?data.intermittentWater:null,streams:settings.useStreamCrossings===true?data.streams:null,trails:routingTrailRequest(settings).enabled?data.trails:null,heatmap:settings.useHeatmap===true?data.heatmap:null,
     vegetation:settings.useVegetation===true?data.vegetation:null,
     glaciers:settings.useGlaciers===true||settings.useCopernicusWater===true?data.glaciers:null,
     copernicus:settings.useCopernicusWater===true||settings.useCopernicusVegetation===true||settings.useCopernicusSnow===true?data.copernicus:null};
