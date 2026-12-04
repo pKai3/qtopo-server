@@ -115,7 +115,7 @@ test('intermittent-water polygons and margins stay separate from permanent water
     assert.equal(sources.get('routing-evidence-intermittentWater'),polygonSource);assert.equal(sources.get('routing-evidence-satelliteWater'),satellite);assert.equal(workers.length,1);
   }
   view.update(ready);assert.equal(layers.get('routing-evidence-intermittentWater').visibility,'visible');
-  assert.ok(statuses.at(-1).entries.some(entry=>entry.label==='Intermittent water · avoidance'));
+  assert.ok(statuses.at(-1).entries.some(entry=>entry.label==='Tidal areas · avoidance'));
   const margin={...ready,settings:{...ready.settings,intermittentWaterBufferMeters:25}};
   view.update(margin);assert.equal(workers.length,2);assert.equal(workers[1].input.intermittentWater,intermittentWater);assert.equal(workers[1].input.settings.useIntermittentWater,true);
   workers[1].onmessage({data:{images:{satelliteWater:{},intermittentWaterMargin:{}},coordinates:[[0,0],[1,0],[1,-1],[0,-1]]}});

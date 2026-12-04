@@ -75,9 +75,10 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');
   for(const name of ['urls.mjs','qld-context.mjs','sidebar.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   add('/routing-layout.mjs',path.join(ROOT,'tools/route-review'),'routing-layout.mjs');
+  for(const name of ['cost-functions.mjs','cost-plots.mjs','cost-breakdown.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   add('/map-coordinates.mjs',path.join(ROOT,'public'),'map-coordinates.mjs');
   add('/map-terrain.mjs',path.join(ROOT,'public'),'map-terrain.mjs');
-  for(const name of ['study-draft.mjs','study-elevation.mjs','study-map.mjs','study-context.mjs','trails.mjs','streams.mjs','intermittent-water.mjs','vegetation.mjs','heatmap.mjs','heatmap-area.mjs','heatmap-following.mjs','routing-mode.mjs','study-bounds.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
+  for(const name of ['study-draft.mjs','study-elevation.mjs','study-map.mjs','study-context.mjs','trails.mjs','streams.mjs','intermittent-water.mjs','vegetation.mjs','heatmap.mjs','heatmap-area.mjs','heatmap-strength.mjs','heatmap-roads.mjs','heatmap-following.mjs','routing-mode.mjs','study-bounds.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   for(const name of ['processed-heatmap.mjs','processed-heatmap-worker.mjs','processed-heatmap-display.mjs','recorded-score.mjs','recorded-score-worker.mjs','heat-state-index.mjs','route-storage.mjs','route-edge-cache.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   for(const name of ['shared-map-extras.mjs','shared-map-extras.css','contour-status.mjs','map-search.mjs','map-shell.mjs','map-shell.css','map-attribution.mjs','map-toolbar.mjs','navigation.css','preview.mjs','map-overlays.mjs','satellite-acquisition.mjs','scene-classification-legend.mjs','satellite-environment.mjs','routing-input.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css','copy-icon.mjs','vector-hillshade.json'])add(`/${name}`,path.join(ROOT,'public'),name);
   add('/assets/icons/favicon.ico',path.join(ROOT,'assets/icons'),'favicon.ico');

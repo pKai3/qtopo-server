@@ -1,12 +1,12 @@
 import {fetchHeatmap} from './heatmap.mjs';
 import {heatmapTileWindow,processedTileParts} from './processed-heatmap.mjs';
-import {heatmapInputKey} from './heatmap-options.mjs';
+import {heatmapInputKey,heatmapURL} from './heatmap-options.mjs';
 
 const SOURCE='strava-processed',PROTOCOL='qtopo-processed-heat',MAX_CACHE_BYTES=32*1024*1024;
 const aborted=()=>new DOMException('Processed heatmap changed','AbortError');
 // Analyse only requested tiles. Worker inputs contain a tile and its neighbours,
 // never a copy of the complete study. Duplicate requests share one pixel job.
-export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},makeWorker=()=>new Worker(new URL('./processed-heatmap-worker.mjs',import.meta.url),{type:'module'}),loadHeatmap=fetchHeatmap,workers=Math.min(4,globalThis.navigator?.hardwareConcurrency||2),maxPending=128}={}) {
+export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},makeWorker=()=>new Worker(new URL('./processed-heatmap-worker.mjs',import.meta.url),{type:'module'}),loadHeatmap=fetchHeatmap,fetchImpl=fetch,workers=Math.min(4,globalThis.navigator?.hardwareConcurrency||2),maxPending=128}={}) {
   workers=Math.max(1,Math.min(4,Math.floor(workers)||1));maxPending=Math.max(workers,Math.floor(maxPending)||128);
   let context=null,sequence=0,settings=null,visible=false,disposed=false,paused=false;
   const slots=[],queue=[],jobs=new Map(),requests=new Set(),cache=new Map();let cacheBytes=0,nextJob=0;
@@ -60,7 +60,7 @@ export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},make
     }
     for(const slot of slots)if(!slot.job&&queue.length) {
       const job=queue.shift();slot.job=job;
-      try {const heat=heatmapTileWindow(job.context.heat,job.x,job.y);slot.worker.postMessage({id:job.id,heat,x:job.x,y:job.y,color:job.color,size:job.size},[heat.data.buffer]);}
+      try {const heat=heatmapTileWindow(job.context.heat,job.x,job.y);slot.worker.postMessage({id:job.id,heat,x:job.x,y:job.y,color:job.color,size:job.size,mode:job.context.mode,roads:job.context.roads,roadBufferMetres:job.context.roadBufferMetres},[heat.data.buffer]);}
       catch(error){slot.job=null;settle(job,error);queueMicrotask(pump);}
     }
   }
@@ -92,10 +92,24 @@ export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},make
     const check=()=>{signal.throwIfAborted();if(context!==c||disposed||!visible||color!==settings.heatmapColor)throw aborted();};
     try {
       check();const canvas=new OffscreenCanvas(512,512),draw=canvas.getContext('2d');let next=0;
+      if(c.mode==='road-mask') {
+        // Preserve the selected Original palette and its source zoom. Only
+        // remove road pixels; do not recolour or process the surviving image.
+        const tileURL=heatmapURL(c.activity,color,c.source,c.revision).replace('{z}',z).replace('{x}',x).replace('{y}',y);
+        const response=await fetchImpl(tileURL,{signal});check();
+        if(!response.ok&&response.status!==404)throw new Error('Original heatmap tile could not load');
+        if(response.status===404&&c.source!=='global')throw new Error('Selected Strava heatmap source is unavailable');
+        if(response.ok&&response.status!==204&&response.headers.get('X-QTopo-Empty')!=='1') {
+          const original=await createImageBitmap(await response.blob());
+          try{check();draw.drawImage(original,0,0,512,512);}finally{original.close();}
+        }
+        draw.globalCompositeOperation='destination-out';
+        draw.imageSmoothingEnabled=false;
+      }
       await Promise.all(Array.from({length:Math.min(workers,parts.length)},async()=>{
         while(next<parts.length){check();const part=parts[next++],bytes=await nativeTile(c,part.x,part.y,color,Math.max(1,part.size),signal);check();
           const image=await createImageBitmap(new Blob([bytes],{type:'image/png'}));
-          try{check();draw.drawImage(image,part.left,part.top,part.size,part.size);}finally{image.close();}
+          try{check();if(c.mode==='road-mask'&&part.size<1){const left=Math.floor(part.left),top=Math.floor(part.top);draw.drawImage(image,left,top,Math.ceil(part.left+part.size)-left,Math.ceil(part.top+part.size)-top);}else draw.drawImage(image,part.left,part.top,part.size,part.size);}finally{image.close();}
         }
       }));
       // Availability bounds do not clip raster pixels: mask the actual crop.
@@ -103,11 +117,13 @@ export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},make
       const px=lon=>(lon+180)/360*scale-Number(x)*512;
       const py=lat=>(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*scale-Number(y)*512;
       const clamp=value=>Math.max(0,Math.min(512,value));
-      const [west,south,east,north]=c.bounds,left=clamp(px(west)),right=clamp(px(east)),top=clamp(py(north)),bottom=clamp(py(south));
-      draw.clearRect(0,0,left,512);draw.clearRect(right,0,512-right,512);draw.clearRect(0,0,512,top);draw.clearRect(0,bottom,512,512-bottom);
+      if(c.mode==='processed') {
+        const [west,south,east,north]=c.bounds,left=clamp(px(west)),right=clamp(px(east)),top=clamp(py(north)),bottom=clamp(py(south));
+        draw.clearRect(0,0,left,512);draw.clearRect(right,0,512-right,512);draw.clearRect(0,0,512,top);draw.clearRect(0,bottom,512,512-bottom);
+      }
       check();const image=await createImageBitmap(canvas);
       try{check();return {data:image};}catch(error){image.close();throw error;}
-    }finally{stop();requests.delete(controller);abortController.signal.removeEventListener('abort',stop);}
+    }catch(error){if(context===c&&visible&&error.name!=='AbortError')onStatus(`Heatmap unavailable: ${error.message}`);throw error;}finally{stop();requests.delete(controller);abortController.signal.removeEventListener('abort',stop);}
   }
   maplibre.addProtocol(PROTOCOL,protocol);
   function display() {
@@ -116,31 +132,33 @@ export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},make
     const url=`${PROTOCOL}://${c.id}/{z}/{x}/{y}/${settings.heatmapColor}.png`;
     if(map.getSource(SOURCE)&&style.sources[SOURCE]?.tiles?.[0]!==url)remove();
     if(!map.getSource(SOURCE)) {
-      map.addSource(SOURCE,{type:'raster',tiles:[url],tileSize:512,maxzoom:15,bounds:c.bounds,attribution:'Strava Heatmap · processed routing strength'});
+      map.addSource(SOURCE,{type:'raster',tiles:[url],tileSize:512,maxzoom:15,...(c.mode==='processed'?{bounds:c.bounds}:{}),attribution:c.mode==='processed'?'Strava Heatmap · processed routing strength':'Strava Heatmap · road exclusion'});
       map.addLayer({id:SOURCE,type:'raster',source:SOURCE,paint:{'raster-opacity':settings.heatmapOpacity,'raster-fade-duration':0,'raster-resampling':'linear'}},before);
     }
     map.setPaintProperty(SOURCE,'raster-opacity',settings.heatmapOpacity);map.moveLayer?.(SOURCE,before);
-    onStatus('Processed routing strength · width + short-gap smoothing');
+    onStatus(c.mode==='road-mask'?'':c.roads?'Processed routing strength · road-adjacent heat hidden':'Processed routing strength · width + short-gap smoothing');
   }
   return {
     heatmapFor(key,activity,source='global',revision='') {
       if(context?.key!==key||context.inputKey!==heatmapInputKey({heatmapActivity:activity,heatmapSource:source,heatmapRevision:revision})||context.error)return null;
       context.borrowed=true;return context.promise;
     },
-    update(value,{key,bounds,heat}={}) {
+    update(value,{key,bounds,heat,roadFilter}={}) {
       if(disposed)return;
       const oldColor=settings?.heatmapColor;
-      settings=value;visible=!!value.heatmap&&value.heatmapView==='processed'&&!!key&&!!bounds;
+      settings=value;visible=!!value.heatmap&&(value.heatmapView==='processed'||!!roadFilter)&&!!key&&!!bounds;
+      const mode=value.heatmapView==='processed'?'processed':'road-mask',roads=roadFilter?.roads??null,roadBufferMetres=roadFilter?.bufferMetres;
       const inputKey=heatmapInputKey(value);
-      if(context&&(context.key!==key||context.inputKey!==inputKey)) {remove();releaseContext();}
+      if(context&&(context.key!==key||context.inputKey!==inputKey||context.mode!==mode||context.roads!==roads||context.roadBufferMetres!==roadBufferMetres)) {remove();releaseContext();}
       if(!visible){remove();cancelPixels();if(context&&(context.error||context.controller&&!context.borrowed&&!context.settled))releaseContext();onStatus('');return;}
+      if(roadFilter&&!roads){remove();cancelPixels();onStatus('Loading roads for heatmap exclusion…');return;}
       if(oldColor!==value.heatmapColor)cancelPixels();
       if(!context) {
-        const c={id:++sequence,key,inputKey,bounds:bounds.slice(),activity:value.heatmapActivity,source:value.heatmapSource||'global',revision:value.heatmapRevision||'',heat:null,borrowed:false,settled:false,controller:heat?null:new AbortController()};context=c;
-        onStatus('Loading heatmap for processed view…');
-        try{c.promise=Promise.resolve(heat||loadHeatmap(bounds,{activity:c.activity,source:c.source,revision:c.revision,signal:c.controller.signal,onProgress:(done,total)=>{if(context===c&&visible)onStatus(`Loading processed view · ${done}/${total} tiles`);}}));}
+        const c={id:++sequence,key,inputKey,mode,roads,roadBufferMetres,bounds:bounds.slice(),activity:value.heatmapActivity,source:value.heatmapSource||'global',revision:value.heatmapRevision||'',heat:null,borrowed:false,settled:false,controller:heat?null:new AbortController()};context=c;
+        onStatus('Loading heatmap view…');
+        try{c.promise=Promise.resolve(heat||loadHeatmap(bounds,{activity:c.activity,source:c.source,revision:c.revision,signal:c.controller.signal,onProgress:(done,total)=>{if(context===c&&visible)onStatus(`Loading heatmap view · ${done}/${total} tiles`);}}));}
         catch(error){c.promise=Promise.reject(error);}
-        c.promise.then(result=>{c.settled=true;if(context===c&&!disposed){c.heat=result;display();}}).catch(error=>{c.settled=true;c.error=error;if(context===c&&visible)onStatus(`Processed heatmap unavailable: ${error.message}`);});
+        c.promise.then(result=>{c.settled=true;if(context===c&&!disposed){c.heat=result;display();}}).catch(error=>{c.settled=true;c.error=error;if(context===c&&visible)onStatus(`Heatmap unavailable: ${error.message}`);});
       }
       display();
     },

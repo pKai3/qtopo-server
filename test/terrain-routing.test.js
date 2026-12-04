@@ -258,8 +258,13 @@ test('the hard limit measures full ground slope even when travel is level or dia
   const blocked=createTerrainRouter(s.grid,s.buffer).route(request);
   assert.equal(blocked.status,'blocked-slope');assert.equal(blocked.anchorIndex,0);
   assert.equal(blocked.points,undefined);assert.ok(blocked.expandedNodes>0,'bounded escape search confirms there is no valid terrain');
-  const allowed=createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees:55}).route(request);
-  assert.equal(allowed.status,'ok');assert.ok(allowed.metrics.ascent<1e-5);
+  const allowedRouter=createTerrainRouter(s.grid,s.buffer,{maxSlopeDegrees:55});
+  const allowed=allowedRouter.route(request);
+  assert.equal(allowed.status,'ok');
+  // Quadratic sidehilling can favour an up/down detour. Test level-segment
+  // passability directly instead of assuming the cheapest route stays level.
+  const level=allowedRouter.scorePolyline({points:[request.start,request.end]});
+  assert.equal(level.feasible,true);assert.ok(level.metrics.ascent<1e-5);
   const diagonal=scene(41,41,(x,y)=>100+0.8*x+0.8*y);
   const across={start:diagonal.coordinate(8,32),end:diagonal.coordinate(32,8)};
   assert.equal(createTerrainRouter(diagonal.grid,diagonal.buffer).route(across).status,'blocked-slope',
@@ -574,7 +579,7 @@ test('Strava centre preference follows a hairpin core rather than cutting its br
   assert.equal(before.status,'ok');assert.equal(after.status,'ok');
   const apex=r=>Math.max(...r.points.map(p=>s.cell(p)[1]));
   assert.ok(apex(after)>apex(before)+4,`centre preference should round the bend: ${apex(before)} -> ${apex(after)}`);
-  assert.ok(apex(after)>121&&apex(after)<129,'route stays within 4 m of the heat core at the apex');
+  assert.ok(apex(after)>119&&apex(after)<131,`route stays near the 5 m free corridor at the apex: ${apex(after)}`);
   assert.equal(after.metrics.heatmapDepartures,0);assert.ok(after.metrics.breakdown.heatmapCenter>0);
 });
 test('mapped-trail and Strava modes choose independent paths even with both datasets retained',async()=>{
@@ -610,4 +615,21 @@ test('heat intensity discounts all costs, only strong enabled heat overrides slo
   assert.equal(createTerrainRouter(s.grid,s.buffer,{...settings,water}).route({start,end}).status,'no-route');
   const missing=scene(61,21,(x)=>x===30?-9999:100+.8*x);
   assert.equal(createTerrainRouter(missing.grid,missing.buffer,settings).route({start,end}).status,'no-route');
+});
+
+test('sidehilling is quadratic in native cross-grade, matching linear at 15 percent',async()=>{
+  const {createTerrainRouter}=await routerModule;
+  const weights={distance:1,ascent:0,descent:0,steepGrade:0,crossSlope:8,gully:0,spur:0};
+  for(const grade of [-.30,-.15,-.075,0,.075,.15,.30]) {
+    const s=scene(65,33,(_,y)=>100+grade*y),points=[s.coordinate(8,16),s.coordinate(56,16)];
+    const router=createTerrainRouter(s.grid,s.buffer,{weights,useTrails:false,useHeatmap:false,smoothing:false});
+    const scored=router.scorePolyline({points});assert.equal(scored.status,'ok');
+    const expected=8*grade*grade/.15;
+    assert.ok(Math.abs(scored.metrics.breakdown.crossSlope/scored.metrics.length-expected)<.0001,`grade ${grade} uses the quadratic integral`);
+    const uphill=router.scorePolyline({points:[s.coordinate(32,4),s.coordinate(32,28)]});
+    assert.ok(uphill.metrics.breakdown.crossSlope<1e-8,'travelling along the hillside gradient has no cross-slope cost');
+    const route=router.route({start:points[0],end:points[1]});assert.equal(route.status,'ok');
+    const repriced=router.scorePolyline({points:route.points});
+    assert.ok(Math.abs(route.metrics.cost-repriced.metrics.cost)<.001,'search and displayed polyline use the same cost');
+  }
 });

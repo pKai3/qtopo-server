@@ -2,11 +2,13 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/review.mjs'),'utf8');
+let routeInputHelpers;
+test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review/routing-mode.mjs')),...(await import('../tools/route-review/trails.mjs')),HEATMAP_ZOOM:15};});
 
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
+  deps={...routeInputHelpers,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
   const bodies=names.map(name=>{
     const match=new RegExp(`^(?:async )?function ${name}\\(`,'m').exec(source);
     assert.ok(match,`${name} exists`);
@@ -237,13 +239,20 @@ test('heat averaging controls show half of the total band width and retain it wh
   const state={review:{routing:routingSettings()}},{renderHeatmapIntegrationControls}=functions(['renderHeatmapIntegrationControls'],{$,state,heatmapProcessingForSource});
   renderHeatmapIntegrationControls();
   assert.equal($('routing-heatmap-integration').checked,false);
+  assert.equal($('routing-heatmap-integration').disabled,true);
   assert.equal($('routing-heatmap-integration-width-slider').disabled,true);assert.equal($('routing-heatmap-integration-width').value,10);
   assert.match($('routing-heatmap-integration-help').textContent,/5 m each side/);
   assert.match($('routing-heatmap-integration-help').textContent,/Processed heat/);
-  state.review.routing=routingSettings({...state.review.routing,heatmapAreaIntegration:true,heatmapIntegrationWidthMetres:15});renderHeatmapIntegrationControls();
+  state.review.routing=routingSettings({...state.review.routing,useHeatmap:true,heatmapAreaIntegration:true,heatmapIntegrationWidthMetres:15});renderHeatmapIntegrationControls();
   assert.equal($('routing-heatmap-integration').checked,true);
+  assert.equal($('routing-heatmap-integration').disabled,false);
   assert.equal($('routing-heatmap-integration-width-slider').disabled,false);assert.equal($('routing-heatmap-integration-width-slider').value,15);
   assert.match($('routing-heatmap-integration-help').textContent,/7\.5 m each side/);
+  state.review.routing.useHeatmap=false;renderHeatmapIntegrationControls();
+  assert.equal($('routing-heatmap-integration').disabled,true);assert.equal($('routing-heatmap-integration').checked,true);
+  assert.equal($('routing-heatmap-integration-width-slider').disabled,true);assert.equal($('routing-heatmap-integration-width').value,15);
+  state.review.routing.useHeatmap=true;renderHeatmapIntegrationControls();
+  assert.equal($('routing-heatmap-integration-width-slider').disabled,false);
   state.review.routing.heatmapAreaIntegration=false;renderHeatmapIntegrationControls();
   assert.equal($('routing-heatmap-integration-width-slider').disabled,true);assert.equal($('routing-heatmap-integration-width').value,15);
   state.review.routing=routingSettings({...state.review.routing,heatmapSource:'global-v20',heatmapProcessing:'processed'});
@@ -655,6 +664,33 @@ test('Study DEM hillshade falls back during preparation and returns to the saved
   overlayControls.value.hillshade='off';await applyMapOverlays();assert.equal(updates.at(-1).hillshade,'off');assert.equal(visibility.at(-1),'none');
 });
 
+test('road heat exclusion uses routing roads in both views and never reveals the unmasked underlay',async()=>{
+  const {heatmapInputKey}=await import('../public/heatmap-options.mjs');
+  const {basemapDisplayOverlays}=await import('../public/preview.mjs');
+  const routing={useHeatmap:true,useTrails:false,heatmapExcludeRoads:true,heatmapRoadBufferMetres:30};
+  const roads={type:'FeatureCollection',features:[]},heat={data:new Uint8Array(1)};
+  const overlayControls={value:{heatmap:true,heatmapSource:'global',heatmapActivity:'run',heatmapView:'original',heatmapColor:'hot',heatmapOpacity:1}};
+  const state={ready:true,c:makeCase(),review:{routing},data:{trailsStatus:'ready',trailsKey:routeInputHelpers.routingTrailRequest(routing).key,trails:roads,
+    heatmapStatus:'ready',heatmapKey:heatmapInputKey(overlayControls.value),heatmap:heat}};
+  const displays=[],overlays=[];
+  const {applyMapOverlays}=functions(['applyMapOverlays'],{state,overlayControls,heatmapInputKey,basemapDisplayOverlays,caseDataKey:c=>c.id,
+    map:{getStyle:()=>({}),getLayer:()=>null},overlayCatalog:null,routingBasemapProvider:()=>({id:'auto'}),notice:message=>assert.fail(message),
+    processedHeatmap:{update:(value,options)=>displays.push({value,options})},overlays:{update:async value=>overlays.push(value)}});
+  for(const view of ['original','processed']) {
+    overlayControls.value.heatmapView=view;await applyMapOverlays();
+    assert.equal(displays.at(-1).options.heat,heat);assert.equal(displays.at(-1).options.roadFilter.roads,roads);
+    assert.equal(displays.at(-1).options.roadFilter.bufferMetres,30);assert.equal(overlays.at(-1).heatmap,false);
+  }
+  state.data.trailsStatus='loading';overlayControls.value.heatmapView='original';await applyMapOverlays();
+  assert.equal(displays.at(-1).options.roadFilter.roads,null);assert.equal(overlays.at(-1).heatmap,false,'pending roads cannot flash unfiltered heat');
+  state.data.trailsStatus='ready';state.data.trailsKey='obsolete';await applyMapOverlays();
+  assert.equal(displays.at(-1).options.roadFilter.roads,null,'roads from another input cannot mask the current heat');
+  routing.heatmapExcludeRoads=false;await applyMapOverlays();
+  assert.equal(displays.at(-1).options.roadFilter,null);assert.equal(overlays.at(-1).heatmap,true,'unticking restores the normal Original source');
+  const before=structuredClone(routing);overlayControls.value.heatmapColor='gray';overlayControls.value.heatmapOpacity=.4;await applyMapOverlays();
+  assert.deepEqual(routing,before,'display controls never mutate routing settings');
+});
+
 test('combined basemap contours have one active source per region and local review fonts resolve explicitly',async()=>{
   const {composeReviewStyle,syncStudyContours,downloadChunkLayers}=await import('../tools/route-review/study-map.mjs');
   const base={version:8,glyphs:'/resources/auto/fonts/{fontstack}/{range}.pbf',metadata:{'qtopo:combined':true},sources:{},layers:[{id:'auto-background',type:'background'}]};
@@ -878,6 +914,28 @@ test('changing road inclusion reloads mapped inputs and ignores an older in-flig
   state.review.routing.trailVegetationPercent=75;loadRoutePreferences();assert.equal(requests.length,2,'cost adjustments reuse the current mapped input');
 });
 
+test('Strava road exclusion loads complete road context without trail routing and waits on failures',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const bounds=[152.7,-28.30,152.71,-28.29],data={preferenceRevision:0,heatmapKey:'heatmap',heatmapStatus:'ready'};
+  const state={c:{bounds},data,ready:true,review:{routing:routingSettings({...routingSettings(),useTrails:false,includeRoads:false,useIntermittentWater:false,useHeatmap:true,heatmapExcludeRoads:true})},manifest:{application:{qtopo:true}}};
+  const requests=[];let finish,reject;
+  const view=functions(['loadRoutePreferences','preferenceMessage'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'qld',fetchTrails:(bounds,provider,options)=>{requests.push({bounds,provider,options});return new Promise((resolve,fail)=>{finish=resolve;reject=fail;});},
+    fetchVegetation:()=>assert.fail('vegetation is off'),loadCopernicusInput(){},copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,overlayControls:{value:{}},overlayCatalog:{satelliteSources:[]},overlayCatalogFailed:false,
+    renderWeightControls(){},updateAttempts(){},renderAttempts(){}});
+  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading mapped trails and roads/);
+  await new Promise(r=>setImmediate(r));assert.equal(requests.length,1);
+  assert.equal(requests[0].options.includeRoads,true);assert.equal(requests[0].options.roadExclusion,true);
+  assert.deepEqual(requests[0].bounds,routeInputHelpers.heatmapRoadBounds(bounds));
+  reject(new Error('Road source unavailable'));await new Promise(r=>setImmediate(r));
+  assert.equal(data.trailsStatus,'error');assert.match(view.preferenceMessage(),/Road source unavailable/);assert.equal(view.loadRoutePreferences(),false);
+  data.trailsStatus=undefined;view.loadRoutePreferences();await new Promise(r=>setImmediate(r));
+  const empty={type:'FeatureCollection',features:[]};finish(empty);await new Promise(r=>setImmediate(r));
+  assert.equal(view.loadRoutePreferences(),true);assert.equal(data.trails,empty);
+  state.review.routing.heatmapRoadBufferMetres=100;assert.equal(view.loadRoutePreferences(),true);assert.equal(requests.length,2,'buffer edits reuse the full heat footprint and maximum road margin');
+  assert.equal(state.review.routing.useTrails,false);assert.equal(state.review.routing.includeRoads,false);
+  state.review.routing.heatmapExcludeRoads=false;assert.equal(view.loadRoutePreferences(),true);assert.equal(requests.length,2);
+});
+
 test('navigation bypasses study fitting while explicit study selection still fits, and drafting shares unrestricted camera zoom',()=>{
   assert.match(source,/if\(!preserveCamera\)fitBounds\(/);
   assert.match(source,/selectCase\(first.id,\{preserveCamera:!!state.initialCamera\}\)/);
@@ -992,7 +1050,7 @@ test('intermittent-water inputs gate routing independently, retain empty coverag
   const view=functions(['loadRoutePreferences','preferenceMessage','routingConsiderationAvailability','enforceRoutingAvailability'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'canada',fetchIntermittentWater:(bounds,provider)=>{requests.push({bounds,provider});return new Promise((resolve,reject)=>{finish=resolve;fail=reject;});},
     fetchTrails:()=>assert.fail('trails are off'),fetchVegetation:()=>assert.fail('vegetation is off'),loadCopernicusInput(){},copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,overlayControls:{value:{}},overlayCatalog:{satelliteSources:[]},overlayCatalogFailed:false,
     excludeUnavailableConsiderations,save(){},notice:message=>warnings.push(message),trimDataCache(){trims++;},renderWeightControls(){},updateAttempts(){},renderAttempts(){}});
-  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading intermittent water/);
+  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading tidal areas/);
   await new Promise(resolve=>setImmediate(resolve));assert.equal(requests[0].provider,'canada');
   fail(new Error('Temporary download failure'));await new Promise(resolve=>setImmediate(resolve));
   assert.equal(view.enforceRoutingAvailability(),false,'a failed download is not unsupported data');assert.equal(state.review.routing.useIntermittentWater,true);
@@ -1002,7 +1060,7 @@ test('intermittent-water inputs gate routing independently, retain empty coverag
   assert.equal(data.intermittentWaterStatus,'ready');assert.equal(data.cacheBytes,40);assert.equal(trims,1,'late polygon completion enforces the retained-study memory budget');assert.equal(view.loadRoutePreferences(),true);
   state.review.routing.weights.intermittentWater=45;state.review.routing.intermittentWaterBufferMeters=50;
   assert.equal(view.loadRoutePreferences(),true);assert.equal(requests.length,2,'weights and margins reuse source coverage');
-  data.routingProvider='qld';assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useIntermittentWater,false);assert.match(warnings.at(-1),/Intermittent water switched off.*Canadian/);
+  data.routingProvider='qld';assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useIntermittentWater,false);assert.match(warnings.at(-1),/Tidal areas switched off.*Canadian/);
 });
 
 test('route-ready labels do not advertise intermittent water without verified available inputs',async()=>{
@@ -1011,6 +1069,6 @@ test('route-ready labels do not advertise intermittent water without verified av
   const state={ready:true,c:{id:'study'},data:{},review:{routing:{}}};
   const {renderRouteStatus}=functions(['renderRouteStatus'],{routeWarningMessages,routeAnchorMessage,state,$,preferenceMessage:()=>'',satelliteRoutingEnabled:()=>false,routingMode:()=>({label:'Terrain only'}),section:()=>null,attemptBeingEdited:()=>false,routeSearchProgress:()=>null});
   const result={status:'ok',metrics:{length:1000,cost:1000},assumptions:{intermittentWater:{enabled:true,available:false}}};
-  renderRouteStatus(result,false);assert.doesNotMatch($('route-status-message').textContent,/intermittent water/);
-  result.assumptions.intermittentWater.available=true;renderRouteStatus(result,false);assert.match($('route-status-message').textContent,/intermittent water/);
+  renderRouteStatus(result,false);assert.doesNotMatch($('route-status-message').textContent,/tidal areas/);
+  result.assumptions.intermittentWater.available=true;renderRouteStatus(result,false);assert.match($('route-status-message').textContent,/tidal areas/);
 });

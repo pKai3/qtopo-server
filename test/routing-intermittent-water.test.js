@@ -72,7 +72,7 @@ test('intermittent defaults migrate old profiles and disabled polygons stay outs
   const old=routingSettings();delete old.useIntermittentWater;delete old.weights.intermittentWater;delete old.intermittentWaterBufferMeters;
   const settings=routingSettings(old);assert.equal(settings.useIntermittentWater,true);assert.equal(settings.weights.intermittentWater,100);assert.equal(settings.intermittentWaterBufferMeters,0);
   const intermittentWater=polygons(rectangle(400,-470,480,-330));assert.equal(routingPreferenceData({intermittentWater},settings).intermittentWater,intermittentWater);assert.equal(routingPreferenceData({intermittentWater},{...settings,useIntermittentWater:false}).intermittentWater,null);
-  assert.throws(()=>routingSettings({...settings,weights:{...settings.weights,intermittentWater:101}}),/Intermittent water/);
+  assert.throws(()=>routingSettings({...settings,weights:{...settings.weights,intermittentWater:101}}),/Tidal areas/);
   assert.throws(()=>routingSettings({...settings,intermittentWaterBufferMeters:201}),/Water margins/);
 });
 test('legacy results without intermittent input never advertise an active or protective exclusion',async()=>{

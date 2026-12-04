@@ -149,3 +149,27 @@ test('roads use a distinct request URL so cached trail-only data cannot mask the
   await fetchTrails([0,-.01,.01,0],'canada');await fetchTrails([0,-.01,.01,0],'canada',{includeRoads:true});
   assert.equal(urls[1],'/api/routing/trails/canada/16/32768/32768.json');assert.equal(urls[3],urls[1]+'?roads=1');
 });
+
+test('road exclusion preserves coincident road/trail identities and reports road-load failures',async()=>{
+  const {fetchTrails}=await import('../tools/route-review/trails.mjs');
+  const geometry={type:'LineString',coordinates:[[0,0],[.01,0]]};
+  const trail={type:'Feature',properties:{},geometry},road={...trail,properties:{kind:'road'}};
+  const fetchImpl=async url=>Response.json(url.includes('/plan?')?{tiles:[{z:16,x:32768,y:32768}]}:{type:'FeatureCollection',features:[trail,road,road]});
+  const result=await fetchTrails([0,-.01,.01,0],'canada',{includeRoads:true,roadExclusion:true,fetchImpl});
+  assert.deepEqual(result.features,[trail,road]);
+  await assert.rejects(()=>fetchTrails([0,-.01,.01,0],'canada',{includeRoads:true,roadExclusion:true,fetchImpl:async()=>new Response('',{status:503})}),/Mapped roads could not load.*Strava road exclusion/);
+});
+
+test('road coverage surrounds every loaded heat tile even outside the study boundary',async()=>{
+  const {heatmapRoadBounds,trailTiles}=await import('../tools/route-review/trails.mjs');
+  for(const bounds of [[152.70,-28.30,152.71,-28.29],[-122.94,50.11,-122.93,50.12],[179.99,84.99,180,85]]) {
+    const covered=heatmapRoadBounds(bounds),n=2**15,rad=Math.PI/180;
+    for(const {x,y}of trailTiles(bounds,15)) {
+      const west=x/n*360-180,east=(x+1)/n*360-180;
+      const north=Math.atan(Math.sinh(Math.PI*(1-2*y/n)))/rad,south=Math.atan(Math.sinh(Math.PI*(1-2*(y+1)/n)))/rad;
+      assert.ok(covered[0]<=west&&covered[2]>=Math.min(180,east));
+      assert.ok(covered[1]<south&&covered[3]>north);
+    }
+    assert.ok(covered[0]>=-180&&covered[2]<=180&&covered[1]>-85.05112878&&covered[3]<85.05112878);
+  }
+});

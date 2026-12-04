@@ -4,6 +4,7 @@ import {routingPreferenceData} from './routing-mode.mjs';
 import {copernicusInputBytes} from './environmental-costs.mjs';
 import {streamInputBytes} from './streams.mjs';
 import {intermittentWaterInputBytes} from './intermittent-water.mjs';
+import {heatmapRoadExclusionBytes} from './heatmap-roads.mjs';
 
 // Preserve every recorded vertex. Only already shared waypoint positions may
 // be inserted, so history-dependent costs reset at the same actual locations.
@@ -50,7 +51,7 @@ const MiB=1024*1024;
 // reserve. There is no search lattice or A* state in this worker.
 export function recordedScoreMemoryBytes({bufferBytes=0,sharedBuffer=false,recordedPoints=0,heatmapBytes=0,copernicusBytes=0,streamBytes=0,intermittentWaterBytes=0,settings={}}={}) {
   if(!(recordedPoints>0))return 0;
-  const heat=settings.useHeatmap===true?heatmapBytes*((settings.weights?.leaveHeatmap??100)>0?4:3):0;
+  const heat=settings.useHeatmap===true?heatmapBytes*((settings.weights?.leaveHeatmap??100)>0?4:3)+(settings.heatmapExcludeRoads?heatmapRoadExclusionBytes(heatmapBytes):0):0;
   return (sharedBuffer?0:bufferBytes)+heat+copernicusBytes+(settings.useStreamCrossings?streamBytes:0)+(settings.useIntermittentWater!==false?intermittentWaterBytes:0)+recordedPoints*256+64*MiB;
 }
 

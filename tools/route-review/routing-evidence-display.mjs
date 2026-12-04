@@ -24,7 +24,7 @@ export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new 
     const entries=[],s=context?.settings,d=context?.display;
     if(!s||d.all===false){onStatus({entries});return;}
     if(s.useWater&&d.water&&context.water?.features.length)entries.push({label:`Mapped water · ${(s.weights?.water??100)===100?'excluded':'avoidance'}${s.waterBufferMeters?` + ${s.waterBufferMeters} m`:''}`,color:EVIDENCE_COLORS.water});
-    if(s.useIntermittentWater&&d.intermittentWater&&context.intermittentWater?.features.length)entries.push({label:`Intermittent water · ${(s.weights?.intermittentWater??100)===100?'excluded':'avoidance'}${s.intermittentWaterBufferMeters?` + ${s.intermittentWaterBufferMeters} m`:''}`,color:EVIDENCE_COLORS.intermittentWater});
+    if(s.useIntermittentWater&&d.intermittentWater&&context.intermittentWater?.features.length)entries.push({label:`Tidal areas · ${(s.weights?.intermittentWater??100)===100?'excluded':'avoidance'}${s.intermittentWaterBufferMeters?` + ${s.intermittentWaterBufferMeters} m`:''}`,color:EVIDENCE_COLORS.intermittentWater});
     if(s.useCopernicusWater&&d.satelliteWater&&images.has('satelliteWater')&&result?.nonempty?.satelliteWater!==false)entries.push({label:`Satellite water · ${(s.weights?.copernicusWater??100)===100?'excluded':'avoidance'}${s.satelliteWaterBufferMeters?` + ${s.satelliteWaterBufferMeters} m`:''}`,color:EVIDENCE_COLORS.satelliteWater});
     if(s.useStreamCrossings&&d.streams&&context.streams?.features.length)entries.push({label:'Stream crossings · penalty',color:EVIDENCE_COLORS.streams});
     if(s.useGlaciers&&d.glaciers&&context.glaciers?.features.length)entries.push({label:'Mapped glaciers · penalty',color:EVIDENCE_COLORS.glaciers});

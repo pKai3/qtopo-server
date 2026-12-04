@@ -1,6 +1,20 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
+test('Strava road exclusion requests road data without enabling the mapped-trail graph',async()=>{
+  const {routingTrailRequest,routingPreferenceData}=await import('../tools/route-review/routing-mode.mjs');
+  const settings={useTrails:false,includeRoads:false,useHeatmap:true,heatmapExcludeRoads:true};
+  const data={trails:{type:'FeatureCollection',features:[]},heatmap:{id:'heat'}};
+  const request=routingTrailRequest(settings);
+  assert.equal(request.enabled,true);assert.equal(request.includeRoads,true);assert.equal(request.roadExclusion,true);
+  assert.equal(routingPreferenceData(data,settings).trails,data.trails);
+  assert.equal(settings.useTrails,false);assert.equal(settings.includeRoads,false);
+  assert.notEqual(request.key,routingTrailRequest({...settings,heatmapExcludeRoads:false,includeRoads:true}).key,'expanded road coverage cannot reuse a smaller trail-only footprint');
+  for(const disabled of [{...settings,useHeatmap:false},{...settings,heatmapExcludeRoads:false}]) {
+    assert.equal(routingTrailRequest(disabled).enabled,false);
+    assert.equal(routingPreferenceData(data,disabled).trails,null);
+  }
+});
 test('exclusive routing modes round-trip existing profiles and synchronize overlay visibility',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const {ROUTING_MODES,routingMode,withRoutingMode,routingOverlaySettings,routingPreferenceData}=await import('../tools/route-review/routing-mode.mjs');

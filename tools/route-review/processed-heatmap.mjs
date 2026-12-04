@@ -1,4 +1,5 @@
 import {HEATMAP_ZOOM,heatmapTraceSamplers} from './heatmap.mjs';
+import {excludeHeatmapRoads} from './heatmap-roads.mjs';
 
 const PALETTES={bluered:['#2145db','#ef3434'],hot:['#6d122c','#ef7d14','#fff0a0'],mobileblue:['#203fb5','#3ecbff'],purple:['#40277c','#d28aff'],orange:['#ba4512','#ffbd59'],gray:['#444444','#dddddd']};
 export const PROCESSED_TILE_SIZE=512;
@@ -15,7 +16,8 @@ export function heatmapTileWindow(heat,x,y) {
   }
   return {z:HEATMAP_ZOOM,minX,minY,columns,rows,tileSize:512,data,source:heat.source,activity:heat.activity,revision:heat.revision};
 }
-export function processedHeatmapPixels(heat,x,y,color='orange') {
+export function processedHeatmapPixels(heat,x,y,color='orange',{roads,roadBufferMetres}={}) {
+  if(roads!=null)heat=excludeHeatmapRoads(heat,roads,{bufferMetres:roadBufferMetres??30}).heat;
   const palette=(PALETTES[color]||PALETTES.orange).map(hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)));
   const {travel}=heatmapTraceSamplers(heat),pixels=new Uint8ClampedArray(512*512*4);
   const world=2*Math.PI*6378137,step=world/(2**HEATMAP_ZOOM*512);
@@ -25,6 +27,24 @@ export function processedHeatmapPixels(heat,x,y,color='orange') {
     const pos=value*(palette.length-1),a=Math.min(palette.length-2,Math.floor(pos)),f=pos-a,index=(row*512+col)*4;
     for(let channel=0;channel<3;channel++)pixels[index+channel]=Math.round(palette[a][channel]*(1-f)+palette[a+1][channel]*f);
     pixels[index+3]=Math.round(value*255);
+  }
+  return pixels;
+}
+
+// The Original display composites this exact exclusion mask over the selected
+// source palette. A worker handles one bounded native tile window; no main-
+// thread study copy is needed. Max-alpha downsampling conservatively hides a
+// whole overview pixel if it mixes excluded and retained native cells, because
+// the original tile's combined colour cannot be separated into those sources.
+export function roadHeatmapMaskPixels(heat,x,y,{roads,roadBufferMetres=30}={}) {
+  if(!heat||!Number.isInteger(x)||!Number.isInteger(y)||x<heat.minX||y<heat.minY||x>=heat.minX+heat.columns||y>=heat.minY+heat.rows)throw new Error('Road mask tile is outside the heatmap');
+  const masked=excludeHeatmapRoads(heat,roads,{bufferMetres:roadBufferMetres}).heat;
+  const pixels=new Uint8ClampedArray(512*512*4),excluded=masked.excludedPixels;
+  if(!excluded)return pixels;
+  const width=masked.columns*512,left=(x-masked.minX)*512,top=(y-masked.minY)*512;
+  for(let row=0;row<512;row++)for(let col=0;col<512;col++) {
+    const index=(top+row)*width+left+col;
+    if(excluded[index>>>3]&(1<<(index&7)))pixels[(row*512+col)*4+3]=255;
   }
   return pixels;
 }

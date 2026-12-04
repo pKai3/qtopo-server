@@ -4,11 +4,11 @@ import {attachOverlayControls,attachHeatmapControls,attachLayerOpacity} from './
 import {copyIcon} from './copy-icon.mjs';
 import {heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from './vendor/maplibre-gl.mjs';
-import {fetchTrails} from './trails.mjs';
+import {fetchTrails,heatmapRoadBounds} from './trails.mjs';
 import {fetchStreams} from './streams.mjs';
 import {fetchIntermittentWater} from './intermittent-water.mjs';
 import {fetchVegetation} from './vegetation.mjs';
-import {fetchHeatmap} from './heatmap.mjs';
+import {fetchHeatmap,HEATMAP_ZOOM} from './heatmap.mjs';
 import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
 import { reviewPath } from './urls.mjs';
 import {createStudyCacheTracker,studyCacheFetch} from './study-cache.mjs';
@@ -21,8 +21,9 @@ import { createAttemptQueue, routeSearchProgress } from './attempts.mjs';
 import { createRecordedScoreQueue } from './recorded-score.mjs';
 import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarningMessages, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
 import {createPendingRouteAnimation} from './pending-route.mjs';
-import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
-import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData } from './routing-mode.mjs';
+import { SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
+import {renderCostRows,createCostComparison} from './cost-breakdown.mjs';
+import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData, routingTrailRequest } from './routing-mode.mjs';
 import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, routeAttemptProfile, createElevationChart } from './profile.mjs';
@@ -47,6 +48,7 @@ import {createRoutingConsiderations,excludeUnavailableConsiderations} from './ro
 import {loadCopernicusInput,releaseCopernicusInput,satelliteRoutingEnabled,copernicusInputSettings} from './routing-input.mjs';
 
 const $ = id => document.getElementById(id);
+const costComparison=createCostComparison($('route-cost-chart'),{onChange:()=>renderAttempts()});
 const sidebarTabs=attachSidebarTabs();
 const empty = () => ({ type: 'FeatureCollection', features: [] });
 const feature = (geometry, properties = {}) => ({ type: 'Feature', geometry, properties });
@@ -568,9 +570,9 @@ function recordingStats(start,end) {
 }
 function loadRoutePreferences() {
   const c=state.c,data=state.data,settings=state.review.routing;
-  const fetchImpl=studyCacheFetch(c.id);
-  for(const [kind,enabled]of [['trails',state.review.routing.useTrails],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap]]) {
-    const key=kind==='heatmap'?heatmapInputKey(settings):kind==='trails'?`trails:${!!settings.includeRoads}`:kind;
+  const fetchImpl=studyCacheFetch(c.id),trailRequest=routingTrailRequest(settings);
+  for(const [kind,enabled]of [['trails',routingTrailRequest(state.review.routing).enabled],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap]]) {
+    const key=kind==='heatmap'?heatmapInputKey(settings):kind==='trails'?trailRequest.key:kind;
     if(data[kind+'Key']!==key){data[kind+'Key']=key;data[kind+'Status']=undefined;}
     if(!enabled||data[kind+'Status']==='ready'||data[kind+'Status']==='error')continue;
     if(data[kind+'Status']==='loading')continue;
@@ -579,13 +581,13 @@ function loadRoutePreferences() {
     const load=kind!=='heatmap'?(state.manifest.application?.qtopo?providerFor([(c.bounds[0]+c.bounds[2])/2,(c.bounds[1]+c.bounds[3])/2]):Promise.resolve(null)).then(provider=>{
       data.routingProvider=provider;data.routingProviderKnown=true;
       if(kind==='intermittentWater')return fetchIntermittentWater(c.bounds,provider,{onProgress,fetchImpl});
-      if(!['qld','nsw','canada'].includes(provider))throw new Error(`Mapped ${kind} is unavailable for this basemap.`);
-      return (kind==='vegetation'?fetchVegetation:kind==='streams'?fetchStreams:fetchTrails)(c.bounds,provider,{onProgress,includeRoads:settings.includeRoads,fetchImpl});
+      if(!['qld','nsw','canada'].includes(provider))throw new Error(kind==='trails'&&trailRequest.roadExclusion?'Mapped roads are unavailable for this basemap. Turn off Strava road exclusion to route.':`Mapped ${kind} is unavailable for this basemap.`);
+      return (kind==='vegetation'?fetchVegetation:kind==='streams'?fetchStreams:fetchTrails)(kind==='trails'&&trailRequest.roadExclusion?heatmapRoadBounds(c.bounds,HEATMAP_ZOOM):c.bounds,provider,{onProgress,includeRoads:trailRequest.includeRoads,roadExclusion:trailRequest.roadExclusion,fetchImpl});
     }):processedHeatmap?.heatmapFor(caseDataKey(c),settings.heatmapActivity,settings.heatmapSource,settings.heatmapRevision)
       ||fetchHeatmap(c.bounds,{onProgress,activity:settings.heatmapActivity,source:settings.heatmapSource,revision:settings.heatmapRevision,fetchImpl});
     data[kind+'Promise']=load;
     load.then(value=>{if(data[kind+'Key']!==key)return;data[kind]=value;data[kind+'Status']='ready';data.preferenceRevision++;if(['vegetation','intermittentWater'].includes(kind)){data.cacheBytes=(data.cacheBytes||0)+(value.cacheBytes||0);if(state.c)trimDataCache();}}).catch(error=>{if(data[kind+'Key']!==key)return;data[kind+'Status']='error';data[kind+'Error']=error.message;})
-      .finally(()=>{if(state.data===data&&state.ready){renderWeightControls();updateAttempts();renderAttempts();}});
+      .finally(()=>{if(state.data===data&&state.ready){renderWeightControls();updateAttempts();renderAttempts();if(kind==='trails'||kind==='heatmap')void applyMapOverlays();}});
   }
   loadCopernicusInput(data,{bounds:c.bounds,settings,selection:copernicusInputSettings(overlayControls?.value),fetchImpl,
     source:overlayCatalog?.satelliteSources?.find(source=>source.id==='copernicus'),
@@ -598,7 +600,7 @@ function loadRoutePreferences() {
 function preferenceMessage() {
   const data=state.data;if(!data)return '';
   if(state.review.routing.useGlaciers&&!data.glaciers)return 'Glacier data is unavailable. Prepare this study again or turn off the glacier consideration.';
-  const requested=[['vegetation',state.review.routing.useVegetation,'Mapped vegetation'],['trails',state.review.routing.useTrails,'Mapped trails'],['streams',state.review.routing.useStreamCrossings,'Mapped streams'],['intermittentWater',state.review.routing.useIntermittentWater,'Intermittent water'],['heatmap',state.review.routing.useHeatmap,'Strava heatmap'],['copernicus',satelliteRoutingEnabled(state.review.routing),'Copernicus routing data']].filter(([,enabled])=>enabled);
+  const requested=[['vegetation',state.review.routing.useVegetation,'Mapped vegetation'],['trails',routingTrailRequest(state.review.routing).enabled,state.review.routing.heatmapExcludeRoads?'Mapped trails and roads':'Mapped trails'],['streams',state.review.routing.useStreamCrossings,'Mapped streams'],['intermittentWater',state.review.routing.useIntermittentWater,'Tidal areas'],['heatmap',state.review.routing.useHeatmap,'Strava heatmap'],['copernicus',satelliteRoutingEnabled(state.review.routing),'Copernicus routing data']].filter(([,enabled])=>enabled);
   return requested.filter(([key])=>['loading','error'].includes(data[key+'Status'])).map(([key,,label])=>data[key+'Status']==='error'?data[key+'Error']:`Loading ${label.toLowerCase()} · ${data[key+'Progress']||'starting…'}`).join(' · ');
 }
 function renderWaterDetails() {
@@ -775,12 +777,13 @@ async function applyMapOverlays() {
   if(!map?.getStyle()||!overlays||!overlayControls)return;
   const settings=basemapDisplayOverlays(routingBasemapProvider(),overlayControls.value),local=settings.hillshade==='compute'&&state.applicationMode!=='map';
   if(map.getLayer('relief')){map.setLayoutProperty('relief','visibility',local?'visible':'none');map.setPaintProperty('relief','raster-opacity',settings.hillshadeOpacity*.7);}
-  const processed=settings.heatmapView==='processed';
+  const processed=settings.heatmapView==='processed',routing=state.review?.routing;
+  const roadFilter=state.ready&&state.c&&routing?.useHeatmap&&routing.heatmapExcludeRoads?{bufferMetres:routing.heatmapRoadBufferMetres,roads:state.data?.trailsStatus==='ready'&&state.data.trailsKey===routingTrailRequest(routing).key?state.data.trails:null}:null;
   const heat=state.data&&state.data.heatmapKey===heatmapInputKey(settings)?(state.data.heatmapStatus==='ready'?state.data.heatmap:state.data.heatmapStatus==='loading'?state.data.heatmapPromise:null):null;
-  processedHeatmap?.update(settings,state.ready&&state.c?{key:caseDataKey(state.c),bounds:state.c.bounds,heat}:{});
+  processedHeatmap?.update(settings,state.ready&&state.c?{key:caseDataKey(state.c),bounds:state.c.bounds,heat,roadFilter}:{});
   // Keep the saved Study DEM choice while its image is preparing. A global
   // hillshade supplies context until refreshDisplay installs the local image.
-  try{await overlays.update({...settings,provider:routingBasemapProvider().id,profiles:overlayCatalog?.profiles,heatmapSources:overlayCatalog?.heatmapSources,satelliteSources:overlayCatalog?.satelliteSources,heatmap:settings.heatmap&&!processed,hillshade:local?(map.getLayer('relief')?'off':'light'):settings.hillshade,heatmapBeforeId:map.getLayer('boundary')?'boundary':undefined});}
+  try{await overlays.update({...settings,provider:routingBasemapProvider().id,profiles:overlayCatalog?.profiles,heatmapSources:overlayCatalog?.heatmapSources,satelliteSources:overlayCatalog?.satelliteSources,heatmap:settings.heatmap&&!processed&&!roadFilter,hillshade:local?(map.getLayer('relief')?'off':'light'):settings.hillshade,heatmapBeforeId:map.getLayer('boundary')?'boundary':undefined});}
   catch(error){notice(error.message,true);}
   syncRoutingEvidence();syncRoutingOverlayVisibility();syncApplicationLayers();
 }
@@ -1085,12 +1088,12 @@ function attemptBeingEdited(id) { return drag&&(drag.boundary||drag.waypointId)&
 function renderRouteStatus(result,preparing) {
   const box=$('route-status'),pending=preferenceMessage(),failed=!!result&&!['ok','queued','running'].includes(result.status);
   box.hidden=!state.ready||studyEditor.previewing||!!preparing;
-  const prefError=[['trails',state.review.routing.useTrails],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap],['copernicus',satelliteRoutingEnabled(state.review.routing)]].some(([k,enabled])=>enabled&&state.data[k+'Status']==='error')||(state.review.routing.useGlaciers&&!state.data.glaciers);
+  const prefError=[['trails',routingTrailRequest(state.review.routing).enabled],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap],['copernicus',satelliteRoutingEnabled(state.review.routing)]].some(([k,enabled])=>enabled&&state.data[k+'Status']==='error')||(state.review.routing.useGlaciers&&!state.data.glaciers);
   box.classList.toggle('error',failed||prefError);
   const selectedMode=routingMode(state.review.routing).label;
   const completedMode=result?.assumptions?routingMode({useTrails:result.assumptions.trails?.enabled===true,useHeatmap:result.assumptions.heatmap?.enabled===true}).label:selectedMode;
   const used=result?.assumptions?.environment;
-  const evidence=[used?.copernicus?.waterEnabled?'satellite water':null,result?.assumptions?.intermittentWater?.enabled&&result.assumptions.intermittentWater.available?'intermittent water':null,used?.copernicus?.vegetationEnabled?'vegetation':null,used?.glaciers?.enabled?'glaciers':null,used?.vegetation?.enabled?'mapped vegetation':null,used?.copernicus?.snowEnabled?'snow/ice':null,result?.assumptions?.streamCrossings?.enabled?'stream crossings':null].filter(Boolean);
+  const evidence=[used?.copernicus?.waterEnabled?'satellite water':null,result?.assumptions?.intermittentWater?.enabled&&result.assumptions.intermittentWater.available?'tidal areas':null,used?.copernicus?.vegetationEnabled?'vegetation':null,used?.glaciers?.enabled?'glaciers':null,used?.vegetation?.enabled?'mapped vegetation':null,used?.copernicus?.snowEnabled?'snow/ice':null,result?.assumptions?.streamCrossings?.enabled?'stream crossings':null].filter(Boolean);
   const modeWithEvidence=evidence.length?`${completedMode==='Terrain only'?'Terrain':completedMode} + ${evidence.join(' + ')}`:completedMode;
   const costPerKm=Number.isFinite(result?.metrics?.cost)&&result.metrics.length>0?Math.round(result.metrics.cost*1000/result.metrics.length).toLocaleString():'—';
   $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?routeAnchorMessage(result,section()?.waypoints.length??0):result?.status==='ok'?`Route ready · ${modeWithEvidence} · ${(result.metrics.length/1000).toFixed(2)} km`:result?.status==='running'?`Calculating route · ${selectedMode}…`:result?.status==='queued'&&result.message?result.message:section()?`Queued for routing · ${selectedMode}…`:'Select a section to route.');
@@ -1121,17 +1124,14 @@ $('route-status-retry').onclick=()=>{
 function renderCostBreakdown(id,metrics) {
   const body=$(id),breakdown=metrics?.breakdown||{};
   body.closest('table').hidden=!Object.keys(breakdown).length;
-  const values=Object.entries(breakdown).map(([key,value])=>[WEIGHT_FIELDS.find(field=>field.key===key)?.label||({copernicusUnknown:'Satellite data unknown'})[key]||key,value]);
-  if(Number.isFinite(metrics?.cost))values.push(['Total',metrics.cost]);
-  body.replaceChildren(...values.map(([label,value],index)=>{
-    const row=document.createElement('tr');
-    if(label==='Total'&&index===values.length-1)row.className='cost-total';
-    for(const text of [label,Number.isFinite(value)?Math.round(value).toLocaleString():'—']){const cell=document.createElement('td');cell.textContent=text;row.append(cell);}
-    return row;
-  }));
+  renderCostRows(body,metrics);
 }
 function renderRouteComparison(s,result,waiting) {
   const rows=[],hasRecording=!!(s&&state.data.recording),proposed=!waiting&&result?.status==='ok'?result:null;
+  const comparisonKey=JSON.stringify([state.c.id,s?.id]),recordedScore=hasRecording&&!waiting?recordedScores.result(s.id):null;
+  costComparison.update({key:comparisonKey,settings:state.review.routing,
+    proposed:proposed?{metrics:proposed.verifiedTerrainMetrics||proposed.metrics,partial:!!proposed.overrides?.length}:null,
+    recorded:recordedScore?.metrics?{metrics:recordedScore.metrics,feasible:recordedScore.feasible}:null});
   $('recorded-cost-panel').hidden=!hasRecording;
   if(hasRecording) {
     const score=waiting?null:recordedScores.result(s.id),recorded={...recordingStats(s.start,s.end)};
@@ -1144,6 +1144,8 @@ function renderRouteComparison(s,result,waiting) {
   }
   if(s)rows.push(['Proposed Route',proposed?{...calculatedStats(proposed),cost:proposed.metrics.cost}:null,
     !!waiting||!result||['queued','running'].includes(result.status)]);
+  const held=costComparison.heldFor(comparisonKey);
+  if(held)rows.push([held.partial?'Kept result (partial)':'Kept result',held.metrics,false]);
   $('attempt-comparison').hidden=!rows.length;
   $('attempt-comparison').querySelector('tbody').replaceChildren(...rows.map(([label,stats,pending])=>{
     const row=document.createElement('tr');
@@ -1222,7 +1224,7 @@ function routingConsiderationAvailability() {
   const satellitePending=!overlayCatalog||satellite?.pending||satellite?.refreshFailed||satellite?.available===false&&!!satellite.acquisitionUrl;
   return {
     water:{available:c?!!c.water:undefined,hint:'Mapped water data is not available for this study.'},
-    intermittentWater:{available:data?.routingProviderKnown?data.routingProvider==='canada':state.manifest?.application?.qtopo===false?false:undefined,hint:'Mapped intermittent water is only available for the Canadian basemap.'},
+    intermittentWater:{available:data?.routingProviderKnown?data.routingProvider==='canada':state.manifest?.application?.qtopo===false?false:undefined,hint:'Tidal areas are only available for the Canadian basemap.'},
     vegetation:{available:supported,hint:'Mapped vegetation is not supported by this study’s basemap.'},
     trails:{available:supported,hint:'Mapped trails are not supported by this study’s basemap.'},
     streams:{available:supported,hint:'Mapped streams are not supported by this study’s basemap.'},
@@ -1240,8 +1242,9 @@ function enforceRoutingAvailability() {
 function renderHeatmapIntegrationControls() {
   const settings=state.review.routing;
   $('routing-heatmap-integration').checked=settings.heatmapAreaIntegration;
+  $('routing-heatmap-integration').disabled=!settings.useHeatmap;
   for(const id of ['routing-heatmap-integration-width','routing-heatmap-integration-width-slider']) {
-    $(id).value=settings.heatmapIntegrationWidthMetres;$(id).disabled=!settings.heatmapAreaIntegration;
+    $(id).value=settings.heatmapIntegrationWidthMetres;$(id).disabled=!settings.useHeatmap||!settings.heatmapAreaIntegration;
   }
   const input=heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing)==='processed'?'Processed':'Original';
   $('routing-heatmap-integration-help').textContent=`${input} heat · ${settings.heatmapIntegrationWidthMetres/2} m each side · costs only`;
@@ -1268,7 +1271,7 @@ function renderWeightControls() {
     limit.onchange=()=>apply(limit);slider.oninput=()=>apply(slider);
   }
   $('consider-show-all').checked=evidenceDisplay.all!==false;
-  considerationControls??=createRoutingConsiderations($('weight-controls'),{sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onUnavailable:message=>notice(message,false,true),onDisplayChange:(key,value)=>{
+  considerationControls??=createRoutingConsiderations($('weight-controls'),{heatmapIntegration:$('routing-heatmap-integration').closest('.consideration-card'),smoothing:$('smooth-attempt').closest('.smoothing-settings'),sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onUnavailable:message=>notice(message,false,true),onDisplayChange:(key,value)=>{
     if(key==='heatmap'){showRoutingHeatmap(value);renderWeightControls();return;}
     evidenceDisplay=evidenceDisplaySettings({...evidenceDisplay,[key]:value});
     try{localStorage.setItem('qtopo-routing-evidence-display',JSON.stringify(evidenceDisplay));}catch{}
@@ -1886,7 +1889,7 @@ async function start() {
     if(message)notice(message,true);
     else if($('notice').textContent===heatmapNotice)notice('');
     heatmapNotice=message;
-  }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);routingHeatmapControls?.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
+  }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{fetchImpl:(url,options)=>studyCacheFetch(activeCacheStudy())(url,options),loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);routingHeatmapControls?.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
   routingEvidence=createRoutingEvidenceDisplay(map,{onStatus:renderEvidenceKey});
   if(state.manifest.application?.qtopo){const {createSharedMapExtras}=await import('/shared-map-extras.mjs');
   sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),getView:()=>{

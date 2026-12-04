@@ -6,6 +6,7 @@ import {heatStateLimit,heatStateMemoryBytes} from './heat-state-index.mjs';
 import {copernicusInputBytes} from './environmental-costs.mjs';
 import {streamInputBytes,createStreamCrossings} from './streams.mjs';
 import {intermittentWaterInputBytes} from './intermittent-water.mjs';
+import {heatmapRoadExclusionBytes} from './heatmap-roads.mjs';
 
 const MiB = 1024 * 1024;
 const LEG_CACHE_BYTES = 32 * MiB;
@@ -31,7 +32,8 @@ export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCo
   // Sustained trace following adds a bounded sparse search-state/transition
   // reserve and a one-byte direction memo per heat pixel.
   const heatCommitment=settings.useHeatmap&&(settings.weights?.leaveHeatmap??100)>0;
-  const baseWorkerBytes = Math.min(nodes,DENSE_SEARCH_NODES) * 192 + 32 * MiB + SWITCHBACK_CACHE_BYTES + heatmapBytes * (heatCommitment?4:3) + copernicusBytes + (settings.useStreamCrossings?streamBytes:0) + (settings.useIntermittentWater!==false?intermittentWaterBytes:0);
+  const roadMaskBytes=settings.useHeatmap&&settings.heatmapExcludeRoads?heatmapRoadExclusionBytes(heatmapBytes):0;
+  const baseWorkerBytes = Math.min(nodes,DENSE_SEARCH_NODES) * 192 + 32 * MiB + SWITCHBACK_CACHE_BYTES + heatmapBytes * (heatCommitment?4:3) + roadMaskBytes + copernicusBytes + (settings.useStreamCrossings?streamBytes:0) + (settings.useIntermittentWater!==false?intermittentWaterBytes:0);
   reservedBytes=Number.isFinite(reservedBytes)?Math.max(0,reservedBytes):0;
   retainedBytes=Number.isFinite(retainedBytes)?Math.max(0,retainedBytes):0;
   let maxHeatStates=heatCommitment?heatStateLimit(nodes,settings.maxHeatStates):0;

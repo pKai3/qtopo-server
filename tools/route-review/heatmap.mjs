@@ -16,6 +16,7 @@ export const isHeatmapTrace=(strength,source)=>strength>0&&strength>=heatmapTrac
 export const HEATMAP_CENTER_THRESHOLD=Math.cbrt(.1);
 export const HEATMAP_STRONG_THRESHOLD=Math.cbrt(.85);
 export const HEATMAP_REFERENCE_WIDTH_PIXELS=4;
+export const HEATMAP_CENTER_FREE_METRES=5;
 // Sixteen native-pixel search steps are about 34 m in QLD. Both raw ends
 // must have aligned outward continuation and no continued line into the gap.
 // Inferred pixels never become anchors, so repeated sampling cannot grow gaps.
@@ -77,10 +78,14 @@ export function heatmapSampler(heat) {
   if(!heat)return ()=>0;
   const {z,minX,minY,columns,rows,tileSize,data}=heat,width=columns*tileSize,height=rows*tileSize;
   if(z!==HEATMAP_ZOOM||tileSize!==512||![minX,minY,columns,rows].every(Number.isInteger)||minX<0||minY<0||columns<1||rows<1||minX+columns>2**z||minY+rows>2**z||columns*rows>512||!(data instanceof Uint8Array)||data.length!==width*height)throw new Error('Invalid routing heatmap');
+  const excluded=heat.excludedPixels;
+  if(excluded!==undefined&&(!(excluded instanceof Uint8Array)||excluded.length!==Math.ceil(data.length/8)))throw new Error('Invalid heatmap road exclusion mask');
   const world=2*Math.PI*6378137,scale=2**z*tileSize/world;
   return (x,y)=>{
     const px=Math.floor((x+world/2)*scale-minX*tileSize),py=Math.floor((world/2-y)*scale-minY*tileSize);
-    return px>=0&&py>=0&&px<width&&py<height?heatStrength(data[py*width+px]):0;
+    if(px<0||py<0||px>=width||py>=height)return 0;
+    const index=py*width+px;
+    return excluded&&(excluded[index>>>3]&(1<<(index&7)))?0:heatStrength(data[index]);
   };
 }
 
@@ -107,6 +112,22 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
   const raw=heatmapSampler(heat);
   if(!heat)return {raw,travel:raw,center:raw,direction:()=>-1,hasHeat:false};
   const {minX,minY,columns,rows,tileSize,data,z}=heat,width=columns*tileSize,height=rows*tileSize;
+  const excluded=heat.excludedPixels;
+  const excludedAt=(x,y)=>excluded&&x>=0&&y>=0&&x<width&&y<height&&(excluded[(y*width+x)>>>3]&(1<<((y*width+x)&7)));
+  function crossesExclusion(a,b) {
+    const dx=b.x-a.x,dy=b.y-a.y,sx=Math.sign(dx),sy=Math.sign(dy);
+    let x=a.x,y=a.y;
+    const stepX=dx?1/Math.abs(dx):Infinity,stepY=dy?1/Math.abs(dy):Infinity;
+    let tx=stepX*.5,ty=stepY*.5;
+    while(true) {
+      if(excludedAt(x,y))return true;
+      const next=Math.min(tx,ty);if(next>1)return false;
+      const crossX=tx<=next+1e-12,crossY=ty<=next+1e-12;
+      // A diagonal touching a marked cell corner cannot bridge that barrier.
+      if(crossX&&crossY&&(excludedAt(x+sx,y)||excludedAt(x,y+sy)))return true;
+      if(crossX){x+=sx;tx+=stepX;}if(crossY){y+=sy;ty+=stepY;}
+    }
+  }
   let hasHeat=false;
   for(let i=0;i<data.length;i++)if(data[i]){hasHeat=true;break;}
   if(!hasHeat)return {raw,travel:raw,center:()=>0,direction:()=>-1,hasHeat:false};
@@ -120,6 +141,12 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
   // Fixed direct-mapped raw-analysis cache: 256 KiB, independent of study area.
   // It avoids recalculating anchor geometry without another byte per pixel.
   const baseKeys=new Uint32Array(32768),baseValues=new Uint32Array(32768);
+  // Fixed 256 KiB geometry cache, not additional storage per heat pixel. Keep
+  // signed offsets/widths so the free zone is applied at the actual query
+  // position, rather than interpolating positive costs into the free zone.
+  const baseMeans=new Float32Array(32768),baseSpreads=new Float32Array(32768);
+  const world=2*Math.PI*6378137,scale=2**z*tileSize/world;
+  const groundPixel=y=>6371008.8/6378137/Math.cosh((world/2-(minY*tileSize+y+.5)/scale)/6378137)/scale;
   // Skip the continuity scan over empty terrain and unchanged plateaus. One
   // byte per 32×32 block adds at most 128 KiB for the largest supported study.
   const blockSize=32,blockColumns=Math.ceil(width/blockSize),blockMax=new Uint8Array(blockColumns*Math.ceil(height/blockSize));
@@ -165,7 +192,7 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
     const index=y*width+x,slot=(index^(index>>>15))&32767;
     if(baseKeys[slot]===index+1)return baseValues[slot];
     if(!data[index])return (5<<16)|1;
-    let bestRank=Infinity,bestCenter=0,bestTravel=0,bestDirection=5,validAxes=0,minSpread=Infinity,maxSpread=0;
+    let bestRank=Infinity,bestCenter=0,bestMean=0,bestSpread=0,bestTravel=0,bestDirection=5,validAxes=0,minSpread=Infinity,maxSpread=0;
     for(let axisIndex=0;axisIndex<axes.length;axisIndex++) {
       const [vx,vy]=axes[axisIndex];
       let complete=true;
@@ -205,7 +232,8 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
       if(contains){validAxes++;minSpread=Math.min(minSpread,spread);maxSpread=Math.max(maxSpread,spread);}
       const rank=spread+(contains?0:radius+Math.abs(mean));
       if(rank<bestRank){
-        bestRank=rank;bestCenter=Math.min(2,Math.max(0,Math.abs(mean)-.35)/Math.max(1,spread));
+        bestRank=rank;bestMean=mean;bestSpread=Math.max(1,spread);
+        bestCenter=Math.min(2,Math.max(0,Math.abs(mean)-HEATMAP_CENTER_FREE_METRES/groundPixel(y))/bestSpread);
         bestDirection=contains?(Math.min(31,Math.round(Math.abs(mean)*2))<<3)|(axisIndex+1):5;
         const background=Math.max(linear[left],linear[right]),peakHeight=linear[peak]-background;
         let opacityMass=0;
@@ -264,6 +292,7 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
     // penalty would make a one-pixel sampling offset costlier than bare bush.
     const centre=!thin&&travel/255>=HEATMAP_CENTER_THRESHOLD?bestCenter:0;
     const result=(fineTangent<<26)|(traceAxis?1<<24:0)|(traceAxis&&thin?1<<25:0)|(bestDirection<<16)|(travel<<8)|(1+Math.round(127*centre));
+    baseMeans[slot]=bestMean;baseSpreads[slot]=!thin&&travel/255>=HEATMAP_CENTER_THRESHOLD?bestSpread:0;
     baseKeys[slot]=index+1;baseValues[slot]=result;return result;
   }
   const tangents=Array.from({length:16},(_,i)=>[Math.cos(i*Math.PI/16),Math.sin(i*Math.PI/16)]);
@@ -365,7 +394,7 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
     return result;
   }
   function score(x,y) {
-    if(!inside(x,y))return 1;
+    if(!inside(x,y)||excludedAt(x,y))return 1;
     const index=y*width+x;if(cache[index])return cache[index];
     let result=baseScore(x,y),travel=(result>>>8)&255;
     // Original input keeps the measured scalar unchanged. Transverse centre
@@ -391,13 +420,16 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
       if(!left||!right||left.d+right.d>HEATMAP_MAX_GAP_PIXELS)continue;
       const dx=right.x-left.x,dy=right.y-left.y,length=Math.hypot(dx,dy);
       if(!length||length>HEATMAP_MAX_GAP_PIXELS+1||!aligned(left.value,dx/length,dy/length)||!aligned(right.value,dx/length,dy/length))continue;
+      // An explicitly excluded road corridor is not a missing-pixel gap.
+      // Never let the legacy connector infer heat across its marked cells.
+      if(excluded&&crossesExclusion(left,right))continue;
       const distance=Math.abs((x-left.x)*dy-(y-left.y)*dx)/length;
       const candidate=Math.round(Math.min((left.value>>>8)&255,(right.value>>>8)&255)*(1-.12*distance));
       if(candidate<=travel)continue;
       if(betweenArms(x,y,left.value,Math.min(data[left.y*width+left.x],data[right.y*width+right.x])))continue;
       travel=candidate;
       const thin=(left.value&(1<<25))&&(right.value&(1<<25));
-      const centre=!thin&&travel/255>=HEATMAP_CENTER_THRESHOLD?Math.min(255,Math.round(((left.value&255)*right.d+(right.value&255)*left.d)/(left.d+right.d)+127*.65*distance)):1;
+      const centre=!thin&&travel/255>=HEATMAP_CENTER_THRESHOLD?Math.min(255,Math.round(((left.value&255)*right.d+(right.value&255)*left.d)/(left.d+right.d)+127*.65*Math.max(0,distance-HEATMAP_CENTER_FREE_METRES/groundPixel(y)))):1;
       const nearest=left.d<=right.d?left.value:right.value;
       const direction=(nearest>>>16&7)|(Math.min(31,(nearest>>>19&31)+Math.round(2*distance))<<3);
       result=(direction<<16)|(travel<<8)|centre;
@@ -405,10 +437,18 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
     if(directionCache)directionCache[index]=result>>>16;
     cache[index]=result&65535;return cache[index];
   }
-  const world=2*Math.PI*6378137,scale=2**z*tileSize/world;
   const centerScore=(x,y)=>((score(x,y)&255)-1)/127;
   const center=(x,y)=>{
+    if(excludedAt(Math.floor((x+world/2)*scale-minX*tileSize),Math.floor((world/2-y)*scale-minY*tileSize)))return 0;
     const px=(x+world/2)*scale-minX*tileSize-.5,py=(world/2-y)*scale-minY*tileSize-.5;
+    const nx=Math.round(px),ny=Math.round(py);
+    if(inside(nx,ny)&&data[ny*width+nx]) {
+      const value=baseScore(nx,ny),axis=(value>>>16&7)-1,index=ny*width+nx,slot=(index^(index>>>15))&32767;
+      if(axis>=0&&axis<axes.length&&baseSpreads[slot]>0) {
+        const [vx,vy]=axes[axis],offset=Math.abs(baseMeans[slot]-(px-nx)*vx-(py-ny)*vy);
+        return Math.min(2,Math.max(0,offset-HEATMAP_CENTER_FREE_METRES/groundPixel(py))/baseSpreads[slot]);
+      }
+    }
     const ix=Math.floor(px),iy=Math.floor(py),fx=px-ix,fy=py-iy;
     return centerScore(ix,iy)*(1-fx)*(1-fy)+centerScore(ix+1,iy)*fx*(1-fy)+centerScore(ix,iy+1)*(1-fx)*fy+centerScore(ix+1,iy+1)*fx*fy;
   };
