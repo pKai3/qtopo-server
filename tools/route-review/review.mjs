@@ -1268,7 +1268,7 @@ function renderWeightControls() {
     limit.onchange=()=>apply(limit);slider.oninput=()=>apply(slider);
   }
   $('consider-show-all').checked=evidenceDisplay.all!==false;
-  considerationControls??=createRoutingConsiderations($('weight-controls'),{sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onUnavailable:message=>notice(message,false,true),onDisplayChange:(key,value)=>{
+  considerationControls??=createRoutingConsiderations($('weight-controls'),{heatmapOptions:$('routing-heatmap-options'),sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onUnavailable:message=>notice(message,false,true),onDisplayChange:(key,value)=>{
     if(key==='heatmap'){showRoutingHeatmap(value);renderWeightControls();return;}
     evidenceDisplay=evidenceDisplaySettings({...evidenceDisplay,[key]:value});
     try{localStorage.setItem('qtopo-routing-evidence-display',JSON.stringify(evidenceDisplay));}catch{}

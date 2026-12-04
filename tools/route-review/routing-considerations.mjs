@@ -8,11 +8,12 @@ const sources={
   copernicusSnow:{flag:'useCopernicusSnow',label:'Satellite snow / ice',availability:'satellite',display:'satelliteSnow'},
   trailCost:{flag:'useTrails',label:'Mapped trails',availability:'trails',display:'trails'},
   heatmapCost:{flag:'useHeatmap',label:'Strava heatmap',availability:'heatmap',display:'heatmap'},
+  heatmapDrop:{flag:'heatmapStrengthDrop',label:'Penalize strength drops',availability:'heatmap'},
   glaciers:{flag:'useGlaciers',label:'Glaciers',availability:'glaciers',display:'glaciers'},
   copernicusWater:{flag:'useCopernicusWater',label:'Satellite water',availability:'satellite',display:'satelliteWater'},
   copernicusVegetation:{flag:'useCopernicusVegetation',label:'Satellite vegetation',availability:'satellite',display:'satelliteVegetation'},
 };
-const parents={leaveTrail:'useTrails',leaveHeatmap:'useHeatmap',heatmapCenter:'useHeatmap'};
+const parents={leaveTrail:'useTrails',leaveHeatmap:'useHeatmap',heatmapCenter:'useHeatmap',heatmapDrop:'useHeatmap'};
 
 // Only confirmed unavailable sources are removed. An unresolved capability or
 // a transient download failure must not be mistaken for an absent layer.
@@ -36,8 +37,8 @@ const fieldGroups=[
 ];
 
 // Keep inputs mounted while values change so sliders retain pointer and keyboard focus.
-export function createRoutingConsiderations(container,{onChange,onError=()=>{},onUnavailable=onError,onDisplayChange=()=>{},sections={},afterSections={}}) {
-  const doc=container.ownerDocument,rows=[],margins=[],displays=[],remembered=new Map();
+export function createRoutingConsiderations(container,{onChange,onError=()=>{},onUnavailable=onError,onDisplayChange=()=>{},sections={},afterSections={},heatmapOptions}) {
+  const doc=container.ownerDocument,rows=[],margins=[],displays=[],curveButtons=[],remembered=new Map();
   let settings,availability={},display={};
   const element=(tag,className)=>{const node=doc.createElement(tag);if(className)node.className=className;return node;};
   const input=(type,id)=>{const node=element('input');node.type=type;node.id=id;return node;};
@@ -80,6 +81,18 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     row.append(label,slider,number);card.append(row);margins.push({row,number,slider,key,flag,availabilityKey});
   }
   let roads,trailVegetation,gradualExit,exitRefund;
+  function addHeatmapStrengthOptions(parent) {
+    const row=element('div','heatmap-options'),caption=element('div','overlay-heading'),group=element('div','overlay-segments');
+    row.id='routing-heatmap-strength';caption.textContent='Strength curve';
+    group.setAttribute('role','group');group.setAttribute('aria-label','Strava strength curve');
+    group.title='Apply after any band averaging. Square root and Fourth root give weaker heat more influence on travel and vegetation costs. Linear keeps the original strength. Recognition and slope checks use unchanged evidence.';
+    for(const [value,label]of [['linear','Linear'],['sqrt','Square root'],['fourth-root','Fourth root']]) {
+      const button=element('button');button.type='button';button.id=`heatmap-curve-${value}`;button.textContent=label;
+      button.onclick=()=>{if(!button.disabled)commit({...settings,heatmapStrengthCurve:value});};
+      group.append(button);curveButtons.push({button,value});
+    }
+    row.append(caption,group);parent.append(row);addField(parent,'heatmapDrop');
+  }
   function addHeatmapExitOptions(card) {
     const label=element('label','compact-check consideration-trail-options');
     gradualExit=input('checkbox','consider-heatmapGradualExit');
@@ -116,7 +129,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     status.id=`weight-status-${field.key}`;status.hidden=true;
     for(const control of [number,slider]) {
       control.min=field.min;control.max=field.max;control.step=field.step;
-      control.setAttribute('aria-label',`${labelText} ${['water','intermittentWater','copernicusWater'].includes(key)?'avoidance (%)':source&&key!=='streamCrossings'?'strength':'weight'}${control===slider?' slider':''}`);
+      control.setAttribute('aria-label',key==='heatmapDrop'?`Strength drop penalty${control===slider?' slider':''}`:`${labelText} ${['water','intermittentWater','copernicusWater'].includes(key)?'avoidance (%)':source&&key!=='streamCrossings'?'strength':'weight'}${control===slider?' slider':''}`);
       control.setAttribute('aria-describedby',`${help.id} ${status.id}`);
     }
     if(toggle) {
@@ -146,6 +159,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     const section=element('fieldset','consideration-group'),legend=element('legend'),grid=element('div','consideration-grid');
     section.id=`consideration-group-${group.id}`;legend.textContent=group.label;section.append(legend,grid);container.append(section);
     for(const node of sections[group.id]||[])if(node)grid.append(node);
+    if(group.id==='activity')addHeatmapStrengthOptions(heatmapOptions||grid);
     for(const key of group.fields)addField(grid,key);
     if(group.details) {
       const details=element('details','consideration-details'),summary=element('summary'),detailGrid=element('div','consideration-grid');
@@ -159,6 +173,10 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     roads.checked=settings.includeRoads===true;roads.disabled=settings.useTrails!==true||availability.trails?.available===false;
     gradualExit.checked=settings.heatmapGradualExit===true;gradualExit.disabled=settings.useHeatmap!==true||settings.weights.leaveHeatmap===0;
     exitRefund.checked=settings.heatmapExitRefund===true;exitRefund.disabled=gradualExit.disabled||!settings.heatmapGradualExit;
+    for(const {button,value} of curveButtons) {
+      button.setAttribute('aria-pressed',String(value===(settings.heatmapStrengthCurve??'linear')));
+      button.disabled=settings.useHeatmap!==true||availability.heatmap?.available===false;
+    }
     for(const control of Object.values(trailVegetation)){control.value=settings.trailVegetationPercent??0;control.disabled=roads.disabled;}
     for(const {field,source,row,number,slider,toggle,status,help} of rows) {
       const value=settings.weights[field.key];if(value>0)remembered.set(field.key,value);

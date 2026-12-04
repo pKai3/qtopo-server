@@ -1,7 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 
-async function harness() {
+async function harness({separateHeatmapOptions=false}={}) {
   const {createRoutingConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const nodes=new Map();
@@ -13,10 +13,10 @@ async function harness() {
     setAttribute(key,value){this.attributes[key]=value;}setCustomValidity(value){this.validity=value;}
   }
   let settings=routingSettings(),availability={glaciers:{available:true},satellite:{available:true}},display={};
-  const container=new Element('div'),changes=[],displayChanges=[],errors=[];
-  const controls=createRoutingConsiderations(container,{onChange(value){settings=routingSettings(value);changes.push(settings);controls.update(settings,availability,display);},onDisplayChange(key,value){display={...display,[key]:value};displayChanges.push({key,value});controls.update(settings,availability,display);},onError:message=>errors.push(message)});
+  const container=new Element('div'),heatmapOptions=separateHeatmapOptions?new Element('div'):undefined,changes=[],displayChanges=[],errors=[];
+  const controls=createRoutingConsiderations(container,{heatmapOptions,onChange(value){settings=routingSettings(value);changes.push(settings);controls.update(settings,availability,display);},onDisplayChange(key,value){display={...display,[key]:value};displayChanges.push({key,value});controls.update(settings,availability,display);},onError:message=>errors.push(message)});
   controls.update(settings,availability,display);
-  return {nodes,container,changes,displayChanges,errors,get settings(){return settings;},
+  return {nodes,container,heatmapOptions,changes,displayChanges,errors,get settings(){return settings;},
     update(value,available=availability,visible=display){settings=routingSettings(value);availability=available;display=visible;controls.update(settings,availability,display);},
     toggle(id,checked){const node=nodes.get(id);assert.ok(node,id);assert.equal(node.disabled===true,false,`${id} is enabled`);node.checked=checked;node.onchange();},
     input(id,value){const node=nodes.get(id);node.value=value;(node.type==='range'?node.oninput:node.onchange)();}};
@@ -209,4 +209,30 @@ test('gradual exits and optional refunds use settings changes without altering t
   assert.equal(h.settings.weights.leaveHeatmap,100);
   h.toggle('consider-leaveHeatmap',false);assert.equal(gradual.disabled,true);
   assert.equal(h.changes.length,5,'each checkbox edit follows the existing route settings callback');
+});
+
+test('strength curve and drop controls change routing settings independently and retain disabled choices',async()=>{
+  const h=await harness({separateHeatmapOptions:true}),button=value=>h.nodes.get(`heatmap-curve-${value}`),drop=h.nodes.get('consider-heatmapDrop');
+  assert.equal(button('linear').attributes['aria-pressed'],'true');assert.equal(button('sqrt').disabled,true);
+  button('sqrt').onclick();assert.equal(h.changes.length,0,'disabled curves cannot change routing');
+  assert.equal(drop.checked,false);assert.equal(drop.disabled,true);assert.equal(h.nodes.get('weight-heatmapDrop').value,200);
+  h.toggle('consider-heatmapCost',true);
+  const preserved={...h.settings},weights={...h.settings.weights};
+  button('sqrt').onclick();assert.equal(h.settings.heatmapStrengthCurve,'sqrt');assert.equal(button('sqrt').attributes['aria-pressed'],'true');
+  button('fourth-root').onclick();assert.equal(h.settings.heatmapStrengthCurve,'fourth-root');assert.deepEqual(h.settings.weights,weights);
+  for(const key of ['heatmapProcessing','heatmapSource','heatmapAreaIntegration','heatmapGradualExit','heatmapExitRefund','maxSlopeDegrees','maxRouteSlopeDegrees'])assert.equal(h.settings[key],preserved[key],key);
+  h.toggle('consider-heatmapDrop',true);assert.equal(h.settings.heatmapStrengthDrop,true);assert.equal(h.nodes.get('weight-heatmapDrop').disabled,false);
+  h.input('weight-slider-heatmapDrop','425');assert.equal(h.settings.weights.heatmapDrop,425);assert.equal(h.nodes.get('weight-heatmapDrop').value,425);
+  h.toggle('consider-heatmapDrop',false);assert.equal(h.settings.weights.heatmapDrop,425);assert.equal(h.nodes.get('weight-heatmapDrop').disabled,true);
+  h.toggle('consider-heatmapDrop',true);assert.equal(h.settings.weights.heatmapDrop,425);
+  const valid=h.settings;h.input('weight-heatmapDrop','-1');assert.equal(h.settings,valid);assert.equal(h.errors.length,1);
+  h.toggle('consider-heatmapCost',false);assert.equal(button('fourth-root').disabled,true);assert.equal(drop.disabled,true);assert.equal(h.settings.heatmapStrengthDrop,true);
+  h.toggle('consider-heatmapCost',true);assert.equal(button('fourth-root').disabled,false);assert.equal(drop.checked,true);assert.equal(h.settings.weights.heatmapDrop,425);
+  assert.equal(h.displayChanges.length,0,'trial controls never emit display-only changes');
+  assert.equal(h.changes.length,9,'each successful edit takes the existing route settings callback');
+  const descendants=node=>[node,...(node.children||[]).filter(child=>typeof child==='object').flatMap(descendants)];
+  assert.ok(descendants(h.heatmapOptions).includes(drop),'drop and curve controls mount with the existing heat input options');
+  assert.ok(descendants(h.heatmapOptions).includes(button('linear')));
+  const mountedButton=button('linear');h.update({...h.settings,heatmapStrengthCurve:'linear'});assert.equal(button('linear'),mountedButton,'render updates retain mounted controls');
+  assert.equal(button('linear').attributes['aria-pressed'],'true');
 });

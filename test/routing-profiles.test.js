@@ -4,6 +4,24 @@ const profiles = import('../tools/route-review/routing-profiles.mjs');
 const config = import('../tools/route-review/routing-config.mjs');
 const core = import('../tools/route-review/core.mjs');
 
+test('strength trials survive profile and review backups with safe legacy defaults',async()=>{
+  const {routingSettings}=await config,{routingProfileExport,readRoutingProfileExport}=await profiles;
+  const {emptyReview,validateReview}=await core,manifest={datasetId:'strength-trials',cases:[]};
+  for(const curve of ['linear','sqrt','fourth-root'])for(const enabled of [false,true]){
+    const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapStrengthCurve:curve,heatmapStrengthDrop:enabled,weights:{...routingSettings().weights,heatmapDrop:375}});
+    const profile={id:'trial',name:'Strava trial',settings};
+    assert.deepEqual(readRoutingProfileExport(JSON.parse(JSON.stringify(routingProfileExport([profile])))),[profile]);
+    const review=emptyReview(manifest);review.routing=settings;
+    assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest).routing,settings);
+    assert.equal(settings.heatmapStrengthCurve,curve);assert.equal(settings.heatmapStrengthDrop,enabled);
+  }
+  const legacy=routingSettings();delete legacy.heatmapStrengthCurve;delete legacy.heatmapStrengthDrop;delete legacy.weights.heatmapDrop;
+  const migrated=routingSettings(legacy);
+  assert.equal(migrated.heatmapStrengthCurve,'linear');assert.equal(migrated.heatmapStrengthDrop,false);assert.equal(migrated.weights.heatmapDrop,200);
+  for(const value of [null,'cube',0,{}])assert.throws(()=>routingSettings({...legacy,heatmapStrengthCurve:value}));
+  for(const value of [null,1,'true',{}])assert.throws(()=>routingSettings({...legacy,heatmapStrengthDrop:value}));
+});
+
 test('named routing profiles snapshot all preferences and can be updated without mutating the source', async () => {
   const {saveRoutingProfile} = await profiles, {routingSettings} = await config;
   const settings = routingSettings();

@@ -255,6 +255,7 @@ test('existing studies load bounded mapped vegetation through the native basemap
   const barney=await fetch(s.url+'/api/routing/vegetation/qld/plan?bounds=152.6473623930753,-28.30347941035842,152.73789344132206,-28.232602340671495');
   assert.equal(barney.status,200);assert.equal((await barney.json()).tiles.length,270,'Mt Barney keeps all detailed QLD tiles');
   assert.equal((await fetch(s.url+'/routing/vegetation.mjs')).status,200,'the browser loader is served by integrated routing');
+  assert.equal((await fetch(s.url+'/routing/heatmap-strength.mjs')).status,200,'routing workers can load strength trials');
 });
 
 test('routing trails reuse basemap tile files and Strava variants use bounded, distinct cached sources',async t=>{

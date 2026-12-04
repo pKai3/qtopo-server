@@ -144,7 +144,7 @@ The **Routing considerations** menu groups water/ice, vegetation, trails/activit
 
 Mapped and satellite water share a 0–100% avoidance scale. Below 100%, added cost is `ground metres × water signal × 100 × p / (100 − p)`, with `p` the percentage. Mapped water has binary signal; satellite water has graded signal. At 100%, any positive water signal blocks ordinary routing edges, including trails and strong heat. Mapped and satellite margins are independently adjustable from 0 to 200 ground metres, defaulting to zero. Each margin follows its source's soft/hard setting. Mapped boundaries use exact polygon intersections and latitude-corrected distance; satellite margins expand the nearest classified water signal on the retained pixel grid using a bounded Euclidean distance transform. Current SCL snow/ice classifications are excluded from satellite water; historical mapped glacier outlines do not suppress water detections. Missing/cloudy pixels do not seed margins but may carry a nearby-water margin and their separate uncertainty cost. Marked local anchor escapes and explicit straight-line overrides remain the only exceptions to hard water.
 
-Mapped glaciers and satellite SCL 11 snow/ice retain separate toggles, weights and displays. Their combined cost is `distance × max(mapped weight × mapped ice, satellite weight × satellite ice)`: enabled detections are binary, and overlap pays the higher weight once. Satellite snow includes seasonal snow. Mapped vegetation adds its weight per metre inside the polygon union; satellite vegetation is graded by NDVI. On mapped trails and optional included roads, both vegetation costs are multiplied by `trailVegetationPercent / 100` (0–100%, default 0 for existing behaviour). Strava additionally multiplies vegetation cost by `1 − trace strength`, reaching zero at full strength; water and ice costs are unaffected.
+Mapped glaciers and satellite SCL 11 snow/ice retain separate toggles, weights and displays. Their combined cost is `distance × max(mapped weight × mapped ice, satellite weight × satellite ice)`: enabled detections are binary, and overlap pays the higher weight once. Satellite snow includes seasonal snow. Mapped vegetation adds its weight per metre inside the polygon union; satellite vegetation is graded by NDVI. On mapped trails and optional included roads, both vegetation costs are multiplied by `trailVegetationPercent / 100` (0–100%, default 0 for existing behaviour). Strava additionally multiplies vegetation cost by one minus the selected, curved travel strength described below, reaching zero at full strength; water and ice costs are unaffected.
 
 Copernicus routing uses dated Sentinel-2 L2A classifications and indices, with their acquisition parameters retained in route assumptions. SCL water class 6 has full water strength; other clear pixels use `clamp((NDWI - 0.1) / 0.4, 0, 1)`. Vegetation uses `clamp((NDVI - 0.2) / 0.6, 0, 1)`. Mapped glacier outlines never suppress the current satellite water signal, including newly exposed meltwater lakes. SCL 11 is recognized snow/ice rather than water, vegetation or missing imagery. Cloud, shadow and missing pixels are explicitly unknown and add `min(2, 0.5 × enabled satellite weights)` per metre, with the vegetation share reduced by the same trail/Strava factor; they are not interpreted as clear ground. Route metrics separately retain observed, unknown and snow/ice lengths, plus observed coverage percentage. Exact polygon intersections and nearest-pixel intervals are evaluated consistently for search, connectors, smoothing and recorded-route scoring. These proxies do not establish glacier safety, water depth or vegetation passability.
 
@@ -230,6 +230,25 @@ centre/departure controls keep their selected input; slope exceptions still use
 raw evidence. Both the toggle and width are saved in reviews and profiles and
 recalculate routes when changed. New and older settings leave averaging off.
 
+**Strength curve** offers **Linear**, **Square root**, and **Fourth root** for
+travel and vegetation discounts. The curve is applied to the selected Original
+or Processed strength after band averaging, when averaging is enabled:
+`f(s) = s`, `sqrt(s)`, or `sqrt(sqrt(s))`, with `s` between 0 and 1. The root
+curves give weaker signals more influence; zero remains zero and one remains
+one. Linear is the default for new and older settings. This choice does not
+change the displayed heat, trace recognition, centre/departure history, water,
+or raw evidence used for slope exceptions.
+
+**Penalize strength drops** is a separate, opt-in routing cost. Its weight ranges
+from 0–2000 (default 200 when enabled) and charges each positive loss of
+transformed travel strength: `weight × max(0, previous strength − next strength)`.
+A drop from 0.8 to 0.3 therefore adds 100 at the default weight; moving toward
+stronger heat adds no drop cost. This applies along each segment; changing
+heading at a vertex does not add a separate fee. It is independent of the
+committed-trace exit penalty and does not change which segments are passable.
+The curve, drop toggle, and weight are saved in reviews and routing profiles,
+and edits recalculate the route. Disabling drops retains the selected weight.
+
 Processed travel strength starts at linear `alpha / 255`. A broad, faint trace can receive
 additional strength from its width: a bounded transverse section sums linear
 opacity above its local background and divides by a four-pixel reference width
@@ -250,15 +269,16 @@ parallel switchback arms are not connected. This is a local image heuristic,
 not evidence that a crossing is passable.
 
 Terrain travel components are multiplied by
-`1 - (1 - heatmapCost) * strength`, defaulting to **0.35** at full strength.
+`1 - (1 - heatmapCost) * f(strength)`, defaulting to **0.35** at full strength,
+where `f` is the selected strength curve (Linear by default).
 Centre preference is a separate penalty based on a contrast-weighted transverse
 centre. The exit penalty is armed only after roughly **24 m of longitudinal
 progress within 4 m of an inferred trace centre**. Trace eligibility uses at least
 **10%** of selected intensity for v19 and **any positive intensity** for v20.
 These are numeric signal thresholds, not probabilities that a trail exists.
 The same source-specific rule labels the route and protects continuous supported
-spans during smoothing. Empty signal remains off-trail. Travel discounts remain
-proportional to strength; lowering recognition does not boost raw heat or grant
+spans during smoothing. Empty signal remains off-trail. Travel discounts follow
+the selected strength curve; lowering recognition does not boost raw heat or grant
 new slope exceptions. Centre-cost eligibility is kept separately at its existing
 0.464 boundary to avoid adding new shoulder penalties to faint traces.
 
