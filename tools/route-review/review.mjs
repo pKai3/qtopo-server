@@ -21,7 +21,8 @@ import { createAttemptQueue, routeSearchProgress } from './attempts.mjs';
 import { createRecordedScoreQueue } from './recorded-score.mjs';
 import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarningMessages, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
 import {createPendingRouteAnimation} from './pending-route.mjs';
-import { WEIGHT_FIELDS, SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
+import { SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
+import {renderCostRows,createCostComparison} from './cost-breakdown.mjs';
 import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData, routingTrailRequest } from './routing-mode.mjs';
 import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
@@ -47,6 +48,7 @@ import {createRoutingConsiderations,excludeUnavailableConsiderations} from './ro
 import {loadCopernicusInput,releaseCopernicusInput,satelliteRoutingEnabled,copernicusInputSettings} from './routing-input.mjs';
 
 const $ = id => document.getElementById(id);
+const costComparison=createCostComparison($('route-cost-chart'),{onChange:()=>renderAttempts()});
 const sidebarTabs=attachSidebarTabs();
 const empty = () => ({ type: 'FeatureCollection', features: [] });
 const feature = (geometry, properties = {}) => ({ type: 'Feature', geometry, properties });
@@ -598,7 +600,7 @@ function loadRoutePreferences() {
 function preferenceMessage() {
   const data=state.data;if(!data)return '';
   if(state.review.routing.useGlaciers&&!data.glaciers)return 'Glacier data is unavailable. Prepare this study again or turn off the glacier consideration.';
-  const requested=[['vegetation',state.review.routing.useVegetation,'Mapped vegetation'],['trails',routingTrailRequest(state.review.routing).enabled,state.review.routing.heatmapExcludeRoads?'Mapped trails and roads':'Mapped trails'],['streams',state.review.routing.useStreamCrossings,'Mapped streams'],['intermittentWater',state.review.routing.useIntermittentWater,'Intermittent water'],['heatmap',state.review.routing.useHeatmap,'Strava heatmap'],['copernicus',satelliteRoutingEnabled(state.review.routing),'Copernicus routing data']].filter(([,enabled])=>enabled);
+  const requested=[['vegetation',state.review.routing.useVegetation,'Mapped vegetation'],['trails',routingTrailRequest(state.review.routing).enabled,state.review.routing.heatmapExcludeRoads?'Mapped trails and roads':'Mapped trails'],['streams',state.review.routing.useStreamCrossings,'Mapped streams'],['intermittentWater',state.review.routing.useIntermittentWater,'Tidal areas'],['heatmap',state.review.routing.useHeatmap,'Strava heatmap'],['copernicus',satelliteRoutingEnabled(state.review.routing),'Copernicus routing data']].filter(([,enabled])=>enabled);
   return requested.filter(([key])=>['loading','error'].includes(data[key+'Status'])).map(([key,,label])=>data[key+'Status']==='error'?data[key+'Error']:`Loading ${label.toLowerCase()} · ${data[key+'Progress']||'starting…'}`).join(' · ');
 }
 function renderWaterDetails() {
@@ -1091,7 +1093,7 @@ function renderRouteStatus(result,preparing) {
   const selectedMode=routingMode(state.review.routing).label;
   const completedMode=result?.assumptions?routingMode({useTrails:result.assumptions.trails?.enabled===true,useHeatmap:result.assumptions.heatmap?.enabled===true}).label:selectedMode;
   const used=result?.assumptions?.environment;
-  const evidence=[used?.copernicus?.waterEnabled?'satellite water':null,result?.assumptions?.intermittentWater?.enabled&&result.assumptions.intermittentWater.available?'intermittent water':null,used?.copernicus?.vegetationEnabled?'vegetation':null,used?.glaciers?.enabled?'glaciers':null,used?.vegetation?.enabled?'mapped vegetation':null,used?.copernicus?.snowEnabled?'snow/ice':null,result?.assumptions?.streamCrossings?.enabled?'stream crossings':null].filter(Boolean);
+  const evidence=[used?.copernicus?.waterEnabled?'satellite water':null,result?.assumptions?.intermittentWater?.enabled&&result.assumptions.intermittentWater.available?'tidal areas':null,used?.copernicus?.vegetationEnabled?'vegetation':null,used?.glaciers?.enabled?'glaciers':null,used?.vegetation?.enabled?'mapped vegetation':null,used?.copernicus?.snowEnabled?'snow/ice':null,result?.assumptions?.streamCrossings?.enabled?'stream crossings':null].filter(Boolean);
   const modeWithEvidence=evidence.length?`${completedMode==='Terrain only'?'Terrain':completedMode} + ${evidence.join(' + ')}`:completedMode;
   const costPerKm=Number.isFinite(result?.metrics?.cost)&&result.metrics.length>0?Math.round(result.metrics.cost*1000/result.metrics.length).toLocaleString():'—';
   $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?routeAnchorMessage(result,section()?.waypoints.length??0):result?.status==='ok'?`Route ready · ${modeWithEvidence} · ${(result.metrics.length/1000).toFixed(2)} km`:result?.status==='running'?`Calculating route · ${selectedMode}…`:result?.status==='queued'&&result.message?result.message:section()?`Queued for routing · ${selectedMode}…`:'Select a section to route.');
@@ -1122,17 +1124,14 @@ $('route-status-retry').onclick=()=>{
 function renderCostBreakdown(id,metrics) {
   const body=$(id),breakdown=metrics?.breakdown||{};
   body.closest('table').hidden=!Object.keys(breakdown).length;
-  const values=Object.entries(breakdown).map(([key,value])=>[WEIGHT_FIELDS.find(field=>field.key===key)?.label||({copernicusUnknown:'Satellite data unknown'})[key]||key,value]);
-  if(Number.isFinite(metrics?.cost))values.push(['Total',metrics.cost]);
-  body.replaceChildren(...values.map(([label,value],index)=>{
-    const row=document.createElement('tr');
-    if(label==='Total'&&index===values.length-1)row.className='cost-total';
-    for(const text of [label,Number.isFinite(value)?Math.round(value).toLocaleString():'—']){const cell=document.createElement('td');cell.textContent=text;row.append(cell);}
-    return row;
-  }));
+  renderCostRows(body,metrics);
 }
 function renderRouteComparison(s,result,waiting) {
   const rows=[],hasRecording=!!(s&&state.data.recording),proposed=!waiting&&result?.status==='ok'?result:null;
+  const comparisonKey=JSON.stringify([state.c.id,s?.id]),recordedScore=hasRecording&&!waiting?recordedScores.result(s.id):null;
+  costComparison.update({key:comparisonKey,settings:state.review.routing,
+    proposed:proposed?{metrics:proposed.verifiedTerrainMetrics||proposed.metrics,partial:!!proposed.overrides?.length}:null,
+    recorded:recordedScore?.metrics?{metrics:recordedScore.metrics,feasible:recordedScore.feasible}:null});
   $('recorded-cost-panel').hidden=!hasRecording;
   if(hasRecording) {
     const score=waiting?null:recordedScores.result(s.id),recorded={...recordingStats(s.start,s.end)};
@@ -1145,6 +1144,8 @@ function renderRouteComparison(s,result,waiting) {
   }
   if(s)rows.push(['Proposed Route',proposed?{...calculatedStats(proposed),cost:proposed.metrics.cost}:null,
     !!waiting||!result||['queued','running'].includes(result.status)]);
+  const held=costComparison.heldFor(comparisonKey);
+  if(held)rows.push([held.partial?'Kept result (partial)':'Kept result',held.metrics,false]);
   $('attempt-comparison').hidden=!rows.length;
   $('attempt-comparison').querySelector('tbody').replaceChildren(...rows.map(([label,stats,pending])=>{
     const row=document.createElement('tr');
@@ -1223,7 +1224,7 @@ function routingConsiderationAvailability() {
   const satellitePending=!overlayCatalog||satellite?.pending||satellite?.refreshFailed||satellite?.available===false&&!!satellite.acquisitionUrl;
   return {
     water:{available:c?!!c.water:undefined,hint:'Mapped water data is not available for this study.'},
-    intermittentWater:{available:data?.routingProviderKnown?data.routingProvider==='canada':state.manifest?.application?.qtopo===false?false:undefined,hint:'Mapped intermittent water is only available for the Canadian basemap.'},
+    intermittentWater:{available:data?.routingProviderKnown?data.routingProvider==='canada':state.manifest?.application?.qtopo===false?false:undefined,hint:'Tidal areas are only available for the Canadian basemap.'},
     vegetation:{available:supported,hint:'Mapped vegetation is not supported by this study’s basemap.'},
     trails:{available:supported,hint:'Mapped trails are not supported by this study’s basemap.'},
     streams:{available:supported,hint:'Mapped streams are not supported by this study’s basemap.'},
@@ -1270,7 +1271,7 @@ function renderWeightControls() {
     limit.onchange=()=>apply(limit);slider.oninput=()=>apply(slider);
   }
   $('consider-show-all').checked=evidenceDisplay.all!==false;
-  considerationControls??=createRoutingConsiderations($('weight-controls'),{heatmapIntegration:$('routing-heatmap-integration').closest('.consideration-card'),sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onUnavailable:message=>notice(message,false,true),onDisplayChange:(key,value)=>{
+  considerationControls??=createRoutingConsiderations($('weight-controls'),{heatmapIntegration:$('routing-heatmap-integration').closest('.consideration-card'),smoothing:$('smooth-attempt').closest('.smoothing-settings'),sections:{activity:[$('routing-activity-controls')],terrain:[$('routing-slope-controls')]},afterSections:{vegetation:[$('routing-environment-dates')]},onChange:value=>applyRoutingSettings(value),onError:message=>notice(message,true,true),onUnavailable:message=>notice(message,false,true),onDisplayChange:(key,value)=>{
     if(key==='heatmap'){showRoutingHeatmap(value);renderWeightControls();return;}
     evidenceDisplay=evidenceDisplaySettings({...evidenceDisplay,[key]:value});
     try{localStorage.setItem('qtopo-routing-evidence-display',JSON.stringify(evidenceDisplay));}catch{}

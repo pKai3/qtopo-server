@@ -1,6 +1,20 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const R=6378137,world=2*Math.PI*R,step=world/(32768*512);
+
+test('centre preference has a five-ground-metre free zone at subpixel positions and different latitudes',async()=>{
+  const {heatmapTraceSamplers}=await import('../tools/route-review/heatmap.mjs');
+  for(const latitude of [0,-28,50])for(const source of ['global','global-v20'])for(const processing of ['original','processed']) {
+    const {heat,point}=fixture(source);
+    heat.minY=Math.floor((1-Math.asinh(Math.tan(latitude*Math.PI/180))/Math.PI)/2*32768);
+    const origin=point(256,256),groundScale=6371008.8/R/Math.cosh(origin[1]/R);
+    for(let y=0;y<512;y++)for(let x=0;x<512;x++)heat.data[y*512+x]=Math.round(255*Math.exp(-.5*((x-256)*step*groundScale/8)**2));
+    const sampler=heatmapTraceSamplers(heat,{processing});
+    for(const offset of [-4.9,-3.1,-.4,0,.4,3.1,4.9])assert.equal(sampler.center(origin[0]+offset/groundScale,origin[1]),0,`${latitude}/${source}/${processing}/${offset}`);
+    for(const offset of [-7,7])assert.ok(sampler.center(origin[0]+offset/groundScale,origin[1])>.05,`excess offset is charged at ${offset} m`);
+    assert.equal(sampler.raw(...origin),1);assert.equal(sampler.travel(...origin),1);
+  }
+});
 function fixture(source='global') {
   const heat={z:15,minX:5193,minY:11096,columns:1,rows:1,tileSize:512,source,activity:'run',revision:'test',data:new Uint8Array(512*512)};
   for(let y=32;y<480;y++)for(let x=0;x<512;x++)heat.data[y*512+x]=y>=254&&y<=258?0:Math.round(72*Math.exp(-(((x-256)/3)**2)));

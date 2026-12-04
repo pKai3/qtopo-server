@@ -1050,7 +1050,7 @@ test('intermittent-water inputs gate routing independently, retain empty coverag
   const view=functions(['loadRoutePreferences','preferenceMessage','routingConsiderationAvailability','enforceRoutingAvailability'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'canada',fetchIntermittentWater:(bounds,provider)=>{requests.push({bounds,provider});return new Promise((resolve,reject)=>{finish=resolve;fail=reject;});},
     fetchTrails:()=>assert.fail('trails are off'),fetchVegetation:()=>assert.fail('vegetation is off'),loadCopernicusInput(){},copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,overlayControls:{value:{}},overlayCatalog:{satelliteSources:[]},overlayCatalogFailed:false,
     excludeUnavailableConsiderations,save(){},notice:message=>warnings.push(message),trimDataCache(){trims++;},renderWeightControls(){},updateAttempts(){},renderAttempts(){}});
-  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading intermittent water/);
+  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading tidal areas/);
   await new Promise(resolve=>setImmediate(resolve));assert.equal(requests[0].provider,'canada');
   fail(new Error('Temporary download failure'));await new Promise(resolve=>setImmediate(resolve));
   assert.equal(view.enforceRoutingAvailability(),false,'a failed download is not unsupported data');assert.equal(state.review.routing.useIntermittentWater,true);
@@ -1060,7 +1060,7 @@ test('intermittent-water inputs gate routing independently, retain empty coverag
   assert.equal(data.intermittentWaterStatus,'ready');assert.equal(data.cacheBytes,40);assert.equal(trims,1,'late polygon completion enforces the retained-study memory budget');assert.equal(view.loadRoutePreferences(),true);
   state.review.routing.weights.intermittentWater=45;state.review.routing.intermittentWaterBufferMeters=50;
   assert.equal(view.loadRoutePreferences(),true);assert.equal(requests.length,2,'weights and margins reuse source coverage');
-  data.routingProvider='qld';assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useIntermittentWater,false);assert.match(warnings.at(-1),/Intermittent water switched off.*Canadian/);
+  data.routingProvider='qld';assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useIntermittentWater,false);assert.match(warnings.at(-1),/Tidal areas switched off.*Canadian/);
 });
 
 test('route-ready labels do not advertise intermittent water without verified available inputs',async()=>{
@@ -1069,6 +1069,6 @@ test('route-ready labels do not advertise intermittent water without verified av
   const state={ready:true,c:{id:'study'},data:{},review:{routing:{}}};
   const {renderRouteStatus}=functions(['renderRouteStatus'],{routeWarningMessages,routeAnchorMessage,state,$,preferenceMessage:()=>'',satelliteRoutingEnabled:()=>false,routingMode:()=>({label:'Terrain only'}),section:()=>null,attemptBeingEdited:()=>false,routeSearchProgress:()=>null});
   const result={status:'ok',metrics:{length:1000,cost:1000},assumptions:{intermittentWater:{enabled:true,available:false}}};
-  renderRouteStatus(result,false);assert.doesNotMatch($('route-status-message').textContent,/intermittent water/);
-  result.assumptions.intermittentWater.available=true;renderRouteStatus(result,false);assert.match($('route-status-message').textContent,/intermittent water/);
+  renderRouteStatus(result,false);assert.doesNotMatch($('route-status-message').textContent,/tidal areas/);
+  result.assumptions.intermittentWater.available=true;renderRouteStatus(result,false);assert.match($('route-status-message').textContent,/tidal areas/);
 });

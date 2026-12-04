@@ -75,6 +75,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');
   for(const name of ['urls.mjs','qld-context.mjs','sidebar.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   add('/routing-layout.mjs',path.join(ROOT,'tools/route-review'),'routing-layout.mjs');
+  for(const name of ['cost-functions.mjs','cost-plots.mjs','cost-breakdown.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   add('/map-coordinates.mjs',path.join(ROOT,'public'),'map-coordinates.mjs');
   add('/map-terrain.mjs',path.join(ROOT,'public'),'map-terrain.mjs');
   for(const name of ['study-draft.mjs','study-elevation.mjs','study-map.mjs','study-context.mjs','trails.mjs','streams.mjs','intermittent-water.mjs','vegetation.mjs','heatmap.mjs','heatmap-area.mjs','heatmap-strength.mjs','heatmap-roads.mjs','heatmap-following.mjs','routing-mode.mjs','study-bounds.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);

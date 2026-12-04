@@ -77,7 +77,7 @@ test('drop trial charges transformed decreases, not rises or constant heat, with
   for(const [name,curve] of Object.entries(curves)) {
     const settings={heatmapStrengthCurve:name,heatmapStrengthDrop:true,weights:{heatmapDrop:200}};
     const a=await score(s,settings,points),b=await score(s,settings,points.toReversed());
-    close(a.metrics.breakdown.heatmapDrop,200*(curve(.8)-curve(.2)));
+    close(a.metrics.breakdown.heatmapDrop,200*Math.max(0,curve(.8)-curve(.2)-.1));
     close(b.metrics.breakdown.heatmapDrop,0);close(a.metrics.cost-b.metrics.cost,a.metrics.breakdown.heatmapDrop);
     const constant=await score(scene(()=>51),settings);close(constant.metrics.breakdown.heatmapDrop,0);
   }
@@ -89,7 +89,7 @@ test('native sampling catches intervening drops and is invariant under arbitrary
   for(const heatmapAreaIntegration of [false,true])for(const heatmapStrengthCurve of ['linear','fourth-root']) {
     const settings={heatmapStrengthDrop:true,heatmapStrengthCurve,heatmapAreaIntegration};
     const whole=await score(s,settings,points),split=await score(s,settings,segmented),reverse=await score(s,settings,segmented.toReversed());
-    assert.ok(whole.metrics.breakdown.heatmapDrop>70,'equal endpoint heat cannot hide the cold gap');
+    assert.ok(whole.metrics.breakdown.heatmapDrop>50,'equal endpoint heat cannot hide the cold gap');
     close(whole.metrics.breakdown.heatmapDrop,split.metrics.breakdown.heatmapDrop);
     close(whole.metrics.breakdown.heatmapDrop,reverse.metrics.breakdown.heatmapDrop);
   }
@@ -160,5 +160,28 @@ test('mapped trail edges retain their own terrain multiplier without a strength-
   const trails={type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:points}}]};
   const r=await score(s,{useTrails:true,trails,heatmapStrengthDrop:true,heatmapStrengthCurve:'sqrt',weights:{trailCost:.5}},points);
   assert.equal(r.feasible,true);close(r.metrics.trailLength,r.metrics.length);close(r.metrics.breakdown.heatmapDrop,0);close(r.metrics.breakdown.distance,r.metrics.length*1.5);
+});
+
+test('ten-point allowance covers a whole fall, including plateaus and arbitrarily short edges',async()=>{
+  const {heatmapStrengthVariation}=await import('../tools/route-review/heatmap-strength.mjs');
+  for(const amplitude of [.05,.1,.3,.8])for(const stepped of [false,true]) {
+    const sample=x=>x<0?0:x>100?0:.9-amplitude*Math.min(1,Math.max(0,(stepped?Math.floor(x/5)*5:x)-10)/50);
+    const options={sample,spacing:.5},from=[10,0],to=[60,0];
+    const whole=heatmapStrengthVariation(from,to,options),expected=Math.max(0,amplitude-.1);
+    close(whole.forward,expected);close(whole.reverse,0);
+    let split=0;
+    for(let x=10;x<60;x+=.125)split+=heatmapStrengthVariation([x,0],[x+.125,0],options).forward;
+    close(split,expected);
+    close(heatmapStrengthVariation(to,from,options).reverse,expected);
+  }
+});
+
+test('small repeated dips are free but distinct larger falls each pay their excess',async()=>{
+  const {heatmapStrengthVariation}=await import('../tools/route-review/heatmap-strength.mjs');
+  for(const amplitude of [.09,.3]) {
+    const sample=x=>.8-amplitude*(1-Math.cos(x*Math.PI/10))/2;
+    const r=heatmapStrengthVariation([0,0],[40,0],{sample,spacing:.5});
+    close(r.forward,2*Math.max(0,amplitude-.1));close(r.reverse,r.forward);
+  }
 });
 

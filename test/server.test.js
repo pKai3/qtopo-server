@@ -256,6 +256,7 @@ test('existing studies load bounded mapped vegetation through the native basemap
   assert.equal(barney.status,200);assert.equal((await barney.json()).tiles.length,270,'Mt Barney keeps all detailed QLD tiles');
   assert.equal((await fetch(s.url+'/routing/vegetation.mjs')).status,200,'the browser loader is served by integrated routing');
   assert.equal((await fetch(s.url+'/routing/heatmap-strength.mjs')).status,200,'routing workers can load strength trials');
+  for(const name of ['cost-functions','cost-plots','cost-breakdown'])assert.equal((await fetch(s.url+`/routing/${name}.mjs`)).status,200,'routing cost explanations and shared functions are served');
   assert.equal((await fetch(s.url+'/routing/heatmap-roads.mjs')).status,200,'routing workers can load road exclusion');
 });
 

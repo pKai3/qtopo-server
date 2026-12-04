@@ -1,8 +1,9 @@
 import {WEIGHT_FIELDS,WATER_BUFFER_METERS} from './routing-config.mjs';
+import {createCostPlotControls} from './cost-plots.mjs';
 
 const sources={
   water:{flag:'useWater',label:'Mapped water',availability:'water',display:'water'},
-  intermittentWater:{flag:'useIntermittentWater',label:'Intermittent water',availability:'intermittentWater',display:'intermittentWater'},
+  intermittentWater:{flag:'useIntermittentWater',label:'Tidal areas',availability:'intermittentWater',display:'intermittentWater'},
   streamCrossings:{flag:'useStreamCrossings',label:'Stream crossings',availability:'streams',display:'streams'},
   vegetation:{flag:'useVegetation',label:'Mapped vegetation',availability:'vegetation',display:'vegetation'},
   copernicusSnow:{flag:'useCopernicusSnow',label:'Satellite snow / ice',availability:'satellite',display:'satelliteSnow'},
@@ -37,9 +38,10 @@ const fieldGroups=[
 ];
 
 // Keep inputs mounted while values change so sliders retain pointer and keyboard focus.
-export function createRoutingConsiderations(container,{onChange,onError=()=>{},onUnavailable=onError,onDisplayChange=()=>{},sections={},afterSections={},heatmapIntegration,storage}) {
+export function createRoutingConsiderations(container,{onChange,onError=()=>{},onUnavailable=onError,onDisplayChange=()=>{},sections={},afterSections={},heatmapIntegration,smoothing,storage}) {
   const doc=container.ownerDocument,rows=[],margins=[],displays=[],curveButtons=[],remembered=new Map();
   let settings,availability={},display={};
+  const plots=createCostPlotControls(doc,()=>settings);
   const disclosureKey='qtopo-routing-consideration-groups';
   let disclosureState={};
   try {
@@ -102,10 +104,11 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     };
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
     row.append(caption,slider,number);card.append(label,row);parent.append(card);heatmapRoadControls={toggle,number,slider};
+    card.className+=' has-cost-plot';plots.add(card,'roads','Ignore heat near roads');
   }
   function addHeatmapStrengthOptions(parent) {
     const row=element('div','heatmap-options'),caption=element('div','overlay-heading'),group=element('div','overlay-segments');
-    row.id='routing-heatmap-strength';caption.textContent='Strength curve';
+    row.id='routing-heatmap-strength';row.className+=' has-cost-plot';caption.textContent='Strength curve';plots.add(row,'strengthCurve','Strength curve');
     group.setAttribute('role','group');group.setAttribute('aria-label','Strava strength curve');
     group.title='Apply after any band averaging. Square root and Fourth root give weaker heat more influence on travel and vegetation costs. Linear keeps the original strength. Recognition and slope checks use unchanged evidence.';
     for(const [value,label]of [['linear','Linear'],['sqrt','Square root'],['fourth-root','Fourth root']]) {
@@ -147,6 +150,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     else{label.htmlFor=number.id;label.textContent=`${labelText} (required)`;}
     heading.append(label);
     if(source?.display)addDisplay(heading,source.display,source.flag,labelText);
+    row.className+=' has-cost-plot';plots.add(heading,key,labelText);
     help.id=`weight-help-${field.key}`;help.textContent=field.help;row.title=field.help;
     status.id=`weight-status-${field.key}`;status.hidden=true;
     for(const control of [number,slider]) {
@@ -176,7 +180,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
       const advanced=element('details','consideration-heatmap-advanced'),summary=element('summary'),options=element('div','consideration-heatmap-options');
       advanced.id='consideration-heatmap-advanced';advanced.open=false;summary.textContent='Advanced';advanced.append(summary,options);
       addHeatmapStrengthOptions(options);
-      if(heatmapIntegration)options.append(heatmapIntegration);
+      if(heatmapIntegration){options.append(heatmapIntegration);heatmapIntegration.className+=' has-cost-plot';plots.add(heatmapIntegration,'integration','Average heat across path');}
       addHeatmapRoadOptions(options);addField(options,'heatmapDrop');row.append(advanced);
     }
     if(key==='leaveHeatmap')addHeatmapExitOptions(row);
@@ -195,6 +199,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     section.append(summary,grid);container.append(section);
     for(const node of sections[group.id]||[])if(node)grid.append(node);
     for(const key of group.fields)addField(grid,key);
+    if(group.id==='terrain'&&smoothing){grid.append(smoothing);smoothing.className+=' has-cost-plot';plots.add(smoothing,'smoothing','Smooth route bends');}
     if(group.details) {
       const details=element('details','consideration-details'),summary=element('summary'),detailGrid=element('div','consideration-grid');
       summary.textContent='Trail and activity details';details.append(summary,detailGrid);section.append(details);
@@ -237,6 +242,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
       toggle.checked=display[key]!==false;toggle.disabled=settings[flag]!==true;
       label.title=toggle.disabled?'Enable this routing consideration to show it on the map.':'Changes map visibility only; the route is unchanged.';
     }
+    plots.refresh();
   }
   return {update};
 }

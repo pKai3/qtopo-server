@@ -267,10 +267,10 @@ change the displayed heat, trace recognition, centre/departure history, water,
 or raw evidence used for slope exceptions.
 
 **Penalize strength drops** is a separate, opt-in routing cost. Its weight ranges
-from 0–2000 (default 200 when enabled) and charges each positive loss of
-transformed travel strength: `weight × max(0, previous strength − next strength)`.
-A drop from 0.8 to 0.3 therefore adds 100 at the default weight; moving toward
-stronger heat adds no drop cost. This applies along each segment; changing
+from 0–2000 (default 200 when enabled). Each descending run of transformed
+travel strength pays `weight × max(0, fall − 0.10)`. A drop from 0.8 to 0.3
+therefore adds 80 at the default weight; moving toward stronger heat adds no
+drop cost. Flat samples preserve the allowance, and rises reset it. Changing
 heading at a vertex does not add a separate fee. It is independent of the
 committed-trace exit penalty and does not change which segments are passable.
 The curve, drop toggle, and weight are saved in reviews and routing profiles,
@@ -385,7 +385,7 @@ Straight overrides have no verified cost and are excluded from subtotals.
 
 ## Mapped water and explicit crossings
 
-**Intermittent water** is a separate Canadian routing consideration, enabled at 100% by default where supported. It uses only `Waterbody/50k/(12-24)` class `_symbol=0`; permanent water, conservation boundaries and stream centre lines remain separate. Existing studies load these clipped polygons from the shared native basemap cache without preparing their DEM again. Below 100%, the added cost is `ground metres inside the polygon or its margin × 100 × p / (100 − p)`; 100% blocks ordinary edges, including trails and Strava. Its own 0–200 m margin follows the same setting. Local anchor exits and explicit straight overrides remain available. The map eye changes display only. The class describes intermittent mapped water, not current flooding or dry conditions. Unsupported basemaps disable this consideration; failed supported downloads require retry rather than silently becoming dry land.
+**Tidal areas** (the mapped intermittent-water class) is a separate Canadian routing consideration, enabled at 100% by default where supported. It uses only `Waterbody/50k/(12-24)` class `_symbol=0`; permanent water, conservation boundaries and stream centre lines remain separate. Existing studies load these clipped polygons from the shared native basemap cache without preparing their DEM again. Below 100%, the added cost is `ground metres inside the polygon or its margin × 100 × p / (100 − p)`; 100% blocks ordinary edges, including trails and Strava. Its own 0–200 m margin follows the same setting. Local anchor exits and explicit straight overrides remain available. The map eye changes display only. The class describes intermittent mapped water, not current flooding or dry conditions. Unsupported basemaps disable this consideration; failed supported downloads require retry rather than silently becoming dry land.
 
 **Stream crossings** is an optional soft cost: `cost = weight × mapped stream crossings`, with a 0–2000 weight and a default of 100 when enabled. It is off in existing profiles. The detailed QLD watercourse, NSW HydroLine centreline, and Canadian 50K watercourse classes are extracted from the same cached basemap tiles as trails. Generalized duplicate river layers, labels, polygon boundaries and NSW connector lines are excluded. A line does not establish flow, depth or bridge clearance; trails and Strava do not discount this factor. Water-area barriers still apply independently.
 
@@ -435,3 +435,68 @@ Mapped routing can optionally include detailed road lines from the same QLD, NSW
 Refinement checks downstream Strava following history for each proposed change until it matches the accepted route again. A change that would add a departure stays in place, while valid refinement elsewhere survives. Continuously guided spans retain their trace classification. Native coverage, water, selected slope limits and weighted costs still govern each changed segment.
 
 Start and End share two columns on wider screens and stack on narrow phones. The existing **Add waypoint** action inserts where it adds the least straight-line distance between consecutive anchors. In Routing mode, double-clicking covered terrain performs the same action, using the selected Free / Snap to GPX setting. Double-clicking outside coverage or on an existing anchor does not add a stop; Map mode retains double-click zoom. Right-click a numbered map waypoint to remove it; Start and End are excluded. Undo restores additions and removals.
+
+### Cost explanations
+
+Every routing weight has a top-right **ⓘ** button. Click or tap to open its
+current function, setting, labelled plot and assumptions; Escape, the close
+button or a click outside closes it. These explanations do not change settings
+or trigger routing. Plots update with settings and use model cost units, not
+walking time. Strava strength, integration, road masking and smoothing also have
+plots. Conditional graphs state what is held fixed rather than implying they
+measure the terrain under the cursor.
+
+**Sidehilling** now integrates `weight × grade² / 0.15` over ground distance,
+where grade is rise/run perpendicular to travel. This replaces the linear
+absolute-grade cost and matches it at **15% grade**, about 8.5 degrees. At 30%
+grade it costs twice the former amount; at 7.5% it costs half. The same native
+samples and formula apply to search, route scoring and smoothing. Existing
+weights remain unchanged; recalculation uses the new curve. Mapped trails still
+remove this penalty, and Strava still discounts it.
+
+The **Spur preference** explanation exposes both crest relief and the resulting
+flank score: `min(1, slope / 0.15) / (1 + crest / 0.08)`. Crest relief takes the
+maximum of the positive height above the higher flank divided by radius,
+sampled across the local gradient at 12, 32 and 64 m. Flat ground scores zero;
+on sloping ground this formula reduces but never completely removes the fee at
+finite crest relief. The **Gully avoidance** explanation shows strength as
+positive depth below the lower of two banks divided by the 8 m radius, taking
+the maximum across four axes. Both intermediate scores are then multiplied by
+weight and distance, with the usual trail/Strava handling.
+
+**Strength drops** allows the first **10 percentage points** of each descending
+run for free, measured after the selected curve and integration. A 30-point
+fall costs `weight × 0.20`; a 10-point fall costs zero. Flat samples preserve
+the run; a rise starts a new run without refunding prior charges. Context on
+the same origin-anchored native profile carries the allowance across straight
+edge subdivisions, including gradual falls. Turning the integration band still
+defines a new profile, with no separate heading-change fee. Context is bounded
+by the loaded heat footprint; it cannot grant terrain or slope exceptions.
+
+**Strava centre preference** has a **5 m ground-distance free zone** around the
+detected transverse centre. Beyond it, the score is excess offset divided by
+local trace width, capped at 2. Raw-peak offsets are evaluated at the actual
+sample position, so interpolation cannot leak penalties inside the free zone.
+Thin under-resolved traces keep their existing zero centre penalty. A fixed
+256 KiB geometry cache supports this calculation without per-pixel allocation.
+Centre eligibility, travel intensity and raw slope evidence remain separate.
+
+Recorded and proposed cost tables group components under Travel, Terrain,
+Trails & Strava, Water & glaciers, Vegetation and Data coverage, with category
+subtotals. Each component appears once. Subtotals are summed before display
+rounding; the final total remains the router's reported total.
+
+
+**Route comparison** includes component bars with a shared scale alongside the
+cost tables. **Keep for comparison** holds one result and its original scoring
+settings in memory while the route or settings change. A second click replaces
+it; **Clear kept result** removes it. The snapshot belongs to its study/section
+and lasts only for the page session. The legend distinguishes proposed, kept
+and recorded routes; partial and infeasible scores remain labelled. Changed
+settings are called out because the held costs retain their original weights.
+Zero-only components are omitted from the graph, but remain in the tables;
+unknown costs are never replaced with zero.
+
+See [the implementation plan](IMPLEMENTATION_PLAN.md) for persistent multiple
+routes, linked/copied anchors and waypoints, drawn-route scoring, and GPS import
+with approved study-boundary expansion. Those are planned follow-up features.
