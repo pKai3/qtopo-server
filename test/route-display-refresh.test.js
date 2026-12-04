@@ -6,7 +6,7 @@ const source=fs.readFileSync(require('node:path').join(__dirname,'../tools/route
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={state:{},syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
+  deps={state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
   const bodies=names.map(name=>{
     const match=new RegExp(`^(?:async )?function ${name}\\(`,'m').exec(source);
     assert.ok(match,`${name} exists`);
@@ -191,45 +191,67 @@ test('a completed DEM uses the latest basemap even when choices change during st
   assert.deepEqual(styles,[{name:'latest'}]);assert.equal(data.basemap.name,'latest');
 });
 
-test('routing source and activity handlers sync map display without changing visibility or styling',async()=>{
+test('shared routing heatmap controls recalculate only input changes and preserve display styling',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const {excludeUnavailableConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
   const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
-  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{replaceChildren(...children){this.children=children;}});return controls.get(id);};
-  const state={review:{routing:routingSettings({...routingSettings(),useHeatmap:true})}},revision='a'.repeat(24);
-  const display={heatmap:false,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'run',heatmapColor:'orange',heatmapOpacity:.4};
-  const overlayControls={value:{...display},set(value){this.value=value;}};
-  let saves=0,recalculations=0,paints=0;
+  const {heatmapInputKey,heatmapProcessingForSource,overlaySettings}=await import('../public/heatmap-options.mjs');
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{});return controls.get(id);};
+  const state={ready:true,review:{routing:routingSettings({...routingSettings(),useHeatmap:true})}},revision='a'.repeat(24);
+  const overlayControls={value:overlaySettings({heatmap:true,heatmapActivity:'all',heatmapColor:'orange',heatmapOpacity:.4,heatmapView:'processed'}),set(value){this.value=overlaySettings(value);}};
+  let saves=0,recalculations=0,paints=0,sharedControl,sharedChange,renderSources;
   const overlayCatalog={heatmapSources:[{id:'global',name:'Global heatmap',revision:''},{id:'combined',name:'Global + personal heatmaps',revision:'b'.repeat(24)},{id:'personal',name:'Personal heatmap',revision}]};
-  const {applyRoutingSettings,renderRoutingHeatmapSources}=functions(['applyRoutingSettings','showRoutingHeatmap','renderRoutingHeatmapSources'],{
-    excludeUnavailableConsiderations,routingConsiderationAvailability:()=>({}),
-    evidenceDisplay:{},$,state,routingSettings,routingOverlaySettings,overlayControls,overlayCatalog,Option:function(text,value){this.textContent=text;this.value=value;},
-    document:{addEventListener(){}},localStorage:{setItem(){}},renderWeightControls(){},renderAttempts(){},
+  const f=functions(['applyRoutingSettings','showRoutingHeatmap','renderRoutingHeatmapSources','routingHeatmapChanged','routingOverlayChanged'],{
+    excludeUnavailableConsiderations,routingConsiderationAvailability:()=>({}),heatmapInputKey,heatmapProcessingForSource,
+    evidenceDisplay:{},$,state,routingSettings,routingOverlaySettings,overlayControls,overlayCatalog,
+    attachHeatmapControls(_element,options){sharedChange=options.onChange;sharedControl={value:options.value,set(value){this.value=value;},setHeatmapSources(sources){this.sources=sources;}};return sharedControl;},
+    document:{addEventListener(){}},localStorage:{setItem(){}},renderWeightControls(){renderSources();},renderAttempts(){},
+    copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,environmentSelectionKey:'{}',renderRoutingEnvironmentStatus(){},
     save(){saves++;},updateAttempts(){recalculations++;},applyMapOverlays(){paints++;},
   });
-  renderRoutingHeatmapSources();
-  assert.deepEqual($('routing-heatmap-source').children.map(option=>[option.value,option.textContent]),overlayCatalog.heatmapSources.map(source=>[source.id,source.name]));
-  assert.equal($('routing-heatmap-source-label').hidden,false);
-  $('routing-heatmap-source').onchange({target:{value:'personal'}});
-  assert.equal(state.review.routing.heatmapSource,'personal');assert.equal(state.review.routing.heatmapRevision,revision);
-  $('routing-heatmap-source').onchange({target:{value:'combined'}});
-  assert.equal(state.review.routing.heatmapSource,'combined');assert.equal(state.review.routing.heatmapRevision,'b'.repeat(24));
-  $('routing-heatmap-activity').onchange({target:{value:'sport_Hike'}});
-  assert.equal(state.review.routing.heatmapActivity,'sport_Hike');
-  assert.equal(saves,3);assert.equal(recalculations,3);assert.equal(paints,3);
-  const shared={...display,heatmapSource:'combined',heatmapRevision:'b'.repeat(24),heatmapActivity:'sport_Hike'};
-  assert.deepEqual(overlayControls.value,shared,'routing edits share source/activity and preserve visibility/styling');
-  applyRoutingSettings({...state.review.routing,useHeatmap:false});
-  applyRoutingSettings({...state.review.routing,useHeatmap:true});
-  assert.deepEqual(overlayControls.value,{...shared,heatmap:true},'enabling Strava shows the shared heatmap');
-  assert.equal(state.review.routing.heatmapSource,'combined');
-  overlayCatalog.heatmapSources[1].revision='c'.repeat(24);renderRoutingHeatmapSources();
-  assert.equal(state.review.routing.heatmapRevision,'c'.repeat(24),'a restored combined selection adopts the current member revision');
-  applyRoutingSettings({...state.review.routing,useHeatmap:false});
-  overlayControls.set({...overlayControls.value,heatmap:true});
-  applyRoutingSettings();
-  assert.equal(state.review.routing.useHeatmap,false);
-  assert.equal(overlayControls.value.heatmap,false,'Reset routing settings also hides a display-only heatmap');
+  renderSources=f.renderRoutingHeatmapSources;renderSources();
+  assert.equal(sharedControl.sources,overlayCatalog.heatmapSources);
+  for(const patch of [{heatmapSource:'personal',heatmapRevision:revision},{heatmapSource:'combined',heatmapRevision:'b'.repeat(24)},{heatmapActivity:'sport_Hike'},{heatmapView:'original'}])sharedChange({...sharedControl.value,...patch});
+  assert.equal(state.review.routing.heatmapSource,'combined');assert.equal(state.review.routing.heatmapActivity,'sport_Hike');assert.equal(state.review.routing.heatmapProcessing,'original');
+  assert.equal(saves,4);assert.equal(recalculations,4);assert.equal(paints,4);
+  sharedChange({...sharedControl.value,heatmapColor:'gray',heatmapOpacity:.7,heatmap:false});
+  assert.equal(recalculations,4,'color, opacity and visibility never recalculate');assert.equal(saves,4);
+  assert.equal(overlayControls.value.heatmapColor,'gray');assert.equal(overlayControls.value.heatmapOpacity,.7);assert.equal(state.review.routing.useHeatmap,true);
+  overlayControls.set({...overlayControls.value,heatmapView:'processed'});f.routingOverlayChanged(overlayControls.value);
+  assert.equal(sharedControl.value.heatmapView,'processed','Map layers updates the routing control');assert.equal(recalculations,5);
+  $('routing-heatmap-integration').onchange({target:{checked:true}});
+  $('routing-heatmap-integration-width-slider').oninput({target:{value:'18',setCustomValidity(){}}});
+  assert.equal(state.review.routing.heatmapAreaIntegration,true);assert.equal(state.review.routing.heatmapIntegrationWidthMetres,18);assert.equal(recalculations,7);
+  f.applyRoutingSettings({...state.review.routing,heatmapSource:'global-v20',heatmapProcessing:'processed'});
+  assert.equal(sharedControl.value.heatmapSource,'global-v20');assert.equal(sharedControl.value.heatmapView,'original');assert.equal(state.review.routing.heatmapProcessing,'original');
+  f.applyRoutingSettings({...state.review.routing,useHeatmap:false});f.applyRoutingSettings({...state.review.routing,useHeatmap:true});
+  assert.equal(overlayControls.value.heatmap,true,'enabling Strava shows its linked layer');
+  assert.equal(sharedControl.value.heatmapColor,'gray');assert.equal(sharedControl.value.heatmapOpacity,.7);
+  f.applyRoutingSettings();assert.equal(state.review.routing.useHeatmap,false);assert.equal(overlayControls.value.heatmap,false);
+});
+
+test('heat averaging controls show half of the total band width and retain it while disabled',async()=>{
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const {heatmapProcessingForSource}=await import('../public/heatmap-options.mjs');
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{});return controls.get(id);};
+  const state={review:{routing:routingSettings()}},{renderHeatmapIntegrationControls}=functions(['renderHeatmapIntegrationControls'],{$,state,heatmapProcessingForSource});
+  renderHeatmapIntegrationControls();
+  assert.equal($('routing-heatmap-integration').checked,false);
+  assert.equal($('routing-heatmap-integration-width-slider').disabled,true);assert.equal($('routing-heatmap-integration-width').value,10);
+  assert.match($('routing-heatmap-integration-help').textContent,/5 m each side/);
+  assert.match($('routing-heatmap-integration-help').textContent,/Processed heat/);
+  state.review.routing=routingSettings({...state.review.routing,heatmapAreaIntegration:true,heatmapIntegrationWidthMetres:15});renderHeatmapIntegrationControls();
+  assert.equal($('routing-heatmap-integration').checked,true);
+  assert.equal($('routing-heatmap-integration-width-slider').disabled,false);assert.equal($('routing-heatmap-integration-width-slider').value,15);
+  assert.match($('routing-heatmap-integration-help').textContent,/7\.5 m each side/);
+  state.review.routing.heatmapAreaIntegration=false;renderHeatmapIntegrationControls();
+  assert.equal($('routing-heatmap-integration-width-slider').disabled,true);assert.equal($('routing-heatmap-integration-width').value,15);
+  state.review.routing=routingSettings({...state.review.routing,heatmapSource:'global-v20',heatmapProcessing:'processed'});
+  renderHeatmapIntegrationControls();
+  assert.match($('routing-heatmap-integration-help').textContent,/Original heat/);
+  state.review.routing=routingSettings({...state.review.routing,heatmapSource:'global',heatmapProcessing:'processed'});
+  renderHeatmapIntegrationControls();
+  assert.match($('routing-heatmap-integration-help').textContent,/Processed heat/);
 });
 
 test('Show GPX controls the full recording, selected sections and gaps independently of the proposed route',()=>{
@@ -780,17 +802,26 @@ test('legacy routing basemap events preserve and save independent live overlay c
 
 test('Map layers shares Strava inputs with routing while display-only edits do not recalculate',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
-  const {heatmapInputKey}=await import('../tools/route-review/heatmap-options.mjs');
+  const {heatmapInputKey,heatmapProcessingForSource}=await import('../tools/route-review/heatmap-options.mjs');
   const {copernicusInputSettings,satelliteRoutingEnabled}=await import('../public/routing-input.mjs');
   const state={ready:true,review:{routing:routingSettings({...routingSettings(),useHeatmap:true})}};
   let saves=0,searches=0,draws=0;
-  const {routingOverlayChanged}=functions(['routingOverlayChanged'],{state,heatmapInputKey,routingSettings,copernicusInputSettings,satelliteRoutingEnabled,
+  const {routingOverlayChanged}=functions(['routingOverlayChanged'],{state,heatmapInputKey,heatmapProcessingForSource,routingSettings,copernicusInputSettings,satelliteRoutingEnabled,
     environmentSelectionKey:JSON.stringify(copernicusInputSettings({})),localStorage:{setItem(){}},save(){saves++;},renderWeightControls(){},renderRoutingEnvironmentStatus(){},
     applyMapOverlays(){draws++;},updateAttempts(){searches++;},renderAttempts(){}});
-  const display={heatmap:false,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapOpacity:.4};
+  const display={heatmap:false,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapOpacity:.4,heatmapView:'processed'};
   routingOverlayChanged(display);assert.equal(searches,0);assert.equal(state.review.routing.useHeatmap,true);
   routingOverlayChanged({...display,heatmapActivity:'ride'});assert.equal(searches,1);assert.equal(state.review.routing.heatmapActivity,'ride');
   routingOverlayChanged({...display,heatmapActivity:'ride',heatmap:true,heatmapOpacity:.7});assert.equal(searches,1);assert.equal(draws,3);assert.equal(saves,1);
+  const original={...display,heatmapActivity:'ride',heatmapView:'original'};
+  routingOverlayChanged(original);assert.equal(searches,2);assert.equal(saves,2);assert.equal(state.review.routing.heatmapProcessing,'original');
+  routingOverlayChanged({...original,heatmapColor:'purple',heatmapOpacity:.2});assert.equal(searches,2);assert.equal(saves,2,'styling never changes routing input');
+  routingOverlayChanged({...original,heatmapView:'processed'});assert.equal(searches,3);assert.equal(state.review.routing.heatmapProcessing,'processed');
+  routingOverlayChanged({...original,heatmapView:'processed'});assert.equal(searches,3,'the same input does not repeat the search');
+  const staleV20={...original,heatmapSource:'global-v20',heatmapView:'processed'};
+  routingOverlayChanged(staleV20);assert.equal(searches,4);assert.equal(state.review.routing.heatmapProcessing,'original');
+  routingOverlayChanged(staleV20);assert.equal(searches,4,'stale v20 Processed settings cannot oscillate or repeat searches');
+  routingOverlayChanged({...original,heatmapView:'processed'});assert.equal(searches,5);assert.equal(state.review.routing.heatmapProcessing,'processed','v19 still accepts Processed');
 });
 
 test('reenabling a routing consideration shows its evidence again without changing its saved weight',async()=>{

@@ -7,14 +7,14 @@ const withinCost = (candidate, original) => candidate <= original * (1 + COST_TO
 
 // A move can change a history-dependent penalty several edges downstream.
 // Recheck until the history rejoins the accepted path, then reuse its suffix.
-// Commit cached states only when the move does not add a departure. This keeps
+// Commit cached states only when the move does not increase exit cost. This keeps
 // a conflicting corner from cancelling valid smoothing elsewhere in the leg.
-export function smoothingHistoryGuard(vertices, transition, stateCount) {
-  const points = vertices.slice(), states = new Uint32Array(points.length), charges = new Uint32Array(points.length);
+export function smoothingHistoryGuard(vertices, transition, stateCount, terminalCharge=()=>0) {
+  const points = vertices.slice(), states = new Float64Array(points.length), charges = new Float64Array(points.length);
   for (let i = 1; i < points.length; i++) {
     const value = transition(states[i - 1], points[i - 1], points[i]);
-    states[i] = value % stateCount;
-    charges[i] = Math.floor(value / stateCount);
+    states[i] = typeof value==='number'?value%stateCount:value.state;
+    charges[i] = typeof value==='number'?Math.floor(value/stateCount):value.charge;
   }
   return (index, candidates) => {
     const end = index + candidates.length;
@@ -23,14 +23,15 @@ export function smoothingHistoryGuard(vertices, transition, stateCount) {
     const updates = [];
     for (let i = index; i < points.length; i++) {
       const a = point(i - 1), b = point(i);
-      const value = transition(state, a, b), charge = Math.floor(value / stateCount);
-      state = value % stateCount;
+      const value = transition(state, a, b), charge = typeof value==='number'?Math.floor(value/stateCount):value.charge;
+      state = typeof value==='number'?value%stateCount:value.state;
       extra += charge - charges[i];
       updates.push([i, state, charge]);
+      if(i===points.length-1)extra+=terminalCharge(state)-terminalCharge(states[i]);
       // Visit every changed edge, including the connector after the span.
       if (i >= end && state === states[i]) break;
     }
-    if (extra > 0) return false;
+    if (extra > 1e-9) return false;
     points.splice(index, candidates.length, ...candidates);
     for (const [i, next, charge] of updates) { states[i] = next; charges[i] = charge; }
     return true;
@@ -113,7 +114,7 @@ export function smoothRouteLeg(vertices, {
     }
     // Keep a continuously followed trace continuous through refinement.
     // Mixed/off-trail spans remain governed by costs and following history.
-    const onTrace = edge => edge.length > 0 && edge.heatmapLength / edge.length >= traceThreshold;
+    const onTrace = edge => edge.length > 0 && edge.heatmapLength > 0 && edge.heatmapLength / edge.length >= traceThreshold;
     if (traceThreshold !== undefined && edges.slice(start-1,end).every(onTrace) && !changedEdges.every(onTrace)) return false;
     const nextTotal = totalCost + newCost - oldCost;
     if (!withinCost(newCost, oldCost) || !withinCost(nextTotal, originalCost)) return false;

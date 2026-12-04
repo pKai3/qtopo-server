@@ -35,16 +35,15 @@ export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCo
   reservedBytes=Number.isFinite(reservedBytes)?Math.max(0,reservedBytes):0;
   retainedBytes=Number.isFinite(retainedBytes)?Math.max(0,retainedBytes):0;
   let maxHeatStates=heatCommitment?heatStateLimit(nodes,settings.maxHeatStates):0;
-  const heatKeyOptions={wideKeys:(nodes+200000)*49>=2**32};
   // First let the scorer finish if that frees enough space for the full state
   // allowance. Otherwise fit one exact-history search to available memory;
   // never multiply a newly enlarged sparse-state budget by four blindly.
-  if(maxHeatStates&&!reservedBytes&&sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(maxHeatStates,heatKeyOptions)>memoryBudgetBytes) {
+  if(maxHeatStates&&!reservedBytes&&sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(maxHeatStates)>memoryBudgetBytes) {
     let low=1,high=maxHeatStates;
-    while(low<high){const middle=Math.ceil((low+high)/2);if(sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(middle,heatKeyOptions)<=memoryBudgetBytes)low=middle;else high=middle-1;}
+    while(low<high){const middle=Math.ceil((low+high)/2);if(sharedBytes+retainedBytes+baseWorkerBytes+heatStateMemoryBytes(middle)<=memoryBudgetBytes)low=middle;else high=middle-1;}
     maxHeatStates=low;
   }
-  const heatStateBytes=maxHeatStates?heatStateMemoryBytes(maxHeatStates,heatKeyOptions):0;
+  const heatStateBytes=maxHeatStates?heatStateMemoryBytes(maxHeatStates):0;
   const perWorkerBytes=baseWorkerBytes+heatStateBytes;
   const limit = sharedMemory?Math.max(1, Math.min(4, Math.floor(maxWorkers) || 1, taskCount)):1;
   const capacity=Math.floor((memoryBudgetBytes-sharedBytes-retainedBytes-reservedBytes)/perWorkerBytes);

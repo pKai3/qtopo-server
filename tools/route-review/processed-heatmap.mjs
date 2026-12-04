@@ -13,7 +13,7 @@ export function heatmapTileWindow(heat,x,y) {
     const offset=((minY-heat.minY)*512+row)*sourceWidth+(minX-heat.minX)*512;
     data.set(heat.data.subarray(offset,offset+width),row*width);
   }
-  return {z:HEATMAP_ZOOM,minX,minY,columns,rows,tileSize:512,data};
+  return {z:HEATMAP_ZOOM,minX,minY,columns,rows,tileSize:512,data,source:heat.source,activity:heat.activity,revision:heat.revision};
 }
 export function processedHeatmapPixels(heat,x,y,color='orange') {
   const palette=(PALETTES[color]||PALETTES.orange).map(hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)));

@@ -168,7 +168,8 @@ uses World Hillshade v2 polygons, capped at 40% shadow strength when its slider 
 at 100%; its copied PNG URL is `/overlays/hillshade/global-vector-v2/{z}/{x}/{y}.png`.
 Study DEM reuses prepared study shade where available. Its 0–100% slider scales
 the image opacity from 0–70%: 50% on the slider applies 35% opacity. These shading
-choices do not stack. Display preferences do not affect the route calculation.
+choices do not stack. Colour, opacity and visibility do not affect route
+calculation. Strava's Original / Processed choice is shared with routing input.
 Routing status and failures remain above the map; detailed settings and costs
 are collapsible. The elevation profile stays visible during recalculation.
 
@@ -187,7 +188,7 @@ The selected routing activity filter does affect it.
 
 When personal heatmaps are configured, **Map source** chooses the displayed
 heatmap and **Routing source** chooses the heat used for route calculation.
-Source and activity choices are shared between routing and Map layers; changing either picker updates both. The card eye uses the same visibility setting as Map layers. Hiding the heatmap does not disable its routing costs. Each route uses one heatmap source.
+Source, activity and Original / Processed choices are shared between routing and Map layers; changing either control updates both. The card eye uses the same visibility setting as Map layers. Hiding the heatmap does not disable its routing costs. Each route uses one heatmap source.
 Saved routing profiles retain this choice; older profiles use the global heatmap.
 Choose **Global + personal heatmaps** in either picker to include global heat
 and every enabled personal heatmap, including accounts added later. The combined
@@ -206,7 +207,30 @@ invalidates the corresponding routing inputs; display colour never changes
 strength. Original scalar downloads remain separate from coloured output and
 the Processed view, with no per-tile contrast normalization.
 
-Travel strength starts at linear `alpha / 255`. A broad, faint trace can receive
+**Routing input → Original / Processed** selects the strength field used for
+route calculation and the displayed Strava layer. **Original** uses the source
+tile's alpha directly, without width or longitudinal boosts, inferred shoulders,
+or gap filling. Trace centre and direction can still be measured from those
+original pixels for centre and departure preferences. **Processed** keeps the
+trace strengthening and continuity processing described below. Both modes retain
+original pixel strength for slope exceptions. The choice is saved in reviews and
+routing profiles; older settings retain Processed. Switching modes recalculates
+routes and recorded scores, while reusing the same downloaded source tiles.
+The v20 source always uses **Original** intensity for both routing and display;
+its Processed control is disabled because the legacy trace processor is calibrated
+for v19. Restored v20 settings also switch to Original. v19 retains both choices.
+
+**Average heat across path** is an opt-in alternative for travel costs. The
+**Integration width (m)** slider sets the total band width from 1–30 m; its
+initial 10 m covers 5 m on each side of the route. It averages the selected
+Original or Processed strength (always Original for v20)
+with triangular sideways weights (highest at the centre, zero at the band edges),
+then averages along each route segment. The map display and existing
+centre/departure controls keep their selected input; slope exceptions still use
+raw evidence. Both the toggle and width are saved in reviews and profiles and
+recalculate routes when changed. New and older settings leave averaging off.
+
+Processed travel strength starts at linear `alpha / 255`. A broad, faint trace can receive
 additional strength from its width: a bounded transverse section sums linear
 opacity above its local background and divides by a four-pixel reference width
 (about 8 m at Queensland latitudes in the zoom-15 routing tiles). That result is
@@ -229,24 +253,48 @@ Terrain travel components are multiplied by
 `1 - (1 - heatmapCost) * strength`, defaulting to **0.35** at full strength.
 Centre preference is a separate penalty based on a contrast-weighted transverse
 centre. The exit penalty is armed only after roughly **24 m of longitudinal
-progress within 4 m of an inferred trace centre**, above approximately **0.464**
-effective strength. Broad faint traces boosted by width qualify too. Perpendicular
-and ordinary oblique crossings do not spend enough distance near the centre to
-arm it; near-parallel travel can count as following. Short lattice zigzags and
-sidesteps cannot erase accumulated progress. Progress uses fixed **4 m spatial
-bins**, preserving continuity across short edges and connectors. Once armed,
-gaps of roughly **8 m** are tolerated while continuing within 30° of the last
-trace tangent; a transverse exit is charged immediately, including a hop towards
-a nearby parallel switchback arm. Remaining off-trace does not repeat the charge.
-These distances and four local tangent directions are approximations, not exact
-trail classifications. Every start, required waypoint and mapped-trail edge
-resets Strava commitment, allowing independent parallel legs. A leg ending within
-a tolerated gap is not charged. `heatmapDepartures` counts charged committed exits,
-and is zero when the exit penalty is disabled. Smoothing reprices this history
-over the whole leg and cannot add departure charges. Additional search histories
-are indexed in bounded typed arrays, with at most 48 per graph vertex and
-4,194,304 per leg. Worker admission includes this storage and reduces concurrent
-workers, or the state allowance when necessary, to fit its memory estimate.
+progress within 4 m of an inferred trace centre**. Trace eligibility uses at least
+**10%** of selected intensity for v19 and **any positive intensity** for v20.
+These are numeric signal thresholds, not probabilities that a trail exists.
+The same source-specific rule labels the route and protects continuous supported
+spans during smoothing. Empty signal remains off-trail. Travel discounts remain
+proportional to strength; lowering recognition does not boost raw heat or grant
+new slope exceptions. Centre-cost eligibility is kept separately at its existing
+0.464 boundary to avoid adding new shoulder penalties to faint traces.
+
+Perpendicular and ordinary oblique crossings do not spend enough distance near
+the centre to arm the exit penalty; near-parallel travel can count as following.
+Initial commitment uses fixed **4 m spatial bins** to retain progress across
+short edges and connectors. The default **fixed exit penalty** retains the
+existing behavior: roughly 8 m aligned gaps are tolerated, while a transverse
+exit charges the full weight.
+
+Two optional checkboxes allow comparisons:
+
+- **Gradual exit penalty:** charge `weight × min(off-trace metres / 50, 1)`.
+  Distance accumulates along the route in every direction. Rejoining starts a
+  fresh ramp, retaining the partial charge for the previous excursion. Reaching
+  50 m completes one departure; remaining off-trace adds no more exit cost.
+- **Refund on rejoining:** with gradual charging enabled, rejoining before 50 m
+  cancels that excursion's charge. Ending a leg off-trace still pays its partial
+  charge. Search defers refundable costs until departure or the leg endpoint,
+  avoiding negative edge costs while giving the same final total.
+
+Both options default off. A completed departure must earn roughly 24 m of new
+following before another charge. In gradual mode partial following resets after
+8 actual off-trace metres, so tiny zigzags cannot preserve stale commitment.
+Every start, required waypoint and mapped-trail edge resets following history.
+The local tangent and trace classification remain approximations.
+`heatmapDepartures` counts completed departures; partial ramp charges appear in
+`breakdown.leaveHeatmap`. Smoothing checks the complete downstream exit cost,
+including an unfinished endpoint ramp, and cannot increase it.
+
+Exact distance histories use bounded typed-array frontiers. At one location,
+arrivals are discarded only when another arrival is no more expensive and cannot
+owe more future exit cost under the selected mode. Parent records remain intact.
+The allowance is 64 histories per graph node, capped at 4,194,304 per leg; this is
+a memory budget, not distance quantization. Worker admission includes the storage
+and reduces concurrency or the allowance when needed.
 Recorded scoring finishes first when it cannot fit alongside a search. The actual
 state limit is reported in the result; exhaustion reports a budget failure rather
 than merging incompatible histories. The separate ten-million search-step limit
@@ -258,8 +306,8 @@ not activity counts or a verified trail inventory. Mapped water and nodata still
 routes. Both sources fetch at most eight tiles concurrently and use the same
 server resource cache as maps.
 
-In routing mode, **Strava display → Original / Processed** compares the supplied
-heatmap with the strength used for routing. Processed uses the same linear,
+In routing mode, **Strava display → Original / Processed** selects the supplied
+heatmap or processed routing strength, linked to **Routing input**. Processed uses the same linear,
 width-aware and continuity sampler at the native zoom-15 pixels, including
 neighbouring tile context, and is clipped to the prepared terrain area. At
 lower zooms each display pixel retains its strongest native signal, so averaging
@@ -267,8 +315,8 @@ does not erase narrow faint traces. Palette colour and alpha both increase with
 effective strength; native alpha is exactly strength × 255, before the display
 opacity slider. It shows strength rather
 than terrain cost, slope exceptions or the separate centre/departure penalties.
-Palette and opacity remain display settings; switching views does not recalculate
-the route. Four small browser workers process requested tiles, sharing existing
+Palette and opacity remain display settings; switching Original / Processed
+recalculates routes using the selected input. Four small browser workers process requested tiles, sharing existing
 routing input when available. Off-screen requests and hidden views cancel their
 pixel work, and completed tiles use a bounded cache. The original tile URL remains
 available in Original view; processed diagnostics are local to the study.

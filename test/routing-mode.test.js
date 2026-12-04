@@ -21,8 +21,12 @@ test('routing mode shares heatmap source and activity while preserving display s
   const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24),heatmapActivity:'sport_Hike'});
   const display={heatmapSource:'global',heatmapRevision:'',heatmapActivity:'run',heatmapColor:'orange',heatmapOpacity:.4};
   const overlay=routingOverlaySettings(display,settings);
-  assert.deepEqual(overlay,{...display,heatmap:true,heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24),heatmapActivity:'sport_Hike'});
+  assert.deepEqual(overlay,{...display,heatmap:true,heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24),heatmapActivity:'sport_Hike',heatmapView:'processed'});
   overlay.heatmapSource='other';assert.equal(settings.heatmapSource,'my-hikes');
+  const original=routingOverlaySettings({...display,heatmapView:'processed'},{...settings,heatmapProcessing:'original'});
+  assert.equal(original.heatmapView,'original');assert.equal(original.heatmapColor,display.heatmapColor);assert.equal(original.heatmapOpacity,display.heatmapOpacity);
+  const v20=routingOverlaySettings(display,{...settings,heatmapSource:'global-v20',heatmapProcessing:'processed'});
+  assert.equal(v20.heatmapView,'original','even stale v20 settings synchronize Original to the map');
 });
 test('switching away from Strava cancels its worker and excludes cached heat from the new request',async t=>{
   const {createAttemptQueue}=await import('../tools/route-review/attempts.mjs');
@@ -43,4 +47,22 @@ test('switching away from Strava cancels its worker and excludes cached heat fro
   workers[1].onmessage({data:{type:'ready'}});const next=workers[1].messages[1];
   workers[1].onmessage({data:{type:'result',requestId:next.requestId,status:'ok',points:[next.start,next.end]}});
   assert.equal(queue.result('s').requestId,next.requestId);
+});
+
+test('switching Original and Processed replaces an in-flight solver without refetching source pixels',async t=>{
+  const {createAttemptQueue}=await import('../tools/route-review/attempts.mjs');
+  const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
+  const workers=[],queue=createAttemptQueue({delay:0,onUpdate(){},makeWorker(){const w={messages:[],postMessage(m){this.messages.push(m);},terminate(){this.terminated=true;}};workers.push(w);return w;}});
+  t.after(()=>queue.reset());
+  const heatmap={test:'same source pixels'},settings=routingSettings({...routingSettings(),useTrails:false,useHeatmap:true});
+  const plan={caseId:'c',dataKey:'same-dem-and-source',grid:{},buffer:new ArrayBuffer(12),heatmap,settings,sections:[{id:'s',start:[152,-28],end:[152.01,-28]}]};
+  queue.update(plan);await tick();workers[0].onmessage({data:{type:'ready'}});const old=workers[0].messages.at(-1);
+  queue.update({...plan,settings:{...settings,heatmapProcessing:'original'}});await tick();
+  assert.ok(workers[0].terminated);assert.equal(workers[1].messages[0].settings.heatmapProcessing,'original');
+  assert.equal(workers[1].messages[0].heatmap,heatmap,'existing source pixels are reused for the new sampler');
+  workers[0].onmessage({data:{type:'result',requestId:old.requestId,status:'ok',points:[old.start,old.end]}});
+  assert.equal(queue.result('s').status,'queued','a stale Processed route cannot replace the Original request');
+  workers[1].onmessage({data:{type:'ready'}});const current=workers[1].messages.at(-1);
+  workers[1].onmessage({data:{type:'result',requestId:current.requestId,status:'ok',points:[current.start,current.end]}});
+  assert.equal(queue.result('s').requestId,current.requestId);
 });

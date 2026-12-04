@@ -54,6 +54,17 @@ test('incremental smoothing history agrees with full repricing after accepted an
   assert.ok(count(current)<=count(raw));
 });
 
+test('smoothing retains fractional histories and prices an unfinished refundable endpoint ramp',async()=>{
+  const {smoothingHistoryGuard}=await smoothing;
+  const raw=[vertex(0,0),vertex(1,.25),vertex(2,.25),vertex(3,.25)];
+  const transition=(state,a,b)=>({state:state+b.y,charge:0,departures:0});
+  const terminal=state=>state/50;
+  const accept=smoothingHistoryGuard(raw,transition,undefined,terminal);
+  assert.equal(accept(1,[vertex(1,.5)]),false,'a later partial endpoint charge cannot be hidden by fractional state truncation');
+  assert.equal(accept(1,[vertex(1,.125)]),true,'lower endpoint cost is allowed');
+  assert.equal(accept(2,[vertex(2,.375)]),false,'the accepted fractional history must be retained for the next candidate');
+});
+
 function crossesBox(a, b, box) {
   let lo = 0, hi = 1;
   for (const [axis, min, max] of [['x', box[0], box[2]], ['y', box[1], box[3]]]) {

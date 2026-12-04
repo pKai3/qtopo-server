@@ -195,3 +195,18 @@ test('intermittent water has independent avoidance, margin and visibility; unsup
   assert.match(h.errors.at(-1),/Intermittent water switched off.*Canadian/);
   assert.equal(h.settings.weights.intermittentWater,60);assert.equal(h.settings.intermittentWaterBufferMeters,25);
 });
+
+test('gradual exits and optional refunds use settings changes without altering the departure weight',async()=>{
+  const h=await harness(),gradual=h.nodes.get('consider-heatmapGradualExit'),refund=h.nodes.get('consider-heatmapExitRefund');
+  assert.equal(gradual.checked,false);assert.equal(gradual.disabled,true);assert.equal(refund.disabled,true);
+  h.toggle('consider-heatmapCost',true);assert.equal(gradual.disabled,false);assert.equal(refund.disabled,true);
+  h.toggle('consider-heatmapGradualExit',true);assert.equal(h.settings.heatmapGradualExit,true);assert.equal(refund.disabled,false);
+  assert.match(h.nodes.get('weight-help-leaveHeatmap').textContent,/off-trace metres \/ 50/);
+  h.toggle('consider-heatmapExitRefund',true);assert.equal(h.settings.heatmapExitRefund,true);
+  assert.match(h.nodes.get('weight-help-leaveHeatmap').textContent,/refunds the partial fee/);
+  h.toggle('consider-heatmapGradualExit',false);assert.equal(refund.disabled,true);assert.equal(refund.checked,true,'disabling gradual mode retains the refund preference');
+  assert.match(h.nodes.get('weight-help-leaveHeatmap').textContent,/full penalty/);
+  assert.equal(h.settings.weights.leaveHeatmap,100);
+  h.toggle('consider-leaveHeatmap',false);assert.equal(gradual.disabled,true);
+  assert.equal(h.changes.length,5,'each checkbox edit follows the existing route settings callback');
+});

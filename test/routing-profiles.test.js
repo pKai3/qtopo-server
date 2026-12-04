@@ -7,7 +7,7 @@ const core = import('../tools/route-review/core.mjs');
 test('named routing profiles snapshot all preferences and can be updated without mutating the source', async () => {
   const {saveRoutingProfile} = await profiles, {routingSettings} = await config;
   const settings = routingSettings();
-  Object.assign(settings, {useTrails:false, useHeatmap:true, latticeSpacingMetres:8,heatmapActivity:'run',heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24), maxRouteSlopeDegrees:22, maxSlopeDegrees:35, smoothing:false});
+  Object.assign(settings, {useTrails:false, useHeatmap:true, latticeSpacingMetres:8,heatmapActivity:'run',heatmapSource:'my-hikes',heatmapRevision:'a'.repeat(24),heatmapProcessing:'original', maxRouteSlopeDegrees:22, maxSlopeDegrees:35, smoothing:false});
   settings.weights.leaveTrail = 175;settings.weights.spur = 21;
   const saved = saveRoutingProfile([], {id:'qld', name:' QLD rainforest ', settings});
   assert.equal(saved[0].name, 'QLD rainforest');
@@ -91,4 +91,74 @@ test('smoothing strength survives settings serialization and defaults to the pre
   const settings=routingSettings();assert.equal(settings.smoothingStrength,100);
   for(const value of [0,35,100])assert.equal(routingSettings(JSON.parse(JSON.stringify({...settings,smoothingStrength:value}))).smoothingStrength,value);
   for(const value of [-1,101,NaN,'35'])assert.throws(()=>routingSettings({...settings,smoothingStrength:value}),/Smoothing strength/);
+});
+
+test('routing heat processing survives review and profile backups while legacy settings remain processed',async()=>{
+  const {routingSettings}=await config,{routingProfileExport,readRoutingProfileExport,validateRoutingProfiles}=await profiles;
+  const {emptyReview,validateReview}=await core,manifest={datasetId:'heat-inputs',cases:[]};
+  assert.equal(routingSettings().heatmapProcessing,'processed');
+  for(const mode of ['original','processed']) {
+    const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapSource:'global',heatmapProcessing:mode});
+    const saved={id:mode,name:mode,settings};
+    assert.deepEqual(readRoutingProfileExport(JSON.parse(JSON.stringify(routingProfileExport([saved])))),[saved]);
+    const review=emptyReview(manifest);review.routing=settings;review.routingProfiles=[saved];
+    const restored=validateReview(JSON.parse(JSON.stringify(review)),manifest);
+    assert.equal(restored.routing.heatmapProcessing,mode);assert.equal(restored.routingProfiles[0].settings.heatmapProcessing,mode);
+  }
+  const legacy=routingSettings();delete legacy.heatmapProcessing;
+  assert.equal(routingSettings(legacy).heatmapProcessing,'processed');
+  assert.equal(validateRoutingProfiles([{id:'old',name:'Old',settings:legacy}])[0].settings.heatmapProcessing,'processed');
+  for(const value of ['raw','unknown',null,false,1,{}])assert.throws(()=>routingSettings({...legacy,heatmapProcessing:value}),/Original or Processed/);
+});
+
+test('v20 saved settings and profiles always restore Original while v19 retains the selected input',async()=>{
+  const {routingSettings}=await config,{validateRoutingProfiles}=await profiles;
+  const {emptyReview,validateReview}=await core,manifest={datasetId:'v20-original',cases:[]};
+  for(const mode of [undefined,'original','processed']) {
+    const legacy={...routingSettings(),heatmapSource:'global-v20',heatmapProcessing:mode,heatmapAreaIntegration:true,heatmapIntegrationWidthMetres:15};
+    const review=emptyReview(manifest);review.routing=legacy;review.routingProfiles=[{id:'v20',name:'v20',settings:legacy}];
+    const restored=validateReview(JSON.parse(JSON.stringify(review)),manifest);
+    assert.equal(restored.routing.heatmapProcessing,'original');assert.equal(restored.routingProfiles[0].settings.heatmapProcessing,'original');
+    assert.equal(restored.routing.heatmapAreaIntegration,true);assert.equal(restored.routing.heatmapIntegrationWidthMetres,15);
+    assert.equal(validateRoutingProfiles(review.routingProfiles)[0].settings.heatmapProcessing,'original');
+  }
+  for(const mode of ['original','processed'])assert.equal(routingSettings({...routingSettings(),heatmapSource:'global',heatmapProcessing:mode}).heatmapProcessing,mode);
+});
+
+test('heat averaging is opt-in and preserves its width through review and profile backups',async()=>{
+  const {routingSettings}=await config,{routingProfileExport,readRoutingProfileExport,validateRoutingProfiles}=await profiles;
+  const {emptyReview,validateReview}=await core,manifest={datasetId:'heat-band',cases:[]};
+  assert.equal(routingSettings().heatmapAreaIntegration,false);assert.equal(routingSettings().heatmapIntegrationWidthMetres,10);
+  for(const width of [1,10,30]) {
+    const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapProcessing:'original',heatmapAreaIntegration:true,heatmapIntegrationWidthMetres:width});
+    const saved={id:'band',name:'Average heat',settings};
+    assert.deepEqual(readRoutingProfileExport(JSON.parse(JSON.stringify(routingProfileExport([saved])))),[saved]);
+    const review=emptyReview(manifest);review.routing=settings;review.routingProfiles=[saved];
+    assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest),review);
+    assert.equal(routingSettings({...settings,heatmapAreaIntegration:false}).heatmapIntegrationWidthMetres,width,'disabling retains the chosen width');
+  }
+  const legacy=routingSettings();delete legacy.heatmapAreaIntegration;delete legacy.heatmapIntegrationWidthMetres;
+  const migrated=validateRoutingProfiles([{id:'old',name:'Old',settings:legacy}])[0].settings;
+  assert.equal(migrated.heatmapAreaIntegration,false);assert.equal(migrated.heatmapIntegrationWidthMetres,10);
+  for(const value of [0,31,-1,NaN,Infinity,null,'10',false])assert.throws(()=>routingSettings({...legacy,heatmapIntegrationWidthMetres:value}),/integration width/);
+  for(const value of [null,0,1,'true',{}])assert.throws(()=>routingSettings({...legacy,heatmapAreaIntegration:value}),/consideration setting/);
+});
+
+test('gradual trace departures and partial-fee refunds are opt-in and round-trip in reviews and profiles',async()=>{
+  const {routingSettings}=await config,{routingProfileExport,readRoutingProfileExport,validateRoutingProfiles}=await profiles;
+  const {emptyReview,validateReview}=await core,manifest={datasetId:'exit-modes',cases:[]};
+  for(const key of ['heatmapGradualExit','heatmapExitRefund'])assert.equal(routingSettings()[key],false);
+  for(const heatmapGradualExit of [false,true])for(const heatmapExitRefund of [false,true]) {
+    const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapGradualExit,heatmapExitRefund});
+    const saved={id:'exit',name:'Exit settings',settings};
+    assert.deepEqual(readRoutingProfileExport(JSON.parse(JSON.stringify(routingProfileExport([saved])))),[saved]);
+    const review=emptyReview(manifest);review.routing=settings;review.routingProfiles=[saved];
+    assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest),review);
+  }
+  const legacy=routingSettings();delete legacy.heatmapGradualExit;delete legacy.heatmapExitRefund;
+  const migrated=validateRoutingProfiles([{id:'old',name:'Old',settings:legacy}])[0].settings;
+  for(const key of ['heatmapGradualExit','heatmapExitRefund']) {
+    assert.equal(migrated[key],false);
+    for(const value of [null,0,1,'true',{}])assert.throws(()=>routingSettings({...legacy,[key]:value}),/consideration setting/);
+  }
 });

@@ -25,6 +25,8 @@ export const isHeatmapActivity=id=>HEATMAP_ACTIVITIES.some(a=>a.id===id);
 export const isHeatmapColor=id=>HEATMAP_COLORS.some(c=>c.id===id);
 export const isHeatmapSource=id=>typeof id==='string'&&/^[a-z][a-z0-9-]{0,47}$/.test(id);
 export const isHeatmapRevision=value=>value===''||typeof value==='string'&&/^[a-f0-9]{24}$/.test(value);
+// The legacy trace processor is calibrated for v19, not v20 grayscale intensity.
+export const heatmapProcessingForSource=(source,mode='original')=>source==='global-v20'?'original':mode==='processed'?'processed':'original';
 export function heatmapInputKey(value={}) {
   const s=overlaySettings(value);
   return JSON.stringify([s.heatmapSource,s.heatmapRevision,s.heatmapActivity]);
@@ -87,7 +89,7 @@ export function overlaySettings(value={}) {
     heatmap:typeof value.heatmap==='boolean'?value.heatmap:DEFAULT_OVERLAYS.heatmap,heatmapOpacity:opacity('heatmapOpacity'),
     heatmapSource:isHeatmapSource(value.heatmapSource)?value.heatmapSource:'global',heatmapRevision:isHeatmapRevision(value.heatmapRevision)?value.heatmapRevision:'',
     heatmapActivity:isHeatmapActivity(value.heatmapActivity)?value.heatmapActivity:'all',heatmapColor:isHeatmapColor(value.heatmapColor)?value.heatmapColor:DEFAULT_OVERLAYS.heatmapColor,
-    heatmapView:value.heatmapView==='processed'?'processed':'original'};
+    heatmapView:heatmapProcessingForSource(value.heatmapSource,value.heatmapView)};
 }
 export function overlaysFromParams(params) {
   return overlaySettings({satellite:params.get('satellite'),satelliteOpacity:params.has('satelliteOpacity')?Number(params.get('satelliteOpacity'))/100:undefined,
