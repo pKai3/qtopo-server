@@ -79,7 +79,18 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
     row.append(label,slider,number);card.append(row);margins.push({row,number,slider,key,flag,availabilityKey});
   }
-  let roads,trailVegetation;
+  let roads,trailVegetation,gradualExit,exitRefund;
+  function addHeatmapExitOptions(card) {
+    const label=element('label','compact-check consideration-trail-options');
+    gradualExit=input('checkbox','consider-heatmapGradualExit');
+    label.append(gradualExit,'Gradual exit penalty');
+    label.title='Spread the exit penalty over the first 50 m travelled off trace after following it for about 24 m. Off: charge the full penalty when leaving.';
+    gradualExit.onchange=()=>commit({...settings,heatmapGradualExit:gradualExit.checked},gradualExit);card.append(label);
+    const refundLabel=element('label','compact-check consideration-trail-options');
+    exitRefund=input('checkbox','consider-heatmapExitRefund');refundLabel.append(exitRefund,'Refund on rejoining');
+    refundLabel.title='With Gradual exit penalty: rejoining before 50 m off trace refunds the partial exit fee. A completed 50 m departure keeps its full charge.';
+    exitRefund.onchange=()=>commit({...settings,heatmapExitRefund:exitRefund.checked},exitRefund);card.append(refundLabel);
+  }
   function addTrailOptions(card) {
     const label=element('label','compact-check consideration-trail-options');
     roads=input('checkbox','consider-includeRoads');label.append(roads,'Include roads');
@@ -125,10 +136,11 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     row.append(heading,slider,number,help);
     row.append(status);
     if(key==='trailCost')addTrailOptions(row);
+    if(key==='leaveHeatmap')addHeatmapExitOptions(row);
     if(key==='water')addMargin(row,'waterBufferMeters',source.flag,'Shoreline clearance');
     if(key==='intermittentWater')addMargin(row,'intermittentWaterBufferMeters',source.flag,'Avoidance margin',source.availability);
     if(key==='copernicusWater')addMargin(row,'satelliteWaterBufferMeters',source.flag,'Avoidance margin',source.availability);
-    parent.append(row);rows.push({field,source,row,number,slider,toggle,status});
+    parent.append(row);rows.push({field,source,row,number,slider,toggle,status,help});
   }
   for(const group of fieldGroups) {
     const section=element('fieldset','consideration-group'),legend=element('legend'),grid=element('div','consideration-grid');
@@ -145,8 +157,10 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
   function update(value,available={},displayValue={}) {
     settings=value;availability=available;display=displayValue;
     roads.checked=settings.includeRoads===true;roads.disabled=settings.useTrails!==true||availability.trails?.available===false;
+    gradualExit.checked=settings.heatmapGradualExit===true;gradualExit.disabled=settings.useHeatmap!==true||settings.weights.leaveHeatmap===0;
+    exitRefund.checked=settings.heatmapExitRefund===true;exitRefund.disabled=gradualExit.disabled||!settings.heatmapGradualExit;
     for(const control of Object.values(trailVegetation)){control.value=settings.trailVegetationPercent??0;control.disabled=roads.disabled;}
-    for(const {field,source,row,number,slider,toggle,status} of rows) {
+    for(const {field,source,row,number,slider,toggle,status,help} of rows) {
       const value=settings.weights[field.key];if(value>0)remembered.set(field.key,value);
       const checked=source?settings[source.flag]===true:field.min===0?value>0:true;
       const unavailable=source?.availability&&availability[source.availability]?.available===false;
@@ -157,7 +171,8 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
       row.classList.toggle('inactive-weight',!!inactive);
       status.textContent=unavailable?availability[source.availability].hint||'Data unavailable for this study.':'';
       status.hidden=true;
-      row.title=unavailable?status.textContent:field.help;
+      help.textContent=field.key==='leaveHeatmap'&&settings.heatmapGradualExit?`After about 24 m following a trace, cost = weight × off-trace metres / 50, capped at one full penalty. ${settings.heatmapExitRefund?'Rejoining before 50 m refunds the partial fee.':'Rejoining stops further charging.'} Required stops reset the history.`:field.help;
+      row.title=unavailable?status.textContent:help.textContent;
     }
     for(const {row,number,slider,key,flag,availabilityKey} of margins) {
       const enabled=settings[flag]!==false,unavailable=availabilityKey&&availability[availabilityKey]?.available===false;

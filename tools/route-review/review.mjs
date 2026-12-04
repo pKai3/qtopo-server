@@ -1,8 +1,8 @@
 import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from './map-overlays.mjs';
 import {sha256Hex} from './asset-checksum.mjs';
-import {attachOverlayControls,attachLayerOpacity} from './overlay-controls.mjs';
+import {attachOverlayControls,attachHeatmapControls,attachLayerOpacity} from './overlay-controls.mjs';
 import {copyIcon} from './copy-icon.mjs';
-import {HEATMAP_ACTIVITIES,heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
+import {heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import {fetchTrails} from './trails.mjs';
 import {fetchStreams} from './streams.mjs';
@@ -63,7 +63,7 @@ const cache = new Map();
 const deletedStudyIds=new Set();
 const baseStyles=new Map();
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey,pendingRouteAnimation,applicationNavigation,sharedMapExtras,studyCacheTracker;
-let overlays,overlayControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
+let overlays,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
 const layerOpacities={},originalOpacities=new Map();
 let studyMap,studyContextView,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
 let manifestRefresh=Promise.resolve();
@@ -1237,12 +1237,6 @@ function enforceRoutingAvailability() {
   if(!result.warnings.length)return false;
   state.review.routing=result.settings;save();notice(result.warnings.join(' '),false,true);return true;
 }
-function renderHeatmapProcessingControls() {
-  const settings=state.review.routing,v20=settings.heatmapSource==='global-v20';
-  $('routing-heatmap-processing').value=heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing);
-  $('routing-heatmap-processing').disabled=v20;
-  $('routing-heatmap-processing-note').hidden=!v20;
-}
 function renderHeatmapIntegrationControls() {
   const settings=state.review.routing;
   $('routing-heatmap-integration').checked=settings.heatmapAreaIntegration;
@@ -1256,8 +1250,7 @@ function renderWeightControls() {
   enforceRoutingAvailability();
   renderRoutingHeatmapSources();
   for(const button of $('routing-mode').children)button.setAttribute('aria-pressed',String(button.dataset.mode===routingMode(state.review.routing).id));
-  $('routing-heatmap-activity').value=state.review.routing.heatmapActivity;$('routing-heatmap-options').hidden=!state.review.routing.useHeatmap;
-  renderHeatmapProcessingControls();
+  $('routing-heatmap-options').hidden=!state.review.routing.useHeatmap;
   renderHeatmapIntegrationControls();
   for(const [id,key]of [['max-route-slope','maxRouteSlopeDegrees'],['max-slope','maxSlopeDegrees']]) {
     const limit=$(id),slider=$(id+'-slider');
@@ -1298,10 +1291,9 @@ function renderRoutingHeatmapSources() {
   const settings=state.review.routing,sources=overlayCatalog?.heatmapSources||[{id:'global',name:'Global heatmap',revision:''}];
   const selected=sources.find(source=>source.id===settings.heatmapSource);
   if(selected)settings.heatmapRevision=selected.revision||'';
-  const choices=selected?sources:[...sources,{id:settings.heatmapSource,name:`Unavailable source (${settings.heatmapSource})`}];
-  $('routing-heatmap-source').replaceChildren(...choices.map(source=>new Option(source.name,source.id)));
-  $('routing-heatmap-source').value=settings.heatmapSource;
-  $('routing-heatmap-source-label').hidden=sources.length<=1&&!!selected;
+  const value={...routingOverlaySettings(overlayControls.value,settings),heatmap:overlayControls.value.heatmap};
+  routingHeatmapControls??=attachHeatmapControls($('routing-heatmap-display'),{value,heatmapSources:sources,study:true,onChange:routingHeatmapChanged});
+  routingHeatmapControls.setHeatmapSources(sources);routingHeatmapControls.set(value);
 }
 function reorderRequiredWaypoint({id,beforeId}) {
   if(!state.ready)return;
@@ -1562,21 +1554,19 @@ $('add-waypoint').onclick=()=>{
 };
 $('restore-summits').onclick=()=>{const s=section();if(!s||isEndpointCase(state.c))return;checkpoint();s.ignoredSummits=[];changed();};
 $('retry-attempts').onclick=()=>updateAttempts(true);
+function routingHeatmapChanged(value) {
+  overlayControls.set(value);routingOverlayChanged(overlayControls.value);
+}
 function showRoutingHeatmap(visible=overlayControls.value.heatmap) {
   overlayControls.set({...routingOverlaySettings(overlayControls.value,state.review.routing),heatmap:visible});
+  routingHeatmapControls?.set(overlayControls.value);
   try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(overlayControls.value));}catch{}
   void applyMapOverlays();
 }
-$('routing-heatmap-activity').onchange=e=>applyRoutingSettings({...state.review.routing,heatmapActivity:e.target.value});
-$('routing-heatmap-processing').onchange=e=>applyRoutingSettings({...state.review.routing,heatmapProcessing:e.target.value});
 $('routing-heatmap-integration').onchange=e=>applyRoutingSettings({...state.review.routing,heatmapAreaIntegration:e.target.checked});
 for(const id of ['routing-heatmap-integration-width','routing-heatmap-integration-width-slider'])$(id)[id.endsWith('slider')?'oninput':'onchange']=e=>{
   try{const value=e.target.value===''?NaN:Number(e.target.value);applyRoutingSettings({...state.review.routing,heatmapIntegrationWidthMetres:value});e.target.setCustomValidity('');}
   catch(error){e.target.setCustomValidity(error.message);notice(error.message,true,true);}
-};
-$('routing-heatmap-source').onchange=e=>{
-  const source=overlayCatalog?.heatmapSources?.find(source=>source.id===e.target.value);if(!source)return;
-  applyRoutingSettings({...state.review.routing,heatmapSource:source.id,heatmapRevision:source.revision||''});
 };
 $('consider-show-all').onclick=event=>event.stopPropagation();
 $('consider-show-all').onchange=event=>{
@@ -1836,7 +1826,6 @@ async function start() {
   layerOpacities['show-contours']={get value(){return Number($('contour-opacity').value)/100;}};
   $('contour-opacity').oninput=()=>{$('contour-opacity-value').value=$('contour-opacity').value+'%';applyLayers();};
   for(const button of $('contour-source').children)button.onclick=()=>{for(const other of $('contour-source').children)other.setAttribute('aria-pressed',String(button===other));contourPreferences.source=button.dataset.value;saveContourPreferences();$('show-contours').checked=button.dataset.value==='dem';applyLayers();};
-  for(const activity of HEATMAP_ACTIVITIES)$('routing-heatmap-activity').add(new Option(activity.label,activity.id));
   $('routing-basemap').disabled=!state.manifest.application?.qtopo;
   const catalogReady=state.manifest.application?.qtopo?fetch('/api/providers',{signal:AbortSignal.timeout(10000)}).then(r=>r.json()).then(catalog=>{
     overlayCatalog=catalog;const previous=liveBasemapId(initialParams.get('profile')||(state.applicationMode==='map'?catalog.defaultProfile:null)||$('routing-basemap').value);
@@ -1897,7 +1886,7 @@ async function start() {
     if(message)notice(message,true);
     else if($('notice').textContent===heatmapNotice)notice('');
     heatmapNotice=message;
-  }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
+  }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);routingHeatmapControls?.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
   routingEvidence=createRoutingEvidenceDisplay(map,{onStatus:renderEvidenceKey});
   if(state.manifest.application?.qtopo){const {createSharedMapExtras}=await import('/shared-map-extras.mjs');
   sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),getView:()=>{

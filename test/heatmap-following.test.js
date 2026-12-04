@@ -6,7 +6,7 @@ const samples=(hot,axis=0,offset)=>{
   const normal=[[1,0],[0,1],[Math.SQRT1_2,-Math.SQRT1_2],[Math.SQRT1_2,Math.SQRT1_2]][axis];
   return {travel:(x,y)=>hot(x,y)?1:0,direction:()=>axis,offset:offset||((x,y)=>Math.abs(x*normal[0]+y*normal[1])),pixelGrid:{x:0,y:0,size:1}};
 };
-const decode=value=>({state:value%STATES,departures:Math.floor(value/STATES)});
+const decode=value=>({state:value.state,departures:value.departures});
 const progress=state=>state?Math.floor((state-1)/2)%6+1:0;
 function walk(model,points,state=0) {
   let departures=0;
@@ -115,7 +115,7 @@ test('short hot and cold sidesteps cannot erase partial following to avoid a lat
 test('actual broad faint heat can gain travel strength without a transverse crossing paying a departure fee',async()=>{
   const {createHeatmapFollowing}=await following,{heatmapTraceSamplers,HEATMAP_TRACE_THRESHOLD}=await import('../tools/route-review/heatmap.mjs');
   const heat={z:15,minX:30000,minY:19000,columns:1,rows:1,tileSize:512,data:new Uint8Array(512*512)};
-  for(let y=0;y<512;y++)for(let x=0;x<512;x++)heat.data[y*512+x]=Math.round(90*Math.exp(-(((x-256)/8)**2)));
+  for(let y=0;y<512;y++)for(let x=0;x<512;x++)heat.data[y*512+x]=Math.round(20*Math.exp(-(((x-256)/8)**2)));
   const field=heatmapTraceSamplers(heat,{directions:true}),{x,y,size}=field.pixelGrid,center=[x+256.5*size,y-256.5*size];
   assert.ok(field.raw(...center)<HEATMAP_TRACE_THRESHOLD);assert.ok(field.travel(...center)>=HEATMAP_TRACE_THRESHOLD);assert.equal(field.direction(...center),0);
   const model=createHeatmapFollowing(field,{originX:x,originY:y,groundScale:1});
@@ -126,4 +126,98 @@ test('actual broad faint heat can gain travel strength without a transverse cros
   }
   const along=[center[0],center[1]+40],followed=walk(model,[center,along]);assert.equal(progress(followed.state),6);
   assert.equal(walk(model,[along,[along[0]+100,along[1]]],followed.state).departures,1);
+});
+
+const close=(actual,expected,label)=>assert.ok(Math.abs(actual-expected)<1e-8,`${label}: ${actual} versus ${expected}`);
+function walkCharge(model,points,state=0) {
+  let charge=0,departures=0;
+  for(let i=1;i<points.length;i++) {
+    const result=model.advance(state,model.profile(points[i-1],points[i]));
+    state=result.state;charge+=result.charge;departures+=result.departures;
+    assert.ok(result.charge>=0,'A* edge charges stay nonnegative');
+  }
+  return {state,charge,departures};
+}
+
+test('gradual retained exit charges 20%, 50% and 100% at 10, 25 and 50 m, then stops charging',async()=>{
+  const {createHeatmapFollowing}=await following;
+  const options={originX:0,originY:0,groundScale:1,gradualExit:true};
+  const armed=createHeatmapFollowing(samples(()=>true),options),committed=walkCharge(armed,[[0,0],[0,32]]).state;
+  const cold=createHeatmapFollowing(samples(()=>false),options);
+  for(const metres of [10,25,49.9,50,100]) {
+    const expected=Math.min(1,metres/50),whole=walkCharge(cold,[[0,0],[0,metres]],committed);
+    close(whole.charge,expected,`${metres} m charge`);assert.equal(whole.departures,metres>=50?1:0);
+    const splitResult=walkCharge(cold,split([0,0],[0,metres],.07),committed);
+    close(splitResult.charge,expected,'subdivision preserves the integral');close(splitResult.state,whole.state,'subdivision preserves exact state');
+    assert.equal(cold.terminalCharge(whole.state),0,'retained ramp already paid its partial charge');
+  }
+});
+
+test('gradual exit integrates true ground distance in every heading, backwards and across tiny zigzags',async()=>{
+  const {createHeatmapFollowing,heatFollowingDistance}=await following;
+  for(const groundScale of [.65,1]) {
+    const options={originX:0,originY:0,groundScale,gradualExit:true};
+    const armed=createHeatmapFollowing(samples(()=>true),options),committed=walkCharge(armed,[[0,0],[0,40/groundScale]]).state;
+    const cold=createHeatmapFollowing(samples(()=>false),options),start=[.13,-.27];
+    for(let angle=0;angle<16;angle++) {
+      const direction=[Math.cos(angle*Math.PI/8),Math.sin(angle*Math.PI/8)],end=start.map((v,i)=>v+direction[i]*25/groundScale);
+      const result=walkCharge(cold,[start,end],committed),reversed=cold.advance(committed,cold.profile(start,end),true);
+      close(result.charge,.5,'half charge at25 ground metres');close(reversed.charge,result.charge,'cached reverse charge');
+      close(heatFollowingDistance(result.state),25,'pending ground distance');
+    }
+    const path=Array.from({length:41},(_,i)=>[.13+(i%2)/groundScale,.27]);
+    const result=walkCharge(cold,path,committed);
+    close(result.charge,.8,'forty1m reversals retain their accumulated distance');close(heatFollowingDistance(result.state),40,'zigzag pending distance');
+  }
+});
+
+test('rejoining keeps a retained partial charge but refunds the opt-in refundable partial charge',async()=>{
+  const {createHeatmapFollowing}=await following;
+  for(const refundExit of [false,true]) {
+    const field=samples((x,y)=>y<0||y>=20&&y<52);
+    const model=createHeatmapFollowing(field,{originX:0,originY:0,groundScale:1,gradualExit:true,refundExit});
+    const committed=walkCharge(model,[[0,-32],[0,0]]).state;
+    const partial=walkCharge(model,[[0,0],[0,10]],committed);
+    close(partial.charge+model.terminalCharge(partial.state),.2,'ending10m off always settles20%');
+    const rejoined=walkCharge(model,[[0,0],[0,24]],committed);
+    close(rejoined.charge,refundExit?0:.4,'rejoin refund setting');assert.equal(rejoined.departures,0);
+    close(model.terminalCharge(rejoined.state),0,'rejoined counter has no terminal debt');
+    const nextExit=walkCharge(model,[[0,24],[0,62]],rejoined.state);
+    close(nextExit.charge+model.terminalCharge(nextExit.state),.2,'next departure starts a fresh ramp');
+    const full=walkCharge(model,[[0,24],[0,120]],rejoined.state);
+    close(full.charge,1,'a completed50m departure pays once in either mode');assert.equal(full.departures,1);
+    assert.equal(full.state,0,'a completed exit must establish fresh commitment');
+  }
+});
+
+test('gradual partial commitment resets after8 actual cold metres even inside one spatial bin',async()=>{
+  const {createHeatmapFollowing}=await following;
+  const options={originX:0,originY:0,groundScale:1,gradualExit:true};
+  const hot=createHeatmapFollowing(samples(()=>true),options),cold=createHeatmapFollowing(samples(()=>false),options);
+  const partial=walkCharge(hot,[[0,0],[0,20]]).state;
+  const path=Array.from({length:9},(_,i)=>[.13+i%2,.27]);
+  const reset=walkCharge(cold,path,partial);
+  assert.equal(reset.state,0);assert.equal(reset.charge,0);
+  const fresh=walkCharge(hot,[[0,0],[0,4]],reset.state);
+  assert.ok(fresh.state>0&&fresh.state<64,'four fresh metres cannot inherit the old20m commitment');
+});
+
+test('the gradual and refund switches leave default legacy exit behavior unchanged when disabled',async()=>{
+  const {createHeatmapFollowing}=await following;
+  const field=samples(x=>Math.abs(x)<1),base={originX:0,originY:0,groundScale:1};
+  const normal=createHeatmapFollowing(field,base),off=createHeatmapFollowing(field,{...base,gradualExit:false,refundExit:true});
+  const points=[[0,0],[0,32],[3,32]],expected=walkCharge(normal,points);
+  assert.deepEqual(walkCharge(off,points),expected);assert.equal(expected.charge,1,'legacy transverse departure remains immediate');
+  assert.equal(normal.metadata.stateCount,49);assert.equal(normal.metadata.gapMetres,8);assert.equal(normal.metadata.gradualExit,false);
+});
+
+test('both exit modes can use source-aware faint trace recognition',async()=>{
+  const {createHeatmapFollowing}=await following;
+  for(const gradualExit of [false,true]) {
+    const field=samples((x,y)=>y<0);field.travel=(x,y)=>y<0?.001:0;field.isTrace=(x,y)=>y<0;
+    const options={originX:0,originY:0,groundScale:1,gradualExit};
+    assert.equal(walkCharge(createHeatmapFollowing(field,options),[[0,-32],[0,60]]).departures,1);
+    delete field.isTrace;
+    assert.equal(walkCharge(createHeatmapFollowing(field,options),[[0,-32],[0,60]]).departures,0);
+  }
 });

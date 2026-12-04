@@ -6,9 +6,14 @@ import {heatmapURL,isHeatmapRevision} from './heatmap-options.mjs';
 export const HEATMAP_INPUT_COLOR='purple';
 export const HEATMAP_URL=heatmapURL('all',HEATMAP_INPUT_COLOR);
 export const HEATMAP_ZOOM=15;
-// Travel starts with displayed opacity. Preserve the former departure boundary
-// when no width boost applies; slope exceptions always use raw opacity only.
-export const HEATMAP_TRACE_THRESHOLD=Math.cbrt(.1);
+// Recognition is separate from travel intensity. v20's scalar tiles retain
+// meaningful lines at the lowest nonzero byte; v19 uses a modest 10% cutoff.
+export const HEATMAP_TRACE_THRESHOLD=.1;
+export const heatmapTraceThreshold=source=>source==='global-v20'?0:HEATMAP_TRACE_THRESHOLD;
+export const isHeatmapTrace=(strength,source)=>strength>0&&strength>=heatmapTraceThreshold(source);
+// Keep the existing centre-cost eligibility separate: recognising a faint
+// line must not introduce a new additive penalty on its shoulders.
+export const HEATMAP_CENTER_THRESHOLD=Math.cbrt(.1);
 export const HEATMAP_STRONG_THRESHOLD=Math.cbrt(.85);
 export const HEATMAP_REFERENCE_WIDTH_PIXELS=4;
 // Sixteen native-pixel search steps are about 34 m in QLD. Both raw ends
@@ -257,7 +262,7 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
     // Below a few pixels wide, the transverse centre is under-resolved. The
     // shoulder's travel taper supplies centre preference; an extra distance
     // penalty would make a one-pixel sampling offset costlier than bare bush.
-    const centre=!thin&&travel/255>=HEATMAP_TRACE_THRESHOLD?bestCenter:0;
+    const centre=!thin&&travel/255>=HEATMAP_CENTER_THRESHOLD?bestCenter:0;
     const result=(fineTangent<<26)|(traceAxis?1<<24:0)|(traceAxis&&thin?1<<25:0)|(bestDirection<<16)|(travel<<8)|(1+Math.round(127*centre));
     baseKeys[slot]=index+1;baseValues[slot]=result;return result;
   }
@@ -392,7 +397,7 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
       if(betweenArms(x,y,left.value,Math.min(data[left.y*width+left.x],data[right.y*width+right.x])))continue;
       travel=candidate;
       const thin=(left.value&(1<<25))&&(right.value&(1<<25));
-      const centre=!thin&&travel/255>=HEATMAP_TRACE_THRESHOLD?Math.min(255,Math.round(((left.value&255)*right.d+(right.value&255)*left.d)/(left.d+right.d)+127*.65*distance)):1;
+      const centre=!thin&&travel/255>=HEATMAP_CENTER_THRESHOLD?Math.min(255,Math.round(((left.value&255)*right.d+(right.value&255)*left.d)/(left.d+right.d)+127*.65*distance)):1;
       const nearest=left.d<=right.d?left.value:right.value;
       const direction=(nearest>>>16&7)|(Math.min(31,(nearest>>>19&31)+Math.round(2*distance))<<3);
       result=(direction<<16)|(travel<<8)|centre;
@@ -422,6 +427,6 @@ export function heatmapTraceSamplers(heat,{directions=false,processing='processe
     const px=Math.floor((x+world/2)*scale-minX*tileSize),py=Math.floor((world/2-y)*scale-minY*tileSize);
     return (directionCache[py*width+px]>>>3)*.5/scale;
   };
-  return {raw,travel,center,direction,offset,hasHeat:true,pixelGrid:{x:minX*tileSize/scale-world/2,y:world/2-minY*tileSize/scale,size:1/scale}};
+  return {raw,travel,center,direction,offset,isTrace:(x,y)=>isHeatmapTrace(travel(x,y),heat.source),hasHeat:true,pixelGrid:{x:minX*tileSize/scale-world/2,y:world/2-minY*tileSize/scale,size:1/scale}};
 }
 export function heatmapCenterSampler(heat){return heatmapTraceSamplers(heat).center;}

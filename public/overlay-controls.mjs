@@ -16,7 +16,7 @@ export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={
   sync(value);return {set:sync};
 }
 
-export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Compute'}],study=false}={}) {
+export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Compute'}],study=false,heatmapOnly=false}={}) {
   const doc=element.ownerDocument;let settings=overlaySettings(value),hillshadeIncluded=false,sources=[],imagerySources=satelliteSources,acquisitionInfo=null,acquisitionRecipe='',refreshingLayers=false;
   const node=(tag,className,text)=>{const el=doc.createElement(tag);if(className)el.className=className;if(text)el.textContent=text;return el;};
   element.classList.add('map-overlay-controls');
@@ -101,16 +101,15 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     for(const a of HEATMAP_ACTIVITIES.filter(a=>a.id.startsWith('sport_')&&a.group===g.id)){const o=node('option','',a.label);o.value=a.id;optgroup.append(o);}activity.append(optgroup);
   }
   activity.onchange=()=>{settings.heatmapActivity=activity.value;changed();};
-  const colorTitle=node('div','overlay-subtitle','Colour'),colors=node('div');
+  const colors=node('div');
   const palette=attachHeatmapPalette(colors,{value:settings.heatmapColor,onChange:color=>{settings.heatmapColor=color;changed();}});
   const heatOpacity=opacity('Strava opacity','heatmapOpacity');
   const heatCopy=copyURL('strava','Copy Strava overlay URL');heatLabel.append(heatCopy.row);
   const heatView=segments('Strava display',[{id:'original',label:'Original'},{id:'processed',label:'Processed'}],'heatmapView');
-  const heatProcessingNote=node('small','heatmap-processing-note overlay-subtitle','v20 uses original intensity');
   const heatStatus=node('small','overlay-subtitle');heatStatus.setAttribute('role','status');
-  heatOptions.append(sourceLabel,activity);if(study)heatOptions.append(heatView,heatProcessingNote,heatStatus);heatOptions.append(colorTitle,colors,heatOpacity.row);
+  heatOptions.append(sourceLabel,activity);if(study)heatOptions.append(heatView,heatStatus);heatOptions.append(colors,heatOpacity.row);
   const shadeNote=node('small','overlay-subtitle');
-  element.replaceChildren(satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,sceneKey,shadeTitle,shade,shadeOpacity.row,shadeNote,heatLabel,groups,heatOptions);
+  element.replaceChildren(...(heatmapOnly?[heatLabel,groups,heatOptions]:[satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,sceneKey,shadeTitle,shade,shadeOpacity.row,shadeNote,heatLabel,groups,heatOptions]));
   function syncRefresh(){const pending=refreshingLayers||!!imagerySources.find(source=>source.id==='copernicus')?.pending;refreshLayers.disabled=pending;refreshLayers.setAttribute('aria-busy',String(pending));}
   function syncAcquisition(){acquisitionNote.hidden=settings.satellite!=='copernicus'||!acquisitionInfo;acquisitionNote.textContent=acquisitionNote.hidden?'':satelliteAcquisitionText(acquisitionInfo);}
   function sync({preserveDraft=false}={}) {
@@ -147,13 +146,12 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     const selected=sources.find(s=>s.id===settings.heatmapSource);
     if(selected)settings.heatmapRevision=selected.revision||'';
     const choices=selected?sources:[...sources,{id:settings.heatmapSource,name:`Unavailable source (${settings.heatmapSource})`}];
-    source.replaceChildren(...choices.map(s=>{const option=node('option','',s.name||s.id);option.value=s.id;return option;}));
+    source.replaceChildren(...choices.map(s=>{const name=s.name||s.id,label=['global','combined'].includes(s.id)&&!(/\bv19\b/i.test(name))?`${name} (v19)`:name,option=node('option','',label);option.value=s.id;return option;}));
     source.value=settings.heatmapSource;sourceLabel.hidden=sources.length<=1&&!!selected;
     const activityGroup=settings.heatmap?HEATMAP_ACTIVITIES.find(a=>a.id===settings.heatmapActivity)?.group:'off';
     for(const [group,value]of [[shade,settings.hillshade],[groups,activityGroup]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
     palette.set(settings.heatmapColor);
-    for(const button of heatView.children){button.setAttribute('aria-pressed',String(button.dataset.value===settings.heatmapView));button.disabled=settings.heatmapSource==='global-v20'&&button.dataset.value==='processed';}
-    heatProcessingNote.hidden=!study||settings.heatmapSource!=='global-v20';
+    for(const button of heatView.children){button.setAttribute('aria-pressed',String(button.dataset.value===settings.heatmapView));button.disabled=settings.heatmapSource==='global-v20'&&button.dataset.value==='processed';button.title=button.disabled?'v20 uses original intensity':'';}
     heatStatus.hidden=!study||settings.heatmapView!=='processed';
     heatOptions.hidden=!settings.heatmap;activity.value=settings.heatmapActivity;
     shade.hidden=hillshadeIncluded;
@@ -180,6 +178,9 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   }
   setHeatmapSources(heatmapSources);return {setStudyMode,get value(){return {...settings};},set(value){settings=overlaySettings(value);sync();},setHeatmapSources,setSatelliteSources(value){imagerySources=value||[];sync({preserveDraft:true});},setSatelliteAcquisition(info){acquisitionInfo=info;syncAcquisition();},setHillshadeIncluded(value){const next=!!value;if(next===hillshadeIncluded)return;hillshadeIncluded=next;sync();},setHeatmapStatus(text){heatStatus.textContent=text;}};
 }
+
+// Routing and Map layers mount exactly the same Strava controls and behavior.
+export function attachHeatmapControls(element,options={}) {return attachOverlayControls(element,{...options,heatmapOnly:true});}
 
 // Additional local layers use the same compact opacity control.
 export function attachLayerOpacity(input,{value=1,onChange=()=>{}}={}) {

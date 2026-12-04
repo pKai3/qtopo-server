@@ -143,3 +143,22 @@ test('heat averaging is opt-in and preserves its width through review and profil
   for(const value of [0,31,-1,NaN,Infinity,null,'10',false])assert.throws(()=>routingSettings({...legacy,heatmapIntegrationWidthMetres:value}),/integration width/);
   for(const value of [null,0,1,'true',{}])assert.throws(()=>routingSettings({...legacy,heatmapAreaIntegration:value}),/consideration setting/);
 });
+
+test('gradual trace departures and partial-fee refunds are opt-in and round-trip in reviews and profiles',async()=>{
+  const {routingSettings}=await config,{routingProfileExport,readRoutingProfileExport,validateRoutingProfiles}=await profiles;
+  const {emptyReview,validateReview}=await core,manifest={datasetId:'exit-modes',cases:[]};
+  for(const key of ['heatmapGradualExit','heatmapExitRefund'])assert.equal(routingSettings()[key],false);
+  for(const heatmapGradualExit of [false,true])for(const heatmapExitRefund of [false,true]) {
+    const settings=routingSettings({...routingSettings(),useHeatmap:true,heatmapGradualExit,heatmapExitRefund});
+    const saved={id:'exit',name:'Exit settings',settings};
+    assert.deepEqual(readRoutingProfileExport(JSON.parse(JSON.stringify(routingProfileExport([saved])))),[saved]);
+    const review=emptyReview(manifest);review.routing=settings;review.routingProfiles=[saved];
+    assert.deepEqual(validateReview(JSON.parse(JSON.stringify(review)),manifest),review);
+  }
+  const legacy=routingSettings();delete legacy.heatmapGradualExit;delete legacy.heatmapExitRefund;
+  const migrated=validateRoutingProfiles([{id:'old',name:'Old',settings:legacy}])[0].settings;
+  for(const key of ['heatmapGradualExit','heatmapExitRefund']) {
+    assert.equal(migrated[key],false);
+    for(const value of [null,0,1,'true',{}])assert.throws(()=>routingSettings({...legacy,[key]:value}),/consideration setting/);
+  }
+});

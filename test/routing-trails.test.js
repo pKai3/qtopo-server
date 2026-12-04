@@ -69,12 +69,13 @@ test('routing extracts only mapped walking trails from the normal QLD and NSW ve
   for(const f of [...qld.features,...nsw.features]){assert.equal(f.geometry.type,'LineString');assert.equal(f.geometry.coordinates.length,2);assert.ok(f.geometry.coordinates.flat().every(Number.isFinite));}
 });
 test('heatmap sampler uses linear alpha travel strength and preserves separate departure, slope and centre thresholds',async()=>{
-  const {heatStrength,heatCenterStrength,heatmapSampler,HEATMAP_TRACE_THRESHOLD,HEATMAP_STRONG_THRESHOLD}=await import('../tools/route-review/heatmap.mjs');
+  const {heatStrength,heatCenterStrength,heatmapSampler,HEATMAP_TRACE_THRESHOLD,HEATMAP_CENTER_THRESHOLD,HEATMAP_STRONG_THRESHOLD}=await import('../tools/route-review/heatmap.mjs');
   assert.equal(heatStrength(0),0);assert.equal(heatStrength(255),1);
   for(let alpha=0;alpha<=255;alpha++){
     assert.equal(heatStrength(alpha),alpha/255,'faint pixels retain their linear travel weight');
     assert.equal(heatCenterStrength(alpha),(alpha/255)**3,'centre estimation keeps its sharper independent contrast');
-    assert.equal(heatStrength(alpha)>=HEATMAP_TRACE_THRESHOLD,(alpha/255)**3>=.1,'unchanged raw departure boundary');
+    assert.equal(heatStrength(alpha)>=HEATMAP_TRACE_THRESHOLD,alpha>=26,'v19 recognition begins at 10% linear intensity');
+    assert.equal(heatStrength(alpha)>=HEATMAP_CENTER_THRESHOLD,(alpha/255)**3>=.1,'centre preference retains its independent boundary');
     assert.equal(heatStrength(alpha)>=HEATMAP_STRONG_THRESHOLD,(alpha/255)**3>=.85,'unchanged raw slope exception');
   }
   const heat={z:15,minX:0,minY:0,columns:1,rows:1,tileSize:512,data:new Uint8Array(512*512).fill(128)},sampler=heatmapSampler(heat),world=2*Math.PI*6378137,pixel=world/(2**15*512);

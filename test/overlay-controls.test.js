@@ -20,10 +20,10 @@ test('v20 display bypasses processing on restore and source changes while v19 re
   assert.equal(overlaysToParams(new URLSearchParams(),stale).has('stravaView'),false,'saved v20 links do not retain Processed');
   const f=documentFixture(),changes=[],control=attachOverlayControls(f.root,{study:true,value:stale,onChange:value=>changes.push(value),heatmapSources:[{id:'global',name:'v19'},{id:'global-v20',name:'v20'}]});
   const source=f.find(node=>node.attributes['aria-label']==='Map Strava source'),view=f.find(node=>node.attributes['aria-label']==='Strava display');
-  const processed=view.children.find(button=>button.dataset.value==='processed'),note=f.find(node=>node.className==='heatmap-processing-note overlay-subtitle');
-  assert.equal(control.value.heatmapView,'original');assert.equal(processed.disabled,true);assert.equal(note.hidden,false);
+  const processed=view.children.find(button=>button.dataset.value==='processed');
+  assert.equal(control.value.heatmapView,'original');assert.equal(processed.disabled,true);assert.match(processed.title,/v20/);
   processed.onclick();assert.equal(changes.length,0,'disabled Processed cannot change v20 input');
-  source.value='global';source.onchange();assert.equal(processed.disabled,false);assert.equal(note.hidden,true);
+  source.value='global';source.onchange();assert.equal(processed.disabled,false);assert.equal(processed.title,'');
   processed.onclick();assert.equal(control.value.heatmapView,'processed');
   source.value='global-v20';source.onchange();assert.equal(control.value.heatmapView,'original');assert.equal(changes.at(-1).heatmapView,'original');
   assert.equal(control.value.heatmapColor,'hot');assert.equal(control.value.heatmapOpacity,.42);
@@ -212,7 +212,7 @@ test('the combined source uses the existing selector and survives saved links an
     {id:'mine',name:'My heatmap',revision:'b'.repeat(24)},{id:'friend',name:'Friend heatmap',revision:'c'.repeat(24)}];
   const f=documentFixture(),control=attachOverlayControls(f.root,{heatmapSources:sources,value:{heatmap:true,heatmapActivity:'sport_Hike',heatmapColor:'purple'}});
   const select=f.find(node=>node.attributes['aria-label']==='Map Strava source');
-  assert.deepEqual(select.children.map(option=>[option.value,option.textContent]),sources.map(source=>[source.id,source.name]));
+  assert.deepEqual(select.children.map(option=>[option.value,option.textContent]),sources.map(source=>[source.id,['global','combined'].includes(source.id)?`${source.name} (v19)`:source.name]));
   select.value='combined';select.onchange();
   const saved=overlaysFromParams(overlaysToParams(new URLSearchParams(),control.value));
   assert.deepEqual(saved,control.value);assert.equal(saved.heatmapSource,'combined');
@@ -238,4 +238,26 @@ test('fresh and reset overlay controls keep Strava off while a saved on choice i
   const saved=attachOverlayControls(documentFixture().root,{value:{heatmap:true,heatmapActivity:'run'}});
   assert.equal(saved.value.heatmap,true);assert.equal(saved.value.heatmapActivity,'run');
   assert.equal(routingSettings().useHeatmap,false,'reset routing costs also leave Strava disabled');
+});
+
+test('routing and Map layers use the same linked heatmap controls and source version labels',async()=>{
+  const {attachOverlayControls,attachHeatmapControls}=await import('../public/overlay-controls.mjs');
+  const sources=[{id:'global',name:'Strava Global Heatmap'},{id:'global-v20',name:'Strava Global Heatmap (v20)'},{id:'combined',name:'Global + personal heatmaps'}];
+  const map=documentFixture(),route=documentFixture();let mapControl,routeControl,changes=0;
+  const share=value=>{changes++;mapControl.set(value);routeControl.set(value);};
+  const options={study:true,heatmapSources:sources,value:{heatmap:true,heatmapView:'processed'},onChange:share};
+  mapControl=attachOverlayControls(map.root,options);routeControl=attachHeatmapControls(route.root,options);
+  const group=(f,label)=>f.find(node=>node.attributes['aria-label']===label);
+  assert.deepEqual(group(route,'Map Strava source').children.map(option=>option.textContent),['Strava Global Heatmap (v19)','Strava Global Heatmap (v20)','Global + personal heatmaps (v19)']);
+  group(route,'Strava display').children[0].onclick();assert.equal(mapControl.value.heatmapView,'original');
+  const source=group(map,'Map Strava source');source.value='global-v20';source.onchange();
+  assert.equal(routeControl.value.heatmapSource,'global-v20');assert.equal(group(route,'Strava display').children[1].disabled,true);
+  group(route,'Strava display').children[1].onclick();assert.equal(changes,2,'disabled Processed does not emit a change');
+  source.value='global';source.onchange();group(route,'Strava display').children[1].onclick();
+  assert.equal(mapControl.value.heatmapView,'processed');assert.equal(changes,4,'synchronizing controls does not create a callback loop');
+  const opacity=group(route,'Strava opacity');opacity.value=37;opacity.oninput();
+  assert.equal(mapControl.value.heatmapOpacity,.37);
+  group(map,'Strava activity group').children.find(button=>button.dataset.value==='off').onclick();
+  assert.equal(routeControl.value.heatmap,false);assert.equal(routeControl.value.heatmapOpacity,.37);
+  assert.deepEqual(routeControl.value,mapControl.value);
 });

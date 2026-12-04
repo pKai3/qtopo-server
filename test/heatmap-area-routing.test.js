@@ -21,6 +21,18 @@ async function score(s,patch={},points=[s.coordinate(40,10),s.coordinate(40,70)]
   return createTerrainRouter(s.grid,s.buffer,options(s,patch)).scorePolyline({points});
 }
 
+test('a faint v20 band remains Strava-guided while zero-heat segments stay off-trail',async()=>{
+  const {createTerrainRouter}=await modulePromise;
+  for(const alpha of [0,1,12]) {
+    const s=scene(x=>Math.abs(x)<2?alpha:0);
+    const result=createTerrainRouter(s.grid,s.buffer,options(s,{smoothing:true})).route({start:s.coordinate(40,10),end:s.coordinate(40,70)});
+    assert.equal(result.status,'ok',result.message);
+    assert.ok(result.travelSegments.every(segment=>segment.mode===(alpha?'heatmap':'bushbash')));
+    assert.equal(result.assumptions.heatmap.traceThreshold,0);
+    if(alpha)assert.ok(result.metrics.heatmapLength/result.metrics.length<.1,'band intensity remains faint');
+  }
+});
+
 test('area integration is optional and averages width rather than treating a narrow hot line as a full band',async()=>{
   const narrow=scene(x=>Math.abs(x)<1?255:0),broad=scene(x=>Math.abs(x)<6?255:0);
   const centre=await score(narrow,{heatmapAreaIntegration:false}),band=await score(narrow),wide=await score(broad);

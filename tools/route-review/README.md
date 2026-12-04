@@ -253,24 +253,48 @@ Terrain travel components are multiplied by
 `1 - (1 - heatmapCost) * strength`, defaulting to **0.35** at full strength.
 Centre preference is a separate penalty based on a contrast-weighted transverse
 centre. The exit penalty is armed only after roughly **24 m of longitudinal
-progress within 4 m of an inferred trace centre**, above approximately **0.464**
-effective strength. Broad faint traces boosted by width qualify too. Perpendicular
-and ordinary oblique crossings do not spend enough distance near the centre to
-arm it; near-parallel travel can count as following. Short lattice zigzags and
-sidesteps cannot erase accumulated progress. Progress uses fixed **4 m spatial
-bins**, preserving continuity across short edges and connectors. Once armed,
-gaps of roughly **8 m** are tolerated while continuing within 30° of the last
-trace tangent; a transverse exit is charged immediately, including a hop towards
-a nearby parallel switchback arm. Remaining off-trace does not repeat the charge.
-These distances and four local tangent directions are approximations, not exact
-trail classifications. Every start, required waypoint and mapped-trail edge
-resets Strava commitment, allowing independent parallel legs. A leg ending within
-a tolerated gap is not charged. `heatmapDepartures` counts charged committed exits,
-and is zero when the exit penalty is disabled. Smoothing reprices this history
-over the whole leg and cannot add departure charges. Additional search histories
-are indexed in bounded typed arrays, with at most 48 per graph vertex and
-4,194,304 per leg. Worker admission includes this storage and reduces concurrent
-workers, or the state allowance when necessary, to fit its memory estimate.
+progress within 4 m of an inferred trace centre**. Trace eligibility uses at least
+**10%** of selected intensity for v19 and **any positive intensity** for v20.
+These are numeric signal thresholds, not probabilities that a trail exists.
+The same source-specific rule labels the route and protects continuous supported
+spans during smoothing. Empty signal remains off-trail. Travel discounts remain
+proportional to strength; lowering recognition does not boost raw heat or grant
+new slope exceptions. Centre-cost eligibility is kept separately at its existing
+0.464 boundary to avoid adding new shoulder penalties to faint traces.
+
+Perpendicular and ordinary oblique crossings do not spend enough distance near
+the centre to arm the exit penalty; near-parallel travel can count as following.
+Initial commitment uses fixed **4 m spatial bins** to retain progress across
+short edges and connectors. The default **fixed exit penalty** retains the
+existing behavior: roughly 8 m aligned gaps are tolerated, while a transverse
+exit charges the full weight.
+
+Two optional checkboxes allow comparisons:
+
+- **Gradual exit penalty:** charge `weight × min(off-trace metres / 50, 1)`.
+  Distance accumulates along the route in every direction. Rejoining starts a
+  fresh ramp, retaining the partial charge for the previous excursion. Reaching
+  50 m completes one departure; remaining off-trace adds no more exit cost.
+- **Refund on rejoining:** with gradual charging enabled, rejoining before 50 m
+  cancels that excursion's charge. Ending a leg off-trace still pays its partial
+  charge. Search defers refundable costs until departure or the leg endpoint,
+  avoiding negative edge costs while giving the same final total.
+
+Both options default off. A completed departure must earn roughly 24 m of new
+following before another charge. In gradual mode partial following resets after
+8 actual off-trace metres, so tiny zigzags cannot preserve stale commitment.
+Every start, required waypoint and mapped-trail edge resets following history.
+The local tangent and trace classification remain approximations.
+`heatmapDepartures` counts completed departures; partial ramp charges appear in
+`breakdown.leaveHeatmap`. Smoothing checks the complete downstream exit cost,
+including an unfinished endpoint ramp, and cannot increase it.
+
+Exact distance histories use bounded typed-array frontiers. At one location,
+arrivals are discarded only when another arrival is no more expensive and cannot
+owe more future exit cost under the selected mode. Parent records remain intact.
+The allowance is 64 histories per graph node, capped at 4,194,304 per leg; this is
+a memory budget, not distance quantization. Worker admission includes the storage
+and reduces concurrency or the allowance when needed.
 Recorded scoring finishes first when it cannot fit alongside a search. The actual
 state limit is reported in the result; exhaustion reports a budget failure rather
 than merging incompatible histories. The separate ten-million search-step limit

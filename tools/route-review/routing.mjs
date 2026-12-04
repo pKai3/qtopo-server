@@ -6,10 +6,10 @@ import { DEFAULT_WEIGHTS, routingSettings,routeGridPlan,waterAvoidanceCost } fro
 import { smoothTerrainRoute, smoothingHistoryGuard } from './route-smoothing.mjs';
 import {createTrailGraph} from './trails.mjs';
 import {createStreamCrossings,repriceStreamCrossings} from './streams.mjs';
-import {heatmapTraceSamplers,HEATMAP_INPUT_COLOR,HEATMAP_TRACE_THRESHOLD,HEATMAP_STRONG_THRESHOLD,HEATMAP_REFERENCE_WIDTH_PIXELS} from './heatmap.mjs';
+import {heatmapTraceSamplers,HEATMAP_INPUT_COLOR,heatmapTraceThreshold,isHeatmapTrace,HEATMAP_CENTER_THRESHOLD,HEATMAP_STRONG_THRESHOLD,HEATMAP_REFERENCE_WIDTH_PIXELS} from './heatmap.mjs';
 import {createHeatmapFollowing,HEAT_FOLLOWING} from './heatmap-following.mjs';
 import {createHeatmapBandSampler} from './heatmap-area.mjs';
-import {HeatStateIndex,heatStateLimit} from './heat-state-index.mjs';
+import {HeatStateFrontier,heatStateLimit} from './heat-state-index.mjs';
 import { createWaterBarrier } from './water.mjs';
 import {createCopernicusSampler,COPERNICUS_COST_MODEL} from './environmental-costs.mjs';
 
@@ -139,7 +139,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   let missingCells = scoringOnly?null:0;
   if(!scoringOnly)for (let i = 0; i < width * height; i++) if (!validElevation(view.getFloat32(i * 4, true))) missingCells++;
   const centreScale = EARTH / MERCATOR / Math.cosh((y0 + height * dy / 2) / MERCATOR);
-  const following=settings.useHeatmap&&weights.leaveHeatmap>0&&heatSamples.hasHeat?createHeatmapFollowing(heatSamples,{originX:x0,originY:y0,groundScale:centreScale}):null;
+  const following=settings.useHeatmap&&weights.leaveHeatmap>0&&heatSamples.hasHeat?createHeatmapFollowing(heatSamples,{originX:x0,originY:y0,groundScale:centreScale,gradualExit:settings.heatmapGradualExit,refundExit:settings.heatmapExitRefund}):null;
   const requestedHeatStates=options.maxHeatStates??HEAT_FOLLOWING.maxExtraStates;
   if(!Number.isInteger(requestedHeatStates)||requestedHeatStates<1||requestedHeatStates>HEAT_FOLLOWING.maxExtraStates)throw new Error('Invalid heat-following state budget');
   const gridPlan=routeGridPlan(grid,options),initialStride=gridPlan.initialStride;
@@ -150,7 +150,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const trails=createTrailGraph(settings.useTrails?trailData:null,{toVertex:anchor,inside:p=>{const v=anchor(p);return sample(v.x,v.y)!==null;}});
   const count=latticeCount+trails.nodes.length;
   const pairKey=createNodePairKey(count);
-  const maxHeatStates=heatStateLimit(count,requestedHeatStates),wideHeatKeys=count*HEAT_FOLLOWING.stateCount>=2**32;
+  const maxHeatStates=heatStateLimit(count,requestedHeatStates);
   const trailLinks=new Map(),trailToLattice=[];
   if(!scoringOnly)trails.nodes.forEach((v,i)=>{
     const ix=lowerCell(columns,v.x),iy=lowerCell(rows,v.y),links=[];
@@ -206,25 +206,29 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const scores = storage.array(Float64Array,stateCount);
   const parents = storage.array(Int32Array,stateCount);
   const seen = storage.array(Uint32Array,stateCount), closed = storage.array(Uint32Array,stateCount);
-  const heatStates=following&&!scoringOnly?new HeatStateIndex(maxHeatStates,{wideKeys:wideHeatKeys}):null,heatStateKeys=following&&!scoringOnly?new (wideHeatKeys?Float64Array:Uint32Array)(maxHeatStates):null;
+  const heatStates=following&&!scoringOnly?new HeatStateFrontier(maxHeatStates,index=>scores.get(baseStateCount+index),following.historyDominates):null;
   const heatProfiles=following?new Map():null;let heatProfileBytes=0;
   // Most lattice edges never establish following. Remember that exact
   // uncommitted transition without retaining a heap object/profile per edge.
   const heatZero=following?storage.array(Uint8Array,latticeCount*8):null;
-  const searchNode=id=>id<baseStateCount?Math.floor(id/2):Math.floor(heatStateKeys[id-baseStateCount]/HEAT_FOLLOWING.stateCount);
-  const searchHeat=id=>id<baseStateCount?0:heatStateKeys[id-baseStateCount]%HEAT_FOLLOWING.stateCount;
+  const searchNode=id=>id<baseStateCount?Math.floor(id/2):heatStates.nodes[id-baseStateCount];
+  const searchHeat=id=>id<baseStateCount?0:heatStates.histories[id-baseStateCount];
   const searchTrail=id=>id<baseStateCount&&!!(id%2);
-  function searchState(node,onTrail,heatState=0) {
-    if(onTrail||!heatState)return node*2+Number(onTrail);
-    const key=node*HEAT_FOLLOWING.stateCount+heatState,existing=heatStates.get(key);
-    if(existing!==undefined)return existing;
-    if(heatStates.size>=maxHeatStates)return -1;
-    const id=baseStateCount+heatStates.size;heatStateKeys[id-baseStateCount]=key;heatStates.set(key,id);return id;
+  function searchState(node,onTrail,heatState,score) {
+    const base=node*2+Number(onTrail);
+    if(onTrail||!heatState) {
+      if(seen.get(base)===generation&&scores.get(base)<=score)return -2;
+      if(!onTrail)heatStates?.discardDominated(node,0,score);
+      return base;
+    }
+    if(seen.get(node*2)===generation&&scores.get(node*2)<=score&&following.historyDominates(0,heatState))return -2;
+    const record=heatStates.admit(node,heatState,score);
+    return record<0?record:baseStateCount+record;
   }
   let generation = 0;
 
   const assumptions = Object.freeze({
-    version: 19,
+    version: 20,
     kind: trails.nodes.length||settings.useHeatmap?'provisional-terrain-and-trail-baseline':'provisional-terrain-only-baseline',
     algorithm: 'A* on an 8-neighbour lattice with 24 additional switchback headings near blocked edges, plus explicit mapped-trail edges and separate mapped-trail/Strava-following arrival states; admissible spherical ground-distance plus unavoidable net elevation-cost lower bound scaled by the lowest enabled travel multiplier; independent ordered waypoint legs',
     source: 'Float32 LE review DEM in EPSG:3857; original resolution and processing are recorded in case metadata; no recorded-line attraction or learned weights',
@@ -242,21 +246,21 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         provenance:copernicus?.provenance??null,model:COPERNICUS_COST_MODEL,unknownCostPerMetre,
         unknown:'Cloud, shadow, invalid and missing pixels have no inferred class; half of the enabled satellite weights, capped together at 2 per metre, is charged separately; the vegetation share receives the same trail/Strava reduction as known vegetation. SCL11 snow/ice has no spectral water, vegetation or unknown penalty. Ice cost is distance × max(mapped glacier weight × mapped ice flag, satellite snow weight × satellite ice flag); enabled flags are binary. Snow/ice includes seasonal snow.'},
       costs:'Water below 100% costs signal × metres × 100 × p/(100-p); at 100% it blocks ordinary edges. Vegetation costs on mapped trails and included roads retain the selected percentage; Strava additionally multiplies them by 1-strength. Water and ice costs are not discounted; overlapping ice detections pay their higher weight once. Polygon and pixel boundaries are checked during routing, smoothing and recorded scoring.'},
-    costFormula: 'Leaving a mapped trail adds leaveTrail once per departure. A Strava exit adds leaveHeatmap only after roughly 24 m of longitudinal progress within about 4 m of a local trace centre above 0.4642 effective strength. Fixed 4 m spatial progress bins preserve short-edge continuity. Gaps aligned within 30 degrees of the last tangent tolerate roughly 8 m; transverse exits charge immediately once committed. Starts, required waypoints and mapped-trail edges reset Strava commitment. heatmapDepartures counts charged committed exits; disabling leaveHeatmap disables this state. Strava centre preference adds heatmapCenter times the integral of local transverse distance from the heat centre, measured in trace widths. Mapped trail edges pay trailCost times distance, ascent and descent; hillside, gully, spur and steep-grade penalties apply only off trail. Heat elsewhere multiplies terrain components by 1-(1-heatmapCost)*strength. When area integration is enabled, travel strength is the selected Original/Processed heat average across a ground-metre band perpendicular to each edge, with triangular weights falling to zero at half the configured total width. Along-edge integration remains at native scale; empty/outside pixels stay zero. Centre and exit controls remain separate, and raw point evidence alone grants slope exceptions. Otherwise the selected processing mode supplies travel strength. In Original mode this is exactly source alpha/255. In legacy Processed mode, travel strength is at least linear alpha/255; local transverse linear-opacity mass may boost broad traces, attenuated towards the edges and capped at1. Narrow raw ridges accumulate opacity evidence over up to16 connected pixel steps in each direction; both sides need at least3 pixels of support, with transverse contrast and no inferred pixels. Components: distance*ground metres + ascent*cumulative rise + descent*cumulative fall + steepGrade*integral(max(0,abs(along-grade)-0.35)^2 ds) + crossSlope*integral(abs(cross-slope grade) ds) + gully*integral(local gully strength ds) + spur*integral(flank penalty ds)',
+    costFormula: 'Leaving a mapped trail adds leaveTrail once per departure. A Strava exit adds leaveHeatmap only after roughly 24 m of longitudinal progress within about 4 m of a local trace centre with eligible heat (v19 at least 0.1; v20 any positive intensity). Fixed spatial progress bins preserve short-edge continuity. By default the fixed penalty preserves roughly 8 m aligned-gap tolerance and immediate transverse exits. Gradual exit penalty instead charges leaveHeatmap × min(continuous off-trace metres / 50,1), in any direction, retaining partial charges on rejoining. Optional refund on rejoining cancels sub-50 m excursions; its nonnegative search costs are deferred until completion or the endpoint. Starts, required waypoints and mapped-trail edges reset commitment. heatmapDepartures counts completed exits, while partial charges are included in breakdown.leaveHeatmap. Strava centre preference adds heatmapCenter times the integral of local transverse distance from the heat centre, measured in trace widths. Mapped trail edges pay trailCost times distance, ascent and descent; hillside, gully, spur and steep-grade penalties apply only off trail. Heat elsewhere multiplies terrain components by 1-(1-heatmapCost)*strength. When area integration is enabled, travel strength is the selected Original/Processed heat average across a ground-metre band perpendicular to each edge, with triangular weights falling to zero at half the configured total width. Along-edge integration remains at native scale; empty/outside pixels stay zero. Centre and exit controls remain separate, and raw point evidence alone grants slope exceptions. Otherwise the selected processing mode supplies travel strength. In Original mode this is exactly source alpha/255. In legacy Processed mode, travel strength is at least linear alpha/255; local transverse linear-opacity mass may boost broad traces, attenuated towards the edges and capped at1. Narrow raw ridges accumulate opacity evidence over up to16 connected pixel steps in each direction; both sides need at least3 pixels of support, with transverse contrast and no inferred pixels. Components: distance*ground metres + ascent*cumulative rise + descent*cumulative fall + steepGrade*integral(max(0,abs(along-grade)-0.35)^2 ds) + crossSlope*integral(abs(cross-slope grade) ds) + gully*integral(local gully strength ds) + spur*integral(flank penalty ds)',
     grade: 'Rise/run in ground metres; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade',
     maxSlopeDegrees: settings.maxSlopeDegrees,
     maxRouteSlopeDegrees:settings.maxRouteSlopeDegrees,
     streamCrossings:{enabled:settings.useStreamCrossings,available:!!streams,segments:streams?.segmentCount??0,costPerCrossing:weights.streamCrossings,method:'Final costs count bank-to-bank crossings of mapped centre lines, including travel along a stream before changing banks. Search uses an edge-local endpoint-contact estimate; final totals reprice complete bank changes. Flow, depth and bridge clearance are not inferred.'},
     trails: {enabled:settings.useTrails,includeRoads:settings.includeRoads,vegetationRetainedPercent:settings.trailVegetationPercent,nodes:trails.nodes.length,costMultiplier:weights.trailCost,departureCost:weights.leaveTrail,gradientOverride:true},
-    heatmap: {enabled:settings.useHeatmap,sourceId:settings.heatmapSource,revision:settings.heatmapRevision,processing:settings.heatmapProcessing,areaIntegration:{enabled:!!heatBandAt,widthMetres:settings.heatmapIntegrationWidthMetres,kernel:'triangular',input:settings.heatmapProcessing,width:'total ground metres; half each side',integration:'exact transverse native-pixel integral; along-edge native half-cell sampling'},processingRecipe:heatSamples.recipe??(settings.heatmapProcessing==='original'?'original-alpha':'legacy-width-ridge-continuity'),costMultiplier:weights.heatmapCost,departureCost:weights.leaveHeatmap,centrePreference:weights.heatmapCenter,traceThreshold:HEATMAP_TRACE_THRESHOLD,strongThreshold:HEATMAP_STRONG_THRESHOLD,following:{enabled:!!following,...HEAT_FOLLOWING,maxExtraStates:maxHeatStates,reset:'Each required anchor and mapped-trail edge starts uncommitted; pending short aligned gaps at an endpoint are not charged',approximation:'Fixed 4 m progress boundaries along one of four undirected local tangent axes, accumulated within a 4 m centre corridor. Near-parallel crossings can count as following. Only gaps aligned within 30 degrees receive the full 8 m tolerance. Uniform or ambiguous heat cannot establish new commitment.'},thresholdSource:'Effective width-aware strength for following and centre eligibility. Raw displayed alpha/255 only for slope exceptions; width never grants a slope exception.',referenceWidthPixels:HEATMAP_REFERENCE_WIDTH_PIXELS,widthMethod:'Linear opacity mass above local valley background across one transverse peak, divided by4 heat pixels; attenuated by relative peak height at the pixel; capped at1 and never below raw alpha/255. Four axes within12 pixels, sharing the centre cache. Uniform heat has no width boost.',centreMethod:'Local alpha-cubed-weighted transverse peak, bounded by valleys so adjacent switchback arms are not averaged together; no centre inferred in uniform heat. Centre contrast is separate from travel strength.',ridgeMethod:'Raw-connected narrow ridges with alpha at least8 are followed for up to16 neighbouring pixel steps in each direction. Both directions require at least3 pixels of support. With length L and a=min(local alpha, length-weighted support alpha)/255, evidence=1-(1-a)^(1+max(0,L-8)/1.5). The greater of this, width strength and raw opacity drives travel. No inferred pixel supplies evidence; slope exceptions remain raw-only.',source:`Strava ${settings.heatmapSource}/${settings.heatmapActivity}/${HEATMAP_INPUT_COLOR}; ${settings.heatmapProcessing} input; relative visual strength, not activity counts`},
-    heatmapContinuity: 'Coherent thin traces allow one-pixel shoulders with travel strength tapering away from the measured centre; under-resolved traces receive no additional centre-distance penalty. Aligned gaps up to 16 native heat pixels (roughly 34 m in Queensland) require raw support and continuing trace at both ends; inferred pixels cannot anchor another gap. Strong-heat slope exceptions use raw pixels only. This sampling support is separate from the 8 m committed-following exit tolerance.',
+    heatmap: {enabled:settings.useHeatmap,sourceId:settings.heatmapSource,revision:settings.heatmapRevision,processing:settings.heatmapProcessing,areaIntegration:{enabled:!!heatBandAt,widthMetres:settings.heatmapIntegrationWidthMetres,kernel:'triangular',input:settings.heatmapProcessing,width:'total ground metres; half each side',integration:'exact transverse native-pixel integral; along-edge native half-cell sampling'},processingRecipe:heatSamples.recipe??(settings.heatmapProcessing==='original'?'original-alpha':'legacy-width-ridge-continuity'),costMultiplier:weights.heatmapCost,departureCost:weights.leaveHeatmap,centrePreference:weights.heatmapCenter,traceThreshold:heatmapTraceThreshold(settings.heatmapSource),traceRequiresPositive:true,centreThreshold:HEATMAP_CENTER_THRESHOLD,strongThreshold:HEATMAP_STRONG_THRESHOLD,following:{enabled:!!following,...(following?.metadata??HEAT_FOLLOWING),maxExtraStates:maxHeatStates,gradualExit:settings.heatmapGradualExit,refundOnRejoining:settings.heatmapGradualExit&&settings.heatmapExitRefund,reset:'Each required anchor and mapped-trail edge starts uncommitted. In gradual mode an off-trace endpoint retains its partial charge.',approximation:'Initial commitment uses fixed 4 m progress boundaries along one of four local tangent axes within a 4 m centre corridor. Near-parallel crossings can count as following; uniform or ambiguous heat cannot establish commitment. Gradual-mode off-trace distance is accumulated continuously, independent of edge subdivision.'},thresholdSource:'Selected travel strength for recognition: v19 at least 0.1, v20 strictly positive. Centre-cost eligibility remains separate at 0.4642. Raw displayed alpha/255 only for slope exceptions; width never grants a slope exception.',referenceWidthPixels:HEATMAP_REFERENCE_WIDTH_PIXELS,widthMethod:'Linear opacity mass above local valley background across one transverse peak, divided by4 heat pixels; attenuated by relative peak height at the pixel; capped at1 and never below raw alpha/255. Four axes within12 pixels, sharing the centre cache. Uniform heat has no width boost.',centreMethod:'Local alpha-cubed-weighted transverse peak, bounded by valleys so adjacent switchback arms are not averaged together; no centre inferred in uniform heat. Centre contrast is separate from travel strength.',ridgeMethod:'Raw-connected narrow ridges with alpha at least8 are followed for up to16 neighbouring pixel steps in each direction. Both directions require at least3 pixels of support. With length L and a=min(local alpha, length-weighted support alpha)/255, evidence=1-(1-a)^(1+max(0,L-8)/1.5). The greater of this, width strength and raw opacity drives travel. No inferred pixel supplies evidence; slope exceptions remain raw-only.',source:`Strava ${settings.heatmapSource}/${settings.heatmapActivity}/${HEATMAP_INPUT_COLOR}; ${settings.heatmapProcessing} input; relative visual strength, not activity counts`},
+    heatmapContinuity: 'Coherent thin traces allow one-pixel shoulders with travel strength tapering away from the measured centre; under-resolved traces receive no additional centre-distance penalty. Aligned gaps up to 16 native heat pixels (roughly 34 m in Queensland) require raw support and continuing trace at both ends; inferred pixels cannot anchor another gap. Strong-heat slope exceptions use raw pixels only. This sampling support is separate from the selected fixed or gradual departure model.',
     slopeLimit: 'Hard maximum ground slope in degrees, independent of travel direction. Every touched native bilinear interpolation cell must have its maximum gradient at or below the limit. Cell-corner maxima and conservative ground scale prevent narrow cliffs or diagonal travel being averaged away. Applies to anchors, connectors, search and smoothing; mapped trail edges, strong heat (at least 94.73% displayed opacity) and explicit straight-line overrides bypass it.',
     crossSlope: 'Gradient perpendicular to travel from native neighbouring cells; centred differences where available, otherwise one-sided differences within coverage',
     gully: 'Maximum positive min(opposing bank elevations)-centre elevation, divided by an 8 m radius, over four axes; only valid opposing samples count; a local concavity proxy, not mapped hydrology',
     gullyRadiusMetres: GULLY_RADIUS,
     spur: 'Flank penalty min(1,slope/0.15)/(1+crestStrength/0.08); crestStrength is the largest positive min(centre-left,centre-right)/radius perpendicular to the 8 m terrain gradient, at radii 12,32,64 m. Unknown gradient uses an undiscounted penalty of1, not a flat-ground assumption. This is a local crest proxy, not a mapped ridge network or recorded-GPX attraction.',
     spurRadiiMetres:SPUR_RADII,
-    smoothing:settings.smoothing&&settings.smoothingStrength>0?`Mapped trail and included road geometry is preserved. Off-trail runs refine short grid-step spans and use six bounded averaging passes at ${settings.smoothingStrength}% strength, at most ${4*settings.smoothingStrength/100} ground m displacement; exact anchors and junctions retained; every changed segment respects coverage, selected slope/water limits and weighted cost; trace continuity and departure counts are retained.`:'Disabled; raw lattice route.',
+    smoothing:settings.smoothing&&settings.smoothingStrength>0?`Mapped trail and included road geometry is preserved. Off-trail runs refine short grid-step spans and use six bounded averaging passes at ${settings.smoothingStrength}% strength, at most ${4*settings.smoothingStrength/100} ground m displacement; exact anchors and junctions retained; every changed segment respects coverage, selected slope/water limits and weighted cost; trace continuity and full downstream exit costs are retained.`:'Disabled; raw lattice route.',
     validation: 'Every lattice edge and exact-anchor connector samples at at most half the smaller native pixel spacing; complete elevation support is mandatory, including diagonal corners. Hard water and slope restrictions apply except on explicitly marked, locally searched anchor-escape connectors.',
     anchors: 'Exact start, end and required waypoints in supplied order; no straight-line fallback. A water/ground-slope blocked anchor gets a bounded shortest-distance lattice connector to valid terrain, with warnings and marked ranges; each restriction resumes after its initial exit. Explicit user-selected straight legs bypass search and checks only between their two anchors.',
     anchorEscapes:{...ANCHOR_ESCAPE_LIMITS,objective:'Shortest ground-distance path on the available lattice to an unblocked lattice node; no destination-dependent lake shortcut, no missing-elevation exception. Connector geometry is retained unsmoothed and rechecked. Trail/Strava following history resets at its junction with ordinary routing.'},
@@ -584,8 +588,11 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     const edge=evaluateEdge(vertex(id),vertex(next)),cost=edge?edge.forward:Infinity;
     switchbackCosts.set(key,cost);return cost;
   }
+  const terminalHeatCharge=state=>following?.terminalCharge(state)||0;
+  const addPendingExit=(metrics,state)=>{const charge=weights.leaveHeatmap*terminalHeatCharge(state);metrics.cost+=charge;metrics.breakdown.leaveHeatmap+=charge;};
+  const noHeatTransition=Object.freeze({state:0,charge:0,departures:0}),heatTransitionResult={};
   function heatTransition(state,a,b,onTrail=false,flagKey) {
-    if(!following||onTrail)return 0;
+    if(!following||onTrail)return noHeatTransition;
     const projected=v=>[x0+(v.x+.5)*dx,y0+(v.y+.5)*dy];
     let profile,reverse=false;
     if(a.id>=0&&b.id>=0) {
@@ -593,7 +600,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       profile=heatProfiles.get(key);
       if(!profile) {
         profile=following.profile(projected(reverse?b:a),projected(reverse?a:b));
-        let canAdvance=false;for(let i=1;i<profile.length;i+=5)if(profile[i]>0&&profile[i]<5&&profile[i+profile[i]]){canAdvance=true;break;}
+        let canAdvance=false;for(let i=1;i<profile.length;i+=following.profileStride)if(profile[i]>0&&profile[i]<5&&profile[i+profile[i]]){canAdvance=true;break;}
         if(!canAdvance&&flagKey!==undefined) {
           heatZero.set(flagKey,1);heatZero.set(b.id*8+(flagKey%8+4)%8,1);
         }
@@ -606,17 +613,17 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         }
       }
     }else profile=following.profile(projected(a),projected(b));
-    const result=following.advance(state,profile,reverse);
-    if(!state&&!result&&flagKey!==undefined)heatZero.set(flagKey,1);
+    const result=following.advance(state,profile,reverse,heatTransitionResult);
+    if(!state&&!result.state&&!result.charge&&flagKey!==undefined)heatZero.set(flagKey,1);
     return result;
   }
-  function heatDepartures(vertices) {
+  function heatExitCharge(vertices) {
     let state=0,count=0;
     for(let i=1;i<vertices.length;i++) {
       const value=heatTransition(state,vertices[i-1],vertices[i],!!vertices[i].trailFromPrevious);
-      state=value%HEAT_FOLLOWING.stateCount;count+=Math.floor(value/HEAT_FOLLOWING.stateCount);
+      state=value.state;count+=value.charge;
     }
-    return count;
+    return count+terminalHeatCharge(state);
   }
   function connections(v, outgoing) {
     const ix = lowerCell(columns, v.x), iy = lowerCell(rows, v.y);
@@ -741,9 +748,10 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     const recordStates=()=>{state.extraStateCount=Math.max(state.extraStateCount||0,heatStates?.size||0);};
     const memoryFailure=()=>{recordStates();return {status:'budget-exceeded',message:`The bounded ${maxHeatStates.toLocaleString('en-US')}-state Strava-following memory budget was reached. No complete route was found; try fewer heat preferences or a smaller study.`};};
     for (const [node, cost] of starts) {
-      const onTrail=starts.trailEdges.has(node),heat=following&&!onTrail?heatTransition(0,start,vertex(node)):0,id=searchState(node,onTrail,heat%HEAT_FOLLOWING.stateCount);
-      if(id<0)return memoryFailure();
-      const g=cost+departure(startedOnTrail,onTrail)+weights.leaveHeatmap*Math.floor(heat/HEAT_FOLLOWING.stateCount);
+      const onTrail=starts.trailEdges.has(node),heat=following&&!onTrail?heatTransition(0,start,vertex(node)):noHeatTransition;
+      const g=cost+departure(startedOnTrail,onTrail)+weights.leaveHeatmap*heat.charge;
+      const id=searchState(node,onTrail,heat.state,g);
+      if(id===-2)continue;if(id<0)return memoryFailure();
       seen.set(id,generation);scores.set(id,g);parents.set(id,-1);
       heap.push({ id, g, f: g + heuristic(node) });
     }
@@ -762,7 +770,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     while (heap.items.length) {
       const current = heap.pop(), { id:searchId, g } = current;
       const id=searchNode(searchId),wasOnTrail=searchTrail(searchId),heatState=searchHeat(searchId);
-      if (g !== scores.get(searchId) || closed.get(searchId) === generation) continue;
+      if (g !== scores.get(searchId) || closed.get(searchId) === generation || (searchId>=baseStateCount&&!heatStates.live[searchId-baseStateCount])) continue;
       if (current.f >= best) break;
       if (state.sharedBudget && Atomics.load(state.sharedBudget, 2)) return { status: 'cancelled', message: 'Obsolete route search cancelled; no partial route is returned.' };
       let admitted = false;
@@ -784,8 +792,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         if(h<previewH){previewH=h;previewNode=searchId;}
         emitPreview();
       }
-      const ending=following&&ends.has(id)&&!ends.trailEdges.has(id)?heatTransition(heatState,vertex(id),end):0;
-      const finalCost=ends.has(id)?g+ends.get(id)+departure(wasOnTrail,ends.trailEdges.has(id))+weights.leaveHeatmap*Math.floor(ending/HEAT_FOLLOWING.stateCount):Infinity;
+      const ending=following&&ends.has(id)&&!ends.trailEdges.has(id)?heatTransition(heatState,vertex(id),end):noHeatTransition;
+      const finalCost=ends.has(id)?g+ends.get(id)+departure(wasOnTrail,ends.trailEdges.has(id))+weights.leaveHeatmap*(ending.charge+terminalHeatCharge(ending.state)):Infinity;
       if(finalCost<best){best=finalCost;bestNode=searchId;}
       const neighbours=[];
       if(id<latticeCount){
@@ -810,12 +818,12 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       }
       for(const [next,cost,onTrail,flagKey]of neighbours){
         if(!Number.isFinite(cost))continue;
-        const heat=following&&!onTrail&&(heatState||flagKey===undefined||!heatZero.get(flagKey))?heatTransition(heatState,vertex(id),vertex(next),false,flagKey):0;
-        const score=g+cost+departure(wasOnTrail,onTrail)+weights.leaveHeatmap*Math.floor(heat/HEAT_FOLLOWING.stateCount);
+        const heat=following&&!onTrail&&(heatState||flagKey===undefined||!heatZero.get(flagKey))?heatTransition(heatState,vertex(id),vertex(next),false,flagKey):noHeatTransition;
+        const score=g+cost+departure(wasOnTrail,onTrail)+weights.leaveHeatmap*heat.charge;
         if(score>=best)continue;
         const estimate=score+heuristic(next);
         if(estimate>=best)continue;
-        const nextState=searchState(next,onTrail,heat%HEAT_FOLLOWING.stateCount);if(nextState<0)return memoryFailure();
+        const nextState=searchState(next,onTrail,heat.state,score);if(nextState===-2)continue;if(nextState<0)return memoryFailure();
         if(closed.get(nextState)===generation||(seen.get(nextState)===generation&&score>=scores.get(nextState)))continue;
         seen.set(nextState,generation);scores.set(nextState,score);parents.set(nextState,searchId);
         heap.push({id:nextState,g:score,f:estimate});
@@ -903,11 +911,11 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         if (leg.status !== 'ok') return result(leg.status, { message: leg.message, leg: i });
         const smooth=!straight&&settings.smoothing&&settings.smoothingStrength>0;
         const acceptPathChange=smooth&&following?smoothingHistoryGuard(leg.vertices,
-          (state,a,b)=>heatTransition(state,a,b,!!b.trailFromPrevious),HEAT_FOLLOWING.stateCount):undefined;
-        let legVertices=smooth?smoothTerrainRoute(leg.vertices,{strength:settings.smoothingStrength/100,evaluateEdge,interpolate,acceptPathChange,traceThreshold:settings.useHeatmap?HEATMAP_TRACE_THRESHOLD:undefined,distance:(a,b)=>distance(a.coordinate,b.coordinate)}):leg.vertices;
+          (state,a,b)=>heatTransition(state,a,b,!!b.trailFromPrevious),undefined,terminalHeatCharge):undefined;
+        let legVertices=smooth?smoothTerrainRoute(leg.vertices,{strength:settings.smoothingStrength/100,evaluateEdge,interpolate,acceptPathChange,traceThreshold:settings.useHeatmap?heatmapTraceThreshold(settings.heatmapSource):undefined,distance:(a,b)=>distance(a.coordinate,b.coordinate)}):leg.vertices;
         // Each move already checks downstream trace history. Retain a final
         // whole-leg check as a defensive invariant before exposing geometry.
-        if(following&&legVertices!==leg.vertices&&heatDepartures(legVertices)>heatDepartures(leg.vertices))legVertices=leg.vertices;
+        if(following&&legVertices!==leg.vertices&&heatExitCharge(legVertices)>heatExitCharge(leg.vertices)+1e-9)legVertices=leg.vertices;
         if(streams&&legVertices!==leg.vertices&&streams.countPolyline(legVertices.map(v=>v.coordinate))>streams.countPolyline(leg.vertices.map(v=>v.coordinate)))legVertices=leg.vertices;
         // Only the ordinary middle is smoothed. Escape chains retain their
         // exact distance-minimizing lattice vertices and exceptional ranges.
@@ -939,21 +947,22 @@ export function createTerrainRouter(grid, buffer, options = {}) {
               if([...violations].some(kind=>kind==='water'?!(escape.reasonBits&1):!(escape.reasonBits&2)))edge=null;
             }else edge=evaluateEdge(a,b,!!b.trailFromPrevious);
             if(!edge)return result('error',{message:'Final DEM, ground-slope or water-barrier verification failed; no route is returned.',leg:i});
-            if(escape||a.escapeAnchorIndex!==undefined)legHeatState=0;
-            const heat=escape?0:heatTransition(legHeatState,a,b,!!b.trailFromPrevious),departures=Math.floor(heat/HEAT_FOLLOWING.stateCount);
-            legHeatState=heat%HEAT_FOLLOWING.stateCount;
-            const onHeatTrace=edge.heatmapLength/edge.length>=HEATMAP_TRACE_THRESHOLD;
+            if(escape||a.escapeAnchorIndex!==undefined){addPendingExit(metrics,legHeatState);legHeatState=0;}
+            const heat=escape?noHeatTransition:heatTransition(legHeatState,a,b,!!b.trailFromPrevious),departures=heat.departures;
+            legHeatState=heat.state;
+            const onHeatTrace=isHeatmapTrace(edge.heatmapLength/edge.length,settings.heatmapSource);
             mode=escape?'anchor-escape':b.trailFromPrevious?'trail':settings.useHeatmap&&edge.length>0&&onHeatTrace?'heatmap':'bushbash';
             metrics.length+=edge.length;metrics.ascent+=edge.ascent;metrics.descent+=edge.descent;
-            metrics.cost+=edge.forward+weights.leaveHeatmap*departures;metrics.trailLength+=edge.trailLength;metrics.heatmapLength+=edge.heatmapLength;metrics.heatmapDepartures+=departures;
+            metrics.cost+=edge.forward+weights.leaveHeatmap*heat.charge;metrics.trailLength+=edge.trailLength;metrics.heatmapLength+=edge.heatmapLength;metrics.heatmapDepartures+=departures;
             for(const key of ['streamCrossings','intermittentWaterLength','glacierLength','vegetationLength','copernicusKnownLength','copernicusUnknownLength','copernicusSnowLength'])metrics[key]+=edge[key];
             for(const [key,value]of Object.entries(edge.breakdown))metrics.breakdown[key]+=value;
-            metrics.breakdown.leaveHeatmap+=weights.leaveHeatmap*departures;
+            metrics.breakdown.leaveHeatmap+=weights.leaveHeatmap*heat.charge;
             const wasOnTrail=j===1||a.escapeAnchorIndex!==undefined?trails.onTrail(a.coordinate):!!a.trailFromPrevious;
             if(!escape&&wasOnTrail&&!b.trailFromPrevious){metrics.trailDepartures++;metrics.breakdown.leaveTrail+=weights.leaveTrail;metrics.cost+=weights.leaveTrail;}
           }
           addTravel(travelSegments,startPointIndex+j,mode);addTravel(legTravel,j,mode);
         }
+        addPendingExit(metrics,legHeatState);
         for(let j=vertices.length?1:0;j<legVertices.length;j++)vertices.push(legVertices[j]);
         waypointIndices.push(vertices.length-1);
         const legOverrides=straight?[{legIndex:0,startPointIndex:0,endPointIndex:legVertices.length-1,lengthMetres:distance(anchors[i-1].coordinate,anchors[i].coordinate)}]:[];
@@ -1003,7 +1012,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         breakdown:{streamCrossings:0,water:0,intermittentWater:0,distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveTrail:0,leaveHeatmap:0,heatmapCenter:0,glaciers:0,vegetation:0,copernicusWater:0,copernicusVegetation:0,copernicusSnow:0,copernicusUnknown:0}};
       const violations=[],violationKinds=new Set();let heatState=0,wasOnTrail=trails.onTrail(vertices[0].coordinate),violationCount=0;
       for(let i=1;i<vertices.length;i++) {
-        if(resets.has(i-1)){heatState=0;wasOnTrail=trails.onTrail(vertices[i-1].coordinate);}
+        if(resets.has(i-1)){addPendingExit(metrics,heatState);heatState=0;wasOnTrail=trails.onTrail(vertices[i-1].coordinate);}
         const a=vertices[i-1],b=vertices[i],parts=trails.nodes.length?Math.max(1,Math.ceil(distance(a.coordinate,b.coordinate)/4)):1;
         let previous=a;
         for(let part=1;part<=parts;part++) {
@@ -1011,18 +1020,19 @@ export function createTerrainRouter(grid, buffer, options = {}) {
           const edge=evaluateEdge(previous,next,onTrail,blocked);
           if(!edge)return result('outside-coverage',{message:`The recorded line needs missing elevation data near point ${i+1}; no partial total cost is shown.`,segmentIndex:i-1});
           for(const kind of blocked){violationKinds.add(kind);violationCount++;if(violations.length<100)violations.push({kind,segmentIndex:i-1});}
-          const heat=heatTransition(heatState,previous,next,onTrail),departures=Math.floor(heat/HEAT_FOLLOWING.stateCount);
-          heatState=heat%HEAT_FOLLOWING.stateCount;
-          metrics.length+=edge.length;metrics.ascent+=edge.ascent;metrics.descent+=edge.descent;metrics.cost+=edge.forward+weights.leaveHeatmap*departures;
+          const heat=heatTransition(heatState,previous,next,onTrail),departures=heat.departures;
+          heatState=heat.state;
+          metrics.length+=edge.length;metrics.ascent+=edge.ascent;metrics.descent+=edge.descent;metrics.cost+=edge.forward+weights.leaveHeatmap*heat.charge;
           metrics.trailLength+=edge.trailLength;metrics.heatmapLength+=edge.heatmapLength;metrics.heatmapDepartures+=departures;
           for(const key of ['streamCrossings','intermittentWaterLength','glacierLength','vegetationLength','copernicusKnownLength','copernicusUnknownLength','copernicusSnowLength'])metrics[key]+=edge[key];
           for(const [key,value]of Object.entries(edge.breakdown))metrics.breakdown[key]+=value;
-          metrics.breakdown.leaveHeatmap+=weights.leaveHeatmap*departures;
+          metrics.breakdown.leaveHeatmap+=weights.leaveHeatmap*heat.charge;
           if(wasOnTrail&&!onTrail){metrics.trailDepartures++;metrics.breakdown.leaveTrail+=weights.leaveTrail;metrics.cost+=weights.leaveTrail;}
           wasOnTrail=onTrail;previous=next;
         }
         if(i%256===0||i===vertices.length-1)onProgress?.({completedSegments:i,segments:vertices.length-1});
       }
+      addPendingExit(metrics,heatState);
       repriceStreamCrossings(metrics,points,streams,weights.streamCrossings);
       const descriptions=[violationKinds.has('water')?'mapped water':null,violationKinds.has('ground-slope')?'the ground-slope limit':null,violationKinds.has('route-slope')?'the route-slope limit':null].filter(Boolean);
       return result('ok',{metrics:withEnvironmentCoverage(metrics),feasible:!violations.length,violations,violationCount,

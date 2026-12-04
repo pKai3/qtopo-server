@@ -423,7 +423,7 @@ test('faint Strava traces give a proportional travel discount without granting s
 });
 test('a uniform heat boundary does not establish following while faint pixels still reduce travel cost',async()=>{
   const {createTerrainRouter}=await routerModule,s=scene(65,17),start=s.coordinate(8,8),end=s.coordinate(56,8);
-  for(const alpha of [118,119]){
+  for(const alpha of [25,26]){
     const heat=patternedHeat(s,(x)=>x<32?(alpha/255)**3:0);
     const result=createTerrainRouter(s.grid,s.buffer,{heatmap:heat,useHeatmap:true,useTrails:false,smoothing:false}).route({start,end});
     assert.equal(result.status,'ok');
@@ -468,8 +468,8 @@ test('directed mapped-edge caches preserve fresh routes, costs and arrival-state
 });
 test('a broad faint trace can incur a departure cost but cannot grant a slope exception',async()=>{
   const {createTerrainRouter}=await routerModule,{heatmapTraceSamplers,HEATMAP_STRONG_THRESHOLD}=await import('../tools/route-review/heatmap.mjs');
-  const s=scene(97,97,x=>Math.abs(x-40)<3?100:-9999),heatmap=patternedHeat(s,(x,y)=>Math.abs(x-40)<16&&y<64?(100/255)**3:0);
-  const start=s.coordinate(40,8),end=s.coordinate(40,88),samplers=heatmapTraceSamplers(heatmap);
+  const s=scene(97,145,x=>Math.abs(x-40)<3?100:-9999),heatmap=patternedHeat(s,(x,y)=>Math.abs(x-40)<16&&y<64?(100/255)**3:0);
+  const start=s.coordinate(40,8),end=s.coordinate(40,136),samplers=heatmapTraceSamplers(heatmap);
   const xy=[R*start[0]*Math.PI/180,R*Math.asinh(Math.tan(start[1]*Math.PI/180))];
   assert.ok(samplers.travel(...xy)>=HEATMAP_STRONG_THRESHOLD,'width can make a faint core strongly preferred');
   assert.ok(samplers.raw(...xy)<HEATMAP_STRONG_THRESHOLD);
@@ -477,6 +477,9 @@ test('a broad faint trace can incur a departure cost but cannot grant a slope ex
   assert.equal(result.status,'ok');assert.equal(result.metrics.heatmapDepartures,1);assert.equal(result.metrics.breakdown.leaveHeatmap,100);
   const smoothed=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing:true}).route({start,end});
   assert.equal(smoothed.status,'ok');assert.equal(smoothed.metrics.heatmapDepartures,1);
+  const rescored=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,scoringOnly:true}).scorePolyline({points:smoothed.points});
+  assert.equal(rescored.metrics.heatmapDepartures,smoothed.metrics.heatmapDepartures,'recorded scoring uses the same off-trace distance');
+  assert.equal(rescored.metrics.breakdown.leaveHeatmap,smoothed.metrics.breakdown.leaveHeatmap,'the same departure charge is used when rescoring');
   assert.ok(Math.abs(smoothed.metrics.cost-Object.values(smoothed.metrics.breakdown).reduce((a,b)=>a+b,0))<1e-6);
   const reversed=createTerrainRouter(s.grid,s.buffer,{heatmap,useHeatmap:true,useTrails:false,smoothing:true}).route({start:end,end:start});
   assert.equal(reversed.status,'ok');assert.equal(reversed.metrics.heatmapDepartures,0,'entering then ending on the trace is not an exit');
@@ -499,9 +502,47 @@ test('long branching heat routes keep distinct following histories and report an
   assert.equal(capped.status,'budget-exceeded');assert.equal(capped.extraStateCount,32);assert.equal(capped.points,undefined);
   const router=createTerrainRouter(s.grid,s.buffer,options),result=router.route(request);
   assert.equal(result.status,'ok',result.message);assert.ok(result.extraStateCount>32);
-  assert.equal(result.extraStateLimit,router.assumptions.lattice.nodes*48,'small graphs need no oversized state index');
+  const {HEAT_STATES_PER_NODE}=await import('../tools/route-review/heat-state-index.mjs');
+  assert.equal(result.extraStateLimit,Math.min(4194304,router.assumptions.lattice.nodes*HEAT_STATES_PER_NODE),'small graphs use a bounded history allowance');
   assert.deepEqual(result.waypointIndices.map(i=>result.points[i]),[request.start,...request.waypoints,request.end]);
   assert.deepEqual(router.route(request),result,'reusing storage for later legs or requests cannot retain old arrivals');
+});
+
+test('optional gradual and refundable exits agree between search, smoothing and recorded scoring',async()=>{
+  const {createTerrainRouter}=await routerModule;
+  const s=scene(97,177,x=>Math.abs(x-40)<3?100:-9999);
+  const heatmap=patternedHeat(s,(x,y)=>Math.abs(x-40)<8&&(y<64||y>=96&&y<128)?.5:0);
+  const start=s.coordinate(40,8),end=s.coordinate(40,156),rejoined=s.coordinate(40,120);
+  const base={heatmap,useHeatmap:true,useTrails:false,heatmapProcessing:'original',weights:{heatmapCenter:0,leaveHeatmap:400}};
+  const scores=[];
+  for(const heatmapExitRefund of [false,true]) {
+    const options={...base,heatmapGradualExit:true,heatmapExitRefund};
+    const scorer=createTerrainRouter(s.grid,s.buffer,{...options,scoringOnly:true});
+    const short=scorer.scorePolyline({points:[start,s.coordinate(40,88)]});
+    assert.equal(short.status,'ok');
+    assert.ok(short.metrics.breakdown.leaveHeatmap>150&&short.metrics.breakdown.leaveHeatmap<230,'an off-trace endpoint retains its partial ramp');
+    const joined=scorer.scorePolyline({points:[start,rejoined]});
+    assert.equal(joined.status,'ok');
+    if(heatmapExitRefund)assert.equal(joined.metrics.breakdown.leaveHeatmap,0,'a sub-50 m excursion is refunded after rejoining');
+    else assert.ok(joined.metrics.breakdown.leaveHeatmap>200&&joined.metrics.breakdown.leaveHeatmap<300,'retained mode pays the short gap proportionally');
+    for(const smoothing of [false,true]) {
+      const router=createTerrainRouter(s.grid,s.buffer,{...options,smoothing});
+      const route=router.route({start,end});assert.equal(route.status,'ok',route.message);
+      const score=scorer.scorePolyline({points:route.points});assert.equal(score.status,'ok');
+      assert.ok(Math.abs(route.metrics.breakdown.leaveHeatmap-score.metrics.breakdown.leaveHeatmap)<1e-7,'final geometry uses the same fractional exit cost');
+      assert.equal(route.metrics.heatmapDepartures,0,'neither off-trace interval reaches 50 m');
+      assert.ok(route.metrics.breakdown.leaveHeatmap>0,'partial costs exist without a completed departure');
+      assert.ok(Math.abs(route.metrics.cost-Object.values(route.metrics.breakdown).reduce((a,b)=>a+b,0))<1e-6);
+      if(!smoothing)scores.push(route.metrics.breakdown.leaveHeatmap);
+      const stop=s.coordinate(40,88),withStop=router.route({start,end,waypoints:[stop]});
+      assert.equal(withStop.status,'ok');
+      const withStopScore=scorer.scorePolyline({points:withStop.points,resetIndices:withStop.waypointIndices.slice(1,-1)});
+      assert.ok(Math.abs(withStop.metrics.breakdown.leaveHeatmap-withStopScore.metrics.breakdown.leaveHeatmap)<1e-7,'an off-trace required stop settles its ramp before resetting');
+    }
+  }
+  assert.ok(scores[0]>scores[1]+200,'refund changes the actual exit cost, not just the labels');
+  const fixed=createTerrainRouter(s.grid,s.buffer,{...base,heatmapGradualExit:false,heatmapExitRefund:true,smoothing:false}).route({start,end});
+  assert.equal(fixed.status,'ok');assert.equal(fixed.metrics.breakdown.leaveHeatmap,800,'refund checkbox is inert when gradual charging is off');
 });
 
 test('starting on a trace is uncommitted, so a short departure or crossing has no inherited exit penalty',async()=>{

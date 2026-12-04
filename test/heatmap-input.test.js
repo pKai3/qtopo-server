@@ -7,6 +7,23 @@ function fixture(source='global') {
   const point=(x,y)=>[(heat.minX*512+x+.5)*step-world/2,world/2-(heat.minY*512+y+.5)*step];
   return {heat,point};
 }
+test('trace recognition accepts every nonzero v20 byte and v19 intensity from 10%, without changing strength',async()=>{
+  const {heatmapTraceSamplers,isHeatmapTrace,heatmapTraceThreshold}=await import('../tools/route-review/heatmap.mjs');
+  assert.equal(heatmapTraceThreshold('global'),.1);
+  assert.equal(heatmapTraceThreshold('global-v20'),0);
+  for(const source of ['global','global-v20'])for(const alpha of [0,1,25,26,118,255]) {
+    const {heat,point}=fixture(source);heat.data.fill(0);
+    for(let y=32;y<480;y++)heat.data[y*512+256]=alpha;
+    const samples=heatmapTraceSamplers(heat,{processing:'original',directions:true}),p=point(256,200);
+    const expected=source==='global-v20'?alpha>0:alpha>=26;
+    assert.equal(samples.isTrace?.(...p)??false,expected,`${source} byte ${alpha}`);
+    assert.equal(isHeatmapTrace(alpha/255,source),expected);
+    assert.equal(samples.travel(...p),alpha/255);
+    assert.equal(samples.raw(...p),alpha/255,'recognition cannot strengthen raw slope evidence');
+  }
+  assert.equal(isHeatmapTrace(1e-6,'global-v20'),true,'a fractional band contribution remains meaningful');
+  assert.equal(isHeatmapTrace(0,'global-v20'),false,'zero is still empty');
+});
 test('Original routing keeps source intensity and gaps unchanged for both source formats',async()=>{
   const {heatmapTraceSamplers,heatmapSampler}=await import('../tools/route-review/heatmap.mjs');
   for(const source of ['global','global-v20']) {
