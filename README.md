@@ -579,6 +579,7 @@ Set BACKROAD_STATUS_ENABLED=1 to offer this optional layer. QTopo fetches raw
 vector tiles on demand and caches them for an hour alongside its other map
 resources. The browser draws and styles the tiles from QTopo's own URL;
 there is no browser CORS dependency, bulk download, prefetch, or PNG conversion.
+Gate, bridge, and other road feature symbols use the [Service Road Atlas sprite atlas](https://tiles.backroadstatus.com/sprite/backroadstatus@2x.json), with dot markers as a fallback if it is unavailable.
 Commercial use requires provider permission.
 
 Once an operator enables it, the layer still starts off on each page load.

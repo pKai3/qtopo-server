@@ -70,6 +70,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   add('/map-navigation.mjs', path.join(ROOT, 'public'), 'map-navigation.mjs');
   add('/study-cache.mjs', path.join(ROOT, 'public'), 'study-cache.mjs');
   for (const name of ['sha2.js', '_md.js', '_u64.js', 'utils.js']) add(`/vendor/hashes/${name}`, path.join(ROOT, 'node_modules/@noble/hashes'), name);
+  for(const ext of ['json','png'])add('/backroadstatus-sprites@2x.'+ext,path.join(ROOT,'public'),'backroadstatus-sprites@2x.'+ext);
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');

@@ -71,5 +71,6 @@
 .backroad-key i {width:13px;border-top:3px solid var(--swatch);flex:none}
 .backroad-key .backroad-key-unknown {border-top-style:dashed}
 .backroad-key .backroad-key-point {width:8px;height:8px;margin:0 2.5px;border:0;border-radius:50%;background:var(--swatch)}
+.backroad-key .backroad-key-sprite {width:var(--sprite-width);height:var(--sprite-height);border:0;background-image:url('/backroadstatus-sprites@2x.png');background-repeat:no-repeat;background-size:var(--sprite-size);background-position:var(--sprite-position)}
 .backroad-popup {color:#26392f;overflow-wrap:anywhere}
 .backroad-popup p {margin:5px 0}

@@ -50,6 +50,24 @@ test('vector layers separate known data from unknown and validate against MapLib
   assert.equal(evaluate(points.filter,{name:'HYDROPOWER_STATION'}),false);
 });
 
+test('feature symbols use the original Service Road Atlas atlas and retain the popup layer ID',async()=>{
+  const {BACKROAD_SOURCE,backroadStyle,backroadSymbolLayer}=await import('../public/backroad-status.mjs');
+  const {validateStyleMin,createExpression}=await import('@maplibre/maplibre-gl-style-spec');
+  const index=JSON.parse(fs.readFileSync(path.join(__dirname,'../public/backroadstatus-sprites@2x.json')));
+  const png=fs.readFileSync(path.join(__dirname,'../public/backroadstatus-sprites@2x.png'));
+  const {source,layers}=backroadStyle();
+  const points=backroadSymbolLayer(layers[2],Object.keys(index));
+  assert.equal(points.id,layers[2].id);
+  assert.deepEqual(validateStyleMin({version:8,sources:{[BACKROAD_SOURCE]:source},layers:[...layers.slice(0,2),points]}).map(e=>e.message),[]);
+  assert.deepEqual(points.layout['icon-image'],['concat','qtopo-backroad-',['get','name']]);
+  const filter=createExpression(points.filter,'layers[0].filter').value;
+  for(const name of ['LOCKED_GATE','MANAGED_OPEN_GATE','BRIDGE_IN','IMPASSE','WARNING']){
+    assert.ok(index[name]);assert.equal(filter.evaluate({zoom:13},{properties:{name}}),true);
+  }
+  assert.equal(filter.evaluate({zoom:13},{properties:{name:'UNKNOWN_ICON'}}),false);
+  assert.equal(png.toString('ascii',1,4),'PNG');
+});
+
 test('click details use the segment and its timestamp, not the nearest differently rated segment',async()=>{
   const {backroadStyle,backroadFeatureDetails,backroadSourceLink}=await import('../public/backroad-status.mjs');
   const [road,,point]=backroadStyle().layers;

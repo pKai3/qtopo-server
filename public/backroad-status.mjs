@@ -10,7 +10,36 @@ export function backroadTileIntersects({z,x,y}){
   const [west,south,east,north]=BACKROAD_BOUNDS;
   return longitude(x)<east&&longitude(x+1)>west&&latitude(y)>south&&latitude(y+1)<north;
 }
-const CAVEAT='Tiles can lag the source by up to 24 h. Unknown or unmarked does not mean passable.';
+const CAVEAT='Reports may be a day old. Unknown or unmarked does not mean passable.';
+const SPRITE_BASE='/backroadstatus-sprites@2x', ICON_PREFIX='qtopo-backroad-';
+const LEGEND_SPRITES={Bridge:'BRIDGE_IN',Gate:'LOCKED_GATE',Impasse:'IMPASSE'};
+let spriteAtlas;
+function loadSpriteAtlas(doc){
+  if(!spriteAtlas)spriteAtlas=Promise.all([
+    fetch(SPRITE_BASE+'.json').then(response=>{
+      if(!response.ok)throw new Error('Cannot load Backroad icon index');
+      return response.json();
+    }),
+    new Promise((resolve,reject)=>{
+      const image=doc.createElement('img');
+      image.onload=()=>resolve(image);image.onerror=reject;image.src=SPRITE_BASE+'.png';
+    }),
+  ]).then(([index,image])=>{
+    const canvas=doc.createElement('canvas');
+    canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(image,0,0);
+    const icons=Object.entries(index).map(([name,info])=>[name,{...info,data:ctx.getImageData(info.x,info.y,info.width,info.height)}]);
+    return {icons:new Map(icons),width:canvas.width,height:canvas.height};
+  }).catch(error=>{spriteAtlas=null;throw error;});
+  return spriteAtlas;
+}
+export function backroadSymbolLayer(layer,names){
+  return {id:layer.id,type:'symbol',source:layer.source,'source-layer':layer['source-layer'],minzoom:layer.minzoom,
+    filter:['in',['get','name'],['literal',names]],layout:{
+      'icon-image':['concat',ICON_PREFIX,['get','name']],
+    }};
+}
 const ROAD='qtopo-backroad-road',UNKNOWN='qtopo-backroad-unknown',POINT='qtopo-backroad-point';
 const COLORS={
   NOMINAL:['Nominal','#148361'],
@@ -97,15 +126,38 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
   const control=el('input'),label=el('label',null,'backroad-toggle'),details=el('div',null,'backroad-details'),legend=el('ul',null,'backroad-key');
   const status=el('p',null,'backroad-status');
   control.type='checkbox';label.append(control,el('span','BC backroad conditions'));
+  const iconSwatches=new Map();
   for(const [caption,color] of [...Object.values(COLORS),...Object.values(FEATURE_COLORS)]){
     const item=el('li'),swatch=el('i');
     swatch.setAttribute('aria-hidden','true');swatch.style.setProperty('--swatch',color);
     if(caption==='Unknown')swatch.className='backroad-key-unknown';
-    if(Object.values(FEATURE_COLORS).some(([name])=>name===caption))swatch.className='backroad-key-point';
+    if(LEGEND_SPRITES[caption]){
+      swatch.className='backroad-key-point';iconSwatches.set(LEGEND_SPRITES[caption],swatch);
+    }
     item.append(swatch,el('span',caption));legend.append(item);
   }
   status.setAttribute('role','status');details.append(legend,el('p',CAVEAT),status);container.replaceChildren(label,details);
-  let allowed=enabled===true,popup,failed=false;
+  let allowed=enabled===true,popup,failed=false,atlas,loadingIcons=false,disposed=false;
+  function loadIcons(){
+    if(atlas||loadingIcons||disposed||typeof map.addImage!=='function')return;
+    loadingIcons=true;
+    loadSpriteAtlas(doc).then(loaded=>{
+      if(disposed)return;
+      atlas=loaded;
+      for(const [name,swatch] of iconSwatches){
+        const icon=atlas.icons.get(name);
+        if(!icon)continue;
+        const r=icon.pixelRatio;
+        swatch.className='backroad-key-sprite';
+        swatch.style.setProperty('--sprite-size',atlas.width/r+'px '+atlas.height/r+'px');
+        swatch.style.setProperty('--sprite-position',-icon.x/r+'px '+-icon.y/r+'px');
+        swatch.style.setProperty('--sprite-width',icon.width/r+'px');
+        swatch.style.setProperty('--sprite-height',icon.height/r+'px');
+      }
+      sync();
+    }).catch(()=>{/* Keep the circle markers when the sprite is unavailable. */})
+      .finally(()=>{loadingIcons=false;});
+  }
   const getLayers=()=>style.layers.map(({id})=>id).filter(id=>map.getLayer(id));
   function close(){popup?.remove();popup=null;}
   function remove(){
@@ -125,7 +177,17 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
       failed=false;
       map.addSource(BACKROAD_SOURCE,structuredClone(style.source));
     }
-    for(const layer of style.layers)if(!map.getLayer(layer.id))map.addLayer(structuredClone(layer),beforeLayer());
+    loadIcons();
+    for(const layer of style.layers){
+      let active=layer;
+      if(layer.id===POINT&&atlas){
+        for(const [name,icon] of atlas.icons)if(!map.hasImage(ICON_PREFIX+name))
+          map.addImage(ICON_PREFIX+name,icon.data,{pixelRatio:icon.pixelRatio});
+        active=backroadSymbolLayer(layer,[...atlas.icons.keys()]);
+        if(map.getLayer(POINT)?.type==='circle')map.removeLayer(POINT);
+      }
+      if(!map.getLayer(layer.id))map.addLayer(structuredClone(active),beforeLayer());
+    }
     status.textContent=failed?'Backroad conditions could not load. Re-enable the overlay to retry.':'';
   }
   function click(event){
@@ -154,7 +216,7 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
   };
   control.onchange=()=>sync();
   map.on('style.load',onStyle);map.on('load',onStyle);map.on('moveend',onMove);map.on('error',onError);
-  map.on('remove',()=>{control.onchange=null;close();map.off('style.load',onStyle);map.off('load',onStyle);map.off('moveend',onMove);map.off('error',onError);});
+  map.on('remove',()=>{disposed=true;control.onchange=null;close();map.off('style.load',onStyle);map.off('load',onStyle);map.off('moveend',onMove);map.off('error',onError);});
   sync();
   return {click,setEnabled(value){allowed=value===true;if(!allowed)control.checked=false;sync();}};
 }
