@@ -90,3 +90,27 @@ test('3D caps the camera at z15 and restores the flat limit after the map untilt
   control.onRemove();assert.equal(maxZoom,24);
   assert.deepEqual(limits,[15,24,15,24]);
 });
+
+test('3D canvas renders fewer pixels only while moving, without reacting to its own resize events',async()=>{
+  const {attachMapTerrain}=await import('../public/map-terrain.mjs');
+  const listeners=new Map(),sources={},ratios=[];
+  let terrain,pitch=0,pixelRatio=2,active=false;
+  const document={createElement:()=>({append(){},setAttribute(){},remove(){}})};
+  const emit=event=>listeners.get(event)?.();
+  const map={isStyleLoaded:()=>true,getStyle:()=>({layers:[]}),getSource:id=>sources[id],
+    addSource:(id,s)=>sources[id]=s,removeSource:id=>delete sources[id],getTerrain:()=>terrain,setTerrain:value=>terrain=value,
+    getPitch:()=>pitch,isMoving:()=>active,getPixelRatio:()=>pixelRatio,
+    setPixelRatio:value=>{ratios.push(value);pixelRatio=value;emit('movestart');emit('moveend');},
+    on:(event,fn)=>listeners.set(event,fn),off:event=>listeners.delete(event),addControl:c=>c.onAdd(map)};
+  const control=attachMapTerrain(map,{document,location:{search:'?terrain=off'},history:null,storage:null});
+  active=true;emit('movestart');assert.deepEqual(ratios,[],'flat panning keeps full resolution');
+  pitch=35;emit('pitch');assert.equal(pixelRatio,1.5);
+  emit('movestart');emit('style.load');assert.deepEqual(ratios,[1.5]);
+  active=false;emit('moveend');assert.equal(pixelRatio,2);
+  emit('movestart');emit('moveend');assert.deepEqual(ratios,[1.5,2],'resize events do not lower resolution');
+  active=true;emit('movestart');assert.equal(pixelRatio,1.5);
+  pitch=0;emit('pitch');assert.equal(pixelRatio,2,'untitling restores sharpness even if still moving');
+  pitch=35;emit('pitch');control.onRemove();assert.equal(pixelRatio,2);
+  assert.deepEqual(ratios,[1.5,2,1.5,2,1.5,2]);
+  assert.equal(listeners.size,0);
+});
