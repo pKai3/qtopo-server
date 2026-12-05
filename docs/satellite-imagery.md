@@ -120,8 +120,11 @@ rings until the sampled area is at least the size of the gap (at least 12 pixel
 positions for tiny gaps). At least six samples and one third of this area must
 be observed clear land. The mean uses raw NDVI from both SCL 4 and 5, without
 applying either class label as a vegetation threshold. Water, snow, missing
-data and other gaps never donate. Gaps beyond 112 pixels or
-1.8 km on either axis, or with insufficient support, remain unknown.
+data and other gaps never donate. Cloud or mixed gaps beyond 112 pixels or
+1.8 km on either axis remain unknown. Terrain-shadow-only components can
+extend to 288 pixels and 4 km, provided their masked area is at most
+112² pixels and 1.8² km². Insufficient clear-land support still leaves the
+whole gap unknown.
 Estimated vegetation is marked with diagonal shading that strengthens with
 the estimated signal. Gaps whose surrounding mean NDVI is at or below 0.2
 are left uncoloured. Estimated vegetation does not

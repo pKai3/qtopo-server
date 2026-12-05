@@ -556,3 +556,24 @@ test('a shadow component uses one surrounding-area NDVI average, not its darker 
     }
   }
 });
+
+test('long supported terrain shadows fill across tiles without relaxing broad or mixed cloud gaps',async()=>{
+  const {createCopernicusSampler}=await environment;
+  const at=(x,y)=>[(x+.5)*PIXEL,-(y+.5)*PIXEL];
+  function raster(offset){return satellite((_x,_y,x,y)=>{
+    const gx=x+offset;
+    if(gx>=190&&gx<=329&&y>=52&&y<=85)return [0,0,2,255];
+    if(gx>=190&&gx<=329&&y>=116&&y<=139)return [0,0,gx===255&&y===120?9:2,255];
+    if(gx>=350&&gx<=479&&y>=30&&y<=135)return [0,0,2,255];
+    return [0,215,4,255];
+  }).tiles[0];}
+  const west=raster(0),east=raster(256);east.x++;
+  const sampler=createCopernicusSampler({tiles:[west,east]});
+  for(const x of [190,255,256,329]){
+    const v=sampler.sampleProjected(at(x,68));
+    assert.equal(v.vegetationEstimated,true);
+    near(v.vegetation,(215*2/255-1-.2)/.6);
+    assert.equal(v.unknown,true);
+  }
+  for(const xy of [[250,125],[425,65]])assert.equal(sampler.sampleProjected(at(...xy)).vegetationEstimated,false);
+});

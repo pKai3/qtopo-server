@@ -5,8 +5,11 @@ const R=6378137,WORLD=2*Math.PI*R,CLEAR=new Set([4,5,6]);
 const clamp=value=>Math.max(0,Math.min(1,value));
 const INF=1e20,ESTIMATABLE_GAP_CLASSES=[2,3,8,9,10];
 const PATCH_MAX_SPAN=112,PATCH_MAX_METRES=1800,TILE_PIXELS=256**2,MIN_SHELL_PIXELS=12;
+// Cast shadows can stretch along a valley without obscuring a broad area.
+// Keep the previous area budget, but allow a longer connected footprint.
+const SHADOW_MAX_SPAN=288,SHADOW_MAX_METRES=4000,SHADOW_MAX_PIXELS=PATCH_MAX_SPAN**2;
 const shellRadius=span=>Math.ceil(span/3)+3;
-const MAX_SHELL_CELLS=(PATCH_MAX_SPAN+2*shellRadius(PATCH_MAX_SPAN))**2;
+const MAX_SHELL_CELLS=(SHADOW_MAX_SPAN+2*shellRadius(SHADOW_MAX_SPAN))**2;
 const vegetationSignal=ndvi=>clamp((ndvi-.2)/.6);
 const isEstimatableGap=(p,i)=>p[i+3]===255&&p[i]===0&&p[i+1]===0&&ESTIMATABLE_GAP_CLASSES.includes(p[i+2]);
 // Exact squared Euclidean distance transform of a one-dimensional sampled
@@ -127,9 +130,10 @@ export function createCopernicusSampler(input,{waterBufferMeters=0,excludeWaterP
   function identifyPatch(record,first) {
     const limit=patchTiles.length*TILE_PIXELS;
     queue??=new Uint32Array(Math.min(1024,limit));
-    let size=0,eligible=true;
+    let size=0,eligible=true,terrainShadowOnly=true,shortPatch=true;
     let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
     function add(value,values,pixel) {
+      if(patchTiles[value>>>16].pixels[pixel*4+2]!==2)terrainShadowOnly=false;
       values[pixel]=-1; // Also marks enqueued pixels, so each is visited once.
       if(size===queue.length){const next=new Uint32Array(Math.min(limit,queue.length*2));next.set(queue);queue=next;}
       queue[size++]=value;
@@ -149,7 +153,10 @@ export function createCopernicusSampler(input,{waterBufferMeters=0,excludeWaterP
         minX=Math.min(minX,gx);maxX=Math.max(maxX,gx);minY=Math.min(minY,gy);maxY=Math.max(maxY,gy);
         const width=maxX-minX+1,height=maxY-minY+1;
         const latitudeSpacing=groundPixelSize(Math.min(maxY+.5,Math.max(minY+.5,n*128)));
-        if(width>PATCH_MAX_SPAN||height>PATCH_MAX_SPAN||Math.max(width,height)*latitudeSpacing>PATCH_MAX_METRES)eligible=false;
+        const span=Math.max(width,height);
+        if(span>PATCH_MAX_SPAN||span*latitudeSpacing>PATCH_MAX_METRES)shortPatch=false;
+        if(!shortPatch&&(!terrainShadowOnly||span>SHADOW_MAX_SPAN||span*latitudeSpacing>SHADOW_MAX_METRES
+          ||size>SHADOW_MAX_PIXELS||size*latitudeSpacing**2>PATCH_MAX_METRES**2))eligible=false;
       }
       visit(x?value-1:tile.neighbours[0]|(y*256+255));
       visit(x<255?value+1:tile.neighbours[1]|(y*256));

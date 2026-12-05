@@ -775,7 +775,7 @@ function profileInputs(settings){
   }
   const preferences=routingPreferenceData(data,settings);
   return {...preferences,water:primary.water,glaciers:settings.useGlaciers||settings.useCopernicusWater?primary.glaciers:null,grid:state.c.grid,buffer:primary.buffer,
-    dataKey:JSON.stringify([routingDataIdentity(state.c),settings.useWater!==false?primary.waterKey:null,settings.useGlaciers||settings.useCopernicusWater?primary.glaciersKey:null,preferences.trails?data.trailsKey:null,preferences.streams?data.streamsKey:null,preferences.intermittentWater?data.intermittentWaterKey:null,preferences.heatmap?data.heatmapKey:null,preferences.copernicus?data.copernicusKey:null])};
+    dataKey:JSON.stringify([routingDataIdentity(state.c),settings.useWater!==false?primary.waterKey:null,settings.useGlaciers||settings.useCopernicusWater?primary.glaciersKey:null,preferences.trails?data.trailsKey:null,preferences.streams?data.streamsKey:null,preferences.intermittentWater?data.intermittentWaterKey:null,preferences.heatmap?data.heatmapKey:null,preferences.copernicus?data.copernicusKey:null,settings.useCopernicusVegetation?'shadow-area-v2':null])};
 }
 function sourceData(data,key){
   return key==='water'||key==='glaciers'?state.data:data;
