@@ -571,6 +571,32 @@ Additional endpoints:
 - `/api/logs` — restricted management log: the most recent 500 entries, with incremental cursors; memory only, reset on restart.
 - `/tiles_raster/…`, `/tiles_vector/…` — legacy 308 redirects.
 
+## QTopo accounts
+
+Accounts are optional. Enable with ACCOUNTS_ENABLED=1 and set PUBLIC_URL
+to the exact HTTPS origin, or a loopback HTTP URL for local Docker only.
+Map and routing access are unchanged. Sign-in and invitation acceptance
+are under /account/. The owner can review requests, issue single-use 48-hour
+invites, and revoke sessions:
+
+    node scripts/accounts.js requests
+    node scripts/accounts.js invite username
+    node scripts/accounts.js revoke username
+    node scripts/accounts.js dismiss request-id
+
+On Unraid, run these inside the app container with the same UID/GID as
+the running app (docker exec --user UID:GID CONTAINER ...). Copy invitation
+links privately to the recipients. Issuing another invite for an existing
+username acts as a password reset when used. Keep DATA_DIR persisted;
+its private accounts folder contains the database and must not be shared.
+
+To email signup requests, set ACCOUNT_SMTP_HOST, ACCOUNT_SMTP_PORT,
+ACCOUNT_SMTP_USER, ACCOUNT_SMTP_PASS, ACCOUNT_SMTP_FROM and
+ACCOUNT_NOTIFICATION_EMAIL in the container environment. The relay must
+support TLS. Use a send-only credential and verified sender. No inbound mail
+port is required. Without a relay, requests still appear in the owner CLI.
+QTopo does not email applicants or approve requests automatically.
+
 ## Backroad conditions
 
 Map and Routing can show a display-only **Backroad conditions** layer from

@@ -14,6 +14,8 @@ const { createCache } = require('./lib/cache');
 const { createMapterhornTiles, TTL:MAPTERHORN_TTL, MAX_ZOOM:MAPTERHORN_MAX_ZOOM } = require('./lib/mapterhorn');
 const { createSatelliteTiles } = require('./lib/satellite');
 const { createBackroadFire } = require('./lib/backroad-fire');
+const { createAccountHttp } = require('./lib/account-http');
+const { createAccountMailer } = require('./lib/account-mail');
 const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
 const { createComputedHillshade, computedDatasets, validateComputedRequest, COMPUTED_ALPHA_SCALE, COMPUTED_PRESET_OPACITY } = require('./lib/computed-hillshade');
 const {createComputedFallback,fallbackDataset,fallbackReferences}=require('./lib/computed-fallback');
@@ -130,6 +132,15 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
   const nativeZoom = dependencies.nativeZoom || createTileIndex(config, cache, files);
   const app = express();
+  const accountHttp=config.accountsEnabled?createAccountHttp(config,{mailer:dependencies.accountMailer??createAccountMailer(),logger:L}):null;
+  if(accountHttp){
+    app.use('/api/account',accountHttp.router);
+    app.get('/account',(_req,res)=>res.set({
+      'Cache-Control':'no-store',
+      'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+      'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+    }).sendFile(path.join(config.root,'public','account-page.html')));
+  }else app.get('/api/account/session',(_req,res)=>res.set('Cache-Control','no-store').json({enabled:false,username:null}));
   const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
     dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,
     studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,
@@ -954,7 +965,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queuedByPriority?.requested > 0 || renderer.stats?.activeByPriority?.requested > 0);
     return contours.start();
   }, async close() {
-    stopping = true; storageClosing=true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); heatmapTiles.close(); cache.close?.();routeReview?.close();
+    stopping = true; storageClosing=true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); heatmapTiles.close(); cache.close?.();routeReview?.close();accountHttp?.close();
     await dataStorage.close();
     await storage.close(); // Finish structured-cache eviction before closing its index.
     cachePins?.close();

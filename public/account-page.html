@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Account · QTopo</title>
+<link rel="stylesheet" href="/account.css"><script type="module" src="/account-page.mjs"></script>
+</head>
+<body>
+<header><nav aria-label="QTopo pages"><a href="/">Map</a><a href="/routing/">Routing</a><a href="/account/" aria-current="page">Account</a></nav></header>
+<main>
+<p class="eyebrow">QTopo</p><h1>Your account</h1>
+<p id="account-notice" role="status" aria-live="polite">Checking sign-in…</p>
+<section id="signed-in" hidden><h2 id="signed-in-title"></h2><p>You’re signed in on this device.</p><a href="/">Open the map</a> <button id="sign-out" type="button">Sign out</button></section>
+<div id="guest" hidden>
+<section id="sign-in"><h2>Sign in</h2>
+<form data-action="login">
+<label>Username<input name="username" autocomplete="username" required maxlength="32" autocapitalize="none"></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+<button>Sign in</button>
+</form>
+</section>
+<section id="request"><h2>Request access</h2><p>Requests go to the owner. You can still browse the map without an account.</p>
+<form data-action="request">
+<label>Preferred username<input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{2,31}" autocapitalize="none"></label>
+<label>Email<input name="email" type="email" autocomplete="email" required maxlength="200"></label>
+<button>Send request</button>
+</form>
+</section>
+<details id="invite"><summary>Have an invitation?</summary>
+<form data-action="invite">
+<label>Invite code<input name="token" autocomplete="off" required minlength="43" maxlength="43" spellcheck="false" autocapitalize="none"></label>
+<label>New password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+<button>Accept invite</button>
+</form>
+</details>
+</div>
+</main>
+</body>
+</html>

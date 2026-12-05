@@ -1,0 +1,42 @@
+const guest=document.querySelector('#guest'),signedIn=document.querySelector('#signed-in'),notice=document.querySelector('#account-notice');
+const message=(text,error=false)=>{notice.textContent=text;notice.dataset.error=String(error);};
+const update=username=>{
+  signedIn.hidden=!username;guest.hidden=!!username;
+  document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
+};
+const invite=new URLSearchParams(location.hash.slice(1)).get('invite');
+if(invite){
+  document.querySelector('#invite').open=true;document.querySelector('[name=token]').value=invite.slice(0,43);
+  history.replaceState(null,'',location.pathname+location.search);
+}
+for(const form of document.querySelectorAll('[data-action]')){
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();const button=form.querySelector('button');button.disabled=true;
+    const action=form.dataset.action,body=Object.fromEntries(new FormData(form));
+    if(body.username)body.username=body.username.trim();
+    if(body.email)body.email=body.email.trim();
+    if(body.token)body.token=body.token.trim();
+    try{
+      const res=await fetch('/api/account/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const data=await res.json();
+      if(!res.ok)throw new Error(data.error||'Could not complete the request.');
+      form.reset();
+      if(action==='request')message(data.message);
+      else {update(data.username);message('Signed in.');}
+    }catch(err){message(err.message||'Could not connect to QTopo.',true);}
+    finally{button.disabled=false;}
+  });
+}
+document.querySelector('#sign-out').addEventListener('click',async event=>{
+  const button=event.currentTarget;button.disabled=true;
+  try{
+    const res=await fetch('/api/account/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    if(!res.ok)throw new Error('Sign-out failed. Try again.');
+    update(null);message('Signed out.');
+  }catch(err){message(err.message,true);}finally{button.disabled=false;}
+});
+try{
+  const res=await fetch('/api/account/session',{cache:'no-store'}),data=await res.json();
+  if(!res.ok||!data.enabled)message('Accounts are not enabled on this QTopo server.',true);
+  else {update(data.username);message('');}
+}catch{message('Account service unavailable.',true);}

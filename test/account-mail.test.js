@@ -1,0 +1,112 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { createAccountMailer } = require('../lib/account-mail');
+
+const configured = {
+  ACCOUNT_SMTP_HOST: 'smtp.example.com',
+  ACCOUNT_SMTP_FROM: 'qtopo@example.com',
+  ACCOUNT_NOTIFICATION_EMAIL: 'owner@example.com',
+};
+
+function setup(overrides = {}, sendMail = async () => ({ accepted: [configured.ACCOUNT_NOTIFICATION_EMAIL], rejected: [] })) {
+  const capture = { sent: [] };
+  capture.mailer = createAccountMailer({ ...configured, ...overrides }, {
+    createTransport(options) {
+      capture.options = options;
+      return {
+        async sendMail(message) {
+          capture.sent.push(message);
+          return sendMail(message);
+        },
+      };
+    },
+  });
+  return capture;
+}
+
+test('signup notifications are disabled unless an SMTP host is configured', () => {
+  assert.equal(createAccountMailer({}, { createTransport: () => assert.fail('unexpected SMTP transport') }), null);
+});
+
+test('defaults to certificate-verified implicit TLS and emails only the configured owner', async () => {
+  const { mailer, options, sent } = setup();
+  assert.equal(options.host, configured.ACCOUNT_SMTP_HOST);
+  assert.equal(options.port, 465);
+  assert.equal(options.secure, true);
+  assert.equal(options.requireTLS, false);
+  assert.deepEqual(options.tls, { rejectUnauthorized: true, minVersion: 'TLSv1.2' });
+  assert.equal(options.auth, undefined);
+  assert.equal(options.disableFileAccess, true);
+  assert.equal(options.disableUrlAccess, true);
+  assert.equal(options.logger, false);
+  assert.equal(options.debug, false);
+
+  await mailer.sendRequest({ username: 'new_hiker', email: 'hiker@example.org', to: 'attacker@example.org' });
+  assert.deepEqual(sent, [{
+    from: configured.ACCOUNT_SMTP_FROM,
+    to: configured.ACCOUNT_NOTIFICATION_EMAIL,
+    envelope: { from: configured.ACCOUNT_SMTP_FROM, to: [configured.ACCOUNT_NOTIFICATION_EMAIL] },
+    subject: 'QTopo signup request',
+    text: 'A signup request is pending review.\n\nUsername: new_hiker\nEmail: hiker@example.org\n\nReview it in the QTopo admin interface.',
+  }]);
+});
+
+test('requires verified STARTTLS on non-465 ports and supports paired credentials', () => {
+  const { options } = setup({
+    ACCOUNT_SMTP_PORT: '587',
+    ACCOUNT_SMTP_USER: 'username',
+    ACCOUNT_SMTP_PASS: ' pass ',
+  });
+  assert.equal(options.port, 587);
+  assert.equal(options.secure, false);
+  assert.equal(options.requireTLS, true);
+  assert.equal(options.tls.rejectUnauthorized, true);
+  assert.deepEqual(options.auth, { user: 'username', pass: ' pass ' });
+});
+
+test('rejects invalid SMTP settings without printing their values', () => {
+  for (const [overrides, expected] of [
+    [{ ACCOUNT_SMTP_HOST: 'smtp://smtp.example.com' }, /ACCOUNT_SMTP_HOST/],
+    [{ ACCOUNT_SMTP_PORT: '465xyz' }, /ACCOUNT_SMTP_PORT/],
+    [{ ACCOUNT_SMTP_PORT: '65536' }, /ACCOUNT_SMTP_PORT/],
+    [{ ACCOUNT_SMTP_USER: 'testuser' }, /ACCOUNT_SMTP_USER/],
+    [{ ACCOUNT_SMTP_PASS: 'testpass' }, /ACCOUNT_SMTP_PASS/],
+    [{ ACCOUNT_SMTP_FROM: 'From <qtopo@example.com>' }, /ACCOUNT_SMTP_FROM/],
+    [{ ACCOUNT_NOTIFICATION_EMAIL: '' }, /ACCOUNT_NOTIFICATION_EMAIL/],
+    [{ ACCOUNT_NOTIFICATION_EMAIL: 'owner@example.com,other@example.com' }, /ACCOUNT_NOTIFICATION_EMAIL/],
+    [{ ACCOUNT_NOTIFICATION_EMAIL: 'owner@example.com\n' }, /ACCOUNT_NOTIFICATION_EMAIL/],
+    [{ ACCOUNT_NOTIFICATION_EMAIL: 'owner@example.com\r\nBcc: other@example.com' }, /ACCOUNT_NOTIFICATION_EMAIL/],
+  ]) {
+    assert.throws(() => setup(overrides), (error) => {
+      assert.match(error.message, expected);
+      assert.ok(!error.message.includes('example.com'));
+      assert.ok(!error.message.includes('testpass'));
+      return true;
+    });
+  }
+});
+
+test('rejects line breaks and malformed applicant data before contacting SMTP', async () => {
+  const { mailer, sent } = setup();
+  await assert.rejects(mailer.sendRequest({ username: 'user\nX: content', email: 'u@example.com' }), /Invalid signup notification details/);
+  await assert.rejects(mailer.sendRequest({ username: 'user', email: 'u@example.com,bcc@example.com' }), /Invalid signup notification details/);
+  await assert.rejects(mailer.sendRequest({ username: 'user', email: 'u@example.com\n' }), /Invalid signup notification details/);
+  assert.equal(sent.length, 0);
+});
+
+test('does not expose underlying errors, rejections or credentials', async () => {
+  for (const sendMail of [
+    async () => { throw new Error('SMTP credentials here should not be logged'); },
+    async () => ({ accepted: [], rejected: [configured.ACCOUNT_NOTIFICATION_EMAIL] }),
+  ]) {
+    const { mailer } = setup({}, sendMail);
+    await assert.rejects(mailer.sendRequest({ username: 'user', email: 'u@example.com' }), {
+      message: 'Could not send signup notification',
+    });
+  }
+  assert.throws(() => createAccountMailer(configured, {
+    createTransport: () => { throw new Error('do not log'); },
+  }), { message: 'Could not configure signup notification transport' });
+});

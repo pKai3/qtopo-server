@@ -12,10 +12,11 @@
   <link rel="stylesheet" href="./map-shell.css">
   <link rel="stylesheet" href="./navigation.css">
   <link rel="stylesheet" href="/shared-map-extras.css">
+<script type="module" src="./account-nav.mjs"></script>
 </head>
 <body class="routing-page">
   <div id="map-toolbar" class="map-toolbar">
-    <nav id="qtopo-navigation" class="app-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/routing/" aria-current="page">Routing</a><a href="/status">Status</a></nav>
+    <nav id="qtopo-navigation" class="app-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/routing/" aria-current="page">Routing</a><a href="/status">Status</a><a href="/account/" hidden data-account-link>Sign in</a></nav>
     <div id="map-search-shell" class="map-search-shell">
       <form id="map-search" class="map-search-panel" role="search">
         <div class="map-search-fields">
