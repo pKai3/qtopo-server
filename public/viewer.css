@@ -84,3 +84,5 @@ fieldset{border:0;padding:0;margin:15px 0 8px;display:grid;grid-template-columns
   .viewer-page .map-activity-row+.map-activity-row{margin-top:5px}
   .viewer-page .map-queue-legend{margin-top:6px}
 }
+
+.map-coordinate-overlays:not([hidden]){display:block;white-space:normal;overflow-wrap:anywhere;color:#294d3f}

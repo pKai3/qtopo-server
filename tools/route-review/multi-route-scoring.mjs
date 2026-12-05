@@ -203,7 +203,7 @@ export function createMultiRouteScoring({makeWorker,onUpdate=()=>{},delay=180}){
             recordedPoints:j.route.points?.length??j.route.segments?.reduce((v,s)=>v+s.length,0)??1,
             heatmapBytes:prefs.heatmap?.data?.byteLength||0,streamBytes:streamInputBytes(prefs.streams),
             intermittentWaterBytes:intermittentWaterInputBytes(prefs.intermittentWater),
-            copernicusBytes:copernicusInputBytes(prefs.copernicus,{waterBufferMeters:j.settings.useCopernicusWater?j.settings.satelliteWaterBufferMeters:0}),
+            copernicusBytes:copernicusInputBytes(prefs.copernicus,{estimateVegetation:j.settings.useCopernicusVegetation,waterBufferMeters:j.settings.useCopernicusWater?j.settings.satelliteWaterBufferMeters:0}),
             settings:j.settings});
         }));
         reservation={id:'fixed-score-'+queueId+'-'+epoch,active:true,bytes,until:new Promise(resolve=>{releaseReservation=resolve;})};

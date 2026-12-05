@@ -28,11 +28,11 @@ test('automatic vector preview keeps all regional providers regardless of camera
 });
 
 const origin='https://topo.example';
-test('Automatic selects Canadian topographic data in both preview modes and returns to the combined map elsewhere',async()=>{
+test('Automatic keeps one basemap across the Canada border in both preview modes',async()=>{
   const {automaticPreviewProvider,selectPreview}=await import('../public/preview.mjs');
   const auto={id:'auto',type:'vector'},canada={id:'canada',type:'vector'},world={id:'world',type:'vector'},providers=[auto,canada,world];
   for(const mode of ['vector','raster']) {
-    for(const lng of [-115.57,244.43])assert.equal(selectPreview(automaticPreviewProvider(auto,providers,{lng,lat:51.18}),mode).provider,canada);
+    for(const lng of [-115.57,244.43])assert.equal(selectPreview(automaticPreviewProvider(auto,providers,{lng,lat:51.18}),mode).provider,auto);
     assert.equal(automaticPreviewProvider(auto,providers,{lng:153,lat:-28}),auto);
     assert.equal(automaticPreviewProvider(auto,providers,{lng:11,lat:47}),auto);
     assert.equal(automaticPreviewProvider(world,providers,{lng:-115.57,lat:51.18}),world,'explicit choices remain fixed');
@@ -163,4 +163,79 @@ test('main and routing copy menus expose accessible vector, computed and unshade
     for(const label of ['Copy with vector hillshade','Copy with computed hillshade','Copy without hillshade'])assert.ok(html.includes(`type="button" hidden>${label}</button>`));
     assert.ok(html.includes(`id="${prefix}${prefix==='copy-'?'computed-shade-url':'computed-shade'}"`));
   }
+});
+
+test('explicit regional basemap fits its coverage and releases the zoom floor for global sources', async () => {
+  const {applyBasemapRegionView}=await import('../public/preview.mjs');
+  const calls=[];
+  let floor=0, center={lng:153,lat:-27}, done, constrain;
+  class LngLat {constructor(lng,lat){this.lng=lng;this.lat=lat;}}
+  const events=new Map();
+  const map={getMinZoom:()=>floor,getMaxZoom:()=>24,setTransformConstrain:fn=>{constrain=fn;},setMinZoom:z=>{calls.push(['min',z]);floor=z;},
+    getContainer:()=>({clientWidth:800,clientHeight:600}),getCenter:()=>center,
+    cameraForBounds:bounds=>{calls.push(['fit',bounds]);return {center:[-99,66],zoom:1.75};},
+    jumpTo:camera=>{calls.push(['jump',camera]);center={lng:camera.center[0],lat:camera.center[1]};},
+    once:(event,callback)=>events.set(event,callback),off:event=>events.delete(event),
+    stop:()=>{done=undefined;},
+    flyTo:camera=>{calls.push(['fly',camera]);done=()=>{center={lng:camera.center[0],lat:camera.center[1]};
+      const arrive=events.get('moveend');events.delete('moveend');arrive?.();};}
+  };
+  const canada={id:'canada',bounds:[-180,-85,180,85]};
+  applyBasemapRegionView(map,canada,{recenter:true});
+  assert.deepEqual(calls[0],['fit',[[-141.25,41.5],[-52,84]]]);
+  assert.deepEqual(calls[1],['fly',{center:[-107.29558233224446,58.43889349408698],zoom:3.5127700712211753,bearing:0,pitch:0,duration:1000}]);
+  assert.equal(floor,0,'zoom floor stays free during the flight');
+  done();
+  assert.equal(floor,1.75,'Canada can still zoom out to the full extent');
+  assert.deepEqual(constrain(new LngLat(-150,88),0),{center:new LngLat(-141.25,84),zoom:1.75});
+  assert.deepEqual(constrain(new LngLat(-90,60),7),{center:new LngLat(-90,60),zoom:7});
+  calls.length=0;
+  applyBasemapRegionView(map,canada);
+  assert.deepEqual(calls.map(call=>call[0]),['fit'],'resize or restoring a valid share link should not recenter');
+  applyBasemapRegionView(map,{id:'world',bounds:[-180,-85,180,85]},{recenter:true});
+  assert.equal(floor,0);
+  assert.deepEqual(calls.at(-1),['min',0]);
+  assert.equal(constrain,null);
+  applyBasemapRegionView(map,canada,{recenter:true});
+  const cancelled = done;
+  applyBasemapRegionView(map,{id:'auto'},{recenter:true});
+  cancelled();
+  assert.equal(floor,0,'previous flight cannot restore a regional limit after switching to Automatic');
+});
+
+test('source picker keeps regional names short without changing provider IDs or catalogue names', async () => {
+  const {basemapSourceLabel}=await import('../public/preview.mjs');
+  const providers=createProviders(loadConfig({}));
+  assert.equal(basemapSourceLabel(providers.nsw),'NSW');
+  assert.equal(basemapSourceLabel(providers['nsw-topo']),'NSW (map sheets)');
+  assert.equal(basemapSourceLabel(providers.vic),'Victoria');
+  assert.equal(basemapSourceLabel(providers.canada),'Canada');
+  assert.equal(basemapSourceLabel(providers.world),'World');
+  assert.equal(basemapSourceLabel({id:'auto',name:'Automatic regional maps'}),'Automatic regional maps');
+});
+
+
+test('World stays complete at the fractional globe edge and masks at camera z6, including native parents', async () => {
+  const {regionalTileURL,attachRegionalTileRefresh}=await import('../public/preview.mjs');
+  const world=z=>`${origin}/vector/world/${z}/58/36.pbf?region=world&worldOverview=1&mask=national`;
+  for (const native of [5,6]) {
+    const below=new URL(regionalTileURL(world(native),5.95161289005447));
+    assert.equal(below.search,'','World has no regional hole while regional layers are hidden');
+    const at=new URL(regionalTileURL(world(native),6));
+    assert.equal(at.searchParams.get('region'),'world');
+    assert.equal(at.searchParams.get('regionDetail'),'6');
+    assert.equal(at.searchParams.get('mask'),'national');
+    assert.equal(at.searchParams.has('worldOverview'),false);
+  }
+  const canada=`${origin}/vector/canada/5/4/10.pbf?region=canada&mask=national`;
+  assert.equal(new URL(regionalTileURL(canada,6)).searchParams.get('regionDetail'),'6');
+  const handlers={}, calls=[];
+  let zoom=5.95161289005447;
+  const sources={world:{type:'vector',tiles:[world(6)]},canada:{type:'vector',tiles:[canada]}};
+  attachRegionalTileRefresh({getZoom:()=>zoom,getStyle:()=>({sources}),refreshTiles:id=>calls.push(id),on:(e,f)=>{handlers[e]=f;},off:()=>{}});
+  zoom=5.99;handlers.zoomend();assert.deepEqual(calls,[]);
+  zoom=6;handlers.zoomend();assert.deepEqual(calls,['world']);
+  zoom=6.1;handlers.zoomend();assert.deepEqual(calls,['world']);
+  zoom=5.95;handlers.zoomend();assert.deepEqual(calls,['world','world']);
+  zoom=8.1;handlers.zoomend();assert.deepEqual(calls,['world','world','world','canada']);
 });

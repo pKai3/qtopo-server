@@ -1,6 +1,6 @@
 const ID = /^[a-z0-9-]{1,100}$/;
 const OWNED = /^\/(?:vector|raster|ready|terrain\/mapterhorn|overlays\/(?:hillshade|strava)|satellite|resources)\//;
-const INPUT = /^\/api\/routing\/(?:trails|streams|vegetation|intermittent-water)\//;
+const INPUT = /^\/api\/routing\/(?:trails|streams|vegetation|intermittent-water|polygons)\//;
 function ownedTile(url, origin) {
   let target;
   try { target = new URL(url, origin); } catch { return null; }

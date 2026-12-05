@@ -356,20 +356,24 @@ test('mapped lines have lower horizontal and vertical cost and alone bypass slop
   assert.equal(createTerrainRouter(s.grid,s.buffer,{trails,maxSlopeDegrees:15}).route({start:s.coordinate(5,12),end}).status,'blocked-slope','nearby ground does not inherit a trail slope exception');
   for(const p of low.points)assert.ok(Math.abs(s.cell(p)[1]-10)<.001,'follows the published line');
 });
-test('mapped paths cross mapped water, while roads, off-trail edges and missing terrain do not',async()=>{
+test('mapped trails and enabled roads cross mapped and tidal water, but off-line edges and missing terrain do not',async()=>{
   const {createTerrainRouter}=await routerModule;const s=scene(41,21),start=s.coordinate(4,10),end=s.coordinate(36,10),trails=trailCollection([start,end]);
   const water={type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[s.coordinate(19,0),s.coordinate(21,0),s.coordinate(21,20),s.coordinate(19,20),s.coordinate(19,0)]]}}]};
-  const path=createTerrainRouter(s.grid,s.buffer,{trails,water}).route({start,end});
-  assert.equal(path.status,'ok');
-  assert.ok(path.metrics.trailLength>0);
-  const fixed=createTerrainRouter(s.grid,s.buffer,{trails,water}).scorePolyline({points:[start,end]});
-  assert.equal(fixed.feasible,true);
-  assert.equal(createTerrainRouter(s.grid,s.buffer,{trails,water,useTrails:false}).route({start,end}).status,'no-route');
   const roads={...trails,features:trails.features.map(f=>({...f,properties:{kind:'road'}}))};
-  assert.equal(createTerrainRouter(s.grid,s.buffer,{trails:roads,includeRoads:true,water}).route({start,end}).status,'no-route');
-  assert.equal(createTerrainRouter(s.grid,s.buffer,{trails,intermittentWater:water}).route({start,end}).status,'no-route');
+  for(const key of ['water','intermittentWater']) {
+    const router=options=>createTerrainRouter(s.grid,s.buffer,{[key]:water,[key+'BufferMeters']:1,...options});
+    for(const options of [{trails},{trails:roads,includeRoads:true}]) {
+      const enabled=router(options),path=enabled.route({start,end});
+      assert.equal(path.status,'ok',key);assert.ok(path.metrics.trailLength>30);
+      assert.equal(enabled.scorePolyline({points:[start,end]}).feasible,true);
+      assert.equal(enabled.scorePolyline({points:[s.coordinate(4,11),s.coordinate(36,11)]}).feasible,false,'parallel off-line crossing cannot borrow the exception');
+    }
+    for(const options of [{trails:roads},{trails:roads,includeRoads:true,useTrails:false},{trails,useTrails:false}]) {
+      assert.equal(router(options).route({start,end}).status,'no-route',key);
+    }
+  }
   const missing=scene(41,21,x=>x===20?-9999:100);
-  assert.equal(createTerrainRouter(missing.grid,missing.buffer,{trails}).route({start,end}).status,'no-route');
+  for(const options of [{trails},{trails:roads,includeRoads:true}])assert.equal(createTerrainRouter(missing.grid,missing.buffer,{water,...options}).route({start,end}).status,'no-route');
 });
 
 test('trail departure is a one-off cost that discourages shortcuts without blocking required departures',async()=>{

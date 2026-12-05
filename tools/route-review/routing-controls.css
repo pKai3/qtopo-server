@@ -135,3 +135,6 @@ button.cost-plot-info:hover{background:#e4eddf}
 .cost-chart-value{font-size:11px;text-align:right;font-variant-numeric:tabular-nums}
 #route-cost-chart{margin:12px 0;min-width:0}
 #route-cost-chart h3{font-size:14px;margin:0 0 8px}
+
+.consideration-satellite-divider { grid-column:1/-1;margin:3px 0 0;padding:7px 0 0;border-top:1px solid #d4ddce;color:#596e5d;font-size:11px;font-weight:650; }
+#consideration-group-water > .consideration-grid > :is(.consideration-left,.consideration-right) { grid-column:auto; }

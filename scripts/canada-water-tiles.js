@@ -7,7 +7,7 @@ const {createHash}=require('node:crypto');
 const {gunzipSync}=require('node:zlib');
 const {createProviders,tileURL}=require('../lib/providers');
 const {resolveIndex}=require('../lib/tile-index');
-const {fields,varint}=require('../lib/vector-values');
+const {fields,varint,normalizeVectorValues}=require('../lib/vector-values');
 const SOURCE=createProviders({styleDir:path.join(__dirname,'../styles'),stylePath:'unused',defaultProvider:'qld'}).canada;
 const PROVIDER='canada-cbmt-water',ZOOM=12;
 const RECIPES=new Map([
@@ -132,11 +132,16 @@ function boundGeometry(data,maxFeatures,maxVertices,sourceLayers=SOURCE_LAYERS) 
     }
   }
 }
+const {wetlandLayers,wetlandKind}=require('../lib/routing-world');
 async function decodeTile(bytes,tile,{maxFeatures=MAX_FEATURES,maxVertices=MAX_VERTICES,kind='water'}={}) {
-  if(!['water','glaciers','intermittent-water','nsw-intertidal'].includes(kind))throw new Error('Unknown Canadian polygon type');
-  const sourceLayers=kind==='nsw-intertidal'?['DLSArea']:kind==='glaciers'?GLACIER_LAYERS:kind==='intermittent-water'?[SOURCE_LAYERS[0]]:SOURCE_LAYERS;
+  if(!['water','glaciers','intermittent-water','nsw-intertidal','qld-mangrove','canada-wetland','vic-wetland','world-wetland'].includes(kind))throw new Error('Unknown Canadian polygon type');
+  const sourceLayers=kind==='qld-mangrove'?['Mangrove','Swamp']:kind==='nsw-intertidal'?['DLSArea']
+    :kind==='canada-wetland'?[SOURCE_LAYERS[0],'Saturated Soil/(9-24)']
+    :kind==='world-wetland'?wetlandLayers
+    :kind==='vic-wetland'?['HY_WATER_AREA_POLYGON (large)','HY_WATER_AREA_POLYGON small']:kind==='glaciers'?GLACIER_LAYERS:kind==='intermittent-water'?[SOURCE_LAYERS[0]]:SOURCE_LAYERS;
   if(bytes.length>MAX_BYTES)throw new Error('Canadian water tile exceeds 16 MiB');
-  const data=bytes[0]===31&&bytes[1]===139?gunzipSync(bytes,{maxOutputLength:MAX_INFLATED}):bytes;
+  let data=bytes[0]===31&&bytes[1]===139?gunzipSync(bytes,{maxOutputLength:MAX_INFLATED}):bytes;
+  if(kind==='qld-mangrove')data=normalizeVectorValues(data);
   boundGeometry(data,maxFeatures,maxVertices,sourceLayers);
   const [{VectorTile},{PbfReader}]=await Promise.all([import('@mapbox/vector-tile'),import('pbf')]);
   const decoded=new VectorTile(new PbfReader(data)),features=[],sourceExtents={};let vertexCount=0;
@@ -148,10 +153,14 @@ async function decodeTile(bytes,tile,{maxFeatures=MAX_FEATURES,maxVertices=MAX_V
     sourceExtents[name]=layer.extent;
     for(let i=0;i<layer.length;i++) {
       const feature=layer.feature(i);
-      if(kind==='nsw-intertidal'&&feature.properties._symbol!==0)continue;
+      const symbol=feature.properties._symbol;
+      if(kind==='nsw-intertidal'&&![0,2,7,8].includes(symbol))continue;
+      if(kind==='vic-wetland'&&symbol!==1)continue;
+      if(kind==='world-wetland'&&!wetlandKind(name,feature.properties))continue;
+      if(kind==='canada-wetland'&&name==='Saturated Soil/(9-24)'&&![0,1,3].includes(symbol))continue;
       if(feature.type!==3)throw new Error('Mapped water layer contains non-polygon geometry');
       if(kind==='water'&&!selectedWater(name,feature.properties))continue;
-      if(kind==='intermittent-water') {
+      if(kind==='intermittent-water'||kind==='canada-wetland'&&name===SOURCE_LAYERS[0]) {
         selectedWater(name,feature.properties); // Reject unknown classifications.
         if(feature.properties._symbol!==0)continue;
       }
@@ -163,7 +172,10 @@ async function decodeTile(bytes,tile,{maxFeatures=MAX_FEATURES,maxVertices=MAX_V
         vertexCount+=ring.length;if(vertexCount>maxVertices)throw new Error('Canadian water exceeds the local vertex limit');
       }
       features.push({type:'Feature',id:`${tile.id}:${name}:${i}`,properties:{tileId:tile.id,sourceLayer:name,sourceFeatureIndex:i,
-        sourceExtent:layer.extent,clipBounds:tile.clipBounds},geometry});
+        sourceExtent:layer.extent,clipBounds:tile.clipBounds,
+        ...(['qld-mangrove','nsw-intertidal','canada-wetland','vic-wetland','world-wetland'].includes(kind)?{
+          wetland:kind==='vic-wetland'||kind==='world-wetland'&&wetlandKind(name,feature.properties)==='wetland'||name==='Swamp'||name==='Saturated Soil/(9-24)'||kind==='nsw-intertidal'&&[7,8].includes(symbol)
+        }: {})},geometry});
       if(features.length>maxFeatures)throw new Error('Canadian water exceeds the local feature limit');
     }
   }

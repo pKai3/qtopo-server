@@ -109,7 +109,7 @@ test('public routing supports studies without management access and shares the n
   const page=await get('/routing/');assert.equal(page.status,200);assert.match(await page.text(),/src="\/routing\/review.mjs"/);
   assert.equal(page.headers.get('access-control-allow-origin'),null);
   const manifest=await (await get('/routing/data/manifest.json')).json();assert.equal(manifest.application.qtopo,true);assert.equal(manifest.datasetId,'a'.repeat(64));
-  for(const p of ['map-navigation.mjs','map-coordinates.mjs','asset-checksum.mjs','route-storage.mjs','route-edge-cache.mjs','vendor/hashes/sha2.js','vendor/hashes/_md.js','vendor/hashes/_u64.js','vendor/hashes/utils.js','review.mjs','urls.mjs','qld-context.mjs','studies.mjs','study-map.mjs','study-draft.mjs','map-search.mjs','preview.mjs','routing-worker.mjs','vendor/maplibre-gl.mjs','data/one/elevation.f32'])assert.equal((await get('/routing/'+p)).status,200,p);
+  for(const p of ['map-navigation.mjs','map-coordinates.mjs','asset-checksum.mjs','route-storage.mjs','route-edge-cache.mjs','vendor/hashes/sha2.js','vendor/hashes/_md.js','vendor/hashes/_u64.js','vendor/hashes/utils.js','review.mjs','account-autosave.mjs','urls.mjs','qld-context.mjs','studies.mjs','study-map.mjs','study-draft.mjs','map-search.mjs','preview.mjs','routing-worker.mjs','vendor/maplibre-gl.mjs','data/one/elevation.f32'])assert.equal((await get('/routing/'+p)).status,200,p);
   for(const module of ['map-search.mjs','preview.mjs'])assert.equal(await (await get('/routing/'+module)).text(),await (await get('/'+module)).text(),'both pages share search and state selection');
   assert.equal((await get('/data/one/elevation.f32')).status,404);
   assert.equal((await get('/routing/data/one/contours.mbtiles')).status,404);
@@ -227,6 +227,64 @@ test('intermittent-water routing reuses a cached Canadian native tile without ch
   const planResponse=await fetch(s.url+'/api/routing/intermittent-water/canada/plan'+query);assert.equal(planResponse.status,200);const plan=await planResponse.json();assert.equal(plan.tiles.length,1);
   const {z,x,y}=plan.tiles[0];await(await fetch(`${s.url}/vector/canada/${z}/${x}/${y}.pbf?sparse=1`)).arrayBuffer();const before=s.fetches();
   const response=await fetch(`${s.url}/api/routing/intermittent-water/canada/${z}/${x}/${y}.json${query}`);assert.equal(response.status,200);const value=await response.json();assert.equal(value.features.length,1);assert.equal(value.features[0].properties.kind,'intermittent-water');assert.equal(s.fetches(),before,'existing basemap bytes satisfy optional input extraction');
-  assert.equal((await fetch(s.url+'/api/routing/intermittent-water/qld/plan'+query)).status,404);
+  assert.equal((await fetch(s.url+'/api/routing/intermittent-water/world-contours/plan'+query)).status,404);
+  const wetlandRegion=async bounds=>(await(await fetch(s.url+'/api/routing/intermittent-water/region?bounds='+bounds.join(','))).json()).provider;
+  assert.equal(await wetlandRegion([145,-38,145.1,-37.9]),'vic');
+  assert.equal(await wetlandRegion([149,-36,149.1,-35.9]),null);
+  assert.equal(await wetlandRegion([146,-40,146.1,-39.9]),null);
   assert.equal((await fetch(`${s.url}/api/routing/intermittent-water/canada/14/${x*2}/${y*2}.json${query}`)).status,400,'requests must use the advertised source zoom');
+});
+
+test('Queensland tidal mangroves reuse shared z14 vector tiles; the vegetation endpoint excludes them',async t=>{
+  const {PbfWriter}=await import('pbf'),writer=new PbfWriter();
+  for(const name of ['Mangrove','Vegetation','Tidal Reef'])writer.writeMessage(3,(_,layer)=>{
+    layer.writeStringField(1,name);layer.writeVarintField(15,2);layer.writeVarintField(5,4096);
+    layer.writeMessage(2,(_,f)=>{f.writeVarintField(3,3);f.writePackedVarint(4,[9,0,0,26,8192,0,0,8192,8191,0,15]);});
+  });
+  const appState=await app(t,{tileBytes:Buffer.from(writer.finish()),nativeZoom:()=>assert.fail('Queensland uses direct source tiles')});
+  const tile={z:14,x:15141,y:9534},[w,s,e,n]=require('../scripts/canada-water-tiles').tileBounds(tile);
+  const query='?bounds='+[(3*w+e)/4,(3*s+n)/4,(w+3*e)/4,(s+3*n)/4].join(',');
+  const response=await fetch(appState.url+'/api/routing/intermittent-water/qld/plan'+query);
+  assert.equal(response.status,200);assert.deepEqual((await response.json()).tiles,[tile]);
+  const endpoint=kind=>fetch(appState.url+`/api/routing/${kind}/qld/14/15141/9534.json`+query).then(async r=>{assert.equal(r.status,200);return (await r.json()).features.map(f=>f.properties.sourceLayer);});
+  assert.deepEqual(await endpoint('intermittent-water'),['Mangrove']);
+  assert.deepEqual(await endpoint('vegetation'),['Vegetation']);
+  assert.equal(appState.fetches(),1);
+});
+
+test('Vicmap routing resolves the actual region and shares raw tiles across water, wetlands, streams and trails',async t=>{
+  const {PbfWriter}=await import('pbf'),writer=new PbfWriter();
+  for(const [name,type,symbols] of [['HY_WATER_AREA_POLYGON (large)',3,[0,1]],['HY_WATERCOURSE (large)',2,[0]],['TR_ROAD',2,[1,8]]])writer.writeMessage(3,(_,layer)=>{
+    layer.writeStringField(1,name);layer.writeVarintField(15,2);layer.writeVarintField(5,4096);layer.writeStringField(3,'_symbol');
+    for(const symbol of symbols)layer.writeMessage(4,(_,v)=>v.writeVarintField(4,symbol));
+    for(let i=0;i<symbols.length;i++)layer.writeMessage(2,(_,f)=>{
+      f.writePackedVarint(2,[0,i]);f.writeVarintField(3,type);
+      f.writePackedVarint(4,type===3?[9,0,0,26,8192,0,0,8192,8191,0,15]:[9,20,40,10,4,6]);
+    });
+  });
+  const fixture=await app(t,{tileBytes:Buffer.from(writer.finish()),nativeZoom:async(_p,t)=>Math.min(t.z,14)});
+  const tile={z:14,x:14737,y:10038},[w,s,e,n]=require('../scripts/canada-water-tiles').tileBounds(tile);
+  const query='?bounds='+[(3*w+e)/4,(3*s+n)/4,(w+3*e)/4,(s+3*n)/4].join(',');
+  const base=fixture.url+'/api/routing/',path='vic/14/14737/10038.json';
+  const region=async q=>(await(await fetch(base+'region'+q)).json()).provider;
+  assert.equal(await region(query),'vic');
+  assert.equal(await region('?bounds=-84.68,44.39,-84.66,44.41'),'world','Michigan is not misclassified by the old Canada box');
+  assert.equal(await region('?bounds=-123.09,49.22,-123.07,49.24'),'canada');
+  assert.equal((await fetch(fixture.url+'/routing/mapped-polygons.mjs')).status,200,'the browser module is mounted');
+  for(const kind of ['polygons','intermittent-water','trails','streams']){
+    const plan=await fetch(base+kind+'/vic/plan'+query);
+    assert.equal(plan.status,200,kind);
+    assert.deepEqual((await plan.json()).tiles,[tile],kind);
+  }
+  const data=async(kind,params='')=>{
+    const r=await fetch(base+kind+'/'+path+params);
+    assert.equal(r.status,200,kind);
+    return (await r.json()).features;
+  };
+  assert.deepEqual((await data('polygons',query)).map(f=>f.properties.kind),['water']);
+  assert.deepEqual((await data('intermittent-water',query)).map(f=>f.properties.kind),['wetland']);
+  assert.deepEqual((await data('streams')).map(f=>f.properties.kind),['stream']);
+  assert.deepEqual((await data('trails','?roads=1')).map(f=>f.properties.kind??'trail'),['road','trail']);
+  assert.equal(fixture.fetches(),1,'all mapped evidence is extracted from the same cached native tile');
+  assert.equal((await fetch(base+'polygons/vic/plan'+query+'&kind=glaciers')).status,404);
 });

@@ -1,3 +1,5 @@
+import {attachNavigationShortcuts} from './map-navigation.mjs';
+
 export function updateNavigation(catalog) {
   const link = document.getElementById('routing-link');
   if (!link) return;
@@ -5,6 +7,7 @@ export function updateNavigation(catalog) {
 }
 
 if (document.querySelector('[data-load-navigation]')) {
+  attachNavigationShortcuts();
   fetch('/api/providers').then(response => {
     if (!response.ok) throw new Error('Navigation unavailable');
     return response.json();

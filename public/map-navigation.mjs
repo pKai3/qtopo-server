@@ -22,6 +22,53 @@ export function mapNavigationURL(map,href,{location=globalThis.location,newStudy
   return url.pathname+url.search;
 }
 
+const navigationPaths={m:'/',r:'/routing/'};
+const editingTarget='input,textarea,select,[role="textbox"]';
+const dialogTarget='dialog[open],[role="dialog"][aria-modal="true"]:not([hidden])';
+
+export function attachNavigationShortcuts({
+  document=globalThis.document,location=globalThis.location,
+  links=[...document.querySelectorAll('.app-navigation a')],
+  beforeNavigate=()=>{},tabToSearch=false,
+}={}) {
+  const shortcuts=new Map();
+  for(const link of links){
+    const url=new URL(link.href,location.href);
+    if(url.origin!==location.origin||!Object.values(navigationPaths).includes(url.pathname))continue;
+    const key=url.pathname==='/'?'m':'r';
+    if(!shortcuts.has(key)){
+      shortcuts.set(key,link);
+      link.setAttribute?.('aria-keyshortcuts',key.toUpperCase());
+    }
+  }
+  const visible=node=>node&&!node.hidden&&!node.closest?.('[hidden],[inert]')&&(!node.getClientRects||node.getClientRects().length>0);
+  const keydown=event=>{
+    if(event.defaultPrevented||event.repeat||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+    const key=event.key?.toLowerCase();
+    if(key!=='tab'&&!shortcuts.has(key))return;
+    if(document.querySelector?.(dialogTarget))return;
+    try { if(document.querySelector?.('[popover]:popover-open'))return; }
+    catch { /* Older browsers do not recognize :popover-open. */ }
+    const target=event.target;
+    if(target?.isContentEditable||target?.closest?.(editingTarget))return;
+    if(key==='tab'){
+      if(!tabToSearch||(target!==document.body&&target!==document.documentElement&&!target?.matches?.('.maplibregl-canvas')))return;
+      const search=document.getElementById?.('map-search-input');
+      if(!visible(search)||search.disabled||search===document.activeElement)return;
+      event.preventDefault();
+      search.focus({preventScroll:true});
+      return;
+    }
+    const link=shortcuts.get(key);
+    if(!visible(link)||location.pathname===navigationPaths[key])return;
+    event.preventDefault();
+    beforeNavigate();
+    link.click();
+  };
+  document.addEventListener?.('keydown',keydown);
+  return ()=>document.removeEventListener?.('keydown',keydown);
+}
+
 export function attachMapNavigation(map,{document=globalThis.document,location=globalThis.location,window=globalThis.window,history=globalThis.history,onNavigate,onError=()=>{}}={}) {
   const links=[...document.querySelectorAll('.app-navigation a')].filter(link=>{
     const url=new URL(link.href,location.href);
@@ -73,9 +120,10 @@ export function attachMapNavigation(map,{document=globalThis.document,location=g
   map.on('moveend',update);
   for(const link of links){link.addEventListener('pointerdown',update);link.addEventListener('click',click);}
   if(onNavigate)window?.addEventListener('popstate',pop);
+  const removeShortcuts=attachNavigationShortcuts({document,location,links,beforeNavigate:update,tabToSearch:true});
   update();
   const remove=()=>{
-    stopped=true;map.off('moveend',update);
+    stopped=true;removeShortcuts();map.off('moveend',update);
     for(const link of links){link.removeEventListener('pointerdown',update);link.removeEventListener('click',click);}
     window?.removeEventListener('popstate',pop);map.off('remove',remove);
   };

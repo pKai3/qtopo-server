@@ -15,10 +15,11 @@ export function costPlot(key,s) {
   let formula='',note='',charts=[],setting=`Weight ${w}`;
   if(['water','intermittentWater','copernicusWater'].includes(key)) {
     formula='Cost / m = 100 × p / (100 − p), for p < 100%';
-    setting=`Avoidance ${w}%${w===100?' · crossing blocked':''}`;
+    setting=`Avoidance ${w}%${w===100?' · barrier enabled':''}`;
     note='100% is a barrier, not a finite cost. Plot stops at 99%. Applies inside water or its margin; satellite cost also multiplies by water signal. Local marked anchor exits and straight overrides remain exceptions.';
     charts=[graph('Avoidance setting (%)','Cost / m at full water signal',0,99,waterAvoidanceCost,'Current',{marker:w<100?w:null})];
-    if(key==='intermittentWater')note+=' Tidal areas uses the mapped intermittent-water class; these polygons do not indicate present water levels or flooding.';
+    if(key!=='copernicusWater')note+=' Mapped trails and included roads bypass this layer. Strava does not.';
+    if(key==='intermittentWater')note+=' This curve is for tidal and intermittent water, including mangroves. Ordinary wetland cost is linear (p / 100 per metre) and never blocks. Neither is a live water level or flood report.';
     if(key==='copernicusWater')charts.push(graph('NDWI','Water signal',-1,1,x=>clamp((x-.1)/.4)));
     if(key==='copernicusWater')note+=' The signal plot assumes clear pixels outside SCL water/snow classifications. SCL 6 gives full water; snow/ice is excluded.';
   } else if(['distance','ascent','descent','vegetation','glaciers','copernicusSnow'].includes(key)) {

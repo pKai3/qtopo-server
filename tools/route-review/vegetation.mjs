@@ -1,13 +1,15 @@
 // Retain complete, bounded polygon inputs for the study, independent of the
 // camera and of whether the basemap itself is visible.
+const RECIPE='mapped-vegetation-v2';
+export const supportsVegetationRouting=provider=>provider==='qld'||provider==='canada';
 export async function fetchVegetation(bounds,provider,{signal,onProgress=()=>{},fetchImpl=fetch}={}) {
-  if(!['qld','nsw','canada'].includes(provider))throw new Error('Mapped vegetation is unavailable for this basemap.');
+  if(!supportsVegetationRouting(provider))throw new Error('Mapped vegetation is unavailable for this basemap.');
   const controller=new AbortController(),requestSignal=()=>AbortSignal.any([controller.signal,AbortSignal.timeout(30000),...(signal?[signal]:[])]);
-  const query=`bounds=${encodeURIComponent(bounds.join(','))}`;
+  const query=`bounds=${encodeURIComponent(bounds.join(','))}&recipe=${RECIPE}`;
   const response=await fetchImpl(`/api/routing/vegetation/${provider}/plan?${query}${provider==='qld'?'&sourceZoom=14':''}`,{signal:requestSignal()});
   if(!response.ok)throw new Error(response.status===413?'Mapped vegetation coverage is too large for this study. Reduce the terrain area.':'Mapped vegetation coverage could not load. Retry or turn off mapped vegetation.');
   const plan=await response.json();
-  if(plan.recipe!=='mapped-vegetation-v1'||plan.provider!==provider||JSON.stringify(plan.bounds)!==JSON.stringify(bounds)||!Array.isArray(plan.tiles)||!plan.tiles.length||plan.tiles.length>1024||plan.tiles.some(t=>!Number.isInteger(t.z)||t.z<0||t.z>16||(provider==='qld'&&t.z!==14)||!Number.isInteger(t.x)||!Number.isInteger(t.y)||t.x<0||t.y<0||t.x>=2**t.z||t.y>=2**t.z)||new Set(plan.tiles.map(t=>`${t.z}/${t.x}/${t.y}`)).size!==plan.tiles.length)throw new Error('Invalid mapped vegetation coverage plan.');
+  if(plan.recipe!==RECIPE||plan.provider!==provider||JSON.stringify(plan.bounds)!==JSON.stringify(bounds)||!Array.isArray(plan.tiles)||!plan.tiles.length||plan.tiles.length>1024||plan.tiles.some(t=>!Number.isInteger(t.z)||t.z<0||t.z>16||(provider==='qld'&&t.z!==14)||!Number.isInteger(t.x)||!Number.isInteger(t.y)||t.x<0||t.y<0||t.x>=2**t.z||t.y>=2**t.z)||new Set(plan.tiles.map(t=>`${t.z}/${t.x}/${t.y}`)).size!==plan.tiles.length)throw new Error('Invalid mapped vegetation coverage plan.');
   let next=0,done=0,vertices=0,bytes=0,featureCount=0;const results=Array(plan.tiles.length);
   try{await Promise.all(Array.from({length:Math.min(4,plan.tiles.length)},async()=>{
     while(next<plan.tiles.length){

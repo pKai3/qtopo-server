@@ -3,12 +3,31 @@ const guest=document.querySelector('#guest'),signedIn=document.querySelector('#s
 const message=(text,error=false)=>{notice.textContent=text;notice.dataset.error=String(error);};
 const passwordPanel=document.querySelector('#change-password');
 const passwordForm=passwordPanel.querySelector('form');
+let studyListEpoch=0;
+async function showStudies(username){
+  const list=document.querySelector('#account-saved-studies'),epoch=++studyListEpoch;
+  list.replaceChildren();
+  if(!username)return;
+  const item=text=>{const li=document.createElement('li');li.textContent=text;return li;};
+  list.append(item('Loading saved studies…'));
+  try{
+    const res=await fetch('/api/account/studies',{cache:'no-store'});
+    if(!res.ok)throw new Error('Could not load saved studies.');
+    const data=await res.json();
+    if(epoch!==studyListEpoch)return;
+    list.replaceChildren(...(data.items.length?data.items.map(s=>{
+      const li=item(''),link=document.createElement('a');link.href='/routing/?savedStudy='+encodeURIComponent(s.id);link.textContent=s.name;
+      li.append(link);return li;
+    }):[item('No saved studies yet.')]));
+  }catch(e){if(epoch===studyListEpoch)list.replaceChildren(item(e.message));}
+}
 const update=(username,admin=false)=>{
   passwordForm.reset();
   passwordPanel.open=false;
   passwordForm.elements.accountUsername.value=username||'';
   signedIn.hidden=!username;guest.hidden=!!username;
   showAccountAdmin(!!username && admin === true);
+  void showStudies(username);
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
 };
 const invite=new URLSearchParams(location.hash.slice(1)).get('invite');

@@ -1,11 +1,11 @@
-const endpoint='/api/account/library',sourceId='qtopo-saved-private';
+const endpoint='/api/account/library',studiesEndpoint='/api/account/studies',sourceId='qtopo-saved-private';
 const $=id=>document.getElementById(id);
 const make=(tag,text)=>{const node=document.createElement(tag);if(text)node.textContent=text;return node;};
 const normalizeLon=lon=>((lon+180)%360+360)%360-180;
 const shownPoint=p=>p[1].toFixed(6)+', '+p[0].toFixed(6);
 const itemButton=(text,fn)=>{const b=make('button',text);b.type='button';b.addEventListener('click',fn);return b;};
-async function json(path='',body,base=endpoint){
-  const res=await fetch(base+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
+async function json(path='',body,base=endpoint,account=null){
+  const res=await fetch(base+path,body?{method:'POST',headers:{'Content-Type':'application/json',...(account?{'X-QTopo-Account':account}:{})},body:JSON.stringify(body)}:{cache:'no-store'});
   const data=await res.json();
   if(!res.ok)throw Object.assign(new Error(data.error||'Saved places could not load.'),{status:res.status});
   return data;
@@ -28,12 +28,61 @@ export function savedTrack(gpx){
     }).filter(w=>w.point.every(Number.isFinite)&&Math.abs(w.point[0])<=180&&Math.abs(w.point[1])<85.051129);
   return {segments,stops};
 }
-export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,canPick,canInsert,insert}){
+export function handleWaypointEscape(event, { isOpen, isPicking, close, cancel }) {
+  if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || (!isOpen && !isPicking)) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  if (isOpen) close();
+  else cancel();
+  return true;
+}
+export function waypointPopupContent({point,account,existing,parseCoordinate,onSave,onDelete,writeClipboard=text=>navigator.clipboard.writeText(text)}){
+  const form=make('form');form.className='standalone-waypoint-popup';
+  const coordinates=itemButton(shownPoint(point),async()=>{
+    try{await writeClipboard(shownPoint(point));feedback.textContent='Coordinates copied.';}
+    catch{feedback.textContent='Could not copy coordinates.';}
+  });
+  coordinates.className='text-button waypoint-popup-coordinates';coordinates.setAttribute('aria-label','Copy coordinates: '+shownPoint(point));
+  const feedback=make('small');feedback.setAttribute('role','status');
+  form.append(make('strong',existing?'Edit waypoint':'New waypoint'),coordinates);
+  if(!account){
+    const signIn=make('a','Sign in to save');signIn.href='/account/';form.append(signIn,feedback);return {form};
+  }
+  const name=make('input');name.required=true;name.maxLength=120;name.placeholder='Waypoint name';name.setAttribute('aria-label','Waypoint name');
+  name.value=existing?.name||'';
+  const save=make('button','Save');save.type='submit';save.className='primary';
+  const fields=make('div');fields.className='waypoint-popup-fields';fields.append(name,save);
+  let coordinate,remove;
+  if(existing){
+    coordinate=make('input');coordinate.value=shownPoint(point);coordinate.required=true;
+    coordinate.setAttribute('aria-label','Waypoint latitude, longitude');coordinate.placeholder='Latitude, longitude';
+    const label=make('label','Latitude, longitude');label.className='waypoint-popup-position';label.append(coordinate);form.append(label);
+    remove=itemButton('Delete',()=>submit(onDelete));remove.className='text-button danger';fields.append(remove);
+  }
+  async function submit(action){
+    if(save.disabled)return;
+    const inputs=[name,save,coordinate,remove].filter(Boolean);
+    for(const input of inputs)input.disabled=true;
+    try{await action();}
+    catch(error){feedback.textContent=error.message||'Could not update the waypoint.';}
+    finally{for(const input of inputs)input.disabled=false;}
+  }
+  form.append(fields,feedback);
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const title=name.value.trim();if(!title||save.disabled)return;
+    await submit(()=>onSave(title,coordinate&&coordinate.value!==shownPoint(point)?parseCoordinate(coordinate.value):point));
+  };
+  return {form,name};
+}
+
+export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyNow,initialUsername,canPick,canInsert,insert}){
   const trigger=$('saved-places'),dialog=$('saved-dialog'),form=$('saved-edit'),status=$('saved-status'),pins=$('saved-show-pins');
-  let identity=null,items=[],demos=[],edit=null,picking=false,pickedAt=0,route=null,sequence=0,busy=false;
+  let identity=initialUsername||null,items=[],studies=[],demos=[],edit=null,picking=false,pickedAt=0,route=null,sequence=0,busy=false;
+  let waypointPopup,waypointTimer;
   function paint(){
     if(!map.getStyle()?.layers)return;
-    const features=pins.checked?items.filter(x=>x.kind==='waypoint').map(x=>({type:'Feature',geometry:{type:'Point',coordinates:x.point},properties:{name:x.name}})):[];
+    const features=pins.checked?items.filter(x=>x.kind==='waypoint').map(x=>({type:'Feature',geometry:{type:'Point',coordinates:x.point},properties:{name:x.name,savedWaypointId:x.id}})):[];
     if(route)for(const coordinates of route.segments)features.push({type:'Feature',geometry:{type:'LineString',coordinates},properties:{}});
     for(const stop of route?.stops||[])features.push({type:'Feature',geometry:{type:'Point',coordinates:stop.point},properties:{routeStop:true,name:stop.number+'. '+stop.name}});
     const data={type:'FeatureCollection',features};
@@ -49,7 +98,7 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
   function clearEdit(){edit=null;form.reset();form.hidden=true;}
   function startEdit(item){
     edit=item;form.hidden=false;form.elements.name.value=item.name||'';form.elements.notes.value=item.notes||'';
-    $('saved-edit-title').textContent=item.id?'Edit '+item.kind:'Save '+item.kind;
+    $('saved-edit-title').textContent=item.id?'Update '+item.kind:'Save '+item.kind;
     $('saved-coordinate-label').hidden=item.kind!=='waypoint';
     form.elements.coordinate.required=item.kind==='waypoint';
     form.elements.coordinate.value=item.point?shownPoint(item.point):'';
@@ -106,31 +155,37 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
       }));
       li.append(caption,actions);return li;
     };
-    for(const [kind,id,fallback] of [['route','saved-routes','No saved routes yet.'],['waypoint','saved-waypoints','No saved waypoints yet.']]){
+    for(const [kind,id,fallback] of [['route','saved-routes','No older GPX references.'],['waypoint','saved-waypoints','No saved waypoints yet.']]){
       const rows=items.filter(x=>x.kind===kind).map(row);$(id).replaceChildren(...(rows.length?rows:[make('li',fallback)]));
     }
+    $('saved-studies').replaceChildren(...(studies.length?studies.map(x=>{
+      const li=make('li'),open=make('a','Open study');open.href='/routing/?savedStudy='+encodeURIComponent(x.id);
+      li.append(make('strong',x.name),open);return li;
+    }):[make('li','No saved studies yet.')]));
     $('published-demo-section').hidden=!demos.length;
     $('published-demos').replaceChildren(...demos.map(x=>row({...x,demo:true})));
 
   }
   async function refresh(valid=()=>true){
-    const [mine,published]=await Promise.all([identity?json():{items:[]},json('',undefined,'/api/account/demos').catch(()=>({items:[]}))]);
+    const [mine,workspaces,published]=await Promise.all([identity?json():{items:[]},identity?json('',undefined,studiesEndpoint):{items:[]},json('',undefined,'/api/account/demos').catch(()=>({items:[]}))]);
     if(!valid())return;
-    items=mine.items;demos=published.items;trigger.hidden=!identity&&!demos.length;
+    items=mine.items;studies=workspaces.items;demos=published.items;trigger.hidden=!identity&&!demos.length;
     trigger.textContent=identity?'Saved':'Demos';paint();render();
   }
+  function closeWaypointPopup(){clearTimeout(waypointTimer);waypointPopup?.remove();waypointPopup=null;}
   async function checkSession(){
     const current=++sequence;const valid=()=>current===sequence;
     try{
       const response=await fetch('/api/account/session',{cache:'no-store'}),data=await response.json();
       if(!valid())return;
       const next=response.ok?data.username:null;
-      if(next!==identity){picking=false;items=[];hideRoute();clearEdit();identity=next;if(dialog.open)dialog.close();}
+      if(response.ok&&(next||null)!==(initialUsername||null)){location.reload();return;}
+      if(next!==identity){closeWaypointPopup();picking=false;items=[];studies=[];hideRoute();clearEdit();identity=next;if(dialog.open)dialog.close();}
       await refresh(valid);
-    }catch{if(valid()){identity=null;picking=false;items=[];hideRoute();clearEdit();if(dialog.open)dialog.close();trigger.hidden=!demos.length;trigger.textContent='Demos';render();}}
+    }catch{if(valid()){identity=null;picking=false;items=[];studies=[];hideRoute();clearEdit();if(dialog.open)dialog.close();trigger.hidden=!demos.length;trigger.textContent='Demos';render();}}
   }
   trigger.onclick=()=>{
-    dialog.showModal();clearEdit();status.textContent='';
+    closeWaypointPopup();dialog.showModal();clearEdit();status.textContent='';
     void act(refresh);
   };
   $('saved-pick').onclick=()=>{
@@ -139,9 +194,8 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
   };
   $('saved-current-route').onclick=()=>{
     try{
-      const snapshot=routeSnapshot();
-      if(!snapshot)throw new Error('Select a drawn, imported, or completed computed route in Routing first.');
-      status.textContent='';startEdit({...snapshot,kind:'route',name:snapshot.name.slice(0,120)});
+      if(!saveStudyNow())throw new Error('Open a prepared study in Routing first.');
+      dialog.close();
     }catch(e){status.textContent=e.message;}
   };
   $('saved-cancel-edit').onclick=clearEdit;
@@ -161,12 +215,62 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
   };
   window.addEventListener('focus',checkSession);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkSession();});
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&picking){picking=false;onNotice('');}});
+  // Own Escape before the map drawer's bubbling listener sees it.
+  const onWaypointKeydown=e=>{
+    // A native modal (such as the routing layer guide) sits above the map.
+    if(document.querySelector('dialog[open]'))return;
+    handleWaypointEscape(e,{
+      isOpen:waypointPopup?.isOpen()===true,isPicking:picking,
+      close:closeWaypointPopup,cancel:()=>{picking=false;onNotice('');},
+    });
+  };
+  document.addEventListener('keydown',onWaypointKeydown,true);
+  map.on('remove',()=>document.removeEventListener('keydown',onWaypointKeydown,true));
   map.on('style.load',paint);
+  map.on('movestart',()=>clearTimeout(waypointTimer));
+  map.on('dblclick',()=>clearTimeout(waypointTimer));
   void checkSession();
-  return {justPicked:()=>performance.now()-pickedAt<600,pick:e=>{
+  function openWaypoint(location,existing=null){
+    closeWaypointPopup();
+    const point=[normalizeLon(location.lng),location.lat],account=identity;
+    const {form,name}=waypointPopupContent({point,account,existing,parseCoordinate,async onSave(title,nextPoint){
+      if(!account||account!==identity)throw new Error('Sign in to save this waypoint.');
+      const {item}=await json('/save',{kind:'waypoint',id:existing?.id,name:title,point:nextPoint,notes:existing?.notes},endpoint,account);
+      if(account!==identity)return;
+      items=[item,...items.filter(previous=>previous.id!==item.id)];
+      pins.checked=true;paint();render();if(waypointPopup===popup)closeWaypointPopup();
+      onNotice('Waypoint saved: '+item.name);
+    },async onDelete(){
+      if(!existing||!account||account!==identity)throw new Error('Sign in to delete this waypoint.');
+      if(!window.confirm('Delete "'+existing.name+'" from your saved places?'))return;
+      await json('/remove',{id:existing.id},endpoint,account);
+      if(account!==identity)return;
+      items=items.filter(item=>item.id!==existing.id);paint();render();if(waypointPopup===popup)closeWaypointPopup();
+      onNotice('Waypoint deleted.');
+    }});
+    const popup=new Popup({className:'standalone-waypoint-anchor',closeOnClick:false,maxWidth:'min(280px, 78vw)',focusAfterOpen:false});
+    waypointPopup=popup.setLngLat(location).setDOMContent(form).addTo(map);
+    name?.focus({preventScroll:true});
+  }
+  function plainClick(e){
+    const a=e.originalEvent;
+    return !e.defaultPrevented&&canPick()&&!(a?.detail>1||(a?.button??0)!==0||a?.altKey||a?.metaKey||a?.ctrlKey||a?.shiftKey);
+  }
+  return {justPicked:()=>performance.now()-pickedAt<600,editAt:e=>{
+    if(!identity||!plainClick(e))return false;
+    const layers=[sourceId+'-pins',sourceId+'-labels'].filter(id=>map.getLayer(id));
+    if(!layers.length)return false;
+    const hits=map.queryRenderedFeatures(e.point,{layers});
+    const item=hits.map(f=>f.properties?.savedWaypointId).filter(Boolean).map(id=>items.find(entry=>entry.id===id&&entry.kind==='waypoint')).find(Boolean);
+    if(!item)return false;
+    openWaypoint({lng:item.point[0]+360*Math.round((e.lngLat.lng-item.point[0])/360),lat:item.point[1]},item);return true;
+  },openAt:e=>{
+    if(!plainClick(e))return false;
+    // Leave the event unconsumed so the map's click-to-copy handler also runs.
+    clearTimeout(waypointTimer);waypointTimer=setTimeout(()=>openWaypoint(e.lngLat),230);return true;
+  },pick:e=>{
     if(!picking||!identity)return false;
     e.preventDefault();picking=false;pickedAt=performance.now();onNotice('');
-    dialog.showModal();status.textContent='';startEdit({kind:'waypoint',point:[normalizeLon(e.lngLat.lng),e.lngLat.lat]});return true;
+    openWaypoint(e.lngLat);return true;
   }};
 }

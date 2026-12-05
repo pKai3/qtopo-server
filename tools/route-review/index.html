@@ -35,7 +35,7 @@
   <main>
     <aside id="map-panel" aria-label="Terrain and route controls">
       <section id="study-editor" hidden>
-        <div id="draft-study-picker" hidden><label class="study-field">Existing study<select id="draft-case-select"><option value="">Choose an existing study…</option></select></label></div>
+        <div id="draft-study-picker" hidden><label class="study-field">Existing study<select id="draft-case-select"><option value="">Choose an existing study</option></select></label></div>
         <form id="study-form">
           <div class="section-title"><h2 id="study-editor-title">New route study</h2><button type="button" id="close-study" class="text-button">Cancel</button></div>
           <div id="study-geometry-fields">
@@ -75,7 +75,7 @@
           <p id="study-dem-grid" class="fine" hidden></p>
           <p id="study-fetch-help" class="fine">Terrain downloads automatically when needed.</p></details>
           <div id="study-refresh-source-controls" class="edit-actions" hidden>
-            <button type="button" id="study-refresh-sources" title="Fetch fresh mapped water and glacier source tiles for the saved study area. This does not change bounds or elevation.">Refresh tiles</button>
+            <button type="button" id="study-refresh-sources" title="Fetch fresh basemap tiles for the saved study area. This does not change bounds or elevation.">Refresh tiles</button>
           </div>
           <p id="study-error" class="study-error" role="alert" hidden></p>
           <button id="create-study" class="primary" type="submit" disabled>Create and preview route</button>
@@ -83,7 +83,7 @@
       </section>
       <section class="case-section">
         <label class="sr-only" for="case-select">Case study</label>
-        <div class="case-picker"><select id="case-select" disabled><option>Loading terrain…</option></select><button id="new-study" class="text-button" disabled>＋ New</button></div>
+        <div class="case-picker"><select id="case-select" disabled><option>Loading terrain…</option></select><button id="new-study" class="text-button" disabled>＋ New</button><button type="button" id="routing-help-open" class="routing-layer-guide-info" data-routing-only aria-haspopup="dialog" aria-controls="routing-help" aria-label="Controls" title="Controls"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
         <p id="case-detail" class="muted"></p>
         <div class="study-case-actions"><button id="edit-study-area" class="text-button" disabled>Terrain area &amp; source</button><details class="study-case-menu"><summary>Study options</summary><div class="study-case-menu-content">
           <button id="export-review" type="button" disabled>Save backup</button><button id="open-import" type="button" disabled>Load backup</button>
@@ -214,7 +214,7 @@
             <label class="sr-only" for="routing-profile-name">Routing profile name</label>
             <input id="routing-profile-name" maxlength="80" placeholder="Name · e.g. QLD rainforest">
             <div class="routing-profile-actions"><button id="save-routing-profile">Save new</button><button id="update-routing-profile" disabled>Update</button><button id="delete-routing-profile" class="text-button danger" disabled>Delete</button><button id="export-routing-profiles" class="text-button" disabled>Export profiles ↓</button></div>
-            <p id="routing-profile-status" class="fine" role="status">Remember settings for a person or region. Saved in this browser across studies; export to share.</p>
+            <p id="routing-profile-status" class="fine" role="status">Reuse settings across studies. Sign in to keep profiles in your account, or export them to share.</p>
           </details><div id="routing-activity-controls" class="trail-options">
             <div class="overlay-heading">Routing mode</div>
             <div id="routing-mode" class="overlay-segments" role="group" aria-label="Routing mode" aria-describedby="routing-mode-help" title="Strava follows heatmap traces; Both also uses mapped trails. After roughly 24 m following a trace, leaving incurs the selected exit penalty. Gradual exit penalty spreads it proportionally across the first 50 m off trace. Required stops reset this history; simply crossing a trace does not incur it. Overlay visibility and colour only change the display."></div>
@@ -231,7 +231,7 @@
             <div class="weight-row consideration-weight consideration-card" title="Blocks route segments steeper than this angle. Switchbacks can reduce route slope. Mapped trails and strong Strava traces can bypass this limit."><label class="consideration-heading" for="max-route-slope">Maximum route slope (°)</label><input id="max-route-slope-slider" type="range" min="1" max="89" step="1" value="30" aria-label="Maximum route slope slider"><input id="max-route-slope" type="number" min="1" max="89" step="1" value="30"></div>
             <div class="weight-row consideration-weight consideration-card" title="Blocks hillsides steeper than this angle in any direction. Switchbacks do not change it. Mapped trails and strong Strava traces can bypass this limit; blocked anchors get marked local exits."><label class="consideration-heading" for="max-slope">Maximum ground slope (°)</label><input id="max-slope-slider" type="range" min="1" max="89" step="1" value="45" aria-label="Maximum ground slope slider"><input id="max-slope" type="number" min="1" max="89" step="1" value="45"></div>
           </div>
-        <details class="weight-panel" open><summary class="consideration-summary" title="Choose which factors add to or reduce route cost. The router minimizes their combined cost; these values are not walking speeds.">Routing considerations<label class="consideration-display consideration-master" title="Show or hide all routing overlays. Individual eye settings and route calculations are unchanged."><input id="consider-show-all" type="checkbox" checked aria-label="Show all routing overlays on map"><span class="sr-only">Show all routing overlays</span></label></summary>
+        <details class="weight-panel" open><summary class="consideration-summary" title="Choose which factors add to or reduce route cost. The router minimizes their combined cost; these values are not walking speeds.">Routing considerations<span class="consideration-summary-controls"><button type="button" id="routing-layer-guide-open" class="routing-layer-guide-info" aria-label="Which map layers feed routing?" aria-haspopup="dialog" aria-controls="routing-layer-guide" title="Which map layers feed routing?"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 9v5M10 6v.2"/></svg></button><label class="consideration-display consideration-master" title="Show or hide all routing overlays. Individual eye settings and route calculations are unchanged."><input id="consider-show-all" type="checkbox" checked aria-label="Show all routing overlays on map"><span class="sr-only">Show all routing overlays</span></label></span></summary>
             <div class="search-grid-control consideration-card"><label for="search-grid">Search grid (m)</label><div class="search-grid-input"><input id="search-grid" type="number" min="1" max="200" step="0.5" placeholder="Auto" title="Manual spacing is honored to the nearest terrain cell. Auto chooses spacing to limit memory use."><button id="search-grid-auto" type="button" title="Reset search grid spacing to Auto">Auto</button></div><small id="search-grid-actual" role="status"></small></div>
           <div id="weight-controls"></div><details id="routing-environment-dates" class="routing-environment-dates" hidden>
           <summary title="Choose imagery dates and cloud cover for all satellite routing considerations. Shared with the Copernicus map imagery. Changing dates reloads satellite costs and recalculates the route.">Satellite dates for routing</summary>
@@ -276,13 +276,19 @@
       </details>
       </div>
       <div class="map-stage">
-      <div id="study-loading" class="study-loading" role="status" aria-live="polite" hidden><span id="study-loading-spinner" class="preparation-spinner" aria-hidden="true"></span><div><strong id="study-loading-title"></strong><p id="study-loading-detail"></p><button id="study-loading-retry" class="text-button" hidden>Retry loading</button></div></div>
+      <div id="study-loading" class="study-loading" role="status" aria-live="polite" aria-atomic="true" hidden><div id="study-loading-card" class="study-loading-card"><span id="study-loading-spinner" class="preparation-spinner" aria-hidden="true"></span><div><strong id="study-loading-title"></strong><p id="study-loading-detail"></p><button id="study-loading-retry" class="text-button" hidden>Retry loading</button></div></div></div>
       <div id="map" aria-label="Interactive terrain map"></div>
       <div id="study-preparation" class="study-preparation" role="status" aria-live="polite" hidden>
         <span id="preparation-spinner" class="preparation-spinner" aria-hidden="true"></span>
         <div><strong id="preparation-title"></strong><p id="preparation-stage"></p><progress id="preparation-progress" max="100" aria-label="Study download progress"></progress><small id="preparation-detail"></small><div class="chunk-key"><span>□ Queued</span><span>□ Downloading</span><span>□ Ready</span><span>□ No coverage</span></div></div>
       </div>
-      <div id="notice" class="notice" role="status">Loading your saved terrain…</div>
+      <div id="notice" class="notice">
+        <div class="notice-actions">
+          <button type="button" id="notice-copy" aria-label="Copy message" title="Copy message"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="6" y="6" width="10" height="10" rx="2"/><path d="M4 12H3.5A1.5 1.5 0 0 1 2 10.5v-7A1.5 1.5 0 0 1 3.5 2h7A1.5 1.5 0 0 1 12 3.5V4"/></svg></button>
+          <button type="button" id="notice-close" aria-label="Dismiss message" title="Dismiss message"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+        </div>
+        <div id="notice-message" role="status">Loading your saved terrain…</div>
+      </div>
 
       <div id="readout" class="readout">Move over the map for elevation</div>
       </div>
@@ -305,10 +311,67 @@
   <button id="elevation-panel-toggle" type="button" aria-controls="elevation-panel" aria-expanded="true" aria-label="Hide elevation profile" title="Hide elevation profile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg></button>
   <button id="map-panel-toggle" type="button" aria-controls="map-panel" aria-expanded="true" aria-label="Hide map panels" title="Hide map panels"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
   <button id="map-fullscreen-toggle" type="button" aria-pressed="false" aria-label="Enter fullscreen" title="Enter fullscreen"><svg class="fullscreen-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg><svg class="fullscreen-exit" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3m13 5h-5V3M8 21v-5H3m13 5v-5h5"/></svg></button>
+  <dialog id="routing-help" aria-labelledby="routing-help-title" aria-describedby="routing-help-intro">
+    <form method="dialog" class="routing-help-header">
+      <div><h2 id="routing-help-title">Controls</h2>
+      <p id="routing-help-intro">Plan a route between A and B, with optional stops in between.</p></div>
+      <button class="primary" autofocus>Got it</button>
+    </form>
+    <h3>On the map</h3>
+    <dl>
+      <dt>Double-click</dt><dd>Add a required waypoint inside the prepared terrain, outside drawing and pick modes. Use <b>Free</b> or <b>Snap to GPX</b> for a recorded route.</dd>
+      <dt>Right-click a route waypoint</dt><dd>Remove that stop. This does not delete a separately saved map pin.</dd>
+      <dt>Drag A, B, or a waypoint</dt><dd>Move it on the map. Drag the list handle to change stop order, or press Space, use ↑/↓, then press Space again.</dd>
+      <dt>Single-click</dt><dd>Pick a point when a tool is active. Otherwise click a route line to select it, or click empty map to copy coordinates.</dd>
+      <dt>Scroll or pinch</dt><dd>Zoom the map. Drag empty map to pan.</dd>
+    </dl>
+    <h3>Keyboard</h3>
+    <dl>
+      <dt><kbd>M</kbd> / <kbd>R</kbd></dt><dd>Switch to Map or Routing.</dd>
+      <dt><kbd>Tab</kbd></dt><dd>From the map, focus Search. Tab through controls normally from there.</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Close the top dialog or cancel an active route-point pick.</dd>
+      <dt><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Z</kbd></dt><dd>Undo a route edit. Add <kbd>Shift</kbd> to redo.</dd>
+      <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>With the elevation profile focused, inspect points along the route.</dd>
+    </dl>
+    <details><summary>What the routing tools do</summary>
+      <dl>
+        <dt>＋ New</dt><dd>Start with map points or import a GPX recording. Pick A, then B, and add any required stops.</dd>
+        <dt>Terrain area &amp; source</dt><dd>Change the elevation source or drag the boundary handles to resize the study. Arrow keys move focused handles; Shift takes a bigger step.</dd>
+        <dt>Waypoints</dt><dd>Pick or move A and B, add and reorder stops, or draw a separate alternative. For a drawn alternative, click to add vertices and select Finish drawing when done.</dd>
+        <dt>Routing settings</dt><dd>Choose search-grid resolution, what the router favours or avoids, and trail or Strava guidance. Eye buttons change display only. The ⓘ lists the layers behind each category.</dd>
+        <dt>Route comparison</dt><dd>Compare route alternatives and their costs. Export a computed route as GPX from the route status bar.</dd>
+      </dl>
+    </details>
+  </dialog>
+  <dialog id="routing-layer-guide" aria-labelledby="routing-layer-guide-title" aria-describedby="routing-layer-guide-note">
+    <div class="routing-layer-guide-header">
+      <h2 id="routing-layer-guide-title">Map layers used for routing</h2>
+      <form method="dialog"><button type="submit" autofocus>Close</button></form>
+    </div>
+    <p id="routing-layer-guide-note">These are the inputs behind each setting, where published coverage exists. The basemap you’re viewing doesn’t change your study’s routing inputs.</p>
+    <div class="routing-layer-guide-scroll" role="region" aria-label="Mapped layers by category and region" tabindex="0">
+      <table class="routing-layer-guide-table">
+        <caption class="sr-only">Mapped layers by routing category and region</caption>
+        <thead><tr><th scope="col">Routing consideration</th><th scope="col">Queensland</th><th scope="col">NSW</th><th scope="col">Victoria</th><th scope="col">Canada (CBMT)</th><th scope="col">World Topo</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Mapped water</th><td>Pondage, lakes, reservoirs, canals and watercourse areas (QLD Hydrography)</td><td>HydroArea (NSW Hydrography)</td><td>Vicmap waterbody polygons: lakes, reservoirs and watercourse areas</td><td>Permanent 1:50,000 waterbodies, waterbody hole fill and US waterbody polygons</td><td>Water area: lakes, rivers and bays</td></tr>
+          <tr><th scope="row">Wetlands &amp; tidal areas</th><td>Mangroves and swamps</td><td>DLSArea: intertidal flats, mangroves, wet and dry swamps</td><td>Vicmap swamp polygons</td><td>Intermittent 1:50,000 waterbodies and saturated soil: bogs and wetlands</td><td>Water area: swamps, marshes and intermittent waterbody polygons</td></tr>
+          <tr><th scope="row">Stream crossings</th><td>Large-scale watercourses</td><td>HydroLine: stream centrelines only</td><td>Detailed Vicmap watercourse centrelines</td><td>1:50,000 watercourses</td><td>Water line: perennial and intermittent streams and rivers</td></tr>
+          <tr><th scope="row">Glaciers</th><td>Not wired</td><td>Not wired</td><td>Not wired</td><td>Glacier polygons</td><td>Water area: ice mass polygons</td></tr>
+          <tr><th scope="row">Mapped vegetation</th><td>Vegetation, rainforest and forest plantations</td><td>Not wired</td><td>Not wired</td><td>Wooded-area polygons, including the CBMT US layer</td><td>Not wired</td></tr>
+          <tr><th scope="row">Mapped trails</th><td>Paths and QPWS trails</td><td>Walking-track classes in road, bridge and tunnel layers</td><td>Vicmap walking paths and trail bridges</td><td>Long and short trails, and trail bridges</td><td>Trail or path and pedestrian road lines</td></tr>
+          <tr><th scope="row">Include roads</th><td>High-detail roads and road bridges/overpasses</td><td>Road classes in road, bridge and tunnel layers</td><td>Vicmap roads, tracks and corresponding bridges</td><td>Roads and road tunnels</td><td>Local and service roads and 4WD tracks; no motorways</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>World Topo</strong> supplies fallback routing inputs outside the regional sources. Its overview vegetation mixes land uses or is too coarse for these routes; it is not used as mapped vegetation.</p>
+    <p><strong>Separate sources:</strong> Copernicus Sentinel-2 supplies satellite water, vegetation and snow/ice. Strava supplies activity traces. The study’s elevation data supplies slope and terrain costs.</p>
+    <p class="fine">“Not wired” means there is no verified, suitable routing layer from that basemap in QTopo, not that the feature is absent. Mapped features do not verify current conditions or access.</p>
+  </dialog>
   <dialog id="saved-dialog" aria-labelledby="saved-title">
     <h2 id="saved-title">Saved routes and waypoints</h2>
     <p id="saved-status" class="fine" role="status"></p>
-    <div class="dialog-actions"><span id="saved-private-controls" hidden><button type="button" id="saved-pick">Pick waypoint on map</button><button type="button" id="saved-current-route">Save selected route</button></span><button type="button" id="saved-clear-route" hidden>Hide saved route</button></div>
+    <div class="dialog-actions"><span id="saved-private-controls" hidden><button type="button" id="saved-pick">Pick waypoint on map</button><button type="button" id="saved-current-route">Save study now</button></span><button type="button" id="saved-clear-route" hidden>Hide saved route</button></div>
     <div id="saved-private-lists" hidden><p class="fine">Other users cannot see your saved items. The site administrator can view and edit them.</p>
     <label class="compact-check"><input type="checkbox" id="saved-show-pins" checked> Show standalone waypoints on map</label>
     <form id="saved-edit" hidden>
@@ -319,7 +382,8 @@
       <div class="dialog-actions"><button class="primary" type="submit">Save</button><button id="saved-cancel-edit" type="button">Cancel</button></div>
     </form>
     <h3>Standalone waypoints</h3><ul id="saved-waypoints" class="saved-items"></ul>
-    <h3>Routes</h3><ul id="saved-routes" class="saved-items"></ul></div>
+    <h3>Saved studies</h3><ul id="saved-studies" class="saved-items"></ul>
+    <h3>Older GPX references</h3><ul id="saved-routes" class="saved-items"></ul></div>
     <div id="published-demo-section" hidden><h3>Published demo routes</h3><ul id="published-demos" class="saved-items"></ul></div>
     <form method="dialog" class="dialog-actions"><button>Close</button></form>
   </dialog>

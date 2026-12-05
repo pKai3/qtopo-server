@@ -145,7 +145,7 @@ test('satellite catalog and proxy keep instance authentication private and valid
 });
 
 test('numeric Copernicus endpoint supplies verified recipe and mask coverage without exposing its instance',async t=>{
-  const instance='12345678-1234-1234-1234-123456789abc',seen=[],pixels=new Uint8Array(256*256*4);pixels.set([96,213,4,255]);pixels.set([0,0,11,255],4);
+  const instance='12345678-1234-1234-1234-123456789abc',seen=[],pixels=new Uint8Array(256*256*4);pixels.set([96,213,4,255]);pixels.set([0,0,11,255],4);pixels.set([0,0,3,255],8);pixels.set([0,0,9,255],12);pixels.set([0,0,2,255],16);
   const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(PNG);}});
   const s=await server(t,{cache,renderer:{stats:{},close(){}},satelliteOptions:{readPixels:async()=>pixels}},{RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0',COPERNICUS_INSTANCE_ID:instance,COPERNICUS_LAYERS:'["TRUE_COLOR"]'});
   const catalog=await(await fetch(s.url+'/api/providers')).json(),input=catalog.satelliteSources[1].routingEnvironment;
@@ -153,9 +153,13 @@ test('numeric Copernicus endpoint supplies verified recipe and mask coverage wit
   const url=input.tiles[0].replace('{z}','13').replace('{x}','1221').replace('{y}','2697')+'&from=2024-07-01&to=2024-08-31&cloudCover=20';
   const response=await fetch(url);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/image\/png/);
   const metadata=JSON.parse(response.headers.get('X-QTopo-Environment'));
-  assert.equal(metadata.recipe,'s2l2a-indices-v2');assert.equal(metadata.validPixels,1);assert.equal(metadata.snowPixels,1);assert.equal(metadata.observedPixels,2);
+  assert.equal(metadata.recipe,'s2l2a-indices-v4');assert.equal(metadata.validPixels,1);assert.equal(metadata.snowPixels,1);assert.equal(metadata.observedPixels,2);
   assert.equal(metadata.from,'2024-07-01');assert.equal(JSON.stringify(metadata).includes(instance),false);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()),PNG);assert.equal(seen.length,1);
+  const script=Buffer.from(new URL(seen[0]).searchParams.get('EVALSCRIPT'),'base64').toString();
+  const encode=require('node:vm').runInNewContext(script+'\nevaluatePixel');
+  assert.deepEqual(Array.from(encode({SCL:2,dataMask:1,B03:.2,B04:.3,B08:.7})),[0,0,2,255]);
+  assert.deepEqual(Array.from(encode({SCL:2,dataMask:0})),[0,0,2,0]);
   assert.equal((await fetch(url.replace('/13/','/14/'))).status,400);
   assert.equal((await fetch(url.replace('.png?','.jpg?'))).status,400);
   assert.equal((await fetch(url.replace(/v=[^&]+/,'v=obsolete'))).status,409);
@@ -316,13 +320,13 @@ test('existing studies load bounded mapped vegetation through the native basemap
   const s=await server(t,{cache,renderer:{stats:{},close(){}}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
   const query='?bounds='+fixture.bounds.join(','),base=s.url+'/api/routing/vegetation/canada/';
   const response=await fetch(base+'plan'+query);assert.equal(response.status,200);
-  const plan=await response.json();assert.equal(plan.tiles.length,39);assert.equal(plan.recipe,'mapped-vegetation-v1');assert.equal(calls.length,1);
+  const plan=await response.json();assert.equal(plan.tiles.length,39);assert.equal(plan.recipe,'mapped-vegetation-v2');assert.equal(calls.length,1);
   const tile=plan.tiles.find(t=>t.z===14),url=base+`${tile.z}/${tile.x}/${tile.y}.json`+query;
   const result=await fetch(url);assert.equal(result.status,200);assert.equal((await result.json()).type,'FeatureCollection');
   assert.equal((await fetch(base+`16/${tile.x*4}/${tile.y*4}.json`+query)).status,409,'clients cannot silently mix native source revisions');
   assert.equal((await fetch(base+'plan?bounds=0,,1,1')).status,400);
   const barney=await fetch(s.url+'/api/routing/vegetation/qld/plan?bounds=152.6473623930753,-28.30347941035842,152.73789344132206,-28.232602340671495');
-  assert.equal(barney.status,200);assert.equal((await barney.json()).tiles.length,270,'Mt Barney keeps all detailed QLD tiles');
+  assert.equal(barney.status,200);assert.equal((await barney.json()).tiles.length,20,'Mt Barney keeps all detailed z14 QLD tiles');
   assert.equal((await fetch(s.url+'/routing/vegetation.mjs')).status,200,'the browser loader is served by integrated routing');
   assert.equal((await fetch(s.url+'/routing/heatmap-strength.mjs')).status,200,'routing workers can load strength trials');
   for(const name of ['cost-functions','cost-plots','cost-breakdown'])assert.equal((await fetch(s.url+`/routing/${name}.mjs`)).status,200,'routing cost explanations and shared functions are served');
@@ -650,6 +654,20 @@ test('explicit QLD Default browser styles preserve queried world overview source
     const url=new URL(template);assert.equal(url.searchParams.get('region'),'qld');assert.equal(url.searchParams.has('values'),false);
     assert.equal((template.match(/\?/g)||[]).length,1);
   }
+});
+test('continuous World source serves unmasked parents but clips from z6', async t => {
+  const raw=await fs.readFile(path.join(__dirname,'fixtures/world-canada-overview-z6.pbf'));
+  const s=await server(t,{cache:{stats:{},async get({file}) {
+    await atomicWrite(file,raw);return {path:file};
+  }}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const tile=async (z,x,y,query='?region=world&worldOverview=1')=> {
+    const reply=await fetch(s.url+`/vector/world/${z}/${x}/${y}.pbf${query}`);
+    assert.equal(reply.status,200);return Buffer.from(await reply.arrayBuffer());
+  };
+  assert.deepEqual(await tile(5,4,10),raw);
+  const detailed=await tile(6,9,21);
+  assert.notDeepEqual(detailed,raw);
+  assert.deepEqual(detailed,await tile(6,9,21,'?region=world'));
 });
 test('reported QLD tile URL repairs omitted geometry types without replacing or redownloading the source cache', async t => {
   const { qldUntypedTile, features } = require('./fixtures/qld-untyped-tile');
@@ -1330,7 +1348,18 @@ test('automatic raster keeps vector cartography and an opaque ground across ever
     assert.equal((await fetch(s.url+'/default-no-hillshade'+path)).status,200);
     const job=jobs.at(-1),ids=new Set(job.style.layers.map(layer=>layer.id));
     assert.equal(job.style.metadata['qtopo:combined-version'],2);
-    assert.deepEqual(job.style.layers,browser.layers.filter(layer=>ids.has(layer.id)),'raster preserves the browser paint, zoom gates and ordering');
+    // PNGs render one requested zoom and retain their explicit overview
+    // layers. The browser instead keeps the World source active across z6.
+    const regional = id=>!id.startsWith('world:')&&!id.startsWith('overview:world:');
+    assert.deepEqual(job.style.layers.filter(layer=>regional(layer.id)),
+      browser.layers.filter(layer=>regional(layer.id)&&ids.has(layer.id)),
+      'raster preserves shared regional paint, zoom gates and ordering');
+    const withoutMinZoom = ({minzoom,...layer})=>layer;
+    for (const layer of job.style.layers.filter(layer=>layer.id.startsWith('world:'))) {
+      const same=browser.layers.find(item=>item.id===layer.id);
+      assert.ok(same,'raster World layer exists in the browser');
+      assert.deepEqual(withoutMinZoom(layer),withoutMinZoom(same),'the World handoff only changes the browser zoom gate');
+    }
     const background=job.style.layers.find(layer=>layer.type==='background');
     assert.equal(background.paint['background-color'],'#f2eadb');assert.equal(background.paint['background-opacity']??1,1);
     for(const id of ['qld:qld','world:esri'])assert.deepEqual(job.style.sources[id].bounds,browser.sources[id].bounds,'regional source bounds still limit unrelated tile requests');

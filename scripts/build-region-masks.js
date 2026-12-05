@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Rebuild after changing assets/basemap-regions.geojson. The gzip contains no
+// Rebuild after changing assets/basemap-regions.geojson or the ABS Victoria land input. The gzip contains no
 // timestamps or environment-specific paths, so identical source yields bytes
 // identical across runs. --check verifies the checked-in derived asset.
 const fs = require('node:fs');
@@ -9,7 +9,7 @@ const { buildRegionMaskAsset } = require('../lib/vector-regions');
 
 function build({ sourcePath = path.join(__dirname, '../assets/basemap-regions.geojson'),
   outputPath = path.join(__dirname, '../assets/basemap-region-masks.json.gz'), check = false } = {}) {
-  const source = fs.readFileSync(sourcePath), asset = buildRegionMaskAsset(source);
+  const source = fs.readFileSync(sourcePath), asset = buildRegionMaskAsset(source,{sourcePath});
   const json = Buffer.from(JSON.stringify(asset)), compressed = gzipSync(json, { level: 9 });
   if (check) {
     if (!fs.existsSync(outputPath) || !fs.readFileSync(outputPath).equals(compressed)) throw new Error('Prepared regional masks are stale. Run node scripts/build-region-masks.js.');

@@ -52,7 +52,9 @@ test('stream loading validates plans, preserves exact geometry, deduplicates til
   t.mock.method(global,'fetch',async url=>{calls.push(url);return Response.json(url.includes('/plan?')?{tiles:[{z:12,x:2048,y:2048},{z:12,x:2048,y:2049}]}:{type:'FeatureCollection',features:[feature]});});
   const loaded=await fetchStreams([0,-.01,.01,0],'canada',{onProgress:(done,total)=>progress.push([done,total])});
   assert.deepEqual(loaded.features,[feature]);assert.equal(calls.length,3);assert.deepEqual(progress.at(-1),[2,2]);assert.ok(calls.every(url=>url.startsWith('/api/routing/streams/canada/')));
-  await assert.rejects(()=>fetchStreams([0,0,1,1],'world'),/unavailable/);
+  await assert.rejects(()=>fetchStreams([0,0,1,1],'world-contours'),/unavailable/);
+  t.mock.method(global,'fetch',async url=>Response.json(url.includes('/plan?')?{tiles:[{z:16,x:32768,y:32768}]}:{type:'FeatureCollection',features:[feature]}));
+  assert.deepEqual((await fetchStreams([0,0,.001,.001],'world')).features,[feature]);
   t.mock.method(global,'fetch',async()=>Response.json({tiles:[{z:17,x:1,y:1}]}));
   await assert.rejects(()=>fetchStreams([0,-.01,.01,0],'qld'),/Invalid stream tile plan/);
 });

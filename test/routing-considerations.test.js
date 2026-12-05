@@ -222,7 +222,7 @@ test('stream crossings keep an independent weight and eye, and unsupported cover
 test('intermittent water has independent avoidance, margin and visibility; unsupported selection warns without failing',async()=>{
   const h=await harness(),number=h.nodes.get('weight-intermittentWater');
   assert.equal(h.settings.useIntermittentWater,true);assert.equal(number.value,100);
-  assert.match(number.attributes['aria-label'],/Tidal areas avoidance \(%\)/);
+  assert.match(number.attributes['aria-label'],/Wetlands & tidal areas avoidance \(%\)/);
   h.input('weight-slider-intermittentWater','60');h.input('consider-slider-intermittentWaterBufferMeters','25');
   assert.equal(h.settings.weights.intermittentWater,60);assert.equal(h.settings.intermittentWaterBufferMeters,25);
   assert.equal(h.settings.weights.water,100);assert.equal(h.settings.waterBufferMeters,0);
@@ -233,7 +233,7 @@ test('intermittent water has independent avoidance, margin and visibility; unsup
   assert.equal(h.nodes.get('consider-show-intermittentWater').checked,false);
   h.update(h.settings,{intermittentWater:{available:false,hint:'Only available for the Canadian basemap.'}});
   h.toggle('consider-intermittentWater',true);assert.equal(h.settings.useIntermittentWater,false);
-  assert.match(h.errors.at(-1),/Tidal areas switched off.*Canadian/);
+  assert.match(h.errors.at(-1),/Wetlands & tidal areas switched off.*Canadian/);
   assert.equal(h.settings.weights.intermittentWater,60);assert.equal(h.settings.intermittentWaterBufferMeters,25);
 });
 
@@ -295,4 +295,13 @@ test('road heat exclusion is opt-in, preserves its buffer, and is independent of
   h.toggle('consider-heatmapCost',false);assert.equal(toggle.disabled,true);assert.equal(number.disabled,true);assert.equal(toggle.checked,true);
   h.toggle('consider-heatmapCost',true);assert.equal(toggle.checked,true);assert.equal(number.disabled,false);assert.equal(number.value,100);
   assert.equal(h.changes.length,8,'successful controls use the existing route settings callback');
+});
+
+test('mapped water, wetlands, streams and glaciers are grouped before satellite controls',async()=>{
+  const {nodes}=await harness();
+  const grid=nodes.get('consideration-group-water').children[1];
+  assert.deepEqual(grid.children.map(card=>card.className==='consideration-satellite-divider'
+    ?card.textContent:card.children.find(child=>child.type==='number'&&child.id?.startsWith('weight-'))?.id),[
+    'weight-water','weight-intermittentWater','weight-streamCrossings','weight-glaciers','Satellite','weight-copernicusWater','weight-copernicusSnow',
+  ]);
 });

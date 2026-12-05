@@ -140,6 +140,12 @@ def build(land_path, exclusion_path, seas_path, output):
     for feature in data['features']:
         if (feature.get('geometry') or {}).get('type') not in ('Polygon', 'MultiPolygon'):
             raise ValueError('Offshore build returned invalid polygon geometry')
+    # This script only rebuilds the Australian geometry. Do not drop the
+    # independently sourced Canadian outline from an existing combined asset.
+    if output.exists():
+        previous = json.loads(output.read_text())
+        data['features'].extend(feature for feature in previous['features']
+                                if feature['properties'].get('region') == 'canada')
     data.pop('crs', None)
     data.update({
         'source': 'Native QTopo Seas offshore footprint and ABS ASGS 2021 state land; NSW rough offshore collar; Natural Earth country land exclusions',

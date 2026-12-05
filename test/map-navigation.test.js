@@ -83,3 +83,50 @@ test('legacy map hashes remain valid entry links while full precision view takes
   assert.deepEqual(navigationCamera(new URL('https://map.example/?view=1,2,3,4,5#12.3/51.2/-115.5')),{center:[1,2],zoom:3,bearing:4,pitch:5});
   assert.equal(navigationCamera(new URL('https://map.example/#hello')),null);
 });
+
+test('M and R activate the live links while Tab from the canvas goes to search, not from other controls',async()=>{
+  const {attachMapNavigation,navigationCamera}=await import('../public/map-navigation.mjs');
+  const location=new URL('https://map.example/?provider=canada'),calls=[],handlers=new Map(),domListeners=new Map();
+  let dialogOpen=false,popoverOpen=false;
+  const body={},other={},canvas={matches:selector=>selector==='.maplibregl-canvas'},input={closest:selector=>selector.split(',').includes('input')},editor={isContentEditable:true};
+  const search={focus(){doc.activeElement=search;},getClientRects:()=>[{}],closest:selector=>selector.split(',').includes('input')};
+  const links=['/','/routing/'].map(href=>({href,attributes:{},events:new Map(),addEventListener(k,v){this.events.set(k,v);},removeEventListener(k){this.events.delete(k);},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];},hasAttribute(k){return k in this.attributes;},click(){this.events.get('click')({button:0,currentTarget:this,preventDefault(){}});}}));
+  const doc={
+    body,activeElement:body,querySelectorAll:()=>links,
+    querySelector:selector=>(selector.includes('dialog')?dialogOpen:popoverOpen)?{}:null,
+    getElementById:id=>id==='map-search-input'?search:null,
+    addEventListener:(k,v)=>domListeners.set(k,v),removeEventListener:k=>domListeners.delete(k),
+  };
+  const key=(key,options={})=>{
+    let prevented=false;
+    domListeners.get('keydown')({key,target:body,...options,preventDefault(){prevented=true;}});
+    return prevented;
+  };
+  const history={pushState(_s,_t,url){location.href=new URL(url,location).href;},replaceState(_s,_t,url){location.href=new URL(url,location).href;}};
+  let zoom=10;
+  const map={getCenter:()=>({lng:-115.5,lat:51.2}),getZoom:()=>zoom,getBearing:()=>4,getPitch:()=>0,on:(k,v)=>handlers.set(k,v),off:k=>handlers.delete(k)};
+  const detach=attachMapNavigation(map,{document:doc,location,history,onNavigate:async value=>calls.push(value)});
+  assert.equal(links[0].attributes['aria-keyshortcuts'],'M');assert.equal(links[1].attributes['aria-keyshortcuts'],'R');
+  assert.equal(key('M'),false,'current page is not restarted');
+  for(const options of [{repeat:true},{altKey:true},{ctrlKey:true},{metaKey:true},{shiftKey:true},{isComposing:true},{defaultPrevented:true},{target:input},{target:editor}]){
+    assert.equal(key('r',options),false);
+  }
+  dialogOpen=true;assert.equal(key('r'),false);assert.equal(key('Tab',{target:canvas}),false);dialogOpen=false;
+  popoverOpen=true;assert.equal(key('r'),false);popoverOpen=false;
+  links[1].hidden=true;assert.equal(key('r'),false);links[1].hidden=false;
+  zoom=12.583;assert.equal(key('R'),true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[{mode:'routing',newStudy:true}]);
+  assert.equal(location.pathname,'/routing/');assert.equal(location.searchParams.get('provider'),'canada');assert.equal(location.searchParams.get('new'),'1');
+  assert.equal(navigationCamera(location).zoom,zoom,'opens at the current camera, not the last moveend');
+  assert.equal(key('R'),false,'does not reset a routing draft');
+  assert.equal(key('m'),true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(location.pathname,'/');assert.equal(location.searchParams.has('new'),false);
+  assert.equal(key('Tab',{target:other}),false);
+  assert.equal(key('Tab',{target:canvas,shiftKey:true}),false);
+  assert.equal(key('Tab',{target:canvas}),true);assert.strictEqual(doc.activeElement,search);
+  assert.equal(key('Tab',{target:search}),false,'Tab leaves search normally');
+  doc.activeElement=body;assert.equal(key('Tab'),true);assert.strictEqual(doc.activeElement,search);
+  detach();assert.equal(domListeners.size,0);
+});

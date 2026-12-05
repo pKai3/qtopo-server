@@ -107,12 +107,25 @@ the acquisition date of every pixel. Turning the display overlay off or choosing
 a different visualisation does not disable an enabled routing consideration.
 Changing the dates or cloud limit changes the routing input identity.
 
-The server's fixed RGBA recipe, `s2l2a-indices-v2`, encodes NDWI and NDVI in red
+The server's fixed RGBA recipe, `s2l2a-indices-v4`, encodes NDWI and NDVI in red
 and green (`index = channel / 127.5 - 1`), SCL in blue, and validity in alpha.
 Opaque SCL 4/5/6 pixels provide numeric indices. Opaque SCL 11 pixels represent
 observed snow/ice only; their red and green channels are not indices. Transparent
-pixels represent unknown, cloud, shadow or missing data and are never treated
-as dry ground. Observed SCL snow/ice does not become a water penalty. Historical mapped
+pixels represent invalid or missing data. Opaque SCL 2/3/8/9/10 distinguish
+terrain (cast) shadow, cloud shadow and medium/high cloud or cirrus without
+carrying indices. Older imagery may label SCL 2 as dark features; estimates
+remain bounded by clear-land support and do not imply the surface type. Small
+gaps use one estimate from an outward area sample, expanded in whole pixel
+rings until the sampled area is at least the size of the gap (at least 12 pixel
+positions for tiny gaps). At least six samples and one third of this area must
+be observed clear land. The mean uses raw NDVI from both SCL 4 and 5, without
+applying either class label as a vegetation threshold. Water, snow, missing
+data and other gaps never donate. Gaps beyond 112 pixels or
+1.8 km on either axis, or with insufficient support, remain unknown.
+Estimated vegetation is marked with diagonal shading that strengthens with
+the estimated signal. Gaps whose surrounding mean NDVI is at or below 0.2
+are left uncoloured. Estimated vegetation does not
+infer water, snow, or dry ground, and does not count as observed coverage. Observed SCL snow/ice does not become a water penalty. Historical mapped
 glacier outlines never suppress detected water or its margin, so newly exposed
 meltwater lakes remain part of water avoidance.
 

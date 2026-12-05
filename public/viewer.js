@@ -9,6 +9,7 @@ import { attachContourStatus, addAvailableProfiles } from './contour-status.mjs'
 import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-status.mjs';
 import { reliefTileURL, refreshReliefTiles, refreshRasterTiles } from './relief-refresh.mjs';
 import { attachMapCoordinates } from './map-coordinates.mjs';
+import { createSatelliteCursor } from './satellite-environment.mjs';
 import { updateNavigation } from './navigation.mjs';
 import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
 import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
@@ -18,7 +19,7 @@ import {attachMapToolbar} from './map-toolbar.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachMapTerrain} from './map-terrain.mjs';
 import {createGlobeControl} from './map-globe.mjs';
-import {automaticPreviewProvider} from './preview.mjs';
+import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from './preview.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
   let activeMap;
@@ -66,7 +67,7 @@ import {automaticPreviewProvider} from './preview.mjs';
     $('mode').value = params.get('mode') === 'raster' ? 'raster' : 'vector';
     provider = providerForPreviewMode(catalog.providers, provider, $('mode').value);
     function syncProviderChoices() {
-      $('provider').replaceChildren(...previewProviders(catalog.providers, $('mode').value).map(p => new Option(p.name, p.id)));
+      $('provider').replaceChildren(...previewProviders(catalog.providers, $('mode').value).map(p => new Option(basemapSourceLabel(p), p.id)));
       $('provider').value = provider.id;
     }
     syncProviderChoices();
@@ -218,7 +219,9 @@ import {automaticPreviewProvider} from './preview.mjs';
     }
     map.on('style.load', () => { applyLayers(); showRegions();applyOverlays(); });
     map.on('error', e => {if(e.sourceId==='strava-heatmap'||e.sourceId===BACKROAD_SOURCE)return;console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
-    attachMapCoordinates({ map, element: $('coordinates') });
+    const satelliteCursor=createSatelliteCursor(map,()=>({settings:overlayControls.value,source:catalog.satelliteSources?.find(s=>s.id==='copernicus')}));
+    const stopCoordinates=attachMapCoordinates({map,element:$('coordinates'),overlayReadout:satelliteCursor.read});
+    map.once('remove',()=>{stopCoordinates();satelliteCursor.dispose();});
     map.on('moveend', () => {
       // Selective refresh only touches visible tiles. On the next pan, discard
       // stale out-of-view relief cache while keeping visible textures in place.
@@ -228,13 +231,12 @@ import {automaticPreviewProvider} from './preview.mjs';
       if(provider.id==='auto')void switchStyle();else void applyOverlays();
     });
     $('provider').addEventListener('change', () => {
-      provider = catalog.providers.find(p => p.id === $('provider').value); switchStyle();
-      const c = map.getCenter(), b = provider.bounds;
-      if (c.lng < b[0] || c.lng > b[2] || c.lat < b[1] || c.lat > b[3]) map.flyTo({ center: provider.center, zoom: provider.zoom });
+      provider = catalog.providers.find(p => p.id === $('provider').value);
+      applyBasemapRegionView(map,provider,{recenter:true});void switchStyle();
     });
     for(const button of $('map-view-modes').children)button.onclick=()=>{
       $('mode').value=button.dataset.value;
-      provider=providerForPreviewMode(catalog.providers,provider,$('mode').value);syncProviderChoices();void switchStyle();
+      provider=providerForPreviewMode(catalog.providers,provider,$('mode').value);syncProviderChoices();applyBasemapRegionView(map,provider);void switchStyle();
     };
     $('profile').addEventListener('change', () => {
       profile = catalog.profiles.find(p => p.id === $('profile').value);
@@ -272,6 +274,8 @@ import {automaticPreviewProvider} from './preview.mjs';
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with computed hillshade copied. It waits for finished terrain shading.';}
       catch{window.prompt('Copy basemap URL with computed hillshade:',url);}
     };
+    applyBasemapRegionView(map,provider);
+    map.on('resize',()=>applyBasemapRegionView(map,provider));
     await switchStyle();
     if (innerWidth < 600) $('map-controls').open = false;
     const updateProfiles = available => {

@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const RECIPE='s2l2a-indices-v2',ASOF='2026-12-03T00:00:00.000Z';
+const RECIPE='s2l2a-indices-v4',ASOF='2026-12-03T00:00:00.000Z';
 const source={available:true,routingEnvironment:{available:true,recipe:RECIPE,layer:'TRUE_COLOR',tileSize:256,minzoom:12,maxzoom:13,maxTiles:64,
   tiles:[`/satellite/copernicus-environment/{z}/{x}/{y}.png?v=0123456789abcdef&asOf=${encodeURIComponent(ASOF)}`]}};
 const bounds=[-126.327,52.221,-126.322,52.224];
@@ -9,7 +9,7 @@ function transport({pixels=rgba(),modify=()=>{},status=200}={}) {
   const urls=[];
   return {urls,pixels,decodePixels:async()=>pixels,fetchImpl:async url=>{
     urls.push(url);const query=new URL(url,'http://local.test').searchParams;
-    let validPixels=0,snowPixels=0;for(let i=3;i<pixels.length;i+=4)if(pixels[i]===255){if(pixels[i-1]===11)snowPixels++;else validPixels++;}
+    let validPixels=0,snowPixels=0;for(let i=3;i<pixels.length;i+=4)if(pixels[i]===255){if(pixels[i-1]===11)snowPixels++;else if([4,5,6].includes(pixels[i-1]))validPixels++;}
     const metadata={recipe:RECIPE,layer:'TRUE_COLOR',from:query.get('from'),to:query.get('to'),cloudCover:Number(query.get('cloudCover')),asOf:ASOF,totalPixels:65536,validPixels,snowPixels,observedPixels:validPixels+snowPixels,sha256:'a'.repeat(64)};
     modify(metadata);return new Response(new Uint8Array([1]),{status,headers:{'X-QTopo-Environment':JSON.stringify(metadata)}});
   }};
@@ -67,4 +67,18 @@ test('snow and ice retain classification without being counted as valid water or
   assert.equal(value.provenance.validPixels,0);assert.equal(value.provenance.validFraction,0);
   assert.equal(value.provenance.snowPixels,value.provenance.totalPixels);assert.equal(value.provenance.snowFraction,1);assert.equal(value.provenance.observedFraction,1);
   assert.equal(value.tiles[0].pixels[2],11);assert.equal(value.tiles[0].pixels[3],255);
+});
+
+test('opaque cloud and shadow markers survive PNG decoding without inflating observed coverage',async()=>{
+  const {fetchRoutingEnvironment,routingEnvironmentTiles}=await import('../public/satellite-environment.mjs');
+  const plan=routingEnvironmentTiles(bounds),tile=plan.tiles[0],scale=2**tile.z*256;
+  const [w,n]=plan.projectedBounds,x=Math.floor(w*scale-tile.x*256),y=Math.floor(n*scale-tile.y*256);
+  const pixels=rgba();
+  pixels.set([0,0,3,255],(y*256+x)*4);
+  pixels.set([0,0,9,255],(y*256+x+1)*4);
+  pixels.set([0,0,2,255],(y*256+x+2)*4);
+  const data=await fetchRoutingEnvironment(bounds,{source,...transport({pixels})});
+  assert.equal(data.provenance.totalPixels-data.provenance.observedPixels,3);
+  assert.equal(data.tiles[0].pixels[(y*256+x)*4+2],3);
+  assert.equal(data.tiles[0].pixels[(y*256+x+2)*4+2],2);
 });

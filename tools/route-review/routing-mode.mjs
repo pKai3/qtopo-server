@@ -29,7 +29,7 @@ export function routingEvidenceRequests(settings,includeSatellite) {
   return [['vegetation',settings.useVegetation,'Mapped vegetation'],
     ['trails',routingTrailRequest(settings).enabled,settings.heatmapExcludeRoads?'Mapped trails and roads':'Mapped trails'],
     ['streams',settings.useStreamCrossings,'Mapped streams'],
-    ['intermittentWater',settings.useIntermittentWater,'Tidal areas'],
+    ['intermittentWater',settings.useIntermittentWater,'Wetlands & tidal areas'],
     ['heatmap',settings.useHeatmap,'Strava heatmap'],['copernicus',includeSatellite,'Copernicus routing data']]
     .filter(([,enabled])=>enabled);
 }

@@ -78,7 +78,7 @@ function coverageRequest(value,snapshot) {
   if(value.refreshSources!==undefined&&typeof value.refreshSources!=='boolean')throw error('Refresh sources must be true or false');
   const refreshSources=value.refreshSources===true;
   if(refreshSources&&(Object.hasOwn(value,'bounds')||Object.hasOwn(value,'demSource')))
-    throw error('Save terrain area and source changes before refreshing mapped water tiles');
+    throw error('Save terrain area and source changes before refreshing basemap tiles');
   if(refreshSources&&c.waterCoverage?.state==='unavailable'&&c.waterCoverage?.reason==='no-provider')
     throw error('No mapped-water source is configured for this study',409);
   const demSource=demChoice(value.demSource??originalSource),sourceChanged=demSource!==originalSource;
@@ -115,7 +115,7 @@ function coverageRequest(value,snapshot) {
   const requestedBounds=value.bounds==null?null:explicitBounds(value.bounds,points),explicitChoice=Object.hasOwn(value,'bounds');
   const terrainReady=hasTerrain(c,directory,points),waterReady=checkedWater(c);
   let bounds=[...c.bounds];
-  if(refreshSources&&!terrainReady)throw error('The selected anchors need prepared terrain before refreshing mapped water tiles',409);
+  if(refreshSources&&!terrainReady)throw error('The selected anchors need prepared terrain before refreshing basemap tiles',409);
   if(requestedBounds)bounds=[Math.min(c.bounds[0],requestedBounds[0]),Math.min(c.bounds[1],requestedBounds[1]),Math.max(c.bounds[2],requestedBounds[2]),Math.max(c.bounds[3],requestedBounds[3])];
   else if(!refreshSources&&!terrainReady) {
     const pBounds=points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]);
@@ -468,7 +468,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const request=readJson(path.join(jobDir(entry.name),'request.json'));
       const status=readJson(path.join(jobDir(entry.name),'status.json'));
       if(request.id!==entry.name||status.id!==entry.name||!['recording','endpoints'].includes(request.kind))throw new Error('Invalid persisted study');
-      const job={id:entry.name,title:request.title,kind:request.kind,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,
+      const job={id:entry.name,title:request.title,kind:request.kind,owner:status.owner||null,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,
         ...(request.mode==='coverage'?{mode:'coverage',targetCaseId:request.targetCaseId,sourceIdentity:request.sourceIdentity,fingerprint:status.fingerprint,...(request.refreshSources===true?{refreshSources:true}:{})}:{})};
       jobs.set(job.id,job);
       saved.push(job);
@@ -496,7 +496,33 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   return {
     cacheStudyIds(){return [...new Set([...jobs.values()].filter(job=>!deletedCase(job)).map(job=>job.targetCaseId||job.id))];},
     isLiveCacheStudy(id){return [...jobs.values()].some(job=>!deletedCase(job)&&(job.targetCaseId||job.id)===id);},
-    list(){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)).map(summary),deletedCaseIds:[...deleted.keys()],deletionCleanup:deletionCleanup(),
+    ownerOf(id){const job=jobs.get(id);return jobs.get(job?.targetCaseId||id)?.owner||null;},
+    copyPrepared(id,owner) {
+      if(closed)throw error('Study preparation is stopping',503);
+      const source=getCaseSnapshot(id);
+      if(!source||deleted.has(id))throw error('Prepared study not found',404);
+      const c=source.case;
+      if(!c.files?.['hillshade.png']||!c.files?.['contours.mbtiles'])throw error('Wait for this study’s hillshade and contours to finish before saving a private copy.',409);
+      if([...jobs.values()].filter(j=>j.mode!=='coverage'&&!deletedCase(j)).length+baseCount()>=maxStudies)throw error('This viewer supports up to 50 studies',409);
+      const copyId=`study-${randomUUID()}`,directory=jobDir(copyId),output=path.join(directory,'output');
+      const names=Object.keys(c.files).filter(n=>/^[a-z0-9._-]+$/.test(n));
+      const copyBytes=names.reduce((sum,n)=>sum+(c.files[n]?.bytes||0),0);guard(copyBytes);
+      const now=nextCreatedAt(),kind=c.kind||'recording',copy={...c,id:copyId,kind,assetRevision:copyId,userStudy:true};
+      const job={id:copyId,title:c.title,kind,owner,state:'ready',phase:'ready',message:'Terrain ready',createdAt:now,updatedAt:now};
+      try{
+        fs.mkdirSync(path.join(output,copyId),{recursive:true,mode:0o700});
+        for(const name of names){
+          const from=path.join(source.directory,name);
+          if(fs.realpathSync(from)!==from||!fs.statSync(from).isFile())throw error('Invalid prepared study asset',409);
+          fs.copyFileSync(from,path.join(output,copyId,name),fs.constants.COPYFILE_FICLONE|fs.constants.COPYFILE_EXCL);
+        }
+        atomicJson(path.join(output,'case.json'),copy);
+        atomicJson(path.join(directory,'request.json'),{id:copyId,title:c.title,kind});
+        atomicJson(path.join(directory,'status.json'),job);
+        jobs.set(copyId,job);publish(job,{restoring:true});onStorageChanged();return summary(job);
+      }catch(e){jobs.delete(copyId);fs.rmSync(directory,{recursive:true,force:true});throw e;}
+    },
+    list(canRead=()=>true){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)&&canRead(j.targetCaseId||j.id)).map(summary),deletedCaseIds:[...deleted.keys()].filter(canRead),deletionCleanup:deletionCleanup(),
       fetchingConfigured:true,supportedFetchProviders:[...(fetcherDir?['qld','nsw']:[]),'canada-mrdem-30','mapterhorn'],reusePreparedTerrain:true,
       limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxStudies:Math.max(0,maxStudies-baseCount()),maxRetainedBytes,minFreeBytes}};},
     deletedCaseIds(){return [...deleted.keys()];},
@@ -567,7 +593,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const job=jobs.get(id);delete job.published;set(job,{title:input.title,routingReady:false,displayRevision:undefined});
       return this.retry(id);
     },
-    create(value) {
+    create(value,owner=null) {
       if(closed)throw error('Study preparation is stopping',503);
       const input=validateRequest(value);
       if([...jobs.values()].filter(j=>j.mode!=='coverage'&&!deletedCase(j)).length+baseCount()>=maxStudies)throw error('This viewer supports up to 50 studies',409);
@@ -577,7 +603,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const {gpx,...request}=input;
       if(gpx!==undefined)fs.writeFileSync(path.join(directory,'original.gpx'),gpx,{mode:0o600});
       atomicJson(path.join(directory,'request.json'),{id,...request});
-      const job={id,title:input.title,kind:input.kind,waterRequired:true,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
+      const job={id,title:input.title,kind:input.kind,owner,waterRequired:true,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
       atomicJson(path.join(directory,'status.json'),job);jobs.set(id,job);queue.push(id);setImmediate(drain);
       return summary(job);
     },

@@ -1257,7 +1257,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
         original,original_dir,spec,full,points = coverage_inputs(request,job_dir,base_pack,studies_dir)
         if refresh_sources:
             if spec['bounds']!=original['bounds']:
-                raise ValueError('Refreshing mapped water does not change the prepared extent')
+                raise ValueError('Refreshing basemap tiles does not change the prepared extent')
             if water_tools.checked_unavailable_water(original):
                 raise ValueError('No mapped-water source is configured for this study')
         elif dem_canada.supports(spec['bounds']):

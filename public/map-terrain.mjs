@@ -14,22 +14,27 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
   const basemapDetail = new Map(), flatMaxZoom = map.getMaxZoom?.();
   let fullPixelRatio, resizingForMotion = false;
   function setMotionResolution(active) {
-    if (resizingForMotion || !map.setPixelRatio || !map.getPixelRatio) return;
+    // In pinned MapLibre 6.19, setPixelRatio calls resize(), which can call
+    // stop() during a direct mouse/touch drag. That resets the gesture and
+    // turns its pointer-up into a click. Use the same backing-store resize
+    // without the resize lifecycle; fail closed if the internal hook changes.
+    if (resizingForMotion || !map.getPixelRatio || typeof map._resizeInternal!=='function') return;
     let ratio;
     if (active) {
       if (fullPixelRatio !== undefined) return;
       fullPixelRatio = map.getPixelRatio();
-      ratio = fullPixelRatio * 0.75;
+      ratio = fullPixelRatio * 0.5;
     } else {
       if (fullPixelRatio === undefined) return;
       ratio = fullPixelRatio;
       fullPixelRatio = undefined;
     }
-    // setPixelRatio resizes the canvas and may synchronously emit its own
-    // movement events. Ignore those to avoid toggling resolution recursively.
     resizingForMotion = true;
-    try { map.setPixelRatio(ratio); }
-    finally { resizingForMotion = false; }
+    try {
+      map._overridePixelRatio = ratio;
+      map._resizeInternal(false);
+      map.triggerRepaint?.();
+    } finally { resizingForMotion = false; }
   }
   const moving = () => {
     if (!removed && enabled && map.isMoving?.()) setMotionResolution(true);

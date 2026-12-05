@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/review.mjs'),'utf8');
 let routeInputHelpers;
-test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review/routing-mode.mjs')),...(await import('../tools/route-review/trails.mjs')),HEATMAP_ZOOM:15};});
+test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review/routing-mode.mjs')),...(await import('../tools/route-review/trails.mjs')),...(await import('../tools/route-review/vegetation.mjs')),...(await import('../tools/route-review/intermittent-water.mjs')),HEATMAP_ZOOM:15};});
 
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
@@ -40,7 +40,7 @@ test('startup enables study creation before the initial elevation download finis
   const tail=source.slice(source.indexOf("  await mapReady;"),source.lastIndexOf('\n}\nstart().catch'));
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
   let finish,loaded=false,enabled=false;
-  const control={},state={manifest:{cases:[{id:'previous'}]}},deps={state,mapReady:Promise.resolve(),syncApplicationControls(){},$:()=>control,
+  const control={},previous={id:'previous'},state={manifest:{cases:[previous]}},deps={state,initialStudy:previous,routingHelp:{enter(){}},mapReady:Promise.resolve(),syncApplicationControls(){},$:()=>control,
     map:{once:(_event,fn)=>fn()},localStorage:{getItem:()=> 'previous'},visibleCases:()=>state.manifest.cases,save(){},showEmptyStudy(){assert.fail('A saved study exists');},
     selectCase:async()=>{await new Promise(resolve=>{finish=resolve;});loaded=true;},
     studyEditor:{async start(){enabled=true;},async open(){assert.fail('No automatic draft with an existing study');}}};
@@ -90,7 +90,10 @@ test('the study selector identifies the preparing study and keeps old study acti
   assert.equal($('draft-study-picker').hidden,false);assert.deepEqual($('draft-case-select').children.map(option=>option.value),['','old']);
   assert.equal($('edit-study-area').disabled,true);assert.equal($('delete-study').disabled,true);
   state.preparingStudy=null;renderCaseOptions();assert.equal($('case-select').value,'old');
-  assert.equal($('case-select').children.length,1);assert.equal($('edit-study-area').disabled,false);
+  assert.deepEqual($('case-select').children.map(option=>option.value),['','old']);assert.equal($('edit-study-area').disabled,false);
+  state.c=null;renderCaseOptions();assert.equal($('case-select').value,'');
+  assert.equal($('case-select').children[0].textContent,'Choose an existing study');
+  assert.equal($('case-select').disabled,false);assert.equal($('delete-study').disabled,true);assert.equal($('edit-study-area').disabled,true);
 });
 
 test('background terrain expansion never replaces the selected study name',()=>{
@@ -105,7 +108,7 @@ test('background terrain expansion never replaces the selected study name',()=>{
 
 test('switching studies leaves preparation without restoring the old terrain first',async()=>{
   const order=[],control={};
-  const {switchStudy}=functions(['switchStudy'],{state:{newStudyFromMap:true},visibleCases:()=>[{id:'other'}],$:()=>control,
+  const {switchStudy}=functions(['switchStudy'],{accountAutosave:{flush(){}},state:{newStudyFromMap:true},visibleCases:()=>[{id:'other'}],$:()=>control,
     studyEditor:{previewing:true,async close(options){order.push(['close',options]);}},selectCase:async id=>order.push(['select',id])});
   await switchStudy('preparing:new');assert.deepEqual(order,[]);
   await switchStudy('other');assert.deepEqual(order,[['close',{restore:false}],['select','other']]);assert.equal(control.value,'other');
@@ -121,14 +124,14 @@ test('a completed study cannot override navigation while its library refresh is 
   assert.equal(control.value,'completed');assert.deepEqual(opened,['completed']);
 });
 
-test('Canadian studies and Australian studies cache their own basemap styles',async()=>{
+test('Automatic studies in Canada and Australia reuse the combined basemap',async()=>{
   const {studyBasemapProvider}=await import('../tools/route-review/study-map.mjs'),requests=[];
   const {loadBasemap}=functions(['routingBasemapProvider','loadBasemap'],{state:{manifest:{application:{qtopo:true}}},$:id=>({value:id==='routing-map-source'?'auto':'default'}),studyBasemapProvider,map:null,overlayCatalog:null,
     baseStyles:new Map(),fetch:async url=>{requests.push(url);return {ok:true,json:async()=>({url})};},providerFor:async()=>null});
-  assert.equal((await loadBasemap([-115.57,51.18])).url,'/styles/default/canada.json');
+  assert.equal((await loadBasemap([-115.57,51.18])).url,'/styles/default/auto.json');
   assert.equal((await loadBasemap([152,-28])).url,'/styles/default/auto.json');
   await loadBasemap([-123,50]);
-  assert.deepEqual(requests,['/styles/default/canada.json','/styles/default/auto.json']);
+  assert.deepEqual(requests,['/styles/default/auto.json']);
 });
 
 test('explicit routing map sources persist across areas and native raster maps use their supplied tile recipe',async()=>{
@@ -175,7 +178,7 @@ test('routing copy actions use the selected provider and suppress baked-raster h
   renderBasemapCopyButtons();await $('routing-copy-basemap').onclick();await $('routing-copy-computed-shade').onclick();
   assert.deepEqual(copied,['https://map.test/raster/default/world/{z}/{x}/{y}.png','https://map.test/ready/default-computed-hillshade/world/{z}/{x}/{y}.png']);
   $('routing-map-source').value='auto';await $('routing-copy-unshaded').onclick();
-  assert.equal(copied.at(-1),'https://map.test/raster/default-no-hillshade/canada/{z}/{x}/{y}.png');
+  assert.equal(copied.at(-1),profile.rasterNoHillshade);
   $('routing-map-source').value='nsw-topo';renderBasemapCopyButtons();await $('routing-copy-basemap').onclick();
   assert.equal(copied.at(-1),raster.raster);assert.equal($('routing-basemap').disabled,true);
   for(const id of ['routing-copy-unshaded','routing-copy-vector-shade','routing-copy-computed-shade'])assert.equal($(id).hidden,true);
@@ -975,7 +978,7 @@ test('Map entry opens a blank study without selecting or downloading the previou
   const tail=source.slice(source.indexOf("  await mapReady;"),source.lastIndexOf('\n}\nstart().catch'));
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
   const state={newStudyFromMap:true,manifest:{cases:[{id:'previous'}]}},events=[];
-  const deps={state,mapReady:Promise.resolve(),syncApplicationControls(){},$:()=>({}),map:{once:(_event,fn)=>fn()},localStorage:{getItem:()=> 'previous'},visibleCases:()=>state.manifest.cases,save(){},
+  const deps={state,initialStudy:null,routingHelp:{enter(){}},mapReady:Promise.resolve(),syncApplicationControls(){},$:()=>({}),map:{once:(_event,fn)=>fn()},localStorage:{getItem:()=> 'previous'},visibleCases:()=>state.manifest.cases,save(){},
     showEmptyStudy(){events.push('empty');},selectCase(){assert.fail('No saved-study download on Map entry');},
     location:new URL('https://map.example/routing/?new=1&view=152,-28,12,0,0'),history:{replaceState(_state,_title,url){events.push(url);}},
     studyEditor:{active:false,async start(){events.push('enabled');},async open(){this.active=true;events.push('draft');}}};
@@ -1000,7 +1003,7 @@ test('Cancel from a Map-entered draft uses shared navigation without restoring o
 test('shared mode changes preserve loaded study data and camera, and Map-to-Routing opens a blank draft',async()=>{
   const data={sample:'loaded DEM',satellite:'computed raster'},state={applicationMode:'routing',ready:true,data},calls=[];
   const editor={previewing:false,async open(){this.previewing=true;calls.push('new draft');},async close(options){this.previewing=false;calls.push(['close',options]);}};
-  const {setApplicationMode}=functions(['setApplicationMode'],{state,map:{getCanvas:()=>({style:{}})},applyMapOverlays(){},studyEditor:editor,sidebarTabs:{active:'routing'},
+  const {setApplicationMode}=functions(['setApplicationMode'],{state,applyBasemapRegionView(){},routingBasemapProvider:()=>null,routingHelp:{enter(){}},map:{getCanvas:()=>({style:{}})},applyMapOverlays(){},studyEditor:editor,sidebarTabs:{active:'routing'},
     routingLayout:{openProfile:()=>calls.push('open profile')},
     studyMap:{setOutside:(...args)=>calls.push(['outside',...args])},studyContextView:{clear(){}},profileMarkers:[],pendingRouteAnimation:{setPending(){}},
     syncApplicationControls:()=>calls.push('controls'),location:new URL('https://map.example/routing/?new=1'),history:{replaceState(){}},
@@ -1018,7 +1021,7 @@ test('mode visibility keeps routing sources and imagery alive while hiding route
   const state={applicationMode:'map',ready:true},studyEditor={previewing:false},modeHiddenLayers=new Map();
   const layers=[{id:'base',source:'study-base-world'},{id:'imagery',source:'satellite'},{id:'attempts',source:'attempts'},
     {id:'routing-evidence-satelliteVegetation',source:'routing-evidence-satelliteVegetation'},{id:'water-fill',source:'water'},
-    {id:'study-draft-line',source:'study-draft'}];
+    {id:'study-draft-line',source:'study-draft'},{id:'waypoints',source:'waypoints'},{id:'waypoint-labels',source:'waypoints'},{id:'ends',source:'ends'}];
   const visibility=new Map(layers.map(layer=>[layer.id,'visible'])),sources={base:{},imagery:{},attempts:{}};
   const map={getStyle:()=>({layers,sources}),getLayoutProperty:id=>visibility.get(id),setLayoutProperty:(id,_name,value)=>visibility.set(id,value)};
   const {syncApplicationLayers}=functions(['syncApplicationLayers'],{state,studyEditor,map,modeHiddenLayers,syncStudyContours(){}});
@@ -1026,6 +1029,10 @@ test('mode visibility keeps routing sources and imagery alive while hiding route
   for(const id of ['attempts','routing-evidence-satelliteVegetation','water-fill','study-draft-line'])assert.equal(visibility.get(id),'none');
   state.applicationMode='routing';syncApplicationLayers();assert.equal(visibility.get('attempts'),'visible');assert.equal(visibility.get('study-draft-line'),'none');
   studyEditor.previewing=true;state.ready=false;syncApplicationLayers();assert.equal(visibility.get('attempts'),'none');assert.equal(visibility.get('study-draft-line'),'visible');
+  for(const id of ['waypoints','waypoint-labels','ends'])assert.equal(visibility.get(id),'none','new drafts do not show old route pins');
+  studyEditor.editingArea=true;syncApplicationLayers();
+  for(const id of ['waypoints','waypoint-labels','ends'])assert.equal(visibility.get(id),'visible','terrain area edits retain route pins');
+  assert.equal(visibility.get('attempts'),'none');
   assert.equal(map.getStyle().sources,sources,'source objects are never replaced by mode changes');
 });
 
@@ -1050,7 +1057,7 @@ test('intermittent-water inputs gate routing independently, retain empty coverag
   const {excludeUnavailableConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
   const data={preferenceRevision:0,cacheBytes:0},state={c:{water:{},bounds:[0,0,1,1]},data,ready:true,review:{routing:routingSettings({...routingSettings(),useTrails:false})},manifest:{application:{qtopo:true}}};
   const requests=[],warnings=[];let finish,fail,trims=0;
-  const view=functions(['loadRoutePreferences','preferenceMessage','routingConsiderationAvailability','enforceRoutingAvailability'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'canada',fetchIntermittentWater:(bounds,provider)=>{requests.push({bounds,provider});return new Promise((resolve,reject)=>{finish=resolve;fail=reject;});},
+  const view=functions(['loadRoutePreferences','preferenceMessage','routingConsiderationAvailability','enforceRoutingAvailability'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'canada',loadOptionalIntermittentWater:(bounds,provider)=>{requests.push({bounds,provider});return new Promise((resolve,reject)=>{finish=resolve;fail=reject;});},
     fetchTrails:()=>assert.fail('trails are off'),fetchVegetation:()=>assert.fail('vegetation is off'),loadCopernicusInput(){},copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,overlayControls:{value:{}},overlayCatalog:{satelliteSources:[]},overlayCatalogFailed:false,
     excludeUnavailableConsiderations,save(){},notice:message=>warnings.push(message),trimDataCache(){trims++;},renderWeightControls(){},updateAttempts(){},renderAttempts(){}});
   assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading tidal areas/);
@@ -1063,7 +1070,9 @@ test('intermittent-water inputs gate routing independently, retain empty coverag
   assert.equal(data.intermittentWaterStatus,'ready');assert.equal(data.cacheBytes,40);assert.equal(trims,1,'late polygon completion enforces the retained-study memory budget');assert.equal(view.loadRoutePreferences(),true);
   state.review.routing.weights.intermittentWater=45;state.review.routing.intermittentWaterBufferMeters=50;
   assert.equal(view.loadRoutePreferences(),true);assert.equal(requests.length,2,'weights and margins reuse source coverage');
-  data.routingProvider='qld';assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useIntermittentWater,false);assert.match(warnings.at(-1),/Tidal areas switched off.*Canadian/);
+  data.routingProvider='qld';assert.equal(view.enforceRoutingAvailability(),false);assert.equal(state.review.routing.useIntermittentWater,true);
+  data.routingProvider='nsw';assert.equal(view.routingConsiderationAvailability().vegetation.available,false);assert.equal(view.routingConsiderationAvailability().intermittentWater.available,true);
+  data.routingProvider='vic';assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useIntermittentWater,false);assert.match(warnings.at(-1),/Tidal areas switched off/);
 });
 
 test('route-ready labels do not advertise intermittent water without verified available inputs',async()=>{
@@ -1074,4 +1083,19 @@ test('route-ready labels do not advertise intermittent water without verified av
   const result={status:'ok',metrics:{length:1000,cost:1000},assumptions:{intermittentWater:{enabled:true,available:false}}};
   renderRouteStatus(result,false);assert.doesNotMatch($('route-status-message').textContent,/tidal areas/);
   result.assumptions.intermittentWater.available=true;renderRouteStatus(result,false);assert.match($('route-status-message').textContent,/tidal areas/);
+});
+
+test('map notices keep full text for copy and dismiss after five seconds',async()=>{
+  let callback,delay,cancelled=0,copied;
+  const nodes={'notice-close':{},notice:{hidden:true,classList:{toggle(){}}},'notice-message':{textContent:''},'notice-copy':{setAttribute(){}}};
+  const {notice}=functions(['notice'],{$:id=>nodes[id],noticeTimer:undefined,positionNotice(){},navigator:{clipboard:{async writeText(text){copied=text;}}},
+    setTimeout(fn,ms){callback=fn;delay=ms;return 1;},clearTimeout(){cancelled++;}});
+  notice('Map error: https://example.test/long/path',true);
+  assert.equal(nodes['notice-message'].textContent,'Map error: https://example.test/long/path');
+  assert.equal(nodes.notice.hidden,false);assert.equal(delay,5000);
+  await nodes['notice-copy'].onclick();assert.equal(copied,nodes['notice-message'].textContent);
+  const previous=cancelled;notice(nodes['notice-message'].textContent,true);
+  assert.equal(cancelled,previous,'repeated identical tile errors cannot extend the timeout');
+  callback();assert.equal(nodes.notice.hidden,true);assert.equal(nodes['notice-message'].textContent,'');
+  notice('Another error',true);nodes['notice-close'].onclick();assert.equal(nodes.notice.hidden,true);
 });

@@ -4,6 +4,25 @@ import { recordingParts } from './core.mjs';
 import { automaticStudyBounds, includeRouteInBounds, validateStudyBounds, studyBoundsSize } from './study-bounds.mjs';
 import { studyElevationPlan } from './study-elevation.mjs';
 
+// A direct account-study link is intentional. Last-used or first-study
+// fallback is limited to the standalone terrain review.
+export function initialRoutingStudy(cases,{mode,newStudy,integrated,savedCaseId,preferredId}={}) {
+  if(mode==='map'||newStudy)return null;
+  if(savedCaseId)return cases.find(c=>c.id===savedCaseId)||null;
+  if(integrated)return null;
+  return cases.find(c=>c.id===preferredId)||cases[0]||null;
+}
+
+// The timeout also lets background tabs finish when animation frames are
+// paused. On screen, two frames allow the loading indicator to paint first.
+export function waitForStudyLoadingPaint(frame=globalThis.requestAnimationFrame?.bind(globalThis)) {
+  if(typeof frame!=='function')return Promise.resolve();
+  return new Promise(resolve=>{
+    const timeout=setTimeout(resolve,100);
+    frame(()=>frame(()=>{clearTimeout(timeout);resolve();}));
+  });
+}
+
 export function parseStudyCoordinate(text) {
   const values=String(text).trim().replaceAll('−','-').split(/[\s,]+/).filter(Boolean).map(Number);
   if(values.length!==2||!values.every(Number.isFinite)||Math.abs(values[0])>=85.051129||Math.abs(values[1])>180)
@@ -411,7 +430,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   }
   $('study-refresh-sources').onclick=async()=>{
     if(!active||busy||!areaContext||!enabled)return;
-    if(!window.confirm('Refresh mapped water and glacier source tiles for the saved study area? Unsaved area or source edits will not be applied.'))return;
+    if(!window.confirm('Refresh basemap tiles for the saved study area? Unsaved area or source edits will not be applied.'))return;
     const request={caseId:areaContext.request.caseId,segments:structuredClone(areaContext.request.segments),refreshSources:true};
     const selection=selectionRevision,current=()=>selection===selectionRevision&&active;
     busy=true;setError('');renderDraft();
@@ -467,7 +486,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       await close({job:created.job||created});$('study-jobs').open=true;await refresh();
     }catch(error){if(current()){setError(error.message);onPreparation(null);}}finally{busy=false;renderDraft();}
   };
-  return {start:refresh,open,openArea:area=>open(null,null,area),changeBounds,get active(){return active;},get previewing(){return active||preparing;},pick,move:(index,point)=>edit({type:'move',index,point}),close,
+  return {start:refresh,open,openArea:area=>open(null,null,area),changeBounds,get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,
     prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }

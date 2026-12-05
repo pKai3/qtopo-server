@@ -3,7 +3,7 @@ import {createCostPlotControls} from './cost-plots.mjs';
 
 const sources={
   water:{flag:'useWater',label:'Mapped water',availability:'water',display:'water'},
-  intermittentWater:{flag:'useIntermittentWater',label:'Tidal areas',availability:'intermittentWater',display:'intermittentWater'},
+  intermittentWater:{flag:'useIntermittentWater',label:'Wetlands & tidal areas',availability:'intermittentWater',display:'intermittentWater'},
   streamCrossings:{flag:'useStreamCrossings',label:'Stream crossings',availability:'streams',display:'streams'},
   vegetation:{flag:'useVegetation',label:'Mapped vegetation',availability:'vegetation',display:'vegetation'},
   copernicusSnow:{flag:'useCopernicusSnow',label:'Satellite snow / ice',availability:'satellite',display:'satelliteSnow'},
@@ -31,7 +31,7 @@ export function excludeUnavailableConsiderations(value,availability={}) {
     warnings:[...groups.values()].map(({labels,hint})=>`${labels.join(', ')} switched off. ${hint}`)};
 }
 const fieldGroups=[
-  {id:'water',label:'Water & glaciers',fields:['water','copernicusWater','glaciers','copernicusSnow','intermittentWater','streamCrossings']},
+  {id:'water',label:'Water & glaciers',fields:['water','intermittentWater','streamCrossings','glaciers','copernicusWater','copernicusSnow']},
   {id:'vegetation',label:'Vegetation',fields:['vegetation','copernicusVegetation']},
   {id:'activity',label:'Trails & activity',fields:['trailCost','heatmapCost'],details:['leaveTrail','leaveHeatmap','heatmapCenter']},
   {id:'terrain',label:'Terrain',fields:['distance','ascent','descent','crossSlope','spur','gully','steepGrade']},
@@ -198,7 +198,13 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     };
     section.append(summary,grid);container.append(section);
     for(const node of sections[group.id]||[])if(node)grid.append(node);
-    for(const key of group.fields)addField(grid,key);
+    for(const key of group.fields){
+      if(group.id==='water'&&key==='copernicusWater'){
+        const divider=element('p','consideration-satellite-divider');
+        divider.textContent='Satellite';grid.append(divider);
+      }
+      addField(grid,key);
+    }
     if(group.id==='terrain'&&smoothing){grid.append(smoothing);smoothing.className+=' has-cost-plot';plots.add(smoothing,'smoothing','Smooth route bends');}
     if(group.details) {
       const details=element('details','consideration-details'),summary=element('summary'),detailGrid=element('div','consideration-grid');

@@ -7,6 +7,6 @@ self.onmessage=async({data})=>{
       canvas.getContext('2d').putImageData(new ImageData(pixels,result.width,result.height),0,0);
       images[key]=await canvas.convertToBlob({type:'image/png'});
     }
-    const {pixels,...metadata}=result;self.postMessage({...metadata,images});
+    const {pixels,...metadata}=result;self.postMessage({...metadata,images},Object.values(metadata.probe).map(grid=>grid.buffer));
   }catch(error){self.postMessage({error:error.message});}
 };

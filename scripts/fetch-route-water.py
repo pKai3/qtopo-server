@@ -901,9 +901,9 @@ def cached_or_fetch(bounds,provider_id,cache_dir,progress,guard,*,pinned=None,re
             continue
     if candidates:
         _,source,meta=min(candidates,key=lambda item:item[0])
-        progress('water','Reusing complete cached water coverage…',downloadedBytes=0,**ready_tile_progress(meta))
+        progress('water','Reusing cached basemap tiles…',downloadedBytes=0,**ready_tile_progress(meta))
         return source,meta
-    if required_proof is not None:raise WaterError('Fresh mapped glacier inputs could not be matched to the checked water tiles')
+    if required_proof is not None:raise WaterError('Extracted glacier inputs could not be matched to the checked basemap tiles')
     # Keep the existing no-option API for non-study callers and test fixtures.
     if pinned:return fetch_cache(bounds,provider_id,cache_dir,progress,guard,pinned=pinned)
     return fetch_cache(bounds,provider_id,cache_dir,progress,guard)
@@ -970,7 +970,7 @@ def ensure_water(case,case_dir,cache_dir,progress=None,guard=None,*,pinned=None,
             if len(collection['features'])!=existing.get('featureCount'):
                 raise WaterError('Existing mapped water feature count does not match its provenance')
             if existing['coverageBounds']==bounds:
-                progress('water','Reusing verified prepared water polygons…',downloadedBytes=0,**ready_tile_progress(existing))
+                progress('water','Reusing verified basemap data…',downloadedBytes=0,**ready_tile_progress(existing))
                 result=copy.deepcopy(case);result.pop('waterCoverage',None)
                 return result
     provider_id=provider_for(case)
