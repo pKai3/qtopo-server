@@ -504,3 +504,29 @@ unknown costs are never replaced with zero.
 See [the implementation plan](IMPLEMENTATION_PLAN.md) for persistent multiple
 routes, linked/copied anchors and waypoints, drawn-route scoring, and GPS import
 with approved study-boundary expansion. Those are planned follow-up features.
+
+### Experimental v20 ridge preprocessor (offline only)
+
+`createV20HeatmapSampler` in `heatmap-v20.mjs` accepts the normal zoom-15,
+512 px grayscale heat buffer. It keeps raw evidence separate from geometric
+membership and a monotone travel score. Road-masked pixels contribute neither.
+Crossings do not force a tangent; nearby parallel arms do not boost their
+intervening saddle. Each sampler uses a fixed memo of about 576 KiB.
+The module is not used by the live routing worker or the Processed overlay.
+
+Use `test/heatmap-v20.test.js` in the Node 24 test container for synthetic
+crossings, shoulders, gaps, blobs, seams and exclusion masks. To reproduce
+a saved-study ablation, use the same cached heat buffer, elevation grid,
+endpoints and review settings. Sample the fine-grid reference at roughly
+0.25 m ground spacing for recognized length and mean utility. In the
+coarse ablation swap the sampler without changing the rest of the solver.
+The local Whistler fixture used v20 Run, with lattice requests of 1.5 m
+reference and 4 m coarse, Strava multiplier 0.05, departure 400 and centre 6.
+
+Coverage increased from 246.2 m to 436.8 m of a 460.6 m reference. This is
+one reference trace, not a general precision or recall estimate. The coarse
+solve still cut the switchback: 166.1 m with this sampler, 163.6 m with the
+raw-strength control, and 184.7 m with the legacy width filter applied to
+v20 experimentally. Median of three local timings: 0.665 s, 0.459 s and
+1.212 s, respectively. Leave live behavior unchanged. Do not commit the
+private study inputs or provider data.
