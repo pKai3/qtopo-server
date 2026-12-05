@@ -1,7 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {gzipSync}=require('node:zlib');
-const {decodeStreams}=require('../lib/routing-streams');
+const {decodeStreams,planStreamTiles}=require('../lib/routing-streams');
 const R=6378137,ll=(x,y)=>[x/R*180/Math.PI,Math.atan(Math.sinh(y/R))*180/Math.PI];
 const lines=(...coordinates)=>({type:'FeatureCollection',features:coordinates.map(line=>({type:'Feature',properties:{kind:'stream'},geometry:{type:'LineString',coordinates:line.map(p=>ll(...p))}}))});
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
@@ -49,7 +49,7 @@ test('crossing count is independent of stream vertices, duplicate tiles, directi
 
 test('stream loading validates plans, preserves exact geometry, deduplicates tiles and reports progress',async t=>{
   const {fetchStreams}=await import('../tools/route-review/streams.mjs'),calls=[],progress=[],feature=lines([[0,-10],[0,10]]).features[0];
-  t.mock.method(global,'fetch',async url=>{calls.push(url);return Response.json(url.includes('/plan?')?{tiles:[{z:13,x:4096,y:4096},{z:13,x:4096,y:4097}]}:{type:'FeatureCollection',features:[feature]});});
+  t.mock.method(global,'fetch',async url=>{calls.push(url);return Response.json(url.includes('/plan?')?{tiles:[{z:12,x:2048,y:2048},{z:12,x:2048,y:2049}]}:{type:'FeatureCollection',features:[feature]});});
   const loaded=await fetchStreams([0,-.01,.01,0],'canada',{onProgress:(done,total)=>progress.push([done,total])});
   assert.deepEqual(loaded.features,[feature]);assert.equal(calls.length,3);assert.deepEqual(progress.at(-1),[2,2]);assert.ok(calls.every(url=>url.startsWith('/api/routing/streams/canada/')));
   await assert.rejects(()=>fetchStreams([0,0,1,1],'world'),/unavailable/);
@@ -159,7 +159,7 @@ test('crossing repricing agrees across required stops and parallel leg assembly'
 test('stream fetch rejects invalid or oversized geometry before retaining it for worker clones',async t=>{
   const {fetchStreams}=await import('../tools/route-review/streams.mjs');
   for(const geometry of [{type:'Polygon',coordinates:[]},{type:'LineString',coordinates:[[-179,84],[179,-84]]}]){
-    t.mock.method(global,'fetch',async url=>Response.json(url.includes('/plan?')?{tiles:[{z:13,x:4096,y:4096}]}:{type:'FeatureCollection',features:[{geometry}]}));
+    t.mock.method(global,'fetch',async url=>Response.json(url.includes('/plan?')?{tiles:[{z:12,x:2048,y:2048}]}:{type:'FeatureCollection',features:[{geometry}]}));
     await assert.rejects(()=>fetchStreams([0,-.01,.01,0],'canada'),/Stream geometry must|Oversized mapped stream/);
   }
 });
@@ -172,4 +172,12 @@ test('real parallel route workers reprice stream crossings through their shared 
   const plan={caseId:'parallel-streams',grid:s.grid,buffer:s.buffer,settings,streams,sections:[{id:'route',start,waypoints:[waypoint],end:ll(225,-460)}]};
   queue.update(plan);const same=await completed(queue,'route');assert.equal(same.metrics.streamCrossings,0);assert.equal(same.assumptions.execution.workers,2);
   queue.update({...plan,sections:[{...plan.sections[0],end:ll(665,-460)}]});const across=await completed(queue,'route');assert.equal(across.metrics.streamCrossings,1);assert.equal(across.metrics.breakdown.streamCrossings,100);
+});
+
+test('Canadian stream plans request exact zoom 12, keeping Australian trail-detail behavior unchanged',async()=>{
+  const bounds=[-126.16,51.98,-126.15,51.99],canada={id:'canada',tileMap:'test'},seen=[];
+  const plan=await planStreamTiles(bounds,canada,(_p,t)=>{seen.push(t.z);return t.z;});
+  assert.equal(plan.zoom,12);assert.ok(seen.length&&seen.every(z=>z===12));assert.ok(plan.tiles.every(t=>t.z===12));
+  await assert.rejects(()=>planStreamTiles(bounds,canada,()=>11),/unavailable at zoom 12/);
+  assert.equal((await planStreamTiles([151,-28,151.001,-27.999],{id:'qld'},()=>16)).zoom,16);
 });

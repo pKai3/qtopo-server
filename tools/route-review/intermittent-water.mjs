@@ -31,7 +31,7 @@ export async function fetchIntermittentWater(bounds,provider,{signal,onProgress=
   if(provider!=='canada')throw new Error('Mapped intermittent water is unavailable for this basemap.');
   if(!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||bounds[0]>=bounds[2]||bounds[1]>=bounds[3])throw new Error('Invalid intermittent-water bounds.');
   const controller=new AbortController(),requestSignal=()=>AbortSignal.any([controller.signal,AbortSignal.timeout(30000),...(signal?[signal]:[])]),query=`bounds=${encodeURIComponent(bounds.join(','))}`;
-  const response=await fetchImpl(`/api/routing/intermittent-water/${provider}/plan?${query}`,{signal:requestSignal()});
+  const response=await fetchImpl(`/api/routing/intermittent-water/${provider}/plan?${query}&sourceZoom=12`,{signal:requestSignal()});
   if(!response.ok)throw new Error(response.status===404?'Mapped intermittent water is unavailable for this basemap.':response.status===413?'Intermittent-water coverage is too large for this study. Reduce the terrain area.':'Intermittent-water coverage could not load. Retry or turn off intermittent water.');
   const plan=await response.json();
   if(plan.recipe!==RECIPE||plan.provider!==provider||JSON.stringify(plan.bounds)!==JSON.stringify(bounds)||!Array.isArray(plan.tiles)||!plan.tiles.length||plan.tiles.length>1024||plan.tiles.some(t=>!Number.isInteger(t.z)||t.z<0||t.z>16||!Number.isInteger(t.x)||!Number.isInteger(t.y)||t.x<0||t.y<0||t.x>=2**t.z||t.y>=2**t.z)||new Set(plan.tiles.map(t=>`${t.z}/${t.x}/${t.y}`)).size!==plan.tiles.length)throw new Error('Invalid intermittent-water coverage plan.');

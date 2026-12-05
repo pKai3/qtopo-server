@@ -48,10 +48,15 @@ test('water coverage requires the entire DEM and proof for a genuinely empty que
 
 test('complete decoded-empty Canadian basemap tiles do not trigger repeated water downloads',async()=>{
   const {hasWaterCoverage}=await helpers,{planTiles}=require('../scripts/canada-water-tiles');
-  const bounds=[-116.3,51.44,-116.29,51.45],sha='a'.repeat(64),plan=planTiles(bounds,1,sha);
+  const bounds=[-116.3,51.44,-116.29,51.45],sha='a'.repeat(64),plan=planTiles(bounds,1,sha,16);
   const proof={complete:true,plan,index:{bytes:100,sha256:sha},tiles:plan.tiles.map(t=>({id:t.id,complete:true,bytes:100,sha256:sha,featureCount:0}))};
   const study={...c,bounds,water:{coverageBounds:bounds,featureCount:0,completeQuery:true,tileCoverage:proof}};
   assert.equal(hasWaterCoverage(study),true);
+  let index=1;for(let z=0;z<12;z++)index=Array(4).fill(index);
+  const modern=planTiles(bounds,index,sha);
+  const updated={...study,water:{...study.water,tileCoverage:{...proof,plan:modern,tiles:modern.tiles.map(t=>({id:t.id,complete:true,bytes:100,sha256:sha,featureCount:0}))}}};
+  assert.equal(modern.requestedZoom,12);assert.equal(hasWaterCoverage(updated),true);
+  assert.equal(hasWaterCoverage({...updated,water:{...updated.water,tileCoverage:{...updated.water.tileCoverage,plan:{...modern,requestedZoom:16}}}}),false);
   for(const change of [p=>p.tiles.pop(),p=>p.tiles[0].complete=false,p=>p.tiles[0].sha256='bad',p=>p.index.sha256='b'.repeat(64)]) {
     const broken=structuredClone(study);change(broken.water.tileCoverage);assert.equal(hasWaterCoverage(broken),false);
   }

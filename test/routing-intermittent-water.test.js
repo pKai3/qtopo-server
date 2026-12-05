@@ -26,8 +26,8 @@ test('intermittent extraction selects only Canadian water symbol zero and clips 
 });
 test('optional intermittent-water plans reuse unique native tiles and fail rather than hiding missing coverage',async()=>{
   const bounds=tileBounds({z:16,x:12000,y:20000}),provider={id:'canada',tileMap:true};
-  const plan=await planIntermittentWaterTiles(bounds,provider,()=>14);assert.equal(plan.recipe,RECIPE);assert.equal(plan.tiles.length,1);assert.equal(plan.tiles[0].z,14);
-  await assert.rejects(()=>planIntermittentWaterTiles(bounds,provider,()=>null),/incomplete/);
+  const plan=await planIntermittentWaterTiles(bounds,provider,()=>12);assert.equal(plan.recipe,RECIPE);assert.equal(plan.tiles.length,1);assert.equal(plan.tiles[0].z,12);
+  await assert.rejects(()=>planIntermittentWaterTiles(bounds,provider,()=>null),/unavailable at zoom 12/);
   await assert.rejects(()=>planIntermittentWaterTiles(bounds,{id:'qld'},()=>16),/unavailable/);
   for(const value of [null,'0,,1,1',[0,0,0,1]])assert.throws(()=>intermittentWaterBounds(value),/Invalid/);
   const {fetchIntermittentWater,intermittentWaterInputBytes}=await import('../tools/route-review/intermittent-water.mjs'),progress=[],requests=[];

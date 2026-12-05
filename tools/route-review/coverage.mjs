@@ -19,7 +19,7 @@ export function hasWaterCoverage(c) {
   // while refusing a missing or partial set of published tile records.
   const proof=water?.tileCoverage,plan=proof?.plan;
   const completeTiles=water?.completeQuery===true&&proof?.complete===true&&plan?.provider==='canada-cbmt-water'
-    &&plan.recipe==='cbmt-inland-z16-v1'&&contains(plan.bounds,water.coverageBounds)
+    &&((plan.requestedZoom===12&&plan.recipe==='cbmt-inland-z12-v1')||(plan.requestedZoom===16&&plan.recipe==='cbmt-inland-z16-v1'))&&contains(plan.bounds,water.coverageBounds)
     &&proof.index?.sha256===plan.indexSha256&&/^[a-f0-9]{64}$/.test(plan.indexSha256||'')
     &&Array.isArray(plan.tiles)&&plan.tiles.length>0&&Array.isArray(proof.tiles)&&plan.tiles.length===proof.tiles.length
     &&new Set(proof.tiles.map(tile=>tile.id)).size===plan.tiles.length

@@ -614,6 +614,15 @@ demo route without the owner’s private notes. Existing study demos remain
 separate. Password changes do not remove saved places.
 
 
+### Canadian study hydrography
+New Canadian terrain preparations use zoom-12 source tiles for mapped water
+and glaciers. The separate stream and intermittent-water overlays used in
+routing also request zoom 12. Previously verified zoom-16 study revisions
+remain readable. Expansions reuse overlapping pinned source tiles when they
+match the requested source. **Terrain area & source → Refresh tiles** fetches
+fresh source data for that saved area without changing the study's bounds or
+elevation. None of this changes the browsing map zoom or the DEM resolution.
+
 ## Backroad conditions
 
 Map and Routing can show a display-only **Backroad conditions** layer from

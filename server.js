@@ -772,19 +772,22 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const p=providerFor(req,'vector');
     if(!['qld','nsw','canada'].includes(p.id))throw httpError('Unknown routing stream provider',404);
     if(typeof req.query.bounds!=='string'||req.query.bounds.length>160||!req.query.bounds.split(',').every(value=>value.trim()!==''))throw httpError('Invalid stream bounds',400);
-    const plan=await require('./lib/routing-trails').planTrailTiles(req.query.bounds.split(',').map(Number),p,nativeZoom,{signal});
+    const plan=await require('./lib/routing-streams').planStreamTiles(req.query.bounds.split(',').map(Number),p,nativeZoom,{signal});
     signal.throwIfAborted();headers(res,3600);res.json(plan);
   }));
   if(routeReview)app.get('/api/routing/streams/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
     if(Object.keys(req.query).length)throw httpError('Invalid stream tile options',400);
     const p=providerFor(req,'vector');if(!['qld','nsw','canada'].includes(p.id))throw httpError('Unknown routing stream provider',404);let tile=coordinates(req,p);
-    if(tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid routing stream zoom',400);
+    const maxZoom=require('./lib/routing-streams').streamZoom(p);
+    if(tile.z>maxZoom||(p.id==='canada'&&tile.z!==maxZoom)||(!p.tileMap&&tile.z!==maxZoom))throw httpError('Invalid routing stream zoom',400);
     if(p.tileMap) {
       const z=await nativeZoom(p,tile);signal.throwIfAborted();
+      if(p.id==='canada'&&z!==maxZoom)throw httpError('Canadian stream coverage changed; reload and retry',409);
       if(z===null)return res.json({type:'FeatureCollection',features:[]});
       if(z<tile.z)tile={z,x:Math.floor(tile.x/2**(tile.z-z)),y:Math.floor(tile.y/2**(tile.z-z))};
     }
     const result=await vectorTile(p,tile);signal.throwIfAborted();
+    if(result.empty&&p.id==='canada')throw httpError('Mapped stream source tile is unavailable',422);
     const data=result.empty?{type:'FeatureCollection',features:[]}:await require('./lib/routing-streams').decodeStreams(await fs.readFile(result.path),p.id,tile);
     signal.throwIfAborted();headers(res,result.empty?Math.floor(config.emptyTTL/1000):3600);res.json(data);
   }));
@@ -797,7 +800,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const p=providerFor(req,'vector'),tile=coordinates(req,p),{intermittentWaterBounds,decodeIntermittentWater}=require('./lib/routing-intermittent-water');
     if(p.id!=='canada')throw httpError('Mapped intermittent water is unavailable for this basemap',404);
     const bounds=intermittentWaterBounds(req.query.bounds);
-    if(tile.z>16)throw httpError('Invalid intermittent-water zoom',400);
+    if(tile.z!==require('./lib/routing-streams').CANADA_WATER_ZOOM)throw httpError('Invalid intermittent-water zoom',400);
     if(await nativeZoom(p,tile)!==tile.z)throw httpError('Intermittent-water coverage changed; reload and retry',409);
     const result=await vectorTile(p,tile);signal.throwIfAborted();
     if(result.empty)throw httpError('Mapped intermittent-water tile is unavailable',422);
