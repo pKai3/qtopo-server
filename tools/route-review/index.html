@@ -17,6 +17,7 @@
 <body class="routing-page">
   <div id="map-toolbar" class="map-toolbar">
     <nav id="qtopo-navigation" class="app-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/routing/" aria-current="page">Routing</a><a href="/status">Status</a><a href="/account/" hidden data-account-link>Sign in</a></nav>
+    <button type="button" id="saved-places" class="saved-places-button" hidden>Saved</button>
     <div id="map-search-shell" class="map-search-shell">
       <form id="map-search" class="map-search-panel" role="search">
         <div class="map-search-fields">
@@ -282,6 +283,22 @@
   <button id="elevation-panel-toggle" type="button" aria-controls="elevation-panel" aria-expanded="true" aria-label="Hide elevation profile" title="Hide elevation profile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg></button>
   <button id="map-panel-toggle" type="button" aria-controls="map-panel" aria-expanded="true" aria-label="Hide map panels" title="Hide map panels"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
   <button id="map-fullscreen-toggle" type="button" aria-pressed="false" aria-label="Enter fullscreen" title="Enter fullscreen"><svg class="fullscreen-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg><svg class="fullscreen-exit" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3m13 5h-5V3M8 21v-5H3m13 5v-5h5"/></svg></button>
+  <dialog id="saved-dialog" aria-labelledby="saved-title">
+    <h2 id="saved-title">Saved routes and waypoints</h2>
+    <p id="saved-status" class="fine" role="status"></p>
+    <div class="dialog-actions"><button type="button" id="saved-pick">Pick waypoint on map</button><button type="button" id="saved-current-route">Save selected route</button><button type="button" id="saved-clear-route" hidden>Hide saved route</button></div>
+    <label class="compact-check"><input type="checkbox" id="saved-show-pins" checked> Show saved waypoints on map</label>
+    <form id="saved-edit" hidden>
+      <h3 id="saved-edit-title"></h3>
+      <label>Name<input name="name" required maxlength="120"></label>
+      <label id="saved-coordinate-label">Latitude, longitude<input name="coordinate" placeholder="-28.28, 152.69"></label>
+      <label>Notes<textarea name="notes" rows="2" maxlength="1000"></textarea></label>
+      <div class="dialog-actions"><button class="primary" type="submit">Save</button><button id="saved-cancel-edit" type="button">Cancel</button></div>
+    </form>
+    <h3>Waypoints</h3><ul id="saved-waypoints" class="saved-items"></ul>
+    <h3>Routes</h3><ul id="saved-routes" class="saved-items"></ul>
+    <form method="dialog" class="dialog-actions"><button>Close</button></form>
+  </dialog>
   <dialog id="export-dialog" aria-labelledby="export-title">
     <h2 id="export-title">Export review</h2><p class="muted">Download the file, or copy its contents if your browser does not save downloads.</p>
     <label class="sr-only" for="export-content">Export contents</label><textarea id="export-content" rows="12" readonly spellcheck="false"></textarea>

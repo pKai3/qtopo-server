@@ -11,6 +11,7 @@ import {fetchIntermittentWater} from './intermittent-water.mjs';
 import {fetchVegetation} from './vegetation.mjs';
 import {fetchHeatmap,HEATMAP_ZOOM} from './heatmap.mjs';
 import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
+import {attachSavedPlaces} from './saved-places.mjs';
 import { reviewPath } from './urls.mjs';
 import {createStudyCacheTracker,studyCacheFetch} from './study-cache.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
@@ -66,6 +67,7 @@ const cache = new Map();
 const deletedStudyIds=new Set();
 const baseStyles=new Map();
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey,pendingRouteAnimation,applicationNavigation,sharedMapExtras,studyCacheTracker;
+let savedPlaces;
 let overlays,backroads,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
 const layerOpacities={},originalOpacities=new Map();
 let studyMap,studyContextView,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
@@ -1589,13 +1591,22 @@ $('search-grid').onchange=event=>{
 };
 $('search-grid-auto').onclick=()=>{ $('search-grid').setCustomValidity('');applyRoutingSettings({...state.review.routing,latticeSpacingMetres:null}); };
 $('reset-weights').onclick=()=>applyRoutingSettings();
-$('export-attempt').onclick=()=>{
-  const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return;
-  try {
+function proposedRouteSnapshot(){
+  const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return null;
+
     const route={name:`${s.name} — Proposed Route`,notes:[s.notes,`Required stops: ${s.waypoints.map(w=>w.name).join(' → ')||'none'}. Provisional terrain routing with optional mapped trails and heatmap preferences; optional satellite vegetation and water indications are not passability validation.`,...routeWarningMessages(result,s.waypoints.length),`Routing settings: ${JSON.stringify(state.review.routing)}`,satelliteRoutingEnabled(state.review.routing)&&state.data.copernicus?`Satellite inputs: ${JSON.stringify(state.data.copernicus.provenance)}`:''].filter(Boolean).join('\n'),points:result.points};
-    showExport(`${state.c.id}-proposed-route.gpx`,routeGpx(route,state.data.sample,`Proposed route from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[],anchorEscapes:result.anchorEscapes||[]}),'application/gpx+xml');
-  } catch(error){notice(error.message,true,true);}
+  return {name:route.name,gpx:routeGpx(route,state.data.sample,`Proposed route from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[],anchorEscapes:result.anchorEscapes||[]})};
+}
+$('export-attempt').onclick=()=>{
+  try { const snapshot=proposedRouteSnapshot();if(snapshot)showExport(`${state.c.id}-proposed-route.gpx`,snapshot.gpx,'application/gpx+xml'); }
+  catch(error){notice(error.message,true,true);}
 };
+function selectedRouteSnapshot(){
+  if(!state.ready||state.applicationMode!=='routing')return null;
+  const route=alternative();
+  if(route?.points.length>=2)return {name:route.name||'Drawn alternative',gpx:routeGpx(route,state.data.sample)};
+  return proposedRouteSnapshot();
+}
 $('remove-section').onclick=()=>{const s=section();if(!s||(isEndpointCase(state.c)&&currentEntry().segments.length===1))return;checkpoint();currentEntry().segments=currentEntry().segments.filter(item=>item.id!==s.id);state.selected=defaultSelection();state.picking=null;changed();};
 $('export-sections').onclick=()=>{try{showExport(`${state.c.id}-selected-sections.gpx`,selectedGpx(currentEntry(),state.data.recording),'application/gpx+xml');}catch(error){notice(error.message,true,true);}};
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.picking){state.picking=null;notice('');renderGeometry();}});
@@ -1752,13 +1763,13 @@ function removeWaypoint(id) {
   else s.waypoints=s.waypoints.filter(w=>w.id!==id);
   changed();notice(`Waypoint ${index+1} removed`,false,2200);
 }
-function addSmartWaypoint(point,positionMode='free') {
+function addSmartWaypoint(point,positionMode='free',savedName=null) {
     const s=section();if(!s||s.waypoints.length>=20)return;
     const base={id:reviewId(),name:`Stop ${s.waypoints.length+1}`,point};
     const waypoint=positionMode==='gpx'?snapWaypointToGpx(base,point,state.data.recording,s):freeWaypoint(base,point);
     if(!waypoint)return notice('This section has no continuous GPX segment to snap to. Choose Free or another section.',true);
     const index=smartWaypointIndex(waypoint.point,sectionEndpoints(state.c,s,state.data.recording),s.waypoints);
-    waypoint.name=`Stop ${index+1}`;
+    waypoint.name=savedName||`Stop ${index+1}`;
     checkpoint();s.waypoints.splice(index,0,waypoint);
     lastWaypointPlacement=performance.now();
     state.picking=null;changed();notice(`Waypoint ${index+1} added`,false,2200);
@@ -1937,7 +1948,17 @@ async function start() {
     if(!studyEditor.active)routingLayout.beginMapInteraction();
   }});
   map.on('error',e=>{if(e.sourceId!=='strava-heatmap'&&e.sourceId!==BACKROAD_SOURCE)notice(`Map error: ${e.error?.message||'Could not render terrain'}`,true);});
+  savedPlaces=attachSavedPlaces({map,onNotice:notice,parseCoordinate:parseStudyCoordinate,routeSnapshot:selectedRouteSnapshot,
+    canPick:()=>!studyEditor.active&&!state.picking&&!state.drawing&&!drag,
+    canInsert:()=>state.applicationMode==='routing'&&state.ready&&!!section()&&!studyEditor.active&&!state.picking&&!state.drawing,
+    insert:(point,name)=>{
+      if(!section()||section().waypoints.length>=20)throw new Error('This route already has the maximum number of required stops.');
+      if(state.data.sample(point)===null)throw new Error('This waypoint is outside the prepared terrain. Open or extend a study that covers it.');
+      addSmartWaypoint(point,'free',name);
+    },
+  });
   map.on('click',e=>{
+    if(savedPlaces?.pick(e))return;
     if(state.applicationMode==='map'){backroads.click(e);return;}
     // The second click belongs to the double-click gesture, not another edit.
     if(e.originalEvent?.detail>1){e.preventDefault();return;}
@@ -1963,7 +1984,7 @@ async function start() {
     checkpoint();route.points.push(point);changed();
   });
   map.on('dblclick',e=>{
-    if(state.applicationMode!=='routing')return;
+    if(state.applicationMode!=='routing'||savedPlaces?.justPicked())return;
     e.preventDefault();
     if(!state.ready||studyEditor.active||state.picking||state.drawing||drag||suppressClick||performance.now()-lastWaypointPlacement<600)return;
     const point=[e.lngLat.lng,e.lngLat.lat];

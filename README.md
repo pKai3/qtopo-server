@@ -601,6 +601,16 @@ support TLS. Use a send-only credential and verified sender. No inbound mail
 port is required. Without a relay, requests still appear in Manage accounts.
 QTopo does not email applicants or approve requests automatically.
 
+Signed-in users can open **Saved** on the map to place named waypoints, edit
+their notes, and show them as pins. In Routing, saved pins can be copied into
+the selected section as required stops. Save the selected drawn or completed
+proposed route as a private GPX snapshot; show it on the map or download it
+later. A snapshot does not overwrite a study or change a routing calculation,
+and browser-local study drafts are not migrated. Saved places are visible only
+to the signed-in account, persist in its account database, and survive password
+changes. There is no public share link.
+
+
 ## Backroad conditions
 
 Map and Routing can show a display-only **Backroad conditions** layer from
