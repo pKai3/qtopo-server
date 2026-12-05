@@ -34,7 +34,7 @@ test('optional intermittent-water plans reuse unique native tiles and fail rathe
   const collection=await decodeIntermittentWater(await tileFixture(),plan.tiles[0],bounds);
   const result=await fetchIntermittentWater(bounds,'canada',{onProgress:(...args)=>progress.push(args),fetchImpl:async url=>{requests.push(url);return Response.json(url.includes('/plan?')?plan:collection);}});
   assert.deepEqual(result.features,collection.features);assert.equal(result.provenance.complete,true);assert.deepEqual(progress,[[1,1]]);assert.equal(requests.length,2);assert.ok(intermittentWaterInputBytes(result)>0);
-  await assert.rejects(()=>fetchIntermittentWater(bounds,'nsw',{fetchImpl:()=>assert.fail('unsupported sources must not download')}),/unavailable/);
+  await assert.rejects(()=>fetchIntermittentWater(bounds,'qld',{fetchImpl:()=>assert.fail('unsupported sources must not download')}),/unavailable/);
   const malformed={type:'FeatureCollection',features:[{type:'Feature',geometry:{type:'Polygon',coordinates:[[[0,0],[0,1],[1,1],[NaN,0]]]}}]};
   assert.throws(()=>intermittentWaterInputBytes(malformed),/coordinate/);
   await assert.rejects(()=>fetchIntermittentWater(bounds,'canada',{fetchImpl:async url=>Response.json(url.includes('/plan?')?plan:malformed)}),/coordinate/);
@@ -107,4 +107,22 @@ test('unsupported tidal routing skips the network, but Canadian evidence failure
   assert.deepEqual(routingEvidenceRequests({...settings,useIntermittentWater:false},false),[]);
   assert.equal(routingEvidenceRequests(settings,false)[0][0],'intermittentWater');
   await assert.rejects(()=>loadOptionalIntermittentWater(bounds,'canada',{fetchImpl:async()=>new Response(null,{status:502})}),/coverage could not load/);
+});
+
+test('NSW uses only intertidal-flat polygons under the existing tidal routing toggle',async()=>{
+  const tile={z:12,x:3767,y:2459},bounds=tileBounds(tile);
+  const {PbfWriter}=await import('pbf'),writer=new PbfWriter();
+  writer.writeMessage(3,(_,layer)=>{
+    layer.writeStringField(1,'DLSArea');layer.writeVarintField(15,2);layer.writeVarintField(5,4096);layer.writeStringField(3,'_symbol');
+    for(const symbol of [0,1,2,3])layer.writeMessage(4,(_,v)=>v.writeVarintField(4,symbol));
+    for(const symbol of [0,1,2,3])layer.writeMessage(2,(_,f)=>{f.writePackedVarint(2,[0,symbol]);f.writeVarintField(3,3);f.writePackedVarint(4,[9,0,0,26,8192,0,0,8192,8191,0,15]);});
+  });
+  const value=await decodeIntermittentWater(Buffer.from(writer.finish()),tile,bounds,'nsw');
+  assert.equal(value.features.length,1,'inundation, mangroves and reefs are not tidal flats');
+  assert.equal(value.features[0].properties.sourceLayer,'DLSArea');
+  const provider={id:'nsw',tileMap:true},plan=await planIntermittentWaterTiles(bounds,provider,()=>12);
+  assert.deepEqual(plan.sourceLayers,['DLSArea']);
+  await assert.rejects(()=>planIntermittentWaterTiles(bounds,provider,()=>11),/unavailable at zoom 12/);
+  const {loadOptionalIntermittentWater}=await import('../tools/route-review/intermittent-water.mjs');
+  assert.equal((await loadOptionalIntermittentWater(bounds,'nsw',{fetchImpl:async url=>Response.json(url.includes('/plan?')?plan:value)})).provenance.provider,'nsw');
 });

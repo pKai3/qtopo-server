@@ -27,12 +27,13 @@ export function intermittentWaterInputBytes(collection) {
   }
   return vertices*256+entries*16+collection.features.length*512;
 }
+export const supportsTidalRouting=provider=>provider==='canada'||provider==='nsw';
 // Unsupported is not empty evidence and must not be reported as a download failure.
 export function loadOptionalIntermittentWater(bounds,provider,options) {
-  return provider==='canada'?fetchIntermittentWater(bounds,provider,options):null;
+  return supportsTidalRouting(provider)?fetchIntermittentWater(bounds,provider,options):null;
 }
 export async function fetchIntermittentWater(bounds,provider,{signal,onProgress=()=>{},fetchImpl=fetch}={}) {
-  if(provider!=='canada')throw new Error('Mapped intermittent water is unavailable for this basemap.');
+  if(!supportsTidalRouting(provider))throw new Error('Mapped intermittent water is unavailable for this basemap.');
   if(!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||bounds[0]>=bounds[2]||bounds[1]>=bounds[3])throw new Error('Invalid intermittent-water bounds.');
   const controller=new AbortController(),requestSignal=()=>AbortSignal.any([controller.signal,AbortSignal.timeout(30000),...(signal?[signal]:[])]),query=`bounds=${encodeURIComponent(bounds.join(','))}`;
   const response=await fetchImpl(`/api/routing/intermittent-water/${provider}/plan?${query}&sourceZoom=12`,{signal:requestSignal()});

@@ -7,7 +7,7 @@ import {heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysTo
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import {fetchTrails,heatmapRoadBounds} from './trails.mjs';
 import {fetchStreams} from './streams.mjs';
-import {loadOptionalIntermittentWater} from './intermittent-water.mjs';
+import {loadOptionalIntermittentWater,supportsTidalRouting} from './intermittent-water.mjs';
 import {fetchVegetation} from './vegetation.mjs';
 import {fetchHeatmap,HEATMAP_ZOOM} from './heatmap.mjs';
 import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
@@ -1411,7 +1411,7 @@ function routingConsiderationAvailability() {
   const satellitePending=!overlayCatalog||satellite?.pending||satellite?.refreshFailed||satellite?.available===false&&!!satellite.acquisitionUrl;
   return {
     water:{available:c?!!c.water:undefined,hint:'Mapped water data is not available for this study.'},
-    intermittentWater:{available:data?.routingProviderKnown?data.routingProvider==='canada':state.manifest?.application?.qtopo===false?false:undefined,hint:'Tidal areas are only available for the Canadian basemap.'},
+    intermittentWater:{available:data?.routingProviderKnown?supportsTidalRouting(data.routingProvider):state.manifest?.application?.qtopo===false?false:undefined,hint:'This basemap does not supply tidal polygons for routing.'},
     vegetation:{available:supported,hint:'Mapped vegetation is not supported by this study’s basemap.'},
     trails:{available:supported,hint:'Mapped trails are not supported by this study’s basemap.'},
     streams:{available:supported,hint:'Mapped streams are not supported by this study’s basemap.'},

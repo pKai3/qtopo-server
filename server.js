@@ -798,14 +798,15 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     signal.throwIfAborted();headers(res,3600);res.json(plan);
   }));
   if(routeReview)app.get('/api/routing/intermittent-water/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
-    const p=providerFor(req,'vector'),tile=coordinates(req,p),{intermittentWaterBounds,decodeIntermittentWater}=require('./lib/routing-intermittent-water');
-    if(p.id!=='canada')throw httpError('Mapped intermittent water is unavailable for this basemap',404);
+    const p=providerFor(req,'vector'),tile=coordinates(req,p),{intermittentWaterBounds,decodeIntermittentWater,TIDAL_SOURCES}=require('./lib/routing-intermittent-water');
+    const source=TIDAL_SOURCES[p.id];
+    if(!source)throw httpError('Mapped intermittent water is unavailable for this basemap',404);
     const bounds=intermittentWaterBounds(req.query.bounds);
-    if(tile.z!==require('./lib/routing-streams').CANADA_WATER_ZOOM)throw httpError('Invalid intermittent-water zoom',400);
+    if(tile.z!==source.zoom)throw httpError('Invalid intermittent-water zoom',400);
     if(await nativeZoom(p,tile)!==tile.z)throw httpError('Intermittent-water coverage changed; reload and retry',409);
     const result=await vectorTile(p,tile);signal.throwIfAborted();
     if(result.empty)throw httpError('Mapped intermittent-water tile is unavailable',422);
-    const data=await decodeIntermittentWater(await fs.readFile(result.path),tile,bounds);
+    const data=await decodeIntermittentWater(await fs.readFile(result.path),tile,bounds,p.id);
     signal.throwIfAborted();headers(res,3600);res.json(data);
   }));
   if(routeReview)app.get('/api/routing/vegetation/:provider/plan',fileRequest(async(req,res,signal)=>{

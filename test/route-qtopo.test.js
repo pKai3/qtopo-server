@@ -192,7 +192,7 @@ test('roads option reaches extraction and shares the basemap tile cache without 
     layer.writeStringField(1,name);layer.writeVarintField(15,2);layer.writeVarintField(5,4096);
     layer.writeMessage(2,(_,f)=>{f.writeVarintField(3,2);f.writePackedVarint(4,[9,20,40,10,4,6]);});
   });
-  const s=await app(t,{tileBytes:Buffer.from(writer.finish())}),url=s.url+'/api/routing/trails/qld/16/60512/38112.json';
+  const s=await app(t,{tileBytes:Buffer.from(writer.finish())}),url=s.url+'/api/routing/trails/qld/14/15128/9528.json';
   const trail=await(await fetch(url)).json(),roads=await(await fetch(url+'?roads=1')).json();
   assert.deepEqual(trail.features.map(f=>f.properties.sourceLayer),['Paths']);
   assert.deepEqual(roads.features.map(f=>f.properties.sourceLayer),['Paths','Roads (High Detail)']);assert.equal(roads.features[1].properties.kind,'road');
@@ -207,7 +207,7 @@ test('stream routing reads hydrographic centre lines from the shared native base
     layer.writeStringField(1,name);layer.writeVarintField(15,2);layer.writeVarintField(5,4096);
     layer.writeMessage(2,(_,f)=>{f.writeVarintField(3,2);f.writePackedVarint(4,[9,20,40,10,4,6]);});
   });
-  const s=await app(t,{tileBytes:Buffer.from(writer.finish())}),suffix='/qld/16/60512/38112.json';
+  const s=await app(t,{tileBytes:Buffer.from(writer.finish())}),suffix='/qld/14/15128/9528.json';
   await fetch(s.url+'/api/routing/trails'+suffix);
   const response=await fetch(s.url+'/api/routing/streams'+suffix);assert.equal(response.status,200);
   const streams=await response.json();assert.deepEqual(streams.features.map(f=>f.properties.sourceLayer),['Watercourse (Large Scale)']);assert.equal(streams.features[0].properties.kind,'stream');
@@ -228,5 +228,5 @@ test('intermittent-water routing reuses a cached Canadian native tile without ch
   const {z,x,y}=plan.tiles[0];await(await fetch(`${s.url}/vector/canada/${z}/${x}/${y}.pbf?sparse=1`)).arrayBuffer();const before=s.fetches();
   const response=await fetch(`${s.url}/api/routing/intermittent-water/canada/${z}/${x}/${y}.json${query}`);assert.equal(response.status,200);const value=await response.json();assert.equal(value.features.length,1);assert.equal(value.features[0].properties.kind,'intermittent-water');assert.equal(s.fetches(),before,'existing basemap bytes satisfy optional input extraction');
   assert.equal((await fetch(s.url+'/api/routing/intermittent-water/qld/plan'+query)).status,404);
-  assert.equal((await fetch(`${s.url}/api/routing/intermittent-water/canada/14/${x*2}/${y*2}.json${query}`)).status,409,'requests must use the advertised native tile');
+  assert.equal((await fetch(`${s.url}/api/routing/intermittent-water/canada/14/${x*2}/${y*2}.json${query}`)).status,400,'requests must use the advertised source zoom');
 });

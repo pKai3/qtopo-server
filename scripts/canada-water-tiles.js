@@ -133,8 +133,8 @@ function boundGeometry(data,maxFeatures,maxVertices,sourceLayers=SOURCE_LAYERS) 
   }
 }
 async function decodeTile(bytes,tile,{maxFeatures=MAX_FEATURES,maxVertices=MAX_VERTICES,kind='water'}={}) {
-  if(!['water','glaciers','intermittent-water'].includes(kind))throw new Error('Unknown Canadian polygon type');
-  const sourceLayers=kind==='glaciers'?GLACIER_LAYERS:kind==='intermittent-water'?[SOURCE_LAYERS[0]]:SOURCE_LAYERS;
+  if(!['water','glaciers','intermittent-water','nsw-intertidal'].includes(kind))throw new Error('Unknown Canadian polygon type');
+  const sourceLayers=kind==='nsw-intertidal'?['DLSArea']:kind==='glaciers'?GLACIER_LAYERS:kind==='intermittent-water'?[SOURCE_LAYERS[0]]:SOURCE_LAYERS;
   if(bytes.length>MAX_BYTES)throw new Error('Canadian water tile exceeds 16 MiB');
   const data=bytes[0]===31&&bytes[1]===139?gunzipSync(bytes,{maxOutputLength:MAX_INFLATED}):bytes;
   boundGeometry(data,maxFeatures,maxVertices,sourceLayers);
@@ -148,7 +148,8 @@ async function decodeTile(bytes,tile,{maxFeatures=MAX_FEATURES,maxVertices=MAX_V
     sourceExtents[name]=layer.extent;
     for(let i=0;i<layer.length;i++) {
       const feature=layer.feature(i);
-      if(feature.type!==3)throw new Error('Canadian water layer contains non-polygon geometry');
+      if(kind==='nsw-intertidal'&&feature.properties._symbol!==0)continue;
+      if(feature.type!==3)throw new Error('Mapped water layer contains non-polygon geometry');
       if(kind==='water'&&!selectedWater(name,feature.properties))continue;
       if(kind==='intermittent-water') {
         selectedWater(name,feature.properties); // Reject unknown classifications.

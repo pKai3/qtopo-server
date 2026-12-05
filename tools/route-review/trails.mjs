@@ -45,7 +45,7 @@ export async function fetchTrails(bounds,provider,{signal,onProgress=()=>{},incl
 // A separate graph follows the published line itself. Only its edges are
 // allowed to bypass slope limits; nearby off-trail lattice edges never are.
 export function createTrailGraph(collection,{toVertex,inside,spacing=4}) {
-  const nodes=[],edges=[],buckets=new Map(),unique=new Map();let vertices=0;
+  const nodes=[],edges=[],pathEdges=new Set(),buckets=new Map(),unique=new Map();let vertices=0;
   if(!collection)return {nodes,edges,near:()=>[],onTrail:()=>false};
   if(collection.type!=='FeatureCollection'||!Array.isArray(collection.features))throw new Error('Invalid mapped trails');
   const cell=32, key=(x,y)=>`${x},${y}`;
@@ -69,7 +69,7 @@ export function createTrailGraph(collection,{toVertex,inside,spacing=4}) {
         const pa=project(a),pb=project(b);let previous=-1;
         for(let j=0;j<=parts;j++) {
           const p=j===0?a.slice(0,2):j===parts?b.slice(0,2):unproject(pa.map((v,k)=>v+(pb[k]-v)*j/parts));
-          const id=add(p);if(previous>=0&&id>=0&&id!==previous){edges[previous].add(id);edges[id].add(previous);}previous=id;
+          const id=add(p);if(previous>=0&&id>=0&&id!==previous){edges[previous].add(id);edges[id].add(previous);if(feature.properties?.kind!=='road')pathEdges.add(Math.min(previous,id)*100000+Math.max(previous,id));}previous=id;
         }
       }
     }
@@ -81,9 +81,10 @@ export function createTrailGraph(collection,{toVertex,inside,spacing=4}) {
     }
     return candidates.sort((a,b)=>a.d-b.d).slice(0,24);
   }
-  function onTrail(p,tolerance=.25) {
+  function onTrail(p,tolerance=.25,pathsOnly=false) {
     const xy=project(p),scale=Math.cos(p[1]*rad);
     for(const {id}of near(p,spacing*2))for(const j of edges[id]) {
+      if(pathsOnly&&!pathEdges.has(Math.min(id,j)*100000+Math.max(id,j)))continue;
       const a=nodes[id].projected,b=nodes[j].projected,dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy;
       const t=l?Math.max(0,Math.min(1,((xy[0]-a[0])*dx+(xy[1]-a[1])*dy)/l)):0;
       if(Math.hypot(xy[0]-a[0]-t*dx,xy[1]-a[1]-t*dy)*scale<=tolerance)return true;

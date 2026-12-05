@@ -172,7 +172,9 @@ test('trail and heat discounts remove vegetation but preserve water and ice cost
   const hotLake=createTerrainRouter(s.grid,s.buffer,{...options,glaciers:undefined,useTrails:false,useHeatmap:true,heatmap}).scorePolyline({points:[s.start,s.end]});
   near(hotLake.metrics.breakdown.copernicusWater,hotLake.metrics.length*100);
   const strip=polygons([rectangle(439,-620,441,-190)]);
-  assert.equal(createTerrainRouter(s.grid,s.buffer,{...options,trails,water:strip}).route(s).status,'no-route');
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{...options,trails,water:strip}).route(s).status,'ok');
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{...options,trails,water:strip,useTrails:false,useHeatmap:true,heatmap}).route(s).status,'no-route');
+  assert.equal(createTerrainRouter(s.grid,s.buffer,{...options,trails,weights:{...plain,copernicusWater:100}}).route(s).status,'blocked-water');
   assert.equal(createTerrainRouter(s.grid,s.buffer,{...options,trails,water:strip,useWater:false}).route(s).status,'ok');
   const missing=scene(x=>x===48?-9999:100);
   assert.notEqual(createTerrainRouter(missing.grid,missing.buffer,{...options,useWater:false}).route(missing).status,'ok');
@@ -413,4 +415,16 @@ test('mapped and satellite ice keep independent weights; overlap pays only the h
   near(iceCost(satelliteOnly),satelliteOnly.metrics.length*2);near(iceCost(mappedOnly),mappedOnly.metrics.glacierLength*2);
   const clear=score(2,4,{copernicus:satellite(()=>[0,0,5,255])});near(iceCost(clear),clear.metrics.glacierLength*2);
   const zero=score(0,0);near(iceCost(zero),0);
+});
+
+test('off-trail mangroves cost more once, survive Strava discount, and waive the extra cost on a mapped trail',async()=>{
+  const {createTerrainRouter}=await engine,s=scene();
+  const ring=rectangle(190,-620,700,-190),vegetation=polygons([ring],[ring]);
+  vegetation.features[1].properties.kind='mangrove';
+  const trails={type:'FeatureCollection',features:[{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:[s.start,s.end]}}]};
+  const heatmap={z:15,minX:16384,minY:16384,columns:1,rows:1,tileSize:512,data:new Uint8Array(512*512).fill(255)};
+  const score=options=>createTerrainRouter(s.grid,s.buffer,{weights:{...plain,vegetation:2},useVegetation:true,useTrails:false,vegetation,...options}).scorePolyline({points:[s.start,s.end]});
+  for(const [options,factor] of [[{},4],[{useHeatmap:true,heatmap},3],[{useTrails:true,trails,trailVegetationPercent:25},.25]]){
+    const run=score(options);assert.equal(run.feasible,true);near(run.metrics.breakdown.vegetation,run.metrics.length*2*factor);near(run.metrics.vegetationLength,run.metrics.length);
+  }
 });
