@@ -57,7 +57,7 @@ class WaterImport(unittest.TestCase):
         self.path.write_text(json.dumps({'type':'FeatureCollection','features':[{'type':'Feature','properties':{},'geometry':{'type':'Polygon','coordinates':[outer,hole]}}]}))
         self.meta.update(sha256=water.common.sha(self.path),featureCount=1,coverageBounds=self.bounds,completeQuery=True,queryBounds=self.bounds,layers=[],limitations='Published inland water only.')
         tool=Path(__file__).parents[1]/'scripts/canada-water-tiles.js'
-        plan=json.loads(water.common.run('node','-e',"const {planTiles}=require(process.argv[1]);process.stdout.write(JSON.stringify(planTiles(JSON.parse(process.argv[2]),1,'a'.repeat(64))))",tool,json.dumps(self.bounds)))
+        plan=json.loads(water.common.run('node','-e',"const {planTiles}=require(process.argv[1]);process.stdout.write(JSON.stringify(planTiles(JSON.parse(process.argv[2]),1,'a'.repeat(64),16)))",tool,json.dumps(self.bounds)))
         self.meta['tileCoverage']={'complete':True,'plan':plan,'index':{'bytes':100,'sha256':'a'*64},
             'tiles':[{'id':t['id'],'complete':True,'bytes':100,'sha256':'b'*64,'featureCount':1,'vertexCount':10,'sourceExtents':{'Waterbody/50k/(12-24)':4096}} for t in plan['tiles']]}
         verifier_spec=importlib.util.spec_from_file_location('water_import_test_verifier',Path(__file__).parents[1]/'scripts/fetch-route-water.py')

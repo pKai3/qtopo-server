@@ -31,18 +31,40 @@ const OUTER=[[-64,-64],[4160,-64],[4160,4160],[-64,4160],[-64,-64]];
 const HOLE=[[1024,1024],[1024,3072],[3072,3072],[3072,1024],[1024,1024]];
 
 test('fixed z16 plan deduplicates sparse parents and covers every requested cell',()=>{
-  const tile={z:13,x:1296,y:2780},bounds=insideBounds(tile),plan=planTiles(bounds,leafIndex(tile),INDEX_SHA);
+  const tile={z:13,x:1296,y:2780},bounds=insideBounds(tile),plan=planTiles(bounds,leafIndex(tile),INDEX_SHA,16);
   assert.equal(plan.tiles.length,1);assert.equal(plan.tiles[0].id,'13/1296/2780');assert.ok(plan.requestedTiles.length>1);
   assert.ok(plan.requestedTiles.every(t=>t.z===16&&t.native===plan.tiles[0].id));assert.deepEqual(plan.tiles[0].clipBounds,bounds);
   assert.deepEqual(checkedPlan(plan),plan);
   const incomplete=structuredClone(plan);incomplete.requestedTiles.pop();assert.throws(()=>checkedPlan(incomplete),/Incomplete/);
   const foreign=structuredClone(plan);foreign.tiles[0].url='https://example.test/tile';assert.throws(()=>checkedPlan(foreign),/identity/);
-  assert.throws(()=>planTiles(bounds,leafIndex(tile,0),INDEX_SHA),/unavailable/);
-  assert.throws(()=>planTiles(bounds,leafIndex(tile,2),INDEX_SHA),/Unsupported/);
-  assert.throws(()=>planTiles([-139,48,-110,60],1,INDEX_SHA),/16384 coverage cells/);
-  assert.equal(planTiles(bounds,1,INDEX_SHA).tiles[0].z,0,'a sparse leaf zoom is not an assumed geometry resolution');
+  assert.throws(()=>planTiles(bounds,leafIndex(tile,0),INDEX_SHA,16),/unavailable/);
+  assert.throws(()=>planTiles(bounds,leafIndex(tile,2),INDEX_SHA,16),/Unsupported/);
+  assert.throws(()=>planTiles([-139,48,-110,60],1,INDEX_SHA,16),/16384 coverage cells/);
+  assert.equal(planTiles(bounds,1,INDEX_SHA,16).tiles[0].z,0,'a sparse leaf zoom is not an assumed geometry resolution');
   let dense=1;for(let z=0;z<16;z++)dense=[dense,dense,dense,dense];
-  assert.throws(()=>planTiles([-123.2,49.6,-123,49.8],dense,INDEX_SHA),/1024 source tiles/);
+  assert.throws(()=>planTiles([-123.2,49.6,-123,49.8],dense,INDEX_SHA,16),/1024 source tiles/);
+});
+
+test('new Canadian acquisitions use exact z12 but retained z16 proofs remain valid',async t=>{
+  const tile={z:12,x:648,y:1390},bounds=insideBounds(tile);
+  const deeper={z:13,x:1296,y:2780},plan=planTiles(bounds,leafIndex(deeper),INDEX_SHA);
+  assert.equal(plan.recipe,'cbmt-inland-z12-v1');
+  assert.equal(plan.requestedZoom,12);
+  assert.deepEqual(plan.requestedTiles,[{...tile,native:'12/648/1390'}]);
+  assert.deepEqual(checkedPlan(plan),plan);
+  const legacy=planTiles(bounds,leafIndex(tile),INDEX_SHA,16);
+  assert.deepEqual(checkedPlan(legacy),legacy);
+  assert.throws(()=>planTiles(bounds,leafIndex({z:11,x:324,y:695}),INDEX_SHA),/required resolution/);
+  assert.throws(()=>planTiles(bounds,1,INDEX_SHA,13),/Unknown.*recipe/);
+  for(const forged of [{...plan,recipe:legacy.recipe},{...legacy,requestedZoom:12},{...plan,requestedZoom:13}])
+    assert.throws(()=>checkedPlan(forged),/Invalid.*plan/);
+  const coarse=planTiles(bounds,1,INDEX_SHA,16);
+  const forged={...plan,tiles:coarse.tiles,requestedTiles:plan.requestedTiles.map(cell=>({...cell,native:'0/0/0'}))};
+  assert.throws(()=>checkedPlan(forged),/Invalid native/);
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'canada-water-recipe-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  await fs.writeFile(path.join(root,plan.tiles[0].file),await fixture([{name:GLACIER_LAYERS[0],rings:[OUTER]}]));
+  assert.equal((await decodePlan(plan,root,{kind:'glaciers'})).proof.recipe,'cbmt-glaciers-z12-v1');
+  assert.equal((await decodePlan(legacy,root,{kind:'glaciers'})).proof.recipe,'cbmt-glaciers-z16-v1');
 });
 
 test('large sparse areas retain detailed coverage above both old limits with bounded native downloads',()=>{
@@ -50,7 +72,7 @@ test('large sparse areas retain detailed coverage above both old limits with bou
   const nw=tileBounds({z:14,x:2932,y:5471}),se=tileBounds({z:14,x:2951,y:5490});
   const bounds=[nw[0]+1e-8,se[1]+1e-8,se[2]-1e-8,nw[3]-1e-8];
   let index=1;for(let z=0;z<14;z++)index=[index,index,index,index];
-  const plan=planTiles(bounds,index,INDEX_SHA);
+  const plan=planTiles(bounds,index,INDEX_SHA,16);
   assert.equal(plan.requestedTiles.length,6400);assert.equal(plan.tiles.length,400);
   assert.ok(plan.tiles.every(tile=>tile.z===14));assert.equal(checkedPlan(plan),plan);
   const proof={complete:true,plan,index:{bytes:100,sha256:INDEX_SHA},tiles:plan.tiles.map(tile=>({id:tile.id,complete:true,bytes:100,sha256:'b'.repeat(64),featureCount:0,vertexCount:0,sourceExtents:{}}))};
@@ -58,15 +80,18 @@ test('large sparse areas retain detailed coverage above both old limits with bou
   proof.tiles.pop();assert.throws(()=>checkedCoverage(proof,bounds),/proof/,'expanded coverage still requires every tile');
 });
 
-test('selection matches the maintained basemap inland fill families at view zoom16',()=>{
+test('selection matches the maintained basemap inland fill families at view zoom12 and legacy zoom16',()=>{
   const style=require('../styles/canada.style.json');
-  const selected=[...new Set(style.layers.filter(l=>l.type==='fill'&&(l.minzoom??0)<=16&&(l.maxzoom??24)>16
-    &&l.paint?.['fill-color']==='#BFE9FF'&&l['source-layer']?.startsWith('Waterbody')).map(l=>l['source-layer']))];
-  assert.deepEqual(selected.sort(),[...SOURCE_LAYERS].sort());
+  for(const zoom of [12,16]) {
+    const selected=[...new Set(style.layers.filter(l=>l.type==='fill'&&(l.minzoom??0)<=zoom&&(l.maxzoom??24)>zoom
+      &&l.paint?.['fill-color']==='#BFE9FF'&&l['source-layer']?.startsWith('Waterbody')).map(l=>l['source-layer']))];
+    assert.deepEqual(selected.sort(),[...SOURCE_LAYERS].sort());
+    assert.ok(style.layers.some(l=>l.type==='fill'&&l['source-layer']===GLACIER_LAYERS[0]&&l.minzoom<=zoom));
+  }
 });
 
 test('shared coverage proof requires exact complete tile identities, byte hashes and containing bounds',()=>{
-  const native={z:13,x:1296,y:2780},bounds=insideBounds(native),plan=planTiles(bounds,leafIndex(native),INDEX_SHA);
+  const native={z:13,x:1296,y:2780},bounds=insideBounds(native),plan=planTiles(bounds,leafIndex(native),INDEX_SHA,16);
   const proof={complete:true,plan,index:{bytes:100,sha256:INDEX_SHA},tiles:[{id:plan.tiles[0].id,complete:true,bytes:100,
     sha256:'b'.repeat(64),featureCount:0,vertexCount:0,sourceExtents:{}}]};
   assert.equal(checkedCoverage(proof,bounds),proof);
@@ -139,7 +164,7 @@ test('actual island rings and a decoded empty tile survive the Garibaldi and div
 
 test('decode requires every planned tile and preserves original buffers for per-tile GEOS clipping',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'canada-water-tiles-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
-  const tile={z:13,x:1296,y:2780},plan=planTiles(insideBounds(tile),leafIndex(tile),INDEX_SHA);
+  const tile={z:13,x:1296,y:2780},plan=planTiles(insideBounds(tile),leafIndex(tile),INDEX_SHA,16);
   await assert.rejects(decodePlan(plan,root),/ENOENT/);
   await fs.writeFile(path.join(root,plan.tiles[0].file),await fixture([{name:SOURCE_LAYERS[0],rings:[OUTER]}]));
   const result=await decodePlan(plan,root),ring=result.collection.features[0].geometry.coordinates[0];

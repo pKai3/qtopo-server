@@ -60,11 +60,11 @@ CANADA_BOUNDS = [-139,48,-110,60]
 QLD_BOUNDS = [138,-29.5,155,-9]
 NSW_BOUNDS = [140.9,-37.6,154,-28.15]
 CBMT_PROVIDER = 'canada-cbmt-water'
-CBMT_RECIPE = 'cbmt-inland-z16-v1'
 CBMT_URL = 'https://tiles.arcgis.com/tiles/HsjBaDykC1mjhXz9/arcgis/rest/services/CBMT_CBCT_3857_V_OSM/VectorTileServer'
 CBMT_INDEX = CBMT_URL+'/tilemap?f=json'
 CBMT_TOOL = Path(__file__).with_name('canada-water-tiles.js')
-GLACIER_RECIPE = 'cbmt-glaciers-z16-v1'
+GLACIER_RECIPE = 'cbmt-glaciers-z12-v1'
+GLACIER_RECIPES = {12: GLACIER_RECIPE, 16: 'cbmt-glaciers-z16-v1'}
 GLACIER_LAYERS = ['Glaciers/(9-24)']
 AB_WATER_TYPES = ['CANAL-MAJ','DUGOUT','LAKE-PER','OXBOW-PER','RESERVOIR','RIV-MAJ']
 JURISDICTIONS = {
@@ -803,6 +803,7 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard,*,pinned=None,refresh=False
         if not checked_tile_coverage(coverage,bounds):raise WaterError('Incomplete Canadian basemap water proof')
         guard(raw.stat().st_size*6+MIB)
         count,vertices=assemble_cbmt(plan,raw,directory/'water.geojson')
+        zoom=plan['requestedZoom']
         meta={'cacheVersion':CACHE_VERSION,'provider':CBMT_PROVIDER,'completeQuery':True,'retrievedAt':now(),
             'title':'Canada Topographic (CBMT) — mapped inland water','url':CBMT_URL,
             'metadataUrl':'https://open.canada.ca/data/en/dataset/7dd22445-fa7f-49f4-ae9a-2cf70af8f875',
@@ -812,8 +813,8 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard,*,pinned=None,refresh=False
             'sourceFeatureCount':decoded['featureCount'],'sha256':common.sha(directory/'water.geojson'),
             'tileCoverage':coverage,'layers':[],'responses':client.requests,'downloadedBytes':client.downloaded,'reusedBytes':client.reused,
             'sourceGeometry':{'file':raw.name,'bytes':raw.stat().st_size,'sha256':common.sha(raw)},
-            'limitations':LIMITATIONS+'The same permanent inland-water polygon classes displayed by CBMT at zoom 16, including liquid-waste areas and water inside island holes. Intermittent water, line-only streams, wetlands, glaciers and background/ocean fills are excluded. A complete published tile with no selected inland-water polygon is not proof of dry land.',
-            'processing':'Every requested zoom-16 cell resolves through the retained official sparse tile index; all native parent tiles are fetched, checksummed and decoded. Original water rings are topology-checked, clipped to their native tile footprint and study extent, and unioned with GEOS. Island holes retained. No simplification, inferred water, rasterization or geometry repair.'}
+            'limitations':LIMITATIONS+f'The permanent inland-water polygon classes displayed by CBMT at requested zoom {zoom}, including liquid-waste areas and water inside island holes. Intermittent water, line-only streams, wetlands, glaciers and background/ocean fills are excluded. Native source detail can omit small features; a complete published tile with no selected inland-water polygon is not proof of dry land.',
+            'processing':f'Every requested zoom-{zoom} cell resolves through the retained official sparse tile index; all native parent tiles are fetched, checksummed and decoded. Original water rings are topology-checked, clipped to their native tile footprint and study extent, and unioned with GEOS. Island holes retained. No simplification, inferred water, rasterization or geometry repair.'}
         atomic_json(directory/'metadata.json',meta)
         if client.source_pool:
             # Publish only after the native index/tiles have passed complete
@@ -999,11 +1000,12 @@ def ensure_water(case,case_dir,cache_dir,progress=None,guard=None,*,pinned=None,
 def checked_glacier_coverage(meta,bounds):
     """Glaciers use the same complete raw tiles, but a separate layer recipe."""
     try:
-        if (meta.get('recipe')!=GLACIER_RECIPE or meta.get('sourceLayers')!=GLACIER_LAYERS or
-                meta.get('completeQuery') is not True or not contains(valid_bounds(meta.get('coverageBounds')),bounds) or
-                not checked_tile_coverage(meta.get('tileCoverage'),bounds)):
+        coverage=meta.get('tileCoverage')
+        if (meta.get('sourceLayers')!=GLACIER_LAYERS or meta.get('completeQuery') is not True or
+                not contains(valid_bounds(meta.get('coverageBounds')),bounds) or not checked_tile_coverage(coverage,bounds)):
             return False
-        water_tiles={tile['id']:tile for tile in meta['tileCoverage']['tiles']}
+        if meta.get('recipe')!=GLACIER_RECIPES[coverage['plan']['requestedZoom']]:return False
+        water_tiles={tile['id']:tile for tile in coverage['tiles']}
         decoded=meta['decodedTiles']
         if (type(meta.get('sourceFeatureCount')) is not int or not 0<=meta['sourceFeatureCount']<=MAX_SOURCE_FEATURES or
                 len(decoded)!=len(water_tiles) or {tile['id'] for tile in decoded}!=set(water_tiles)):return False
@@ -1046,16 +1048,18 @@ def cached_glaciers(directory,water_meta,bounds,progress,guard):
     decoded=cbmt_command('glaciers','--plan',directory/'plan.json','--tiles-dir',directory,'--output',raw)
     output=directory/'glaciers.geojson'
     guard(raw.stat().st_size*6+MIB)
-    count,vertices=assemble_cbmt(water_meta['tileCoverage']['plan'],raw,output)
+    plan=water_meta['tileCoverage']['plan']
+    count,vertices=assemble_cbmt(plan,raw,output)
+    recipe=GLACIER_RECIPES[plan['requestedZoom']]
     meta={key:water_meta[key] for key in ('url','metadataUrl','licence','copyright','retrievedAt','coverageBounds','queryBounds','tileCoverage')}
-    meta.update(title='Canada Topographic (CBMT) — mapped glacier outlines',recipe=GLACIER_RECIPE,
+    meta.update(title='Canada Topographic (CBMT) — mapped glacier outlines',recipe=recipe,
         sourceLayers=GLACIER_LAYERS,completeQuery=True,decodedTiles=decoded['tiles'],
         sourceFeatureCount=decoded['featureCount'],featureCount=count,vertexCount=vertices,
         sourceGeometry={'file':raw.name,'bytes':raw.stat().st_size,'sha256':common.sha(raw)},
         geometry={'file':output.name,'bytes':output.stat().st_size,'sha256':common.sha(output)},
         limitations='Published glacier polygons only; not a current ice survey or a measure of passability. Snowfields and line-only features are not inferred. Empty coverage means no glacier polygons in these published layers, not proof of ice-free ground.',
         processing='Glacier outlines decoded separately from the same fully checked CBMT tiles as water, clipped to native tile footprints and study bounds, then unioned without simplification or geometry repair. Retained for future routing use; no water barrier or routing penalty is assigned.')
-    if decoded.get('recipe')!=GLACIER_RECIPE or not checked_glacier_coverage(meta,bounds):
+    if decoded.get('recipe')!=recipe or not checked_glacier_coverage(meta,bounds):
         raise WaterError('Incomplete Canadian glacier coverage proof')
     atomic_json(metadata,meta)
     return meta

@@ -9,9 +9,15 @@ const {createProviders,tileURL}=require('../lib/providers');
 const {resolveIndex}=require('../lib/tile-index');
 const {fields,varint}=require('../lib/vector-values');
 const SOURCE=createProviders({styleDir:path.join(__dirname,'../styles'),stylePath:'unused',defaultProvider:'qld'}).canada;
-const RECIPE='cbmt-inland-z16-v1',PROVIDER='canada-cbmt-water',ZOOM=16;
-// Match the trail/vegetation planner. Requested z16 cells are coverage checks;
-// only their unique native ancestors are downloaded and decoded.
+const PROVIDER='canada-cbmt-water',ZOOM=12;
+const RECIPES=new Map([
+  [12,{water:'cbmt-inland-z12-v1',glaciers:'cbmt-glaciers-z12-v1',exactNative:true}],
+  [16,{water:'cbmt-inland-z16-v1',glaciers:'cbmt-glaciers-z16-v1'}],
+]);
+const RECIPE=RECIPES.get(ZOOM).water;
+// Detailed inland-water classes first appear at z12, so new coverage requires
+// native z12 rather than overzooming a coarser tile. Retained z16 proofs keep
+// their original sparse-parent semantics.
 const MAX_REQUESTED=16384,MAX_TILES=1024,MAX_BYTES=16*1024**2,MAX_INFLATED=32*1024**2,MAX_FEATURES=10000,MAX_VERTICES=2000000;
 const MAX_TOTAL_BYTES=128*1024**2;
 const SOURCE_LAYERS=['Waterbody/50k/(12-24)','Waterbody Hole Fill/(9-24)','Waterbody/USA/(4-24)'];
@@ -28,36 +34,39 @@ function tileBounds({z,x,y}) {
   return [x/n*360-180,latitude(y+1),(x+1)/n*360-180,latitude(y)];
 }
 const intersection=(a,b)=>[Math.max(a[0],b[0]),Math.max(a[1],b[1]),Math.min(a[2],b[2]),Math.min(a[3],b[3])];
-function requestedTiles(bounds) {
-  checkedBounds(bounds);const n=2**ZOOM,x=lon=>(lon+180)/360*n,y=lat=>(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n;
+function requestedTiles(bounds,zoom) {
+  checkedBounds(bounds);const n=2**zoom,x=lon=>(lon+180)/360*n,y=lat=>(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n;
   const left=Math.floor(x(bounds[0])),right=Math.ceil(x(bounds[2]))-1,top=Math.floor(y(bounds[3])),bottom=Math.ceil(y(bounds[1]))-1;
   if((right-left+1)*(bottom-top+1)>MAX_REQUESTED)throw new Error(`Canadian basemap area exceeds ${MAX_REQUESTED} coverage cells; use a smaller terrain box`);
-  const tiles=[];for(let row=top;row<=bottom;row++)for(let col=left;col<=right;col++)tiles.push({z:ZOOM,x:col,y:row});
+  const tiles=[];for(let row=top;row<=bottom;row++)for(let col=left;col<=right;col++)tiles.push({z:zoom,x:col,y:row});
   return tiles;
 }
 function descriptor(tile,bounds) {
   return {...tile,id:tileId(tile),file:`tile-${tile.z}-${tile.x}-${tile.y}.pbf`,url:tileURL(SOURCE,tile.z,tile.x,tile.y),
     bounds:tileBounds(tile),clipBounds:intersection(tileBounds(tile),bounds)};
 }
-function planTiles(bounds,index,indexSha256) {
-  const tiles=new Map(),requested=requestedTiles(bounds).map(tile=>{
+function planTiles(bounds,index,indexSha256,zoom=ZOOM) {
+  const recipe=RECIPES.get(zoom);
+  if(!recipe)throw new Error('Unknown Canadian water tile recipe');
+  const tiles=new Map(),requested=requestedTiles(bounds,zoom).map(tile=>{
     const z=resolveIndex(index,tile);
-    if(z===null)throw new Error(`Canadian basemap tile ${tileId(tile)} is unavailable; missing coverage is not empty water`);
+    if(z===null||(recipe.exactNative&&z!==zoom))throw new Error(`Canadian basemap tile ${tileId(tile)} is unavailable at its required resolution; missing coverage is not empty water`);
     const scale=2**(tile.z-z),native={z,x:Math.floor(tile.x/scale),y:Math.floor(tile.y/scale)},id=tileId(native);
     if(!tiles.has(id))tiles.set(id,descriptor(native,bounds));
     if(tiles.size>MAX_TILES)throw new Error(`Canadian basemap area exceeds ${MAX_TILES} source tiles; use a smaller terrain box`);
     return {...tile,native:id};
   });
-  return {version:1,provider:PROVIDER,recipe:RECIPE,bounds:[...bounds],requestedZoom:ZOOM,indexUrl:SOURCE.tileMap,indexSha256,
+  return {version:1,provider:PROVIDER,recipe:recipe.water,bounds:[...bounds],requestedZoom:zoom,indexUrl:SOURCE.tileMap,indexSha256,
     requestedTiles:requested,tiles:[...tiles.values()].sort((a,b)=>a.z-b.z||a.y-b.y||a.x-b.x),sourceLayers:[...SOURCE_LAYERS]};
 }
 function checkedPlan(plan) {
-  if(plan?.version!==1||plan.provider!==PROVIDER||plan.recipe!==RECIPE||plan.requestedZoom!==ZOOM||plan.indexUrl!==SOURCE.tileMap
+  const zoom=plan?.requestedZoom,recipe=RECIPES.get(zoom);
+  if(!recipe||plan?.version!==1||plan.provider!==PROVIDER||plan.recipe!==recipe.water||plan.indexUrl!==SOURCE.tileMap
       ||!Array.isArray(plan.tiles)||!plan.tiles.length||plan.tiles.length>MAX_TILES||!Array.isArray(plan.requestedTiles)
       ||!/^[a-f0-9]{64}$/.test(plan.indexSha256||'')||JSON.stringify(plan.sourceLayers)!==JSON.stringify(SOURCE_LAYERS))throw new Error('Invalid Canadian water tile plan');
-  const expected=requestedTiles(plan.bounds),tiles=new Map();
+  const expected=requestedTiles(plan.bounds,zoom),tiles=new Map();
   for(const tile of plan.tiles) {
-    if(![tile.z,tile.x,tile.y].every(Number.isSafeInteger)||tile.z<0||tile.z>ZOOM||tile.x<0||tile.y<0||tile.x>=2**tile.z||tile.y>=2**tile.z)
+    if(![tile.z,tile.x,tile.y].every(Number.isSafeInteger)||tile.z<0||tile.z>zoom||(recipe.exactNative&&tile.z!==zoom)||tile.x<0||tile.y<0||tile.x>=2**tile.z||tile.y>=2**tile.z)
       throw new Error('Invalid native Canadian water tile');
     const exact=descriptor({z:tile.z,x:tile.x,y:tile.y},plan.bounds);
     for(const key of ['id','file','url','bounds','clipBounds'])if(JSON.stringify(tile[key])!==JSON.stringify(exact[key]))throw new Error('Canadian water tile identity changed');
@@ -68,7 +77,7 @@ function checkedPlan(plan) {
   for(let i=0;i<expected.length;i++) {
     const requested=plan.requestedTiles[i],native=tiles.get(requested?.native),e=expected[i];
     if(!native||requested.z!==e.z||requested.x!==e.x||requested.y!==e.y
-      ||Math.floor(e.x/2**(ZOOM-native.z))!==native.x||Math.floor(e.y/2**(ZOOM-native.z))!==native.y)throw new Error('Incomplete Canadian water tile coverage');
+      ||Math.floor(e.x/2**(zoom-native.z))!==native.x||Math.floor(e.y/2**(zoom-native.z))!==native.y)throw new Error('Incomplete Canadian water tile coverage');
     used.add(native.id);
   }
   if(used.size!==tiles.size)throw new Error('Unrequested Canadian water tile');
@@ -170,7 +179,7 @@ async function decodePlan(plan,directory,{kind='water'}={}) {
     features.push(...result.features);tiles.push(result.proof);vertexCount+=result.proof.vertexCount;
     if(features.length>MAX_FEATURES||vertexCount>MAX_VERTICES)throw new Error('Canadian water exceeds the bounded collection size');
   }
-  return {collection:{type:'FeatureCollection',features},proof:{recipe:kind==='glaciers'?'cbmt-glaciers-z16-v1':RECIPE,tiles,featureCount:features.length,vertexCount}};
+  return {collection:{type:'FeatureCollection',features},proof:{recipe:RECIPES.get(plan.requestedZoom)[kind==='glaciers'?'glaciers':'water'],tiles,featureCount:features.length,vertexCount}};
 }
 async function main(args) {
   const [mode,...options]=args,values={};

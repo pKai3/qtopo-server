@@ -436,7 +436,7 @@ test('Canadian terrain cannot reuse legacy BC water proof in Alberta',async t=>{
   c.water.coverageBounds=c.bounds;
   c.water.jurisdiction.queryBounds=[-115.58,51.17,-115.56,51.19];
   assert.equal(coverageRequest(request,snapshot).ready,false,'whole terrain extent needs provincial proof');
-  const {planTiles}=require('../scripts/canada-water-tiles'),sha='a'.repeat(64),plan=planTiles(c.bounds,1,sha);
+  const {planTiles}=require('../scripts/canada-water-tiles'),sha='a'.repeat(64),plan=planTiles(c.bounds,1,sha,16);
   c.water.featureCount=0;c.water.tileCoverage={complete:true,plan,index:{bytes:100,sha256:sha},
     tiles:plan.tiles.map(t=>({id:t.id,complete:true,bytes:100,sha256:sha,featureCount:0,vertexCount:0,sourceExtents:{}}))};
   assert.equal(coverageRequest(request,snapshot).ready,true,'complete decoded-empty CBMT tiles establish shared coverage');
