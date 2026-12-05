@@ -2,7 +2,14 @@ export const BACKROAD_SOURCE='qtopo-backroad-status';
 export const BACKROAD_BOUNDS=[-139.2,48.1,-113.7,60.1]; // Approximate BC tile coverage, not a jurisdiction boundary.
 export const BACKROAD_MIN_ZOOM=8;
 const SOURCE_HOME='https://backroadstatus.com/';
-const TILE_URL='https://tiles.backroadstatus.com/roads/{z}/{x}/{y}.mvt';
+export const BACKROAD_TILE_URL='/overlays/backroad-status/{z}/{x}/{y}.mvt';
+export const BACKROAD_MAX_ZOOM=14;
+export function backroadTileIntersects({z,x,y}){
+  const n=2**z, longitude=i=>360*i/n-180;
+  const latitude=i=>Math.atan(Math.sinh(Math.PI*(1-2*i/n)))*180/Math.PI;
+  const [west,south,east,north]=BACKROAD_BOUNDS;
+  return longitude(x)<east&&longitude(x+1)>west&&latitude(y)>south&&latitude(y+1)<north;
+}
 const CAVEAT='Tiles can lag the source by up to 24 h. Unknown or unmarked does not mean passable.';
 const ROAD='qtopo-backroad-road',UNKNOWN='qtopo-backroad-unknown',POINT='qtopo-backroad-point';
 const COLORS={
@@ -21,11 +28,11 @@ const GATES=['OPEN_GATE','LOCKED_GATE','POTENTIAL_GATE','MANAGED_OPEN_GATE','MAN
 const POINT_TYPE=['match',['get','name'],BRIDGES,'bridge',GATES,'gate','IMPASSE','impasse','other'];
 const COLORS_EXPR=['match',CONDITION,...Object.entries(COLORS).filter(([key])=>key!=='UNKNOWN').flatMap(([key,[,color]])=>[key,color]),COLORS.UNKNOWN[1]];
 
-export function backroadStyle(tiles=[TILE_URL]){
+export function backroadStyle(tiles=[BACKROAD_TILE_URL]){
   const common={type:'line',source:BACKROAD_SOURCE,'source-layer':'roads',layout:{'line-join':'round','line-cap':'round'}};
   const width=['interpolate',['linear'],['zoom'],BACKROAD_MIN_ZOOM,2,14,4,18,6];
   return {
-    source:{type:'vector',tiles,bounds:[...BACKROAD_BOUNDS],minzoom:BACKROAD_MIN_ZOOM,maxzoom:14,attribution:'Service Road Atlas'},
+    source:{type:'vector',tiles,bounds:[...BACKROAD_BOUNDS],minzoom:BACKROAD_MIN_ZOOM,maxzoom:BACKROAD_MAX_ZOOM,attribution:'Service Road Atlas'},
     layers:[
       {...common,id:ROAD,filter:KNOWN,paint:{'line-color':COLORS_EXPR,'line-width':width,'line-opacity':.9}},
       {...common,id:UNKNOWN,filter:['!',KNOWN],paint:{'line-color':COLORS.UNKNOWN[1],'line-width':width,'line-dasharray':[2,2],'line-opacity':.9}},

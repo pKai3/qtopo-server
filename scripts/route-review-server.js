@@ -19,7 +19,7 @@ function hashFile(file) {
 }
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, backroadStatusEnabled = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, onStudyDeleted = () => {}, onStorageChanged = () => {} }) {
+  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, onStudyDeleted = () => {}, onStorageChanged = () => {} }) {
   if(initializeEmpty) {
     fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
     const target=path.join(dataDir,'manifest.json');
@@ -185,7 +185,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://services.arcgisonline.com; worker-src 'self' blob:; connect-src 'self' blob: https://photon.komoot.io https://services.arcgisonline.com" + (embedded&&backroadStatusEnabled?" https://tiles.backroadstatus.com":"") + "; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://services.arcgisonline.com; worker-src 'self' blob:; connect-src 'self' blob: https://photon.komoot.io https://services.arcgisonline.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
     const fail = (code, message) => { res.writeHead(code, { 'Content-Type': 'text/plain' }); res.end(message); };
     const json=(code,value)=>{const bytes=Buffer.from(JSON.stringify(value));res.writeHead(code,{'Content-Type':'application/json','Content-Length':bytes.length});res.end(req.method==='HEAD'?undefined:bytes);};
     try {

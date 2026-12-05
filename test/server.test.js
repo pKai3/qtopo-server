@@ -49,6 +49,39 @@ test('public status reads a cached retained-storage aggregate without starting s
   assert.equal(scans, 0);
 });
 
+test('Backroad serves same-origin vector tiles on demand and reuses the server cache',async t=>{
+  const hit='/overlays/backroad-status/11/324/693.mvt',seen=[];
+  const payload=Buffer.from([26,8,120,2,10,4,114,111,97,100]); // Minimal MVT layer.
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{
+    seen.push(url);
+    if(url.endsWith('/695'))return new Response('Too many requests',{status:429});
+    if(url.endsWith('/694'))return new Response(null,{status:204});
+    return new Response(payload,{headers:{'Content-Type':'application/x-protobuf'}});
+  }});
+  const deps={renderer:{stats:{},close(){}}};
+  const env={RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0'};
+  const disabled=await server(t,deps,env);
+  assert.equal((await fetch(disabled.url+hit)).status,404);
+  const enabled=await server(t,{...deps,cache},{...env,BACKROAD_STATUS_ENABLED:'1'});
+  assert.equal((await(await fetch(enabled.url+'/api/providers')).json()).backroadStatus.enabled,true);
+  for(const [request,status] of [[hit+'?url=other',400],[hit.replace('/11/324/','/15/324/'),400],[hit.replace('/324/','/2048/'),400],[hit.replace('/324/','/40/'),204]]){
+    assert.equal((await fetch(enabled.url+request)).status,status);
+  }
+  assert.deepEqual(seen,[]);
+  const results=await Promise.all([fetch(enabled.url+hit),fetch(enabled.url+hit)]);
+  for(const res of results){
+    assert.equal(res.status,200);
+    assert.match(res.headers.get('content-type'),/mapbox-vector-tile/);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()),payload);
+  }
+  assert.equal((await fetch(enabled.url+hit,{method:'HEAD'})).status,200);
+  assert.deepEqual(seen,['https://tiles.backroadstatus.com/roads/11/324/693']);
+  assert.equal((await fetch(enabled.url+hit.replace('693','694'))).status,204);
+  assert.equal((await fetch(enabled.url+hit.replace('693','694'))).status,204);
+  assert.equal(seen.length,2);
+  assert.equal((await fetch(enabled.url+hit.replace('693','695'))).status,502);
+});
+
 test('satellite catalog and proxy keep instance authentication private and validate tile queries',async t=>{
   const instance='12345678-1234-1234-1234-123456789abc',seen=[];
   const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(url.includes('GetFeatureInfo')?JSON.stringify({type:'FeatureCollection',features:[{properties:{date:'2026-08-28',time:'19:40:20.981',out4:'1'}}]}):PNG);}});

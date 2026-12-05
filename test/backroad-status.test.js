@@ -6,19 +6,19 @@ const path = require('node:path');
 const { loadConfig } = require('../lib/config');
 const { createReviewServer } = require('../scripts/route-review-server');
 
-test('Backroad Status permission defaults off and only allows the tile host on enabled embedded pages', async t=>{
+test('Backroad Status defaults off and pages do not need cross-origin tile access', async t=>{
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'qtopo-backroad-test-'));
   t.after(()=>fs.rmSync(dataDir,{force:true,recursive:true}));
   assert.equal(loadConfig({DATA_DIR:dataDir}).backroadStatusEnabled,false);
   assert.equal(loadConfig({DATA_DIR:dataDir,BACKROAD_STATUS_ENABLED:'1'}).backroadStatusEnabled,true);
-  for(const [embedded,backroadStatusEnabled,expected] of [[true,false,false],[false,true,false],[true,true,true]]){
-    const server=createReviewServer({dataDir,embedded,backroadStatusEnabled,initializeEmpty:true});
+  for(const embedded of [true,false]){
+    const server=createReviewServer({dataDir,embedded,initializeEmpty:true});
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     try{
       const response=await fetch('http://127.0.0.1:'+server.address().port+'/backroad-status.mjs',{headers:{Connection:'close'},signal:AbortSignal.timeout(3000)});
       assert.equal(response.status,200);
       const policy=response.headers.get('content-security-policy');
-      assert.equal(policy.includes('https://tiles.backroadstatus.com'),expected);
+      assert.equal(policy.includes('https://tiles.backroadstatus.com'),false);
       assert.doesNotMatch(policy,/ https:\/\/backroadstatus\.com[; ]/);
       await response.text();
     }finally{await new Promise(resolve=>server.close(resolve));}
@@ -29,7 +29,7 @@ test('vector layers separate known data from unknown and validate against MapLib
   const {BACKROAD_SOURCE,backroadStyle}=await import('../public/backroad-status.mjs');
   const {validateStyleMin,createExpression}=await import('@maplibre/maplibre-gl-style-spec');
   const {source,layers}=backroadStyle();
-  assert.match(source.tiles[0],/^https:\/\/tiles\.backroadstatus\.com\/roads\//);
+  assert.equal(source.tiles[0],'/overlays/backroad-status/{z}/{x}/{y}.mvt');
   assert.deepEqual(validateStyleMin({version:8,sources:{[BACKROAD_SOURCE]:source},layers}).map(e=>e.message),[]);
   const [roads,unknown,points]=layers;
   const evaluate=(expr,properties)=>{

@@ -51,6 +51,7 @@ const { createReliefAuto, createReliefPool } = require('./lib/relief-auto');
 
 async function createApp(config = loadConfig(), dependencies = {}) {
   const {isHeatmapActivity,isHeatmapColor}=await import('./public/heatmap-options.mjs');
+  const {BACKROAD_MIN_ZOOM,BACKROAD_MAX_ZOOM,backroadTileIntersects}=await import('./public/backroad-status.mjs');
   const stravaSources = config.heatmapSources || heatmapSources();
   const admin = createAdminAccess(config);
   process.umask(0o002);
@@ -129,7 +130,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
     dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,
     studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,
-    maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,backroadStatusEnabled:config.backroadStatusEnabled,
+    maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,
     onStudyDeleted: id => {cachePins?.release(id);storageChanged();}, onStorageChanged: storageChanged,
   }):null;
   if (routeReview) cachePins = await createCachePins({ studiesDir: config.routeStudiesDir,
@@ -648,6 +649,22 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     signal.throwIfAborted(); headers(res, (result.empty ? config.emptyTTL : Math.min(result.ttl,3600000)) / 1000);
     if (result.empty) return res.status(404).end();
     await sendFile(res,result.path,result.contentType);
+  }));
+  app.get('/overlays/backroad-status/:z/:x/:y.mvt', fileRequest(async (req,res,signal)=>{
+    if(!config.backroadStatusEnabled)throw httpError('Backroad Status is disabled',404);
+    const tile=parseTile(req.params,BACKROAD_MAX_ZOOM);
+    if(!tile||tile.z<BACKROAD_MIN_ZOOM||Object.keys(req.query).length)throw httpError('Invalid Backroad Status tile request',400);
+    if(!backroadTileIntersects(tile)){headers(res,300);return res.status(204).end();}
+    const {z,x,y}=tile;
+    // The documented .mvt URL redirects to this canonical path on the same host.
+    const url='https://tiles.backroadstatus.com/roads/'+z+'/'+x+'/'+y;
+    const file=path.join(config.resourceDir,'v2','backroad-status',String(z),String(x),y+'.pbf');
+    await holdFile(file);
+    const result=await cache.get({file,url,ttl:3600000,kind:'pbf',maxBytes:2*1024**2,emptyStatuses:[204,404],logTag:'BACKROAD'});
+    signal.throwIfAborted();
+    headers(res,300);
+    if(result.empty)return res.status(204).end();
+    await sendFile(res,result.path,'application/vnd.mapbox-vector-tile');
   }));
   app.get('/terrain/mapterhorn/:z/:x/:y.webp', fileRequest(async (req, res, signal) => {
     const tile = parseTile(req.params, MAPTERHORN_MAX_ZOOM);

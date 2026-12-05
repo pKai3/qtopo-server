@@ -575,11 +575,11 @@ Additional endpoints:
 
 Map and Routing can show a display-only **BC backroad conditions** layer from
 [Service Road Atlas](https://backroadstatus.com/developer/docs/tiles.html).
-Leave `BACKROAD_STATUS_ENABLED=0` until the provider's access terms have been
-confirmed and the browser origin is allowed to use the tiles. Commercial
-deployments need provider permission. The client uses the provider's vector
-tiles directly; QTopo does not proxy or prefetch them. Confirm CORS and the
-content security policy of any fronting proxy for the actual deployment origin.
+Set BACKROAD_STATUS_ENABLED=1 to offer this optional layer. QTopo fetches raw
+vector tiles on demand and caches them for an hour alongside its other map
+resources. The browser draws and styles the tiles from QTopo's own URL;
+there is no browser CORS dependency, bulk download, prefetch, or PNG conversion.
+Commercial use requires provider permission.
 
 Once an operator enables it, the layer still starts off on each page load.
 Turn it on in the map layer panel and zoom in on BC (road lines from zoom 8,
@@ -598,7 +598,7 @@ raster tiles, or Gaia exports.
 | ADMIN_ALLOWED_NETWORKS | empty (web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; map, routing and status are public |
 | ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
 | REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
-| BACKROAD_STATUS_ENABLED | 0 | Offer the optional BC backroad conditions layer on Map and Routing after access/CORS are confirmed (set to 1) |
+| BACKROAD_STATUS_ENABLED | 0 | Offer the optional cached BC backroad conditions layer on Map and Routing (set to 1) |
 | STRAVA_HEATMAP_SOURCES | empty (v19/v20 global sources only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
 | COPERNICUS_INSTANCE_ID | empty (disabled) | CDSE configuration instance UUID for satellite imagery; kept server-side |
 | COPERNICUS_LAYER | TRUE-COLOR | Preferred default configured layer ID; also recognizes TRUE_COLOR, then falls back to the first available layer |
