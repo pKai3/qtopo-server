@@ -82,7 +82,11 @@ export function attachMapShell({panel, toggle, fullscreen, storageKey = 'qtopo-m
   listen(fullscreen, 'click', () => { void (expanded ? exitFullscreen() : enterFullscreen()); });
   // Escape must work for CSS fullscreen as well as native fullscreen.
   listen(document, 'keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    // Let the browser dismiss its topmost auto popover and restore focus
+    // before the next Escape can collapse the drawer behind it.
+    try { if (document.querySelector('[popover="auto"]:popover-open,[popover=""]:popover-open')) return; }
+    catch { /* Older browsers have no native popover selector. */ }
     if (expanded) { event.preventDefault(); void exitFullscreen(); }
     else if (opened) { event.preventDefault(); setOpen(false); toggle.focus({preventScroll:true}); }
   });
