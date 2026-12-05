@@ -10,7 +10,9 @@ test('3D terrain survives style changes and toggles while tiles are loading',asy
     on:(event,fn)=>listeners.set(event,fn),off:event=>listeners.delete(event),addControl:c=>c.onAdd(map)};
   const location={href:'https://example.test/?terrain=mapterhorn',search:'?terrain=mapterhorn'},urls=[];
   const control=attachMapTerrain(map,{document,location,history:{replaceState:(_,__,url)=>urls.push(String(url))},storage:{setItem:(k,v)=>saved.set(k,v)}});
-  listeners.get('style.load')();assert.equal(terrain.source,TERRAIN_SOURCE);assert.equal(pitch,55);
+  assert.equal(terrain.source,TERRAIN_SOURCE,'an already installed style can activate terrain while isStyleLoaded is still false');
+  assert.equal(pitch,55);
+  listeners.get('style.load')();assert.equal(terrain.source,TERRAIN_SOURCE);
   button.onclick();assert.equal(terrain,null);assert.equal(sources[TERRAIN_SOURCE],undefined);assert.equal(pitch,0);
   button.onclick();assert.equal(terrain.source,TERRAIN_SOURCE,'pending tile downloads do not prevent activating terrain');
   assert.equal(saved.get('qtopo-terrain'),'mapterhorn');assert.match(urls.at(-1),/terrain=mapterhorn/);
@@ -114,4 +116,21 @@ test('3D motion halves resolution without stopping the active drag',async()=>{
   pitch=35;emit('pitch');control.onRemove();assert.equal(pixelRatio,2);
   assert.deepEqual(ratios,[1,2,1,2,1,2]);
   assert.equal(listeners.size,0);
+});
+
+test('3D clicks before the first style installs are applied when that style arrives',async()=>{
+  const {attachMapTerrain,TERRAIN_SOURCE}=await import('../public/map-terrain.mjs');
+  const listeners=new Map(),sources={};let terrain=null,style,pitch=0,button,installs=0;
+  const document={createElement:()=>({append(node){button=node;},setAttribute(){},remove(){}})};
+  const map={getStyle:()=>style,getSource:id=>sources[id],addSource:(id,source)=>{assert.ok(style);sources[id]=source;},
+    removeSource:id=>delete sources[id],getTerrain:()=>terrain,setTerrain:value=>{installs++;terrain=value;},
+    getPitch:()=>pitch,easeTo:options=>pitch=options.pitch,
+    on:(event,listener)=>listeners.set(event,listener),off:event=>listeners.delete(event),addControl:control=>control.onAdd(map)};
+  const control=attachMapTerrain(map,{document,location:{search:'?terrain=off'},storage:null,history:null});
+  button.onclick();assert.equal(terrain,null);assert.equal(pitch,55);
+  style={version:8,layers:[],sources:{}};
+  listeners.get('style.load')();
+  assert.equal(terrain.source,TERRAIN_SOURCE);assert.equal(installs,1);
+  listeners.get('style.load')();assert.equal(installs,1);
+  control.onRemove();
 });

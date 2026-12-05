@@ -135,7 +135,11 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
       map.dragRotate?.enable(); map.touchPitch?.enable();
       map.on('movestart', moving); map.on('moveend', stopped);
       map.on('pitch', pitched); map.on('style.load', loaded); map.on('styledata', changed);
-      if (map.isStyleLoaded()) loaded(); return container;
+      // A prepared style can emit style.load before this control attaches.
+      // isStyleLoaded() still reports false while its tile requests are
+      // pending; getStyle() is present as soon as style setters are legal.
+      if (map.getStyle()) loaded();
+      return container;
     },
     onRemove() { removed = true; map.off('movestart', moving); map.off('moveend', stopped); setMotionResolution(false); syncBasemapDetail(false); syncZoomLimit(false); map.off('pitch', pitched); map.off('style.load', loaded); map.off('styledata', changed); container.remove(); },
   };
