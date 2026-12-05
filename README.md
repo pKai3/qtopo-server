@@ -583,7 +583,7 @@ are under /account/. Set up the owner once from inside the app container:
     node scripts/accounts.js owner-invite your-username
 
 Open the resulting private, single-use link within 30 minutes and set your
-password. After signing in, select **Manage accounts** to see signup requests,
+password. After signing in, select **Manage accounts** to see earlier signup requests,
 copy member invitations, cancel outstanding invitations, and disable or reset
 member accounts. Member invitations are single-use and expire in 48 hours.
 Signed-in users can change their password on /account/. A successful change
@@ -596,12 +596,17 @@ On Unraid, run the CLI with the same UID/GID as the running app
 Keep DATA_DIR persisted; its private accounts folder contains the database
 and must not be shared.
 
-To email signup requests, set ACCOUNT_SMTP_HOST, ACCOUNT_SMTP_PORT,
-ACCOUNT_SMTP_USER, ACCOUNT_SMTP_PASS, ACCOUNT_SMTP_FROM and
-ACCOUNT_NOTIFICATION_EMAIL in the container environment. The relay must
-support TLS. Use a send-only credential and verified sender. No inbound mail
-port is required. Without a relay, requests still appear in Manage accounts.
-QTopo does not email applicants or approve requests automatically.
+To enable self-signup, configure ACCOUNT_SMTP_HOST, ACCOUNT_SMTP_PORT,
+ACCOUNT_SMTP_USER, ACCOUNT_SMTP_PASS and ACCOUNT_SMTP_FROM in the container
+environment. The relay must support TLS. Use a send-only credential and verified
+sender. No inbound mail port is required. On **Account → Create an account**,
+users enter their email, open the one-hour verification link, then choose their
+username and password. Opening the link alone does not consume it; the form
+creates the account without administrator approval. Links are single-use and
+outbound verification mail is rate-limited. Without a relay, new accounts can
+still be created via owner-issued invitations.
+ACCOUNT_NOTIFICATION_EMAIL is optional and is only used to send owner
+notifications for the legacy signup-request flow.
 
 Signed-in users can open **Saved** on the map to place named waypoints, edit
 their notes, and show them as pins. In Routing, saved pins can be copied into
@@ -614,6 +619,27 @@ someone’s saved places. The site administrator can inspect and edit them,
 duplicate them to their own Saved list, or publish a separate geometry-only
 demo route without the owner’s private notes. Existing study demos remain
 separate. Password changes do not remove saved places.
+
+
+### Saved-study cache allowance
+On a server with accounts enabled, sign in to prepare or save a study. Browsing
+the map does not count against a personal allowance. A regular account may
+protect up to 5 GiB of study cache from the ordinary shared cache limit.
+The administrator has no personal cap and can change the limit for any regular
+account in **Account → Administration**. Physical free-space and global study
+storage guards still apply. The same files used by multiple studies on one
+account are charged once to that account; separate accounts have separate
+allowances. Existing data above a reduced limit is kept, but new retention is
+limited. Unretained map tiles can still be fetched using the ordinary cache.
+
+**Account → Saved studies** shows total and per-study use. **Release cache**
+keeps the saved waypoints, settings and last stored completed GPX, but releases
+protected map tiles and removes that study’s prepared terrain. **Prepare
+terrain** rebuilds the same study; already shared source files can be reused
+when available. A study needs a saved account copy before its cache can be
+released. Existing studies without a stored GPX need one completed calculation
+on this version to save an export. **Delete** instead removes the saved study,
+its route export and its owned files permanently.
 
 
 ### Canadian study hydrography

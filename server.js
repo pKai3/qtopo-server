@@ -132,7 +132,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
   const nativeZoom = dependencies.nativeZoom || createTileIndex(config, cache, files);
   const app = express();
-  const accountHttp=config.accountsEnabled?createAccountHttp(config,{mailer:dependencies.accountMailer??createAccountMailer(process.env,{publicUrl:config.publicUrl}),logger:L,studies:()=>routeReview}):null;
+  const accountHttp=config.accountsEnabled?createAccountHttp(config,{mailer:dependencies.accountMailer??createAccountMailer(process.env,{publicUrl:config.publicUrl}),logger:L,studies:()=>routeReview,cachePins:()=>cachePins}):null;
   if(accountHttp){
     app.use('/api/account',accountHttp.router);
     app.get('/account',(_req,res)=>res.set({
@@ -144,12 +144,16 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
     dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,
     studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,studyIdentity:req=>accountHttp?.studyIdentity(req),
+    requireStudyAccount:!!accountHttp,setStudySources:(id,files,options)=>cachePins?.setStudySources(id,files,options)??true,
     maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,
-    onStudyDeleted: id => {accountHttp?.removeStudy(id);cachePins?.release(id);storageChanged();}, onStorageChanged: storageChanged,
+    onStudyDeleted: id => {accountHttp?.removeStudy(id);cachePins?.release(id);storageChanged();},
+    onStudyReleased: id => {cachePins?.clearStudy(id);storageChanged();}, onStorageChanged: storageChanged,
   }):null;
   if (routeReview) cachePins = await createCachePins({ studiesDir: config.routeStudiesDir,
     roots: { vector: path.join(config.vectorDir, 'v2'), raster: path.join(config.rasterDir, 'v2'), resources: path.join(config.resourceDir, 'v2') },
-    liveStudyIds: routeReview.cacheStudyIds, isLiveStudy: routeReview.isLiveStudy });
+    liveStudyIds: routeReview.cacheStudyIds, isLiveStudy: routeReview.isLiveStudy, studyOwner:routeReview.ownerOfStudy,
+    allowanceFor:username=>accountHttp?.storageLimit(username)??(accountHttp?null:0) });
+  routeReview?.restoreStudySources();
   const studySourceCache = createStudySourceCache(config.routeStudyCacheDir || path.join(path.dirname(config.routeStudiesDir), 'study-cache'), { ttl: config.resourceTTL });
   const cacheStores = [automaticRelief.cacheStore, studySourceCache].filter(Boolean);
   storage = dependencies.storage || createCacheStorage(config, L, { files, stores: cacheStores });
@@ -164,14 +168,23 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   function requestStudy(req) {
     const id=req.headers['x-qtopo-study'];
     if(typeof id!=='string'||!routeReview?.isLiveStudy(id)||!routeReview.canReadStudy(id,accountHttp?.studyIdentity(req)))return null;
+    if(accountHttp&&!routeReview.ownerOfStudy(id)&&!accountHttp.studyIdentity(req)?.admin)return null;
     if(['z','x','y'].every(key=>req.params[key]!==undefined)&&!studyTileIntersects(routeReview.cacheStudyBounds(id),req.params))return null;
     return id;
   }
   async function withFiles(work, studyId) {
-    const scope = files.scope();
-    const context = { async hold(file) { await scope.hold(file); if (studyId) await cachePins?.pin(studyId, file); } };
+    const scope = files.scope(),held=new Set();
+    const context = { async hold(file) { await scope.hold(file); if(cachePins)held.add(file); } };
     try { return await fileScopes.run(context, work); }
-    finally { scope.close(); }
+    finally {
+      try {
+        for(const file of held){
+          if(studyId)await cachePins.pin(studyId,file);
+          else if(cachePins.has(file))await cachePins.refresh(file);
+        }
+      }catch(error){L.warn('CACHE', 'Could not account for a saved-study cache file.');}
+      finally { scope.close(); }
+    }
   }
   const holdFile = file => fileScopes.getStore()?.hold(file);
   function fileRequest(handler) {

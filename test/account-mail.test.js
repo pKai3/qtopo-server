@@ -76,7 +76,6 @@ test('rejects invalid SMTP settings without printing their values', () => {
     [{ ACCOUNT_SMTP_USER: 'testuser' }, /ACCOUNT_SMTP_USER/],
     [{ ACCOUNT_SMTP_PASS: 'testpass' }, /ACCOUNT_SMTP_PASS/],
     [{ ACCOUNT_SMTP_FROM: 'From <qtopo@example.com>' }, /ACCOUNT_SMTP_FROM/],
-    [{ ACCOUNT_NOTIFICATION_EMAIL: '' }, /ACCOUNT_NOTIFICATION_EMAIL/],
     [{ ACCOUNT_NOTIFICATION_EMAIL: 'owner@example.com,other@example.com' }, /ACCOUNT_NOTIFICATION_EMAIL/],
     [{ ACCOUNT_NOTIFICATION_EMAIL: 'owner@example.com\n' }, /ACCOUNT_NOTIFICATION_EMAIL/],
     [{ ACCOUNT_NOTIFICATION_EMAIL: 'owner@example.com\r\nBcc: other@example.com' }, /ACCOUNT_NOTIFICATION_EMAIL/],
@@ -88,6 +87,26 @@ test('rejects invalid SMTP settings without printing their values', () => {
       return true;
     });
   }
+});
+
+test('customer verification needs no owner recipient and sends an origin-bound token only to the applicant',async()=>{
+  const {mailer,sent}=setup({ACCOUNT_NOTIFICATION_EMAIL:'',PUBLIC_URL:'https://maps.example.test'},async()=>({accepted:['new@example.test']}));
+  const token='a'.repeat(43),url='https://maps.example.test/account/#verify='+token;
+  assert.equal(mailer.sendRequest,undefined);
+  await mailer.sendVerification({email:'new@example.test',token,publicUrl:'https://other.example.test',to:'other@example.test'});
+  assert.equal(sent.length,1);
+  const msg=sent[0];
+  assert.deepEqual(msg.from,{name:'QTopo',address:configured.ACCOUNT_SMTP_FROM});
+  assert.deepEqual(msg.envelope.to,['new@example.test']);
+  assert.equal(msg.to,'new@example.test');
+  assert.equal(msg.subject,'Verify your QTopo email');
+  assert.ok(msg.text.includes(url));
+  assert.match(msg.html,/<h1[^>]*>Verify your email<\/h1>/);
+  assert.ok(msg.html.includes('href="'+url+'"'));
+  assert.ok(!msg.html.includes('other.example.test'));
+  await assert.rejects(mailer.sendVerification({email:'someone@example.test\r\nbcc:other@example.test',token}),/Invalid verification address/);
+  await assert.rejects(mailer.sendVerification({email:'someone@example.test',token:'bad-token'}),/Could not send QTopo verification email/);
+  assert.equal(sent.length,1);
 });
 
 test('rejects line breaks and malformed applicant data before contacting SMTP', async () => {

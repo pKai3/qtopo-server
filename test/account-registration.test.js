@@ -1,0 +1,104 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const express=require('express');
+const {createAccounts}=require('../lib/accounts');
+const {createAccountHttp}=require('../lib/account-http');
+const password='sample passphrase only';
+function directory(t){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'qtopo-registration-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  return dir;
+}
+
+test('registration waits for proof, respects reserved usernames and consumes only a valid token',async t=>{
+  let now=Date.now();
+  const store=createAccounts(directory(t),{now:()=>now});
+  try{
+    const address='Mapper@example.test';
+    const owner=store.ownerInvite('mapadmin');
+    const invited=store.invite('inviteduser');
+    const first=store.beginRegistration(address);
+    assert.equal(first.email,'mapper@example.test');
+    assert.equal(store.beginRegistration(address),null);
+    assert.equal(store.overview().users.length,0);
+    assert.equal(await store.accept(first.token,password),null);
+    assert.equal(await store.verifyRegistration(owner,'mapper',password),null);
+    assert.equal(await store.verifyRegistration(invited,'mapper',password),null);
+    assert.deepEqual(await store.verifyRegistration(first.token,'MapAdmin',password),{nameUnavailable:true});
+    assert.deepEqual(await store.verifyRegistration(first.token,'InvitedUser',password),{nameUnavailable:true});
+    assert.equal(await store.verifyRegistration(first.token,'mapmaker','too short'),null);
+    now+=6*60000;
+    const later=store.beginRegistration(address);
+    assert.notEqual(later.token,first.token);
+    const results=await Promise.all([
+      store.verifyRegistration(first.token,'mapmaker',password),
+      store.verifyRegistration(later.token,'differentname',password),
+    ]);
+    const sessions=results.filter(Boolean);
+    assert.equal(sessions.length,1);
+    assert.equal(store.session(sessions[0].token),sessions[0].username);
+    assert.equal(store.isOwner(sessions[0].username),false);
+    assert.equal(store.beginRegistration(address),null);
+    assert.equal(await store.verifyRegistration(first.token,'anothername',password),null);
+    const expired=store.beginRegistration('expired@example.test');
+    now+=3600000;
+    assert.equal(await store.verifyRegistration(expired.token,'expireduser',password),null);
+    assert.equal((await store.login(sessions[0].username,password)).username,sessions[0].username);
+  }finally{store.close();}
+});
+
+test('registration delivery budgets persist across restart and prevent unbounded mail',t=>{
+  let now=Date.now();
+  const config={now:()=>now},dir=directory(t);
+  let store=createAccounts(dir,config);
+  try{
+    for(let i=0;i<4;i++){assert.ok(store.beginRegistration('same@example.test'));now+=5*60000;}
+    store.close();
+    store=createAccounts(dir,config);
+    assert.equal(store.beginRegistration('same@example.test'),null);
+    for(let i=0;i<26;i++)assert.ok(store.beginRegistration('mapper'+i+'@example.test'));
+    assert.equal(store.beginRegistration('another@example.test'),null);
+    now+=3600000;
+    assert.ok(store.beginRegistration('another@example.test'));
+  }finally{store.close();}
+});
+
+test('registration HTTP is scanner-safe, CSRF-guarded and uses the established session cookie',async t=>{
+  const origin='http://127.0.0.1:8797',sent=[];
+  const http=createAccountHttp({publicUrl:origin,dataDir:directory(t)},{mailer:{async sendVerification(mail){sent.push(mail);}}});
+  const app=express();app.use('/api/account',http.router);
+  const listener=await new Promise(resolve=>{const l=app.listen(0,'127.0.0.1',()=>resolve(l));});
+  t.after(async()=>{listener.closeAllConnections();await new Promise(r=>listener.close(r));http.close();});
+  const base='http://127.0.0.1:'+listener.address().port+'/api/account/';
+  const post=(route,body,from=origin)=>fetch(base+route,{method:'POST',headers:{Origin:from,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const session=()=>fetch(base+'session').then(r=>r.json());
+  assert.deepEqual(await session(),{enabled:true,registrationEnabled:true,username:null});
+  assert.equal((await post('register',{email:'opener@example.test'},'https://external.example.test')).status,403);
+  assert.equal((await post('register',{email:'opener@example.test,another@example.test'})).status,400);
+  const reply=await post('register',{email:'Opener@example.test'});
+  assert.equal(reply.status,202);
+  const pending=await reply.json();
+  assert.ok(!JSON.stringify(pending).includes('opener@example.test'));
+  assert.equal(sent[0].email,'opener@example.test');
+  assert.ok(!JSON.stringify(pending).includes(sent[0].token));
+  assert.equal((await post('login',{username:'newmapper',password})).status,401);
+  assert.deepEqual(await post('register',{email:'opener@example.test'}).then(r=>r.json()),pending);
+  assert.equal(sent.length,1);
+  assert.equal((await fetch(base+'verify-registration?token='+sent[0].token)).status,405);
+  const body={token:sent[0].token,username:'newmapper',password};
+  assert.equal((await post('verify-registration',body,'https://external.example.test')).status,403);
+  const verified=await post('verify-registration',body);
+  assert.equal(verified.status,200);
+  assert.deepEqual(await verified.json(),{username:'newmapper'});
+  const cookie=verified.headers.get('set-cookie');
+  assert.match(cookie,/HttpOnly/i);assert.match(cookie,/SameSite=Lax/i);
+  const signedIn=await fetch(base+'session',{headers:{Cookie:cookie.split(';')[0]}}).then(r=>r.json());
+  assert.equal(signedIn.username,'newmapper');
+  assert.equal((await post('verify-registration',body)).status,400);
+  assert.deepEqual(await post('register',{email:'opener@example.test'}).then(r=>r.json()),pending);
+  assert.equal(sent.length,1);
+});

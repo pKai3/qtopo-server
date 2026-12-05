@@ -19,7 +19,10 @@
 <div class="account-content">
 <p id="account-notice" role="status" aria-live="polite">Checking sign-in…</p>
 <section class="panel" id="signed-in" hidden><h2 id="signed-in-title"></h2><p id="admin-role-badge" class="account-role" hidden>Administrator</p><p>You’re signed in on this device. Your saved routes and waypoints are not visible to other members. The site administrator can view and edit them, and can publish a separate map-only demo copy of a route.</p><a href="/">Open the map</a> <a id="admin-link" href="#admin" hidden>Manage accounts</a> <button id="sign-out" type="button">Sign out</button>
-<h3>Saved studies</h3><ul class="account-list" id="account-saved-studies"></ul>
+<div class="study-storage-heading"><h3>Saved studies</h3><button type="button" id="account-refresh-studies" class="secondary">Refresh</button></div>
+<p id="account-storage-summary" aria-live="polite"></p><progress id="account-storage-meter" hidden aria-label="Saved-study cache usage"></progress>
+<p class="study-cache-explanation">This allowance covers cache protected by your studies, not ordinary browsing. Files shared between your studies count only once toward the total.</p>
+<ul class="account-list" id="account-saved-studies"></ul>
 <details class="panel" id="change-password"><summary>Change password</summary>
 <form data-action="password">
 <input name="accountUsername" type="text" autocomplete="username" hidden>
@@ -38,7 +41,7 @@
 <p>It expires in 48 hours. Send it privately to the person you intend to invite.</p>
 <button type="button" id="copy-invite">Copy invite link</button>
 </div>
-<h3>Signup requests</h3><ul id="admin-requests" class="account-list"></ul>
+<h3>Earlier signup requests</h3><ul id="admin-requests" class="account-list"></ul>
 <h3>Outstanding invitations</h3><ul id="admin-invites" class="account-list"></ul>
 <h3>Accounts</h3><ul id="admin-users" class="account-list"></ul>
 <details class="panel" id="admin-library-tools">
@@ -80,12 +83,22 @@
 <button>Sign in</button>
 </form>
 </section>
-<section class="panel" id="request"><h2>Request access</h2><p>Requests go to the owner. You can browse without an account. If you later save a route or waypoint, the site administrator can view and edit it. A route may be copied to the public demos separately; private notes and account details are not copied.</p>
-<form data-action="request">
-<label>Preferred username<input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{2,31}" autocapitalize="none"></label>
+<section class="panel" id="signup" hidden><h2>Create an account</h2><p>Save your routes, waypoints and studies. We’ll email you a link so you can verify your address and choose a username and password.</p>
+<form data-action="register">
 <label>Email<input name="email" type="email" autocomplete="email" required maxlength="200"></label>
-<button>Send request</button>
+<button>Send verification link</button>
 </form>
+<p class="signup-privacy">You can browse without an account. Your saved items are private to you and the site administrator. A route may be copied to the public demos without private notes or account details.</p>
+</section>
+<section class="panel" id="verify-registration" hidden><h2>Finish creating your account</h2>
+<p>Choose the username and password you’ll use to sign in. Submitting this form verifies your email and creates your account.</p>
+<form data-action="verify-registration">
+<label>Username<input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{2,31}" autocapitalize="none" spellcheck="false"></label>
+<label>Password <small>12–128 characters</small><input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+<label>Confirm password<input name="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+<button>Verify email and create account</button>
+</form>
+<p><a href="/account/">Back to account or request a new link</a></p>
 </section>
 <details class="panel" id="invite"><summary>Have an invitation?</summary>
 <form data-action="invite">

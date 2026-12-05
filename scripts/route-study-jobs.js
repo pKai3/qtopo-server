@@ -146,6 +146,22 @@ function directoryBytes(directory,seen=new Set()) {
   }
   return total;
 }
+function linkedSources(directory, entries=new Map()) {
+  let children;
+  try {
+    if(fs.realpathSync(directory)!==directory)throw error('Unexpected source directory link',503);
+    children=fs.readdirSync(directory,{withFileTypes:true});
+  }catch(e){if(e.code==='ENOENT')return entries;throw e;}
+  for(const child of children){
+    const file=path.join(directory,child.name);
+    if(child.isDirectory())linkedSources(file,entries);
+    else if(child.isFile()){
+      let stat;try{stat=fs.lstatSync(file,{bigint:true});}catch(e){if(e.code==='ENOENT')continue;throw e;}
+      if(stat.isFile()&&stat.nlink>1n)entries.set(`${stat.dev}:${stat.ino}`,{key:`${stat.dev}:${stat.ino}`,bytes:Number(stat.size)});
+    }
+  }
+  return entries;
+}
 function validateRequest(value) {
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres','bounds','demSource'].includes(k)))throw error('Invalid study request');
   const demSource=demChoice(value.demSource);
@@ -253,7 +269,7 @@ async function settleSavedWorker(directory) {
 
 function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'prepare-route-study.py'),fetcherDir,studyCacheDir=path.join(path.dirname(studiesDir),'study-cache'),
   maxRetainedBytes=20*GiB,minFreeBytes=5*GiB,maxStudies=50,onReady=()=>{},onDelete=()=>{},onStorageChanged=()=>{},runner=defaultRunner,retainSources=retainStudySources,
-  statfs=directory=>fs.statfsSync(directory),initialCaseCount=0,initialCaseIds=[],getCaseSnapshot=()=>null,maxCoverageJobs=200}) {
+  statfs=directory=>fs.statfsSync(directory),initialCaseCount=0,initialCaseIds=[],getCaseSnapshot=()=>null,maxCoverageJobs=200,onRelease=()=>{},setStudySources=()=>true}) {
   if(!Number.isSafeInteger(maxRetainedBytes)||maxRetainedBytes<1||!Number.isSafeInteger(minFreeBytes)||minFreeBytes<0)throw new Error('Invalid study storage limits');
   fs.mkdirSync(studiesDir,{recursive:true,mode:0o700});
   const root=fs.realpathSync(studiesDir),jobs=new Map(),queue=[],deleted=new Map();
@@ -331,10 +347,64 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   function summary(job) {
     return {id:job.id,title:job.title,kind:job.kind,state:job.state,phase:job.phase,message:clean(job.message),
       ...(job.mode==='coverage'?{mode:'coverage',caseId:job.targetCaseId,requestFingerprint:job.fingerprint,...(job.refreshSources?{refreshSources:true}:{})}:{}),
-      createdAt:job.createdAt,updatedAt:job.updatedAt,...(job.state==='running'?safeProgress(job):{display:safeProgress(job).display}),...(job.state==='ready'||job.routingReady?{routingReady:true,caseId:job.targetCaseId||job.id,assetRevision:job.id,displayRevision:job.displayRevision}:{})};
+      createdAt:job.createdAt,updatedAt:job.updatedAt,...(job.state==='running'?safeProgress(job):{display:safeProgress(job).display}),...(job.state==='ready'||job.routingReady?{routingReady:true,caseId:job.targetCaseId||job.id,assetRevision:job.assetRevision||job.id,displayRevision:job.displayRevision}:{})};
+  }
+  const logicalStudy=job=>job.targetCaseId||job.id;
+  const releasedStudy=job=>jobs.get(logicalStudy(job))?.state==='released';
+  function sourceDescriptors(id,candidate,restoring=false){
+    const sources=new Map();
+    for(const job of jobs.values()){
+      if(logicalStudy(job)!==id||deletedCase(job)||releasedStudy(job)||(!restoring&&!job.published&&job!==candidate))continue;
+      for(const name of ['terrain','water','revisions'])linkedSources(path.join(jobDir(job.id),name),sources);
+    }
+    return [...sources.values()];
+  }
+  function discardCache(job){
+    const directory=jobDir(job.id);
+    if(fs.realpathSync(directory)!==directory)throw error('Unexpected study directory',503);
+    for(const name of ['terrain','water','output','preparing','revisions','progress.json','worker.log'])
+      fs.rmSync(path.join(directory,name),{force:true,recursive:true});
+  }
+  function preserveRecipe(job,snapshot) {
+    const directory=jobDir(job.id), file=path.join(directory,'request.json'), request=readJson(file);
+    if(!snapshot)return;
+    const current=snapshot.case, raw=path.join(directory,'original.gpx');
+    const updated={...request,bounds:current.requestedBounds||current.bounds};
+    if((current.demSource??current.source?.id)==='mapterhorn')updated.demSource='mapterhorn';
+    else delete updated.demSource;
+    if(job.kind==='endpoints')updated.endpoints||=current.endpoints;
+    if(job.kind==='recording'&&!fs.existsSync(raw)){
+      const track=path.join(snapshot.directory,'full-route.json');
+      const proof=current.files?.['full-route.json'];
+      if(!proof||fs.realpathSync(track)!==track||fs.statSync(track).size!==proof.bytes||proof.bytes>MAX_REQUEST_BYTES)throw error('The original recording could not be preserved. Cache was not released.',409);
+      const data=fs.readFileSync(track);
+      if(createHash('sha256').update(data).digest('hex')!==proof.sha256)throw error('The original recording could not be verified. Cache was not released.',409);
+      const {points,gaps}=JSON.parse(data);
+      if(!Array.isArray(points)||points.length<2||!points.every(point)||!Array.isArray(gaps))throw error('The original recording is not valid. Cache was not released.',409);
+      const breaks=new Set(gaps.map(gap=>gap.afterIndex));
+      const parts=['<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="QTopo"><trk><trkseg>'];
+      for(const [index,[lon,lat]] of points.entries()){
+        parts.push('<trkpt lat="'+lat+'" lon="'+lon+'"/>');
+        if(breaks.has(index)&&index<points.length-1)parts.push('</trkseg><trkseg>');
+      }
+      parts.push('</trkseg></trk></gpx>');
+      const gpx=parts.join('');
+      if(Buffer.byteLength(gpx)>MAX_REQUEST_BYTES)throw error('The recovered recording is too large. Cache was not released.',409);
+      fs.writeFileSync(raw,gpx,{flag:'wx',mode:0o600});
+    }
+    if(job.kind==='endpoints'&&!(point(updated.endpoints?.start)&&point(updated.endpoints?.end)))throw error('The original endpoints could not be preserved. Cache was not released.',409);
+    atomicJson(file,updated);
+  }
+  function finishRelease(job){
+    for(const revision of [...jobs.values()]){
+      if(revision.targetCaseId!==job.id)continue;
+      if(fs.realpathSync(jobDir(revision.id))!==jobDir(revision.id))throw error('Unexpected revision directory',503);
+      fs.rmSync(jobDir(revision.id),{recursive:true,force:true});jobs.delete(revision.id);
+    }
+    discardCache(job);onStorageChanged();
   }
   function publish(job,{restoring=false,requireInputProof=false}={}) {
-    if(deletedCase(job))return;
+    if(deletedCase(job)||releasedStudy(job))return;
     const output=path.join(jobDir(job.id),'output');
     const real=fs.realpathSync(output);
     if(real!==output)throw new Error('Unexpected study output link');
@@ -350,8 +420,9 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     if((!restoring||job.waterRequired||job.mode==='coverage')&&!checkedWater(c))throw new Error('Prepared study is missing checked mapped water coverage for its terrain extent');
     const displayRevision=createHash('sha256').update(JSON.stringify([c.files,c.display?.contours?.state,c.display?.hillshade?.state])).digest('hex');
     if(job.published===displayRevision)return;
+    const id=logicalStudy(job);
     c.displayRevision=displayRevision;
-    const current=getCaseSnapshot(job.targetCaseId||job.id)?.case,currentJob=jobs.get(current?.assetRevision);
+    const current=getCaseSnapshot(job.targetCaseId||job.id)?.case,currentJob=jobs.get(current?.assetRevision)||[...jobs.values()].find(item=>item.assetRevision&&item.assetRevision===current?.assetRevision);
     // Retrying an old display task must not restore its old terrain/area over
     // a newer published study. Keep its completed output available for replay,
     // without changing the current manifest, aliases or open tile databases.
@@ -362,10 +433,14 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
         ||(c.kind==='recording'&&(c.fullPointCount!==original.fullPointCount||c.files?.['full-route.json']?.sha256!==original.files?.['full-route.json']?.sha256))
         ||(c.kind==='endpoints'&&JSON.stringify(c.endpoints)!==JSON.stringify(original.endpoints)))throw new Error('Coverage output changed the original route identity');
       if(!superseded&&!contains(c.bounds,current.bounds))throw new Error('A newer terrain region must be preserved; request coverage again');
-      const value={...c,assetRevision:job.id};
+      const value={...c,assetRevision:job.assetRevision||job.id};
       if(original.userStudy)value.userStudy=true;else delete value.userStudy;
+      if(!restoring&&!setStudySources(id,sourceDescriptors(id,job)))throw error('Saved-study cache allowance reached. Release another study’s cache or ask the administrator to raise your limit.',507);
       if(!superseded)onReady(value,output,{replace:true});
-    }else if(!superseded)onReady({...c,userStudy:true,assetRevision:job.id},output,{replace:!!job.published});
+    }else {
+      if(!restoring&&!setStudySources(id,sourceDescriptors(id,job)))throw error('Saved-study cache allowance reached. Release another study’s cache or ask the administrator to raise your limit.',507);
+      if(!superseded)onReady({...c,userStudy:true,assetRevision:job.assetRevision||job.id},output,{replace:!!job.published});
+    }
     job.published=displayRevision;set(job,{routingReady:true,displayRevision});
   }
   async function drain() {
@@ -393,17 +468,20 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       // The Python worker publishes checked numeric terrain and water before
       // building optional display layers. Register each completed asset once.
       publicationTimer=setInterval(()=>{
-        if(closed||deletedCase(job)||controller.signal.aborted)return;
+        if(closed||deletedCase(job)||controller.signal.aborted||jobs.get(logicalStudy(job))?.owner)return;
         if(safeProgress(job).phase==='display')try{publish(job,{requireInputProof:true});}catch{/* Validate again at the next atomic publication. */}
       },500);publicationTimer.unref?.();
       const code=await runner({jobDir:jobDir(job.id),basePack,workerScript,fetcherDir,studiesDir:root,studyCacheDir,maxRetainedBytes,minFreeBytes,signal:controller.signal});
       if(deletedCase(job))return;
       if(closed||controller.signal.aborted)throw new Error(closed?'Preparation was interrupted. Retry to continue.':'Preparation exceeded two hours. Retry to continue.');
-      if(code!==0){try{publish(job,{requireInputProof:true});}catch{}throw new Error(safeProgress(job).message||'Terrain preparation failed. Retry to continue.');}
+      if(code!==0){if(!jobs.get(logicalStudy(job))?.owner)try{publish(job,{requireInputProof:true});}catch{}throw new Error(safeProgress(job).message||'Terrain preparation failed. Retry to continue.');}
       guard();
       publish(job);
       set(job,{state:'ready',phase:'ready',message:'Terrain ready'});
     } catch(e) {
+      if(!closed&&!deletedCase(job)&&!job.published&&jobs.get(logicalStudy(job))?.owner){
+        try{discardCache(job);setStudySources(logicalStudy(job),sourceDescriptors(logicalStudy(job)));}catch{/* The existing disk guard still applies. */}
+      }
       if(!closed&&!deletedCase(job))set(job,{state:'error',phase:'error',message:clean(e.message)});
     } finally {
       clearTimeout(timeout);clearInterval(publicationTimer);active=null;settled();
@@ -468,7 +546,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const request=readJson(path.join(jobDir(entry.name),'request.json'));
       const status=readJson(path.join(jobDir(entry.name),'status.json'));
       if(request.id!==entry.name||status.id!==entry.name||!['recording','endpoints'].includes(request.kind))throw new Error('Invalid persisted study');
-      const job={id:entry.name,title:request.title,kind:request.kind,owner:status.owner||null,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,
+      const job={id:entry.name,title:request.title,kind:request.kind,owner:status.owner||null,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,...(typeof status.assetRevision==='string'&&ID.test(status.assetRevision)?{assetRevision:status.assetRevision}:{}),
         ...(request.mode==='coverage'?{mode:'coverage',targetCaseId:request.targetCaseId,sourceIdentity:request.sourceIdentity,fingerprint:status.fingerprint,...(request.refreshSources===true?{refreshSources:true}:{})}:{})};
       jobs.set(job.id,job);
       saved.push(job);
@@ -483,8 +561,9 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   // study); replay their original creation order, never directory-name order.
   saved.sort(creationOrder);
   for(const item of deleted.values())onDelete(item.id);
+  for(const job of saved)if(job.state==='released'&&!deletedCase(job))try{finishRelease(job);}catch{/* Retrying release/rebuild will finish cleanup. */}
   for(const job of saved) {
-    if(deletedCase(job))continue;
+    if(deletedCase(job)||releasedStudy(job))continue;
     if(job.state==='ready') {
       try{publish(job,{restoring:true});}catch(e){set(job,{state:'error',phase:'error',message:`Prepared study could not be loaded: ${clean(e.message)}`});}
     }else if(fs.existsSync(path.join(jobDir(job.id),'output','case.json'))&&!deletedCase(job)) {
@@ -494,9 +573,32 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   }
   for(const item of deleted.values())if(['pending','error'].includes(item.state))scheduleRemoval(item);
   return {
-    cacheStudyIds(){return [...new Set([...jobs.values()].filter(job=>!deletedCase(job)).map(job=>job.targetCaseId||job.id))];},
-    isLiveCacheStudy(id){return [...jobs.values()].some(job=>!deletedCase(job)&&(job.targetCaseId||job.id)===id);},
+    cacheStudyIds(){return [...new Set([...jobs.values()].filter(job=>!deletedCase(job)&&!releasedStudy(job)).map(job=>job.targetCaseId||job.id))];},
+    isLiveCacheStudy(id){return [...jobs.values()].some(job=>!deletedCase(job)&&!releasedStudy(job)&&logicalStudy(job)===id);},
     ownerOf(id){const job=jobs.get(id);return jobs.get(job?.targetCaseId||id)?.owner||null;},
+    temporarilyHiddenStudies(username){return [...jobs.values()].filter(job=>job.owner===username&&!job.targetCaseId&&!deletedCase(job)
+      &&(job.state==='released'||(job.assetRevision&&!job.published))).map(job=>job.id);},
+    ownedStudies(username){return [...jobs.values()].filter(job=>job.owner===username&&!job.targetCaseId&&!deletedCase(job)).map(summary);},
+    restoreStudySources(){for(const job of jobs.values())if(job.owner&&!job.targetCaseId&&!deletedCase(job)&&!releasedStudy(job))setStudySources(job.id,sourceDescriptors(job.id,null,true),{restore:true});},
+    releaseCache(id,username){
+      const job=jobs.get(id);
+      if(!job||job.owner!==username||job.targetCaseId||deletedCase(job))throw error('Saved study not found',404);
+      if(active||deleting||[...jobs.values()].some(j=>logicalStudy(j)===id&&j.state==='queued'))throw error('Wait for terrain preparation or cleanup to finish before releasing cache.',409);
+      if(job.state!=='released'){
+        if(!job.published)throw error('Prepare this study before releasing its cache.',409);
+        preserveRecipe(job,getCaseSnapshot(id));
+        set(job,{state:'released',phase:'released',message:'Terrain cache released',routingReady:false,displayRevision:undefined,published:undefined});
+      }
+      onRelease(id);finishRelease(job);return summary(job);
+    },
+    rebuildCache(id,username){
+      const job=jobs.get(id);
+      if(!job||job.owner!==username||job.targetCaseId||deletedCase(job))throw error('Saved study not found',404);
+      if(job.state!=='released')return this.retry(id);
+      guard();finishRelease(job);
+      set(job,{state:'queued',phase:'queued',message:'Waiting to download terrain',waterRequired:true,assetRevision:"study-"+randomUUID()});
+      queue.push(job.id);setImmediate(drain);return summary(job);
+    },
     copyPrepared(id,owner) {
       if(closed)throw error('Study preparation is stopping',503);
       const source=getCaseSnapshot(id);

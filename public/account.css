@@ -7,6 +7,8 @@ label{display:grid;gap:.3rem;font-weight:600}input{font:inherit;font-weight:400;
 button{justify-self:start;border:0;background:#285840;color:white;border-radius:.4rem;padding:.65rem .9rem;font:inherit;font-weight:650;cursor:pointer}
 button:disabled{opacity:.6;cursor:wait}main a{color:#285840}a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #6695ab;outline-offset:3px}
 @media(max-width:580px){#guest:not([hidden]){grid-template-columns:1fr}}
+#verify-registration{grid-column:1/-1;max-width:38rem}#verify-registration small{font-weight:400;color:#466454}
+.signup-privacy{margin:1rem 0 0;color:#466454;font-size:.9rem;line-height:1.5}
 
 #change-password{margin-top:1rem}#admin{margin-top:1rem}.admin-heading,.account-row,.account-actions{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
 .admin-heading,.account-row{justify-content:space-between}.admin-heading h2{margin:0}
@@ -30,3 +32,10 @@ button.secondary{background:#e7eee8;color:#244b38}button.danger{background:#f8e9
 #admin-track-preview figcaption{font-weight:700;margin-bottom:.4rem;overflow-wrap:anywhere}
 #admin-track-outline{width:100%;height:auto;display:block;background:#f2f8f4;border-radius:.35rem}
 #admin-track-outline polyline{fill:none;stroke:#386c50;stroke-width:3;stroke-linejoin:round;stroke-linecap:round}
+
+.study-storage-heading{display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-top:1rem}
+.study-storage-heading h3{margin:0}
+#account-storage-summary{font-weight:650;margin:.55rem 0}
+#account-storage-meter{width:100%;height:.65rem;accent-color:#397952}
+.study-cache-explanation{font-size:.88rem;opacity:.75}
+#account-saved-studies .account-actions a{font-size:.9rem}
