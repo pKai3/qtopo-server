@@ -123,7 +123,7 @@ function syncApplicationControls() {
   $('map-panel').setAttribute('aria-label',mapMode?'Map controls':'Terrain and route controls');
   if(mapMode){sidebarTabs.select('layers',{persist:false});document.title='QTopo · Maps';map?.doubleClickZoom.enable();}
   else {document.title=state.ready&&state.c?`${state.c.title} · Bushbash review`:'QTopo · Routing';map?.doubleClickZoom.disable();}
-  if(mapMode||studyEditor.previewing||!state.ready)syncStudyContours(map,false);
+  if((mapMode||studyEditor.previewing||!state.ready)&&map?.getStyle()?.layers)syncStudyContours(map,false);
   syncStudyLoadingMap();
   overlayControls?.setStudyMode?.(!mapMode);
   sharedMapExtras?.setEnabled(mapMode);
@@ -291,17 +291,18 @@ async function refreshLibrary({preferredId}={}) {
     }
   }
 }
-function showEmptyStudy() {
+function showEmptyStudy({initialMap}={}) {
   studyContextView?.clear();renderStudyLoading();
   $('route-status').hidden=true;
   state.generation++;abort?.abort();coverage.deactivate();attempts.reset();recordedScores.reset();state.ready=false;state.c=null;state.data=null;
   studyMap?.setOutside(null,false);
-  state.drawing=false;state.picking=null;document.body.classList.add('empty-study');$('empty-studies').hidden=false;
+  state.drawing=false;state.picking=null;document.body.classList.toggle('empty-study',state.applicationMode!=='map');$('empty-studies').hidden=false;
   renderCaseOptions();
   const hasStudies=visibleCases().length>0;
   $('empty-studies').textContent=hasStudies?'Choose a study or create a new route.':'No studies yet. Create a new route to begin.';
   $('case-detail').textContent='';$('readout').textContent=hasStudies?'Choose an existing study, or create a route.':'Find a place, then create a route.';
   for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;
+  if(initialMap){readout(map.getCenter());if(initialMap.error)notice(initialMap.error,true);return;}
   const generation=state.generation,selection=overlayGeneration;
   map.setStyle(composeDraftStyle(null,map.getStyle()),{diff:true});notice('');
   const center=map.getCenter();
@@ -2206,6 +2207,14 @@ async function start() {
     if($('routing-map-source').value!=='auto'&&map)void $('routing-basemap').onchange();
   }).catch(()=>{overlayCatalogFailed=true;if(state.ready){updateAttempts();renderAttempts();}}):Promise.resolve();
   if(state.manifest.version!==2)throw new Error('Prepare a version 2 terrain review pack.');
+  const initialCamera=navigationCamera();
+  // Start preparing the selected Map basemap while account and study data load.
+  // Routing (including direct saved study links) still installs its own style.
+  const defaultMapCenter=[153,-27.4];
+  const initialMapStyle=state.applicationMode==='map'?catalogReady.then(async()=>{
+    try{return {style:composeDraftStyle(await loadBasemap(initialCamera?.center||defaultMapCenter))};}
+    catch(error){return {style:composeDraftStyle(null),error:error.message};}
+  }):null;
   const studySession=await fetch('/api/account/session',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null);
   accountUser=studySession?.username||null;
   if(accountUser){
@@ -2256,18 +2265,18 @@ async function start() {
   renderWeightControls();
   showRoutingHeatmap();
   renderCaseOptions();
-  if(state.applicationMode==='map')await catalogReady;
+  const initialMap=await initialMapStyle;
   const initialStudy=initialRoutingStudy(visibleCases(),{
     mode:state.applicationMode,newStudy:state.newStudyFromMap,integrated:!!state.manifest.application?.qtopo,savedCaseId:openedAccountStudy?.caseId,
     preferredId:preferredRoutingStudyId(),
   });
-  const [west,south,east,north]=initialStudy?.bounds||[152.8,-27.6,153.2,-27.2];
-  state.initialCamera=navigationCamera();
+  const center=initialStudy?[(initialStudy.bounds[0]+initialStudy.bounds[2])/2,(initialStudy.bounds[1]+initialStudy.bounds[3])/2]:defaultMapCenter;
+  state.initialCamera=initialCamera;
   const savedCamera=openedAccountStudy?.snapshot?.view?.camera;
   if(savedCamera)state.initialCamera={center:savedCamera.slice(0,2),zoom:savedCamera[2],bearing:savedCamera[3],pitch:savedCamera[4]};
   const activeCacheStudy=()=>state.applicationMode==='routing'&&!studyEditor.previewing?state.c?.id:null;
   studyCacheTracker=createStudyCacheTracker({getStudy:()=>activeCacheStudy()?{id:activeCacheStudy(),bounds:state.c.bounds}:null});
-  map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center:[(west+east)/2,(south+north)/2],zoom:initialStudy?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
+  map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:initialMap?.style||{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center,zoom:initialStudy?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
   map.on('remove',()=>studyCacheTracker.dispose());
   backroads=attachBackroadStatus(map,{container:$('backroad-status'),Popup:maplibregl.Popup,enabled:overlayCatalog?.backroadStatus?.enabled,beforeLayer:()=>['boundary','study-draft'].find(id=>map.getLayer(id))});
   const mapReady=new Promise(resolve=>map.once('load',resolve));
@@ -2281,6 +2290,7 @@ async function start() {
     heatmapNotice=message;
   }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{fetchImpl:(url,options)=>studyCacheFetch(activeCacheStudy())(url,options),loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);routingHeatmapControls?.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
   routingEvidence=createRoutingEvidenceDisplay(map,{onStatus:renderEvidenceKey});
+  map.on('style.load',()=>{originalOpacities.clear();void applyMapOverlays();if(state.ready&&state.c)void refreshDisplay(state.c);});
   if(state.manifest.application?.qtopo){const {createSharedMapExtras}=await import('/shared-map-extras.mjs');
   sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),canadaOverlays:$('backroad-status'),getView:()=>{
     const value=overlayControls.value,profile=overlayCatalog?.profiles.find(item=>item.id===$('routing-basemap').value),provider=routingBasemapProvider();
@@ -2294,7 +2304,6 @@ async function start() {
   map.on('remove',()=>{noticeLayout.disconnect();window.removeEventListener('resize',positionNotice);});
   map.on('remove',()=>{processedHeatmap.dispose();routingEvidence.dispose();});
   map.on('remove',()=>{routingLayout.destroy();mapToolbar.destroy();mapShell.destroy();});
-  map.on('style.load',()=>{originalOpacities.clear();void applyMapOverlays();if(state.ready&&state.c)void refreshDisplay(state.c);});
   state.mapProvider=routingBasemapProvider().id;
   map.on('moveend',()=>{
     const provider=routingBasemapProvider().id;
@@ -2433,11 +2442,14 @@ async function start() {
   map.on('remove',()=>{stopCoordinates();satelliteCursor.dispose();});
   map.on('remove',attachRoutingFooter({map:$('map'),panel:$('map-panel'),readout:$('readout'),profile:$('elevation-panel'),toolbar:$('map-toolbar')}));
   map.on('zoom',contourDetail);
+  // The Map constructor already has its final style. Set up the empty study
+  // UI without tearing that style down or waiting for its tiles to load.
+  if(initialMap)showEmptyStudy({initialMap});
   await mapReady;
   const first=initialStudy;
   save();if(first)$('case-select').value=first.id;
   // Study creation is independent of the previous study's large DEM download.
-  await Promise.all([first?selectCase(first.id,{preserveCamera:!!state.initialCamera}):showEmptyStudy(),studyEditor.start()]);
+  await Promise.all([first?selectCase(first.id,{preserveCamera:!!state.initialCamera}):initialMap?null:showEmptyStudy(),studyEditor.start()]);
   if(state.applicationMode!=='map'&&(state.newStudyFromMap||!state.manifest.cases.length))await studyEditor.open();
   syncApplicationControls();
   routingHelp.enter(state.applicationMode);
