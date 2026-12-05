@@ -134,7 +134,7 @@ test('installed Canadian palettes migrate shipped fills without overwriting cust
   for(const id of [ice,largeIce,worldIce])assert.equal(normalizedLayer(id).paint['fill-color'],'#ECF5F8');
   assert.equal(normalizedLayer(ice).paint['fill-opacity'],.8);assert.deepEqual(normalized.layers[0].paint['background-color'],canadaGroundColor());
   assert.deepEqual(normalized.layers.filter(l=>l.source!==CANADA_OVERVIEW_SOURCE).map(l=>[l.id,l.minzoom,l.maxzoom]),orderCanadaIslandRelief(retainCanadaLandFallbacks(structuredClone(legacy))).layers.map(l=>[l.id,l.minzoom,l.maxzoom]),'native-parent fallback extends only its known land masks');
-  for(const originalLayer of legacy.layers.filter(l=>/Waterbody|Watercourse/.test(l['source-layer']||'')||l.paint?.['fill-pattern']))assert.deepEqual(normalizedLayer(originalLayer.id),originalLayer,'real water and glacier hatching remain unchanged');
+  for(const originalLayer of legacy.layers.filter(l=>/Waterbody|Watercourse/.test(l['source-layer']||'')||l.paint?.['fill-pattern']))assert.deepEqual(normalizedLayer(originalLayer.id),originalLayer['source-layer']==='Waterbody/50k/(12-24)'&&originalLayer.type==='fill'&&originalLayer.minzoom===12?{...originalLayer,minzoom:11}:originalLayer,'water keeps its native paint and filters, and detailed lake fill overlaps z12');
   const custom=structuredClone(legacy);custom.layers[0].paint['background-color']='#EFEAE0';custom.layers.find(l=>l.id===ground).paint['fill-color']=['case',['has','custom'],'#112233','#445566'];
   const customResult=await getStyle(config,provider,custom);
   assert.deepEqual(customResult.layers.find(l=>l.id===ground).paint,custom.layers.find(l=>l.id===ground).paint);assert.equal(customResult.layers[0].paint['background-color'],'#EFEAE0');
@@ -174,6 +174,10 @@ test('cached Canadian parent tiles keep land above their ocean until detailed ch
   assert.equal(painted([ocean,stockHighRes],highResTile,landPoint,12,11.995),'#BFE9FF','z12 tile with a camera just below z12 formerly exposed ocean');
   assert.equal(painted([ocean,highRes],highResTile,landPoint,12,11.995),CANADA_PALETTE.land);
   assert.equal(painted([ocean,highRes],highResTile,seaPoint,12,11.995),'#BFE9FF','real water remains blue');
+  const lake=style.layers.find(layer=>layer.id==='Hydro Features/Waterbody/50k/(12-24)/Permanent');
+  highResTile[lake['source-layer']]=[{symbol:1,contains:([x])=>x===2}];
+  assert.equal(painted([ocean,highRes,lake],highResTile,[2,1],12,11.995),'#BFE9FF','inland lakes are distinct from land at the handoff');
+  assert.equal(painted([ocean,highRes,lake],highResTile,landPoint,12,11.995),CANADA_PALETTE.land);
   const point=[3,1],old={[ocean['source-layer']]:[{contains:whole}],[parent['source-layer']]:[{symbol:0,contains:coast}]};
   const child={[ocean['source-layer']]:[{contains:whole}],[detailed['source-layer']]:[{contains:([x])=>x<2}]};
   assert.equal(painted([ocean,parent,detailed],old,point,8,11.2),'rgba(213,215,212,1)');
