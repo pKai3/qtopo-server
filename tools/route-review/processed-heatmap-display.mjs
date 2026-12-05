@@ -60,7 +60,7 @@ export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},make
     }
     for(const slot of slots)if(!slot.job&&queue.length) {
       const job=queue.shift();slot.job=job;
-      try {const heat=heatmapTileWindow(job.context.heat,job.x,job.y);slot.worker.postMessage({id:job.id,heat,x:job.x,y:job.y,color:job.color,size:job.size,mode:job.context.mode,roads:job.context.roads,roadBufferMetres:job.context.roadBufferMetres},[heat.data.buffer]);}
+      try {const heat=heatmapTileWindow(job.context.heat,job.x,job.y);slot.worker.postMessage({id:job.id,heat,x:job.x,y:job.y,color:job.color,size:job.size,mode:job.context.mode,strengthCurve:job.context.strengthCurve,roads:job.context.roads,roadBufferMetres:job.context.roadBufferMetres},[heat.data.buffer]);}
       catch(error){slot.job=null;settle(job,error);queueMicrotask(pump);}
     }
   }
@@ -132,29 +132,34 @@ export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},make
     const url=`${PROTOCOL}://${c.id}/{z}/{x}/{y}/${settings.heatmapColor}.png`;
     if(map.getSource(SOURCE)&&style.sources[SOURCE]?.tiles?.[0]!==url)remove();
     if(!map.getSource(SOURCE)) {
-      map.addSource(SOURCE,{type:'raster',tiles:[url],tileSize:512,maxzoom:15,...(c.mode==='processed'?{bounds:c.bounds}:{}),attribution:c.mode==='processed'?'Strava Heatmap · processed routing strength':'Strava Heatmap · road exclusion'});
+      map.addSource(SOURCE,{type:'raster',tiles:[url],tileSize:512,maxzoom:15,...(c.mode==='processed'?{bounds:c.bounds}:{}),attribution:c.mode==='processed'?'Strava Heatmap · effective heat':'Strava Heatmap · road exclusion'});
       map.addLayer({id:SOURCE,type:'raster',source:SOURCE,paint:{'raster-opacity':settings.heatmapOpacity,'raster-fade-duration':0,'raster-resampling':'linear'}},before);
     }
     map.setPaintProperty(SOURCE,'raster-opacity',settings.heatmapOpacity);map.moveLayer?.(SOURCE,before);
-    onStatus(c.mode==='road-mask'?'':c.roads?'Processed routing strength · road-adjacent heat hidden':'Processed routing strength · width + short-gap smoothing');
+    onStatus(c.mode==='road-mask'?'':`Effective heat · ${{linear:'Linear',sqrt:'Square root','fourth-root':'Fourth root'}[c.strengthCurve]}`);
   }
   return {
     heatmapFor(key,activity,source='global',revision='') {
       if(context?.key!==key||context.inputKey!==heatmapInputKey({heatmapActivity:activity,heatmapSource:source,heatmapRevision:revision})||context.error)return null;
       context.borrowed=true;return context.promise;
     },
-    update(value,{key,bounds,heat,roadFilter}={}) {
+    update(value,{key,bounds,heat,roadFilter,strengthCurve='linear'}={}) {
       if(disposed)return;
       const oldColor=settings?.heatmapColor;
       settings=value;visible=!!value.heatmap&&(value.heatmapView==='processed'||!!roadFilter)&&!!key&&!!bounds;
       const mode=value.heatmapView==='processed'?'processed':'road-mask',roads=roadFilter?.roads??null,roadBufferMetres=roadFilter?.bufferMetres;
+      if(mode==='road-mask')strengthCurve='linear';
       const inputKey=heatmapInputKey(value);
       if(context&&(context.key!==key||context.inputKey!==inputKey||context.mode!==mode||context.roads!==roads||context.roadBufferMetres!==roadBufferMetres)) {remove();releaseContext();}
       if(!visible){remove();cancelPixels();if(context&&(context.error||context.controller&&!context.borrowed&&!context.settled))releaseContext();onStatus('');return;}
       if(roadFilter&&!roads){remove();cancelPixels();onStatus('Loading roads for heatmap exclusion…');return;}
       if(oldColor!==value.heatmapColor)cancelPixels();
+      if(context&&context.strengthCurve!==strengthCurve) {
+        // Recolour the existing input, preserving any download borrowed by routing.
+        remove();cancelPixels({dropCache:true});context.id=++sequence;context.strengthCurve=strengthCurve;
+      }
       if(!context) {
-        const c={id:++sequence,key,inputKey,mode,roads,roadBufferMetres,bounds:bounds.slice(),activity:value.heatmapActivity,source:value.heatmapSource||'global',revision:value.heatmapRevision||'',heat:null,borrowed:false,settled:false,controller:heat?null:new AbortController()};context=c;
+        const c={id:++sequence,key,inputKey,mode,strengthCurve,roads,roadBufferMetres,bounds:bounds.slice(),activity:value.heatmapActivity,source:value.heatmapSource||'global',revision:value.heatmapRevision||'',heat:null,borrowed:false,settled:false,controller:heat?null:new AbortController()};context=c;
         onStatus('Loading heatmap view…');
         try{c.promise=Promise.resolve(heat||loadHeatmap(bounds,{activity:c.activity,source:c.source,revision:c.revision,signal:c.controller.signal,onProgress:(done,total)=>{if(context===c&&visible)onStatus(`Loading heatmap view · ${done}/${total} tiles`);}}));}
         catch(error){c.promise=Promise.reject(error);}

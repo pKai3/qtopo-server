@@ -40,7 +40,10 @@ test('routing mode shares heatmap source and activity while preserving display s
   const original=routingOverlaySettings({...display,heatmapView:'processed'},{...settings,heatmapProcessing:'original'});
   assert.equal(original.heatmapView,'original');assert.equal(original.heatmapColor,display.heatmapColor);assert.equal(original.heatmapOpacity,display.heatmapOpacity);
   const v20=routingOverlaySettings(display,{...settings,heatmapSource:'global-v20',heatmapProcessing:'processed'});
-  assert.equal(v20.heatmapView,'original','even stale v20 settings synchronize Original to the map');
+  assert.equal(v20.heatmapView,'original');
+  const boosted=routingOverlaySettings({...display,heatmapView:'processed'},routingSettings({...settings,heatmapSource:'global-v20',heatmapProcessing:'processed'}));
+  assert.equal(boosted.heatmapView,'processed','v20 can display its curve-adjusted pixels');
+  assert.equal(routingSettings({...settings,heatmapSource:'global-v20',heatmapProcessing:'processed'}).heatmapProcessing,'original','display does not enable the v19 processor for v20 routing');
 });
 test('switching away from Strava cancels its worker and excludes cached heat from the new request',async t=>{
   const {createAttemptQueue}=await import('../tools/route-review/attempts.mjs');

@@ -216,9 +216,9 @@ trace strengthening and continuity processing described below. Both modes retain
 original pixel strength for slope exceptions. The choice is saved in reviews and
 routing profiles; older settings retain Processed. Switching modes recalculates
 routes and recorded scores, while reusing the same downloaded source tiles.
-The v20 source always uses **Original** intensity for both routing and display;
-its Processed control is disabled because the legacy trace processor is calibrated
-for v19. Restored v20 settings also switch to Original. v19 retains both choices.
+The v20 source always uses **Original** intensity as its routing input: the legacy
+trace processor is calibrated for v19. Its **Processed** display applies the selected
+strength curve to that original intensity without enabling the legacy processor.
 
 The **Strava heatmap** routing card keeps its checkbox and weight visible.
 Its **Advanced** dropdown starts collapsed and groups the strength curve,
@@ -247,7 +247,7 @@ on native heat pixels before processing, band averaging, recognition, and
 Strava slope exceptions; it does not grant new slope exceptions or fill terrain
 coverage. The raster boundary is conservative by at most one native heat pixel diagonal.
 The same checkbox hides excluded heat in v19 **Original** and **Processed**, and
-v20 **Original**. Original keeps the selected source palette and opacity
+v20 **Original** and **Processed**. Original keeps the selected source palette and opacity
 outside the excluded pixels. Filtering covers the loaded study heatmap footprint;
 Original display outside that footprint continues normally. Disabling the filter
 restores the source heat without changing its palette or opacity.
@@ -354,16 +354,20 @@ routes. Both sources fetch at most eight tiles concurrently and use the same
 server resource cache as maps.
 
 In routing mode, **Strava display → Original / Processed** selects the supplied
-heatmap or processed routing strength, linked to **Routing input**. Processed uses the same linear,
-width-aware and continuity sampler at the native zoom-15 pixels, including
-neighbouring tile context, and is clipped to the prepared terrain area. At
+heatmap or effective heat. Processed applies the selected Linear, Square root or
+Fourth root strength curve to each native zoom-15 pixel. v19 retains its width-aware
+and continuity processing, including neighbouring tile context; v20 uses original
+intensity before the curve. The display is clipped to the prepared terrain area. At
 lower zooms each display pixel retains its strongest native signal, so averaging
 does not erase narrow faint traces. Palette colour and alpha both increase with
 effective strength; native alpha is exactly strength × 255, before the display
-opacity slider. It shows strength rather
-than terrain cost, slope exceptions or the separate centre/departure penalties.
-Palette and opacity remain display settings; switching Original / Processed
-recalculates routes using the selected input. Four small browser workers process requested tiles, sharing existing
+opacity slider. This shows each pixel's strength potential; direction-dependent band
+averaging remains a routing calculation, where the curve is applied after averaging.
+It does not show terrain cost, slope exceptions or the separate centre/departure penalties.
+Palette and opacity remain display settings. For v19, Original / Processed remains
+linked to the routing input and recalculates routes; for v20 it changes only the display.
+Changing the strength curve redraws Processed pixels without downloading the heat again.
+Four small browser workers process requested tiles, sharing existing
 routing input when available. Off-screen requests and hidden views cancel their
 pixel work, and completed tiles use a bounded cache. The original tile URL remains
 available in Original view; processed diagnostics are local to the study.

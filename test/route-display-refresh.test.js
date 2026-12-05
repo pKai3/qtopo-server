@@ -225,7 +225,7 @@ test('shared routing heatmap controls recalculate only input changes and preserv
   $('routing-heatmap-integration-width-slider').oninput({target:{value:'18',setCustomValidity(){}}});
   assert.equal(state.review.routing.heatmapAreaIntegration,true);assert.equal(state.review.routing.heatmapIntegrationWidthMetres,18);assert.equal(recalculations,7);
   f.applyRoutingSettings({...state.review.routing,heatmapSource:'global-v20',heatmapProcessing:'processed'});
-  assert.equal(sharedControl.value.heatmapSource,'global-v20');assert.equal(sharedControl.value.heatmapView,'original');assert.equal(state.review.routing.heatmapProcessing,'original');
+  assert.equal(sharedControl.value.heatmapSource,'global-v20');assert.equal(sharedControl.value.heatmapView,'processed','v20 retains Effective Heat display selection');assert.equal(state.review.routing.heatmapProcessing,'original');
   f.applyRoutingSettings({...state.review.routing,useHeatmap:false});f.applyRoutingSettings({...state.review.routing,useHeatmap:true});
   assert.equal(overlayControls.value.heatmap,true,'enabling Strava shows its linked layer');
   assert.equal(sharedControl.value.heatmapColor,'gray');assert.equal(sharedControl.value.heatmapOpacity,.7);
@@ -854,9 +854,12 @@ test('Map layers shares Strava inputs with routing while display-only edits do n
   routingOverlayChanged({...original,heatmapColor:'purple',heatmapOpacity:.2});assert.equal(searches,2);assert.equal(saves,2,'styling never changes routing input');
   routingOverlayChanged({...original,heatmapView:'processed'});assert.equal(searches,3);assert.equal(state.review.routing.heatmapProcessing,'processed');
   routingOverlayChanged({...original,heatmapView:'processed'});assert.equal(searches,3,'the same input does not repeat the search');
-  const staleV20={...original,heatmapSource:'global-v20',heatmapView:'processed'};
-  routingOverlayChanged(staleV20);assert.equal(searches,4);assert.equal(state.review.routing.heatmapProcessing,'original');
-  routingOverlayChanged(staleV20);assert.equal(searches,4,'stale v20 Processed settings cannot oscillate or repeat searches');
+  const v20={...original,heatmapSource:'global-v20'};
+  routingOverlayChanged(v20);assert.equal(searches,4);assert.equal(state.review.routing.heatmapProcessing,'original');
+  routingOverlayChanged({...v20,heatmapView:'processed'});
+  routingOverlayChanged({...v20,heatmapView:'original'});
+  assert.equal(searches,4,'switching the curve-adjusted v20 display must not reroute');
+  assert.equal(saves,4);
   routingOverlayChanged({...original,heatmapView:'processed'});assert.equal(searches,5);assert.equal(state.review.routing.heatmapProcessing,'processed','v19 still accepts Processed');
 });
 

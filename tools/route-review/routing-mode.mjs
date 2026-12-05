@@ -16,7 +16,8 @@ export function withRoutingMode(settings,id) {
   return routingSettings({...settings,useTrails:mode.useTrails,useHeatmap:mode.useHeatmap});
 }
 export function routingOverlaySettings(overlays,settings) {
-  return {...overlays,heatmap:settings.useHeatmap===true,heatmapSource:settings.heatmapSource,heatmapRevision:settings.heatmapRevision,heatmapActivity:settings.heatmapActivity,heatmapView:heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing??'processed')};
+  const heatmapView=settings.heatmapSource==='global-v20'?(overlays.heatmapView==='processed'?'processed':'original'):heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing??'processed');
+  return {...overlays,heatmap:settings.useHeatmap===true,heatmapSource:settings.heatmapSource,heatmapRevision:settings.heatmapRevision,heatmapActivity:settings.heatmapActivity,heatmapView};
 }
 export function routingTrailRequest(settings={}) {
   const roadExclusion=settings.useHeatmap===true&&settings.heatmapExcludeRoads===true;

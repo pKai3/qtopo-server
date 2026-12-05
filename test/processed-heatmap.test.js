@@ -1,6 +1,27 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const world=2*Math.PI*6378137,step=world/(32768*512);
+test('effective pixels apply the selected curve to v19 processed and v20 original strength, preserving zero and full strength',async()=>{
+  const {heatmapTraceSamplers}=await import('../tools/route-review/heatmap.mjs');
+  const {processedHeatmapPixels}=await import('../tools/route-review/processed-heatmap.mjs');
+  for(const source of ['global','global-v20']) {
+    const heat={z:15,minX:30100,minY:19000,columns:1,rows:1,tileSize:512,source,data:new Uint8Array(512*512)};
+    for(let y=0;y<512;y++)for(let x=0;x<512;x++)heat.data[y*512+x]=x<128?0:x<256?16:x<384?64:255;
+    const before=heat.data.slice(),sample=heatmapTraceSamplers(heat).travel;
+    for(const [strengthCurve,curve]of [['linear',x=>x],['sqrt',Math.sqrt],['fourth-root',x=>Math.sqrt(Math.sqrt(x))]]) {
+      const pixels=processedHeatmapPixels(heat,heat.minX,heat.minY,'gray',{strengthCurve});
+      for(const x of [64,192,320,448]) {
+        const mx=(heat.minX*512+x+.5)*step-world/2,my=world/2-(heat.minY*512+256.5)*step;
+        const value=curve(sample(mx,my)),index=(256*512+x)*4;
+        assert.equal(pixels[index+3],Math.round(value*255),`${source} ${strengthCurve} alpha`);
+        if(value)for(let channel=0;channel<3;channel++)assert.equal(pixels[index+channel],Math.round(68+153*value),'palette shows boosted strength too');
+        else assert.deepEqual([...pixels.slice(index,index+4)],[0,0,0,0]);
+        if(source==='global-v20')assert.equal(pixels[index+3],Math.round(curve(heat.data[256*512+x]/255)*255),'v20 bypasses legacy strengthening');
+      }
+    }
+    assert.deepEqual(heat.data,before);
+  }
+});
 test('processed heatmap displays the exact routing strength, including broad faint traces and cross-tile context',async()=>{
   const {heatmapTraceSamplers}=await import('../tools/route-review/heatmap.mjs');
   const {heatmapTileWindow,processedHeatmapPixels}=await import('../tools/route-review/processed-heatmap.mjs');
@@ -67,9 +88,9 @@ test('processed display applies the routing road mask before tracing and never r
   for(const source of ['global','global-v20']) {
     const {heat,point,roads}=roadScene(source),before=heat.data.slice(),window=heatmapTileWindow(heat,heat.minX+1,heat.minY);
     const masked=excludeHeatmapRoads(heat,roads,{bufferMetres:5}).heat,sample=heatmapTraceSamplers(masked);
-    const pixels=processedHeatmapPixels(window,heat.minX+1,heat.minY,'purple',{roads,roadBufferMetres:5});
+    const pixels=processedHeatmapPixels(window,heat.minX+1,heat.minY,'purple',{roads,roadBufferMetres:5,strengthCurve:'fourth-root'});
     for(const row of [0,13,240,253,256,259,275,499,511])for(let col=0;col<24;col++) {
-      const expected=Math.round(sample.travel(...point(col+512,row))*255);
+      const expected=Math.round(Math.sqrt(Math.sqrt(sample.travel(...point(col+512,row))))*255);
       assert.equal(pixels[(row*512+col)*4+3],expected,`routing/display parity ${source} at ${col},${row}`);
     }
     assert.equal(pixels[(256*512)*4+3],0);assert.ok(pixels[(240*512)*4+3]>0);
@@ -128,11 +149,14 @@ test('display worker dispatches processed and road-mask modes with the requested
   global.OffscreenCanvas=class {constructor(width,height){this.width=width;this.height=height;}getContext(){return {putImageData:(image)=>images.push(image)};}async convertToBlob(){return {arrayBuffer:async()=>new ArrayBuffer(4)};}};
   t.after(()=>{for(const [key,value] of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}});
   await import('../tools/route-review/processed-heatmap-worker.mjs?road-filter-test');
-  const {heat,roads}=roadScene(),base={heat,roads,roadBufferMetres:5,x:heat.minX+1,y:heat.minY,size:256};
+  const {heat,roads}=roadScene('global-v20'),base={heat,roads,roadBufferMetres:5,x:heat.minX+1,y:heat.minY,size:256};
   await self.onmessage({data:{...base,id:1,mode:'road-mask'}});
   assert.equal(output[0].message.id,1);assert.equal(output[0].message.error,undefined);assert.deepEqual(output[0].transfer,[output[0].message.bytes]);
   assert.equal(images[0].width,256);assert.equal(images[0].data[(128*256)*4+3],255);assert.equal(images[0].data[(100*256)*4+3],0);
   await self.onmessage({data:{...base,id:2,mode:'processed',color:'orange'}});
   assert.equal(output[1].message.error,undefined);assert.equal(images[1].data[(128*256)*4+3],0);assert.ok(images[1].data[(100*256)*4+3]>0);
   await self.onmessage({data:{...base,id:3,mode:'unknown'}});assert.equal(output[2].message.id,3);assert.match(output[2].message.error,/Unknown/);
+  await self.onmessage({data:{...base,id:4,mode:'processed',color:'orange',strengthCurve:'fourth-root'}});
+  assert.equal(output[3].message.error,undefined);assert.equal(images[2].data[(128*256)*4+3],0);
+  assert.ok(images[2].data[(100*256)*4+3]>images[1].data[(100*256)*4+3],'worker receives and applies the strength curve');
 });

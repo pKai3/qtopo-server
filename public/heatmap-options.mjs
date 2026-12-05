@@ -89,7 +89,7 @@ export function overlaySettings(value={}) {
     heatmap:typeof value.heatmap==='boolean'?value.heatmap:DEFAULT_OVERLAYS.heatmap,heatmapOpacity:opacity('heatmapOpacity'),
     heatmapSource:isHeatmapSource(value.heatmapSource)?value.heatmapSource:'global',heatmapRevision:isHeatmapRevision(value.heatmapRevision)?value.heatmapRevision:'',
     heatmapActivity:isHeatmapActivity(value.heatmapActivity)?value.heatmapActivity:'all',heatmapColor:isHeatmapColor(value.heatmapColor)?value.heatmapColor:DEFAULT_OVERLAYS.heatmapColor,
-    heatmapView:heatmapProcessingForSource(value.heatmapSource,value.heatmapView)};
+    heatmapView:value.heatmapView==='processed'?'processed':'original'};
 }
 export function overlaysFromParams(params) {
   return overlaySettings({satellite:params.get('satellite'),satelliteOpacity:params.has('satelliteOpacity')?Number(params.get('satelliteOpacity'))/100:undefined,
