@@ -621,7 +621,10 @@ routing also request zoom 12. Previously verified zoom-16 study revisions
 remain readable. Expansions reuse overlapping pinned source tiles when they
 match the requested source. **Terrain area & source → Refresh tiles** fetches
 fresh source data for that saved area without changing the study's bounds or
-elevation. None of this changes the browsing map zoom or the DEM resolution.
+elevation. None of this changes the browsing map zoom or the DEM resolution. Queensland
+routing downloads basemap vector inputs (trails, roads, vegetation, and
+streams) at zoom 14. Queensland browsing basemaps, elevation, and separate
+mapped water-area sources are unchanged.
 
 ## Backroad conditions
 

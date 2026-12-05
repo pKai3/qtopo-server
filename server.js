@@ -758,7 +758,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   if(routeReview)app.get('/api/routing/trails/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
     if(Object.keys(req.query).some(key=>key!=='roads')||(req.query.roads!==undefined&&!['0','1'].includes(req.query.roads)))throw httpError('Invalid roads option',400);
     const p=providerFor(req,'vector');let tile=coordinates(req,p);
-    if(tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid routing trail zoom',400);
+    const routingZoom=require('./lib/routing-trails').routingVectorZoom(p);
+    if(tile.z>routingZoom||(!p.tileMap&&tile.z!==routingZoom))throw httpError('Invalid routing trail zoom',400);
     if(p.tileMap) {
       const z=await nativeZoom(p,tile);signal.throwIfAborted();
       if(z===null)return res.json({type:'FeatureCollection',features:[]});
@@ -815,7 +816,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   if(routeReview)app.get('/api/routing/vegetation/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
     const p=providerFor(req,'vector'),tile=coordinates(req,p),{vegetationBounds,decodeVegetation,LAYERS}=require('./lib/routing-vegetation');
     const bounds=vegetationBounds(req.query.bounds);
-    if(!LAYERS[p.id]||tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid vegetation source or zoom',400);
+    const routingZoom=require('./lib/routing-trails').routingVectorZoom(p);
+    if(!LAYERS[p.id]||tile.z>routingZoom||(!p.tileMap&&tile.z!==routingZoom))throw httpError('Invalid vegetation source or zoom',400);
     if(p.tileMap&&await nativeZoom(p,tile)!==tile.z)throw httpError('Vegetation coverage changed; reload and retry',409);
     const result=await vectorTile(p,tile);signal.throwIfAborted();
     if(result.empty)throw httpError('Mapped vegetation tile is unavailable',422);

@@ -23,11 +23,11 @@ export function heatmapRoadBounds(bounds,z=15) {
 export async function fetchTrails(bounds,provider,{signal,onProgress=()=>{},includeRoads=false,roadExclusion=false,fetchImpl=fetch}={}) {
   if(!['qld','nsw','canada'].includes(provider))throw new Error('Unknown mapped trail source');
   const timeout=()=>signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000);
-  const planResponse=await fetchImpl(`/api/routing/trails/${provider}/plan?bounds=${encodeURIComponent(bounds.join(','))}`,{signal:timeout()});
+  const planResponse=await fetchImpl(`/api/routing/trails/${provider}/plan?bounds=${encodeURIComponent(bounds.join(','))}${provider==='qld'?'&sourceZoom=14':''}`,{signal:timeout()});
   const loadError=roadExclusion?'Mapped roads could not load. Retry, or turn off Strava road exclusion.':'Mapped trails could not load. Retry, or turn off trail routing.';
   if(!planResponse.ok)throw new Error(planResponse.status===413?'Trail coverage is too large for one study.':loadError);
   const plan=await planResponse.json(),tiles=plan.tiles;
-  if(!Array.isArray(tiles)||tiles.length>1024||tiles.some(t=>!t||!Number.isInteger(t.z)||t.z<0||t.z>16||!Number.isInteger(t.x)||!Number.isInteger(t.y)||t.x<0||t.y<0||t.x>=2**t.z||t.y>=2**t.z))throw new Error('Invalid trail tile plan');
+  if(!Array.isArray(tiles)||tiles.length>1024||tiles.some(t=>!t||!Number.isInteger(t.z)||t.z<0||t.z>16||(provider==='qld'&&t.z!==14)||!Number.isInteger(t.x)||!Number.isInteger(t.y)||t.x<0||t.y<0||t.x>=2**t.z||t.y>=2**t.z))throw new Error('Invalid trail tile plan');
   const features=[],seen=new Set();let next=0,done=0;
   await Promise.all(Array.from({length:Math.min(8,tiles.length)},async()=>{
     while(next<tiles.length) {

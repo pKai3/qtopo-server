@@ -174,10 +174,11 @@ test('real parallel route workers reprice stream crossings through their shared 
   queue.update({...plan,sections:[{...plan.sections[0],end:ll(665,-460)}]});const across=await completed(queue,'route');assert.equal(across.metrics.streamCrossings,1);assert.equal(across.metrics.breakdown.streamCrossings,100);
 });
 
-test('Canadian stream plans request exact zoom 12, keeping Australian trail-detail behavior unchanged',async()=>{
+test('Canadian stream plans request exact zoom 12, keeping Queensland at zoom 14 and NSW at zoom 16',async()=>{
   const bounds=[-126.16,51.98,-126.15,51.99],canada={id:'canada',tileMap:'test'},seen=[];
   const plan=await planStreamTiles(bounds,canada,(_p,t)=>{seen.push(t.z);return t.z;});
   assert.equal(plan.zoom,12);assert.ok(seen.length&&seen.every(z=>z===12));assert.ok(plan.tiles.every(t=>t.z===12));
   await assert.rejects(()=>planStreamTiles(bounds,canada,()=>11),/unavailable at zoom 12/);
-  assert.equal((await planStreamTiles([151,-28,151.001,-27.999],{id:'qld'},()=>16)).zoom,16);
+  assert.equal((await planStreamTiles([151,-28,151.001,-27.999],{id:'qld'},()=>14)).zoom,14);
+  assert.equal((await planStreamTiles([151,-35,151.001,-34.999],{id:'nsw'},()=>16)).zoom,16);
 });
