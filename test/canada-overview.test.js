@@ -62,17 +62,17 @@ test('Canadian overview uses actual world vegetation classes and separate park p
   const before=structuredClone(style);addCanadaOverview(style);assert.deepEqual(style,before,'repeated normalization is idempotent');
 });
 
-test('overview ground becomes neutral and detailed land stays gray while custom styles remain intact',async t=>{
+test('overview ground blends into detailed land while custom styles stay intact',async t=>{
   const {config,providers}=await setup(t),style=await getStyle(config,providers.canada);
   const land=style.layers.find(layer=>layer.id==='Administrative Features/Geopolitical Region/Large/(7-10)/Canada');
   assert.equal(valueAt(land,'fill-color',6).toString(),'rgba(244,243,236,1)');
-  assert.equal(valueAt(land,'fill-color',9).toString(),'rgba(213,215,212,1)');
-  assert.equal(valueAt(land,'fill-color',15).toString(),'rgba(213,215,212,1)');
+  assert.equal(valueAt(land,'fill-color',9).toString(),'rgba(235,232,223,1)');
+  assert.equal(valueAt(land,'fill-color',15).toString(),'rgba(235,232,223,1)');
   assert.equal(land.maxzoom,undefined,'cached native land remains usable above its old range');
   const ground=style.layers.find(layer=>layer.id==='Administrative Features/Geopolitical Boundary/(12-24)/Canada');
-  assert.equal(ground.paint['fill-color'],'#D5D7D4');
+  assert.equal(ground.paint['fill-color'],'#EBE8DF');
   assert.equal(style.layers.find(layer=>layer.id==='Snow and Ice/Glaciers/(9-24)/2').paint['fill-color'],'#ECF5F8');
-  assert.equal(style.layers.find(layer=>layer.id==='Background/Waterbody/Oceans/(1-7)/1').paint['fill-color'],'#BFE9FF');
+  assert.equal(valueAt(style.layers.find(layer=>layer.id==='Background/Waterbody/Oceans/(1-7)/1'),'fill-color',13).toString(),'rgba(171,225,246,1)');
   land.paint['fill-color']='#123456';style.layers[0].paint['background-color']='#654321';
   const vegetation=style.layers.find(layer=>layer.source===CANADA_OVERVIEW_SOURCE);vegetation.paint['fill-color']='#987654';
   style.sources[CANADA_OVERVIEW_SOURCE].url='https://untrusted.invalid/tiles';
