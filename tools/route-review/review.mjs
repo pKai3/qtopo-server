@@ -2012,7 +2012,7 @@ async function start() {
   try{savedOverlays=JSON.parse(localStorage.getItem('qtopo-review-overlays'));}catch{}
   try{savedContours=JSON.parse(localStorage.getItem('qtopo-review-contours'));}catch{}
   const displaySettings=routingDisplaySettings({overlays:savedOverlays,contours:savedContours});
-  savedOverlays=state.applicationMode==='map'?overlaysFromParams(initialParams):displaySettings.overlays;contourPreferences=displaySettings.contours;
+  savedOverlays=state.applicationMode==='map'?basemapOverlaySettings(null,overlaysFromParams(initialParams),{initial:true,params:initialParams}):displaySettings.overlays;contourPreferences=displaySettings.contours;
   $('show-contours').checked=contourPreferences.source==='dem';
   $('contour-controls').hidden=contourPreferences.source!=='dem';
   for(const button of $('contour-source').children)button.setAttribute('aria-pressed',String(button.dataset.value===contourPreferences.source));

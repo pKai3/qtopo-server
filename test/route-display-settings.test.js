@@ -3,11 +3,11 @@ const assert=require('node:assert/strict');
 
 test('routing defaults select study contours and hillshade without replacing saved display choices',async()=>{
   const {routingDisplaySettings}=await import('../tools/route-review/display-settings.mjs');
-  assert.deepEqual(routingDisplaySettings(),{contours:{source:'dem',intervals:{}},overlays:{hillshade:'compute',hillshadeOpacity:.7}});
+  assert.deepEqual(routingDisplaySettings(),{contours:{source:'dem',intervals:{}},overlays:{hillshade:'mapterhorn',hillshadeOpacity:.6}});
   const saved={contours:{source:'base',intervals:{ape:200,barney:5}},overlays:{hillshade:'off',hillshadeOpacity:.25,satellite:'copernicus'}};
   assert.deepEqual(routingDisplaySettings(saved),saved);
   assert.deepEqual(routingDisplaySettings({contours:{source:'invalid',intervals:{a:0,b:-1,c:'20',d:20}},overlays:[]}),{
-    contours:{source:'dem',intervals:{d:20}},overlays:{hillshade:'compute',hillshadeOpacity:.7}});
+    contours:{source:'dem',intervals:{d:20}},overlays:{hillshade:'mapterhorn',hillshadeOpacity:.6}});
 });
 
 test('automatic contour detail follows actual source tiers and manual intervals remain coarser',async()=>{

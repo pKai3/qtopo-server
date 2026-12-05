@@ -9,7 +9,7 @@ const {validateStyleMin,expression,latest}=require('@maplibre/maplibre-gl-style-
 const {loadConfig}=require('../lib/config');
 const {createProviders,tileURL}=require('../lib/providers');
 const {seedStyles,getStyle,createStyleCache,absoluteStyle}=require('../lib/styles');
-const {retainCanadaLandFallbacks,normalizeCanadaPalette,canadaGroundColor,orderCanadaIslandRelief}=require('../lib/canada-palette');
+const {CANADA_PALETTE,retainCanadaLandFallbacks,normalizeCanadaPalette,canadaGroundColor,orderCanadaIslandRelief}=require('../lib/canada-palette');
 const {CANADA_OVERVIEW_SOURCE}=require('../lib/canada-overview');
 const {atomicWrite}=require('../lib/utils');
 const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/YYbL4QAAAAASUVORK5CYII=','base64');
@@ -168,6 +168,12 @@ test('cached Canadian parent tiles keep land above their ocean until detailed ch
   }
   const parent=style.layers.find(layer=>layer.id.endsWith('Region/Large/(7-10)/Canada'));
   const detailed=style.layers.find(layer=>layer.id.endsWith('Region/250K/(10-12)/Canada'));
+  const highRes=style.layers.find(layer=>layer.id.endsWith('Geopolitical Boundary/(12-24)/Canada'));
+  const stockHighRes=raw.layers.find(layer=>layer.id===highRes.id);
+  const highResTile={[ocean['source-layer']]:[{contains:whole}],[highRes['source-layer']]:[{contains:coast}]};
+  assert.equal(painted([ocean,stockHighRes],highResTile,landPoint,12,11.995),'#BFE9FF','z12 tile with a camera just below z12 formerly exposed ocean');
+  assert.equal(painted([ocean,highRes],highResTile,landPoint,12,11.995),CANADA_PALETTE.land);
+  assert.equal(painted([ocean,highRes],highResTile,seaPoint,12,11.995),'#BFE9FF','real water remains blue');
   const point=[3,1],old={[ocean['source-layer']]:[{contains:whole}],[parent['source-layer']]:[{symbol:0,contains:coast}]};
   const child={[ocean['source-layer']]:[{contains:whole}],[detailed['source-layer']]:[{contains:([x])=>x<2}]};
   assert.equal(painted([ocean,parent,detailed],old,point,8,11.2),'rgba(213,215,212,1)');
