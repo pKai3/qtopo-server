@@ -1,9 +1,16 @@
 import {reliefTileURL,refreshReliefTiles} from './relief-refresh.mjs';
 import {heatmapURL,overlaySettings,satelliteTileURLs,LIGHT_HILLSHADE_TILE} from './heatmap-options.mjs';
-import {RASTER_LABEL_LAYER} from './raster-preview.mjs';
+import {isRasterLabelLayer} from './raster-preview.mjs';
 import {MAPTERHORN_DEM} from './map-terrain.mjs';
 import {createSatelliteAcquisition} from './satellite-acquisition.mjs';
 import vectorHillshade from './vector-hillshade.json' with {type:'json'};
+const HILLSHADE_LAYERS=new Set(['qtopo-relief','world-hillshade','global-vector-hillshade','mapterhorn-hillshade']);
+function hillshadeAnchor(style,preferred) {
+  const combined=style.metadata?.['qtopo:combined']||style.layers.some(layer=>layer.id.endsWith('auto-background'));
+  return style.layers.find(layer=>!HILLSHADE_LAYERS.has(layer.id)&&(
+    layer.id===preferred||layer.type==='symbol'||isRasterLabelLayer(layer)
+    ||(!combined&&!['background','fill','raster','hillshade'].includes(layer.type))))?.id;
+}
 export const isBasemap=profile=>!profile?.rasterReady&&!profile?.overlay&&!profile?.id?.startsWith('hillshade');
 export const hillshadeProfile=mode=>mode==='compute'?'hillshade-overlay':null;
 export const LIGHT_HILLSHADE={type:'raster',tiles:[LIGHT_HILLSHADE_TILE],tileSize:256,maxzoom:15,
@@ -84,11 +91,6 @@ export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={
       const known=new Set(satelliteOrder||[]);
       let before=satelliteOrder?map.getStyle().layers.find(layer=>!known.has(layer.id))?.id:undefined;
       for(const layerId of (satelliteOrder||[]).toReversed())if(map.getLayer(layerId)){map.moveLayer?.(layerId,before);before=layerId;}
-      if(satelliteOrder) {
-        const restored=map.getStyle(),combined=restored.metadata?.['qtopo:combined']||restored.layers.some(layer=>layer.id.endsWith('auto-background'));
-        const shadeBefore=settings.beforeId||map.getLayer(RASTER_LABEL_LAYER)?.id||restored.layers.find(layer=>combined?layer.type==='symbol':!['background','fill','raster','hillshade'].includes(layer.type))?.id;
-        for(const shade of ['qtopo-relief','world-hillshade','global-vector-hillshade','mapterhorn-hillshade'])if(map.getLayer(shade))map.moveLayer?.(shade,shadeBefore);
-      }
       satelliteOrder=null;satelliteStackKey='';return;
     }
     const source={type:'raster',tiles,tileSize:selected.tileSize||256,
@@ -108,7 +110,7 @@ export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={
     if(stackKey===satelliteStackKey)return;
     const foreground=currentLayers.filter(layer=>['line','symbol','circle','fill-extrusion'].includes(layer.type)
       ||layer.id.startsWith('routing-evidence-')||['water-fill','water-shore'].includes(layer.id)
-      ||layer.id==='strava-processed'||layer.id.endsWith(RASTER_LABEL_LAYER)||layer.type==='fill'&&layer.source!=='water'&&map.getSource(layer.source)?.type==='geojson');
+      ||layer.id==='strava-processed'||isRasterLabelLayer(layer)||layer.type==='fill'&&layer.source!=='water'&&map.getSource(layer.source)?.type==='geojson');
     map.moveLayer?.(id);
     for(const layer of foreground)map.moveLayer?.(layer.id);
     satelliteStackKey=map.getStyle().layers.filter(layer=>!['strava-heatmap','strava-processed'].includes(layer.id)).map(layer=>layer.id).join('\n');
@@ -134,9 +136,7 @@ export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={
       // installed. Camera events and background polls can arrive in that gap;
       // retain their preferences for the caller's next style.load update.
       const style=map.getStyle();if(!style)return;
-      const rasterLabels=map.getLayer(RASTER_LABEL_LAYER)?.id;
-      const combined=style.metadata?.['qtopo:combined']||style.layers.some(l=>l.id.endsWith('auto-background'));
-      const before=settings.beforeId||rasterLabels||style?.layers.find(l=>combined?l.type==='symbol':!['background','fill','raster'].includes(l.type))?.id;
+      const before=hillshadeAnchor(style,settings.beforeId);
       if(!id||!nextDataset){remove('qtopo-relief');active=null;dataset=null;provider=null;dirty=false;}
       else if(!map.getSource('qtopo-relief')||active?.id!==id||provider!==selected) {
         remove('qtopo-relief');active=next;dataset=nextDataset;provider=selected;dirty=false;
@@ -182,11 +182,19 @@ export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={
         map.setPaintProperty(terrainShade,'hillshade-accent-color',`rgba(0,0,0,${alpha})`);
       }
       updateSatellite();
+      // A style change or satellite restore can insert labels after shading
+      // was installed. Repair only inversions; don't restack on every pan.
+      const currentStyle=map.getStyle(),anchor=hillshadeAnchor(currentStyle,settings.beforeId);
+      if(anchor){
+        const layers=currentStyle.layers;
+        for(const layer of layers.slice(layers.findIndex(l=>l.id===anchor)+1))
+          if(HILLSHADE_LAYERS.has(layer.id))map.moveLayer?.(layer.id,anchor);
+      }
       acquisition?.update(settings.satellite==='copernicus'?map.getStyle()?.sources['satellite-imagery']:null);
       const heatURL=heatmapURL(settings.heatmapActivity,settings.heatmapColor,settings.heatmapSource,settings.heatmapRevision);
       const heatSource=heatmapSources.find(source=>source.id===settings.heatmapSource);
       const layers=map.getStyle()?.layers||[];
-      const heatBefore=layers.find(l=>l.type==='symbol'||l.id===settings.heatmapBeforeId||l.id===rasterLabels)?.id;
+      const heatBefore=layers.find(l=>l.type==='symbol'||l.id===settings.heatmapBeforeId||isRasterLabelLayer(l))?.id;
       if(!settings.heatmap)remove('strava-heatmap');
       else if(map.getSource('strava-heatmap')&&map.getStyle().sources['strava-heatmap']?.tiles?.[0]!==heatURL)remove('strava-heatmap');
       if(settings.heatmap&&!map.getSource('strava-heatmap')) {

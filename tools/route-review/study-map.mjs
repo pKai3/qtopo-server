@@ -57,7 +57,7 @@ export function composeReviewStyle(base,review={version:8,sources:{},layers:[]},
   if(baseLayers.length)for(const layer of terrain)if(layer.id==='relief')layer.paint={...layer.paint,'raster-opacity':.25};
   // Shading and local contours go under roads, trails and place labels.
   const combined=base?.metadata?.['qtopo:combined']||baseLayers.some(l=>l.id.endsWith('auto-background'));
-  let insert=baseLayers.findIndex(l=>combined?l.type==='symbol':l.type==='line'||l.type==='symbol'||l.type==='circle');
+  let insert=baseLayers.findIndex(l=>l.type==='symbol'||l.type==='raster'&&l.id===prefix+'topographic-labels'||!combined&&(l.type==='line'||l.type==='circle'));
   if(insert<0)insert=baseLayers.length;
   const layers=[...baseLayers.slice(0,insert),...terrain,...baseLayers.slice(insert),...overlays];
   if(!layers.some(l=>l.type==='background'))layers.unshift({id:'study-background',type:'background',paint:{'background-color':'#e5e9dc'}});

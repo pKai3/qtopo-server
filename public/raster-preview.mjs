@@ -1,4 +1,5 @@
 export const RASTER_LABEL_LAYER = 'topographic-labels';
+export const isRasterLabelLayer=layer=>layer.type==='raster'&&(layer.id===RASTER_LABEL_LAYER||layer.id.endsWith('-'+RASTER_LABEL_LAYER));
 
 export function splitRasterLabels(provider, overlays) {
   return provider.type !== 'raster' && (overlays.hillshade !== 'off' || overlays.heatmap || !!overlays.satellite && overlays.satellite !== 'off');
