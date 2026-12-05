@@ -1,6 +1,11 @@
 # Routing implementation plan
 
-Status: planned, except for the current cost-explanation and comparison work noted below. This document records requested behaviour; it does not mean these features are already available.
+Status: implemented on the development branch, not deployed. Local Docker tests
+cover the route/point model, bounded scheduling, scoring and GPX boundary
+planning. A synthetic study was used to check two alternatives and the common
+score table in the browser. Live-provider expansion still needs a production
+check after deployment. The account Saved library holds private GPX snapshots
+and standalone pins; it is separate from the editable study alternatives below.
 
 ## Current cost work
 

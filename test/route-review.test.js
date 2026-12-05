@@ -411,3 +411,12 @@ test('saved proposed GPX keeps route-only stops as ordered waypoints without cha
   assert.equal(gpx.slice(gpx.indexOf('<trk>')),routeGpx(route,sample,'Terrain proposal').split('</metadata>')[1]);
   assert.doesNotMatch(routeGpx(route,sample),/<wpt /);
 });
+
+test('fixed comparison GPX export preserves track gaps and does not invent connector elevations',async()=>{
+  const {fixedComparisonGpx}=await core;
+  const gpx=fixedComparisonGpx({name:'Compare & keep gaps',geometry:[[[152,-28,10],[152.001,-28.001]],[[152.004,-28.004],[152.005,-28.005]] ]});
+  assert.match(gpx,/Compare &amp; keep gaps/);
+  assert.equal([...gpx.matchAll(/<trkseg>/g)].length,2);
+  assert.equal([...gpx.matchAll(/<trkpt/g)].length,4);
+  assert.equal([...gpx.matchAll(/<ele>/g)].length,1);
+});

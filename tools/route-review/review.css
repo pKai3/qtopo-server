@@ -322,3 +322,11 @@ aside>.attempt-section { padding:10px 16px;min-height:0;overflow:visible; }
 .saved-items li{padding:.55rem 0;border-block-end:1px solid #9eb2a65c;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem}
 .saved-items span,.saved-items small{display:block;overflow-wrap:anywhere}
 .saved-items button{margin-inline-end:.2rem}
+
+#study-comparison label{display:block;margin-block:.35rem}
+#study-comparison input[type=checkbox]{width:auto;margin-inline-end:.25rem}
+.comparison-route-list{list-style:none;padding:0}
+.comparison-route-list li{border-bottom:1px solid #9eb2a65c;padding:.55rem 0}
+.comparison-route-list li>div>label{display:inline-flex;align-items:center;margin-inline-end:.5rem}
+.comparison-route-list button{margin-inline-end:.25rem}
+#study-comparison [data-multi-output]{min-width:0;overflow-wrap:anywhere}

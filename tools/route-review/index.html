@@ -75,6 +75,9 @@
           <div id="study-dem-links" class="fine"></div>
           <p id="study-dem-grid" class="fine" hidden></p>
           <p id="study-fetch-help" class="fine">Terrain downloads automatically when needed.</p></details>
+          <div id="study-refresh-source-controls" class="edit-actions" hidden>
+            <button type="button" id="study-refresh-sources" title="Fetch fresh mapped water and glacier source tiles for the saved study area. This does not change bounds or elevation.">Refresh tiles</button>
+          </div>
           <p id="study-error" class="study-error" role="alert" hidden></p>
           <button id="create-study" class="primary" type="submit" disabled>Create and preview route</button>
         </form>
@@ -168,6 +171,25 @@
         </div>
         <div class="note-footer"><button id="undo-all" class="text-button" disabled>Undo</button><button id="redo-all" class="text-button" disabled>Redo</button><button id="export-sections" class="text-button" disabled>Export sections GPX ↓</button></div>
       </section>
+      <details id="study-comparison" class="compact-panel" hidden>
+        <summary>Compare routes</summary>
+        <div class="dialog-actions"><button type="button" data-multi-create>New computed route</button><button type="button" data-multi-import>Import GPX</button></div>
+        <p data-multi-status class="fine" role="status"></p>
+        <form data-multi-form hidden>
+          <label>Name<input name="name" required maxlength="160"></label>
+          <label>Copy or link points from<select name="base"></select></label>
+          <label>Start A<select name="startMode"><option value="link">Link A</option><option value="copy">Copy A</option><option value="new">New A</option></select></label>
+          <label>New A latitude, longitude<input name="start"></label>
+          <label>End B<select name="endMode"><option value="link">Link B</option><option value="copy">Copy B</option><option value="new">New B</option></select></label>
+          <label>New B latitude, longitude<input name="end"></label>
+          <div data-multi-stops></div>
+          <div class="dialog-actions"><button type="submit" class="primary">Create route</button><button type="button" data-multi-cancel>Cancel</button></div>
+        </form>
+        <ul data-multi-routes class="comparison-route-list"></ul>
+        <label>Scoring basis<select data-multi-basis><option value="own">Each route’s settings</option><option value="common">Common scoring profile</option></select></label>
+        <label><select data-multi-profile aria-label="Common scoring profile" hidden></select></label>
+        <div data-multi-output></div>
+      </details>
       <details class="routes-section compact-panel"><summary>Alternatives and notes</summary>
         <div class="section-title"><h2>Alternatives</h2><button id="new-route" class="text-button" disabled>＋ Draw alternative</button></div>
         <div id="route-list" class="route-list" aria-label="Select a route"></div>
@@ -286,7 +308,8 @@
   <dialog id="saved-dialog" aria-labelledby="saved-title">
     <h2 id="saved-title">Saved routes and waypoints</h2>
     <p id="saved-status" class="fine" role="status"></p>
-    <div class="dialog-actions"><button type="button" id="saved-pick">Pick waypoint on map</button><button type="button" id="saved-current-route">Save selected route</button><button type="button" id="saved-clear-route" hidden>Hide saved route</button></div>
+    <div class="dialog-actions"><span id="saved-private-controls" hidden><button type="button" id="saved-pick">Pick waypoint on map</button><button type="button" id="saved-current-route">Save selected route</button></span><button type="button" id="saved-clear-route" hidden>Hide saved route</button></div>
+    <div id="saved-private-lists" hidden><p class="fine">Other users cannot see your saved items. The site administrator can view and edit them.</p>
     <label class="compact-check"><input type="checkbox" id="saved-show-pins" checked> Show standalone waypoints on map</label>
     <form id="saved-edit" hidden>
       <h3 id="saved-edit-title"></h3>
@@ -296,7 +319,8 @@
       <div class="dialog-actions"><button class="primary" type="submit">Save</button><button id="saved-cancel-edit" type="button">Cancel</button></div>
     </form>
     <h3>Standalone waypoints</h3><ul id="saved-waypoints" class="saved-items"></ul>
-    <h3>Routes</h3><ul id="saved-routes" class="saved-items"></ul>
+    <h3>Routes</h3><ul id="saved-routes" class="saved-items"></ul></div>
+    <div id="published-demo-section" hidden><h3>Published demo routes</h3><ul id="published-demos" class="saved-items"></ul></div>
     <form method="dialog" class="dialog-actions"><button>Close</button></form>
   </dialog>
   <dialog id="export-dialog" aria-labelledby="export-title">

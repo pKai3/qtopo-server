@@ -4,8 +4,8 @@ const make=(tag,text)=>{const node=document.createElement(tag);if(text)node.text
 const normalizeLon=lon=>((lon+180)%360+360)%360-180;
 const shownPoint=p=>p[1].toFixed(6)+', '+p[0].toFixed(6);
 const itemButton=(text,fn)=>{const b=make('button',text);b.type='button';b.addEventListener('click',fn);return b;};
-async function json(path='',body){
-  const res=await fetch(endpoint+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
+async function json(path='',body,base=endpoint){
+  const res=await fetch(base+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
   const data=await res.json();
   if(!res.ok)throw Object.assign(new Error(data.error||'Saved places could not load.'),{status:res.status});
   return data;
@@ -30,7 +30,7 @@ export function savedTrack(gpx){
 }
 export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,canPick,canInsert,insert}){
   const trigger=$('saved-places'),dialog=$('saved-dialog'),form=$('saved-edit'),status=$('saved-status'),pins=$('saved-show-pins');
-  let identity=null,items=[],edit=null,picking=false,pickedAt=0,route=null,sequence=0,busy=false;
+  let identity=null,items=[],demos=[],edit=null,picking=false,pickedAt=0,route=null,sequence=0,busy=false;
   function paint(){
     if(!map.getStyle()?.layers)return;
     const features=pins.checked?items.filter(x=>x.kind==='waypoint').map(x=>({type:'Feature',geometry:{type:'Point',coordinates:x.point},properties:{name:x.name}})):[];
@@ -76,6 +76,8 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
     finally{busy=false;}
   }
   function render(){
+    $('saved-private-controls').hidden=!identity;
+    $('saved-private-lists').hidden=!identity;
     const row=x=>{
       const li=make('li'),caption=make('div'),actions=make('div');
       caption.append(make('strong',x.name));
@@ -83,13 +85,13 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
       if(x.notes)caption.append(make('small',x.notes));
       actions.append(itemButton('Show',()=>act(async valid=>{
         if(x.point){pins.checked=true;paint();dialog.close();zoom([x.point]);return;}
-        const {item}=await json('/'+x.id);if(!valid())return;
+        const {item}=await json('/'+x.id,undefined,x.demo?'/api/account/demos':endpoint);if(!valid())return;
         route={id:x.id,...savedTrack(item.gpx)};paint();$('saved-clear-route').hidden=false;
         dialog.close();zoom(route.segments.flat());onNotice('Showing saved reference: '+x.name,false,4000);
       })));
       if(x.kind==='route'){
         actions.append(itemButton('GPX',()=>act(async valid=>{
-          const {item}=await json('/'+x.id);if(!valid())return;
+          const {item}=await json('/'+x.id,undefined,x.demo?'/api/account/demos':endpoint);if(!valid())return;
           const href=URL.createObjectURL(new Blob([item.gpx],{type:'application/gpx+xml'}));
           const link=make('a');link.href=href;link.download=item.name.replace(/[^\p{L}\p{N}_. -]/gu,'_')+'.gpx';link.click();
           setTimeout(()=>URL.revokeObjectURL(href),1000);
@@ -98,7 +100,7 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
         try{if(!canInsert())throw new Error('Select a route section before adding a saved stop.');insert(x.point,x.name);dialog.close();}
         catch(e){status.textContent=e.message;}
       }));
-      actions.append(itemButton('Edit',()=>startEdit(x)),itemButton('Delete',()=>{
+      if(!x.demo)actions.append(itemButton('Edit',()=>startEdit(x)),itemButton('Delete',()=>{
         if(!window.confirm('Delete "'+x.name+'" from your saved places?'))return;
         void act(async valid=>{await json('/remove',{id:x.id});if(!valid())return;if(route?.id===x.id)hideRoute();clearEdit();await refresh(valid);if(valid())status.textContent='Deleted.';});
       }));
@@ -107,8 +109,16 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
     for(const [kind,id,fallback] of [['route','saved-routes','No saved routes yet.'],['waypoint','saved-waypoints','No saved waypoints yet.']]){
       const rows=items.filter(x=>x.kind===kind).map(row);$(id).replaceChildren(...(rows.length?rows:[make('li',fallback)]));
     }
+    $('published-demo-section').hidden=!demos.length;
+    $('published-demos').replaceChildren(...demos.map(x=>row({...x,demo:true})));
+
   }
-  async function refresh(valid=()=>true){const data=await json();if(!valid())return;items=data.items;paint();render();}
+  async function refresh(valid=()=>true){
+    const [mine,published]=await Promise.all([identity?json():{items:[]},json('',undefined,'/api/account/demos').catch(()=>({items:[]}))]);
+    if(!valid())return;
+    items=mine.items;demos=published.items;trigger.hidden=!identity&&!demos.length;
+    trigger.textContent=identity?'Saved':'Demos';paint();render();
+  }
   async function checkSession(){
     const current=++sequence;const valid=()=>current===sequence;
     try{
@@ -116,9 +126,8 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
       if(!valid())return;
       const next=response.ok?data.username:null;
       if(next!==identity){picking=false;items=[];hideRoute();clearEdit();identity=next;if(dialog.open)dialog.close();}
-      trigger.hidden=!identity;
-      if(identity)await refresh(valid);
-    }catch{if(valid()){identity=null;picking=false;trigger.hidden=true;items=[];hideRoute();clearEdit();if(dialog.open)dialog.close();}}
+      await refresh(valid);
+    }catch{if(valid()){identity=null;picking=false;items=[];hideRoute();clearEdit();if(dialog.open)dialog.close();trigger.hidden=!demos.length;trigger.textContent='Demos';render();}}
   }
   trigger.onclick=()=>{
     dialog.showModal();clearEdit();status.textContent='';
@@ -131,7 +140,7 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
   $('saved-current-route').onclick=()=>{
     try{
       const snapshot=routeSnapshot();
-      if(!snapshot)throw new Error('Select a drawn route or a completed proposed route in Routing first.');
+      if(!snapshot)throw new Error('Select a drawn, imported, or completed computed route in Routing first.');
       status.textContent='';startEdit({...snapshot,kind:'route',name:snapshot.name.slice(0,120)});
     }catch(e){status.textContent=e.message;}
   };

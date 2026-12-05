@@ -74,7 +74,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/studies.mjs')))add('/studies.mjs',path.join(ROOT,'tools/route-review'),'studies.mjs');
   if(fs.existsSync(path.join(ROOT,'tools/route-review/coverage.mjs')))add('/coverage.mjs',path.join(ROOT,'tools/route-review'),'coverage.mjs');
-  for(const name of ['urls.mjs','qld-context.mjs','sidebar.mjs','saved-places.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
+  for(const name of ['urls.mjs','qld-context.mjs','sidebar.mjs','saved-places.mjs','multi-route.mjs','study-comparison-state.mjs','study-comparison-panel.mjs','multi-attempts.mjs','multi-route-scoring.mjs','multi-route-comparison.mjs','comparison-gpx.mjs','comparison-import-ui.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   add('/routing-layout.mjs',path.join(ROOT,'tools/route-review'),'routing-layout.mjs');
   for(const name of ['cost-functions.mjs','cost-plots.mjs','cost-breakdown.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   add('/map-coordinates.mjs',path.join(ROOT,'public'),'map-coordinates.mjs');

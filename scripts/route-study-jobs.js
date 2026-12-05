@@ -593,6 +593,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       // Section edits can arrive while one region is downloading. Finish that
       // publication before the browser asks again for its current selection.
       const activeCase=[...jobs.values()].find(j=>j.mode==='coverage'&&j.targetCaseId===value.caseId&&['queued','running'].includes(j.state));
+      if(activeCase&&planned.request.refreshSources)throw error('Wait for the active terrain preparation before refreshing its source tiles',409);
       if(activeCase&&!planned.request.refreshSources&&!Object.hasOwn(value,'bounds'))return response(activeCase);
       if([...jobs.values()].filter(j=>j.mode==='coverage').length>=maxCoverageJobs)throw error('Coverage preparation history is full; existing files have been preserved',409);
       guard();

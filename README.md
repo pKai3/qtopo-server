@@ -604,12 +604,14 @@ QTopo does not email applicants or approve requests automatically.
 Signed-in users can open **Saved** on the map to place named waypoints, edit
 their notes, and show them as pins. In Routing, saved pins can be copied into
 the selected section as independent required stops; edits do not propagate back
-to the pin. Save the selected drawn or completed
-proposed route as a private GPX snapshot, including its required stops; show it on the map or download it
+to the pin. Save a drawn, imported or completed proposed route as an account GPX
+snapshot, including any attached required stops; show it on the map or download it
 later. A snapshot does not overwrite a study or change a routing calculation,
-and browser-local study drafts are not migrated. Saved places are visible only
-to the signed-in account, persist in its account database, and survive password
-changes. There is no public share link.
+and browser-local study drafts are not migrated. Other members cannot access
+someone’s saved places. The site administrator can inspect and edit them,
+duplicate them to their own Saved list, or publish a separate geometry-only
+demo route without the owner’s private notes. Existing study demos remain
+separate. Password changes do not remove saved places.
 
 
 ## Backroad conditions
