@@ -25,7 +25,7 @@ async function listen(t,handler) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-test('new state previews retain their actual format and leave automatic ownership unchanged',async t=>{
+test('new state previews retain their actual format and only add VIC to the automatic basemap',async t=>{
   const {config,providers}=await setup(t);
   assert.equal(config.defaultProvider,'qld');
   for(const [id,type]of [['vic','vector'],['tas-topo','raster'],['sa-topo','raster']]){
@@ -37,13 +37,14 @@ test('new state previews retain their actual format and leave automatic ownershi
   }
   assert.equal(providers.qld.bakedHillshade,undefined);assert.equal(providers['nsw-topo'].bakedHillshade,undefined,'only verified baked-shade sources suppress live shading');
   const auto=(await createStyleCache(config).getAuto(providers,'readable',{browser:true})).style;
-  assert.ok(!JSON.stringify(auto).match(/\/(?:vector|raster)\/(?:vic|tas-topo|sa-topo)\//),'explicit previews do not replace automatic QLD/NSW/World');
+  assert.match(auto.sources['vic:esri'].tiles[0],/\/vector\/vic\/.*region=vic/);
+  assert.ok(!JSON.stringify(auto).match(/\/raster\/(?:tas-topo|sa-topo)\//),'raster-only previews do not enter Automatic');
 });
 
 test('VIC official style and real tile remain compatible through local source/resource normalization',async t=>{
   const {config,providers}=await setup(t),style=await getStyle(config,providers.vic);
-  assert.equal(style.layers.length,399);assert.deepEqual(validateStyleMin(style),[]);
-  assert.equal(style.glyphs,'/resources/vic/fonts/{fontstack}/{range}.pbf');assert.equal(style.sprite,'/resources/vic/sprites/sprite');
+  assert.equal(style.layers.filter(layer=>!layer.id.startsWith('world-contour/')).length,399);assert.ok(style.layers.some(layer=>layer.source==='world-contours'));assert.deepEqual(validateStyleMin(style),[]);
+  assert.equal(style.glyphs,'/resources/auto/fonts/{fontstack}/{range}.pbf');assert.equal(style.sprite,'/resources/vic/sprites/sprite');
   assert.deepEqual(style.sources.esri.tiles,['/vector/vic/{z}/{x}/{y}.pbf']);assert.equal(style.sources.esri.url,undefined);
   assert.equal(style.sources.esri.maxzoom,23);assert.match(style.sources.esri.attribution,/State of Victoria/);
   const {VectorTile}=await import('@mapbox/vector-tile'),{PbfReader}=await import('pbf');
@@ -53,7 +54,8 @@ test('VIC official style and real tile remain compatible through local source/re
   const prepared=await createStyleCache(config).get(providers.vic,'default-no-hillshade');
   assert.deepEqual(validateStyleMin(prepared.style),[]);
   assert.equal(prepared.atZoom(15).style.sources.esri.maxzoom,15);
-  assert.deepEqual(prepared.atZoom(null).style,{version:8,sources:{},layers:[]});
+  assert.ok(!prepared.atZoom(null).style.sources.esri,'missing VIC tile coverage drops only VIC geometry');
+  assert.ok(prepared.atZoom(15).style.sources['world-contours'],'World contours retain their own source when VIC is available');
   const edited=JSON.parse(await fs.readFile(providers.vic.stylePath));edited.name='Local VIC edit';
   await fs.writeFile(providers.vic.stylePath,JSON.stringify(edited));await seedStyles(config,providers);
   assert.equal(JSON.parse(await fs.readFile(providers.vic.stylePath)).name,'Local VIC edit','restart never overwrites installed style edits');
@@ -107,6 +109,6 @@ test('provider HTTP paths serve VIC features/resources and raster-only TAS/SA fr
   }
   response=await fetch(url+'/raster/default-no-hillshade/vic/18/238304/159984.png');assert.equal(response.status,200);await response.arrayBuffer();
   const rendered=jobs.at(-1);assert.equal(rendered.kind,'vector');assert.equal(rendered.style.sources.esri.maxzoom,15);
-  assert.equal(rendered.style.glyphs,url+'/resources/vic/fonts/{fontstack}/{range}.pbf');
+  assert.equal(rendered.style.glyphs,url+'/resources/auto/fonts/{fontstack}/{range}.pbf');
   assert.ok(!JSON.stringify(rendered.style.sources).includes('hillshade'),'explicit unshaded rendering contains no baked overlay');
 });

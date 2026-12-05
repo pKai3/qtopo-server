@@ -144,7 +144,7 @@ test('production footprint covers Queensland, NSW and the rest of the world with
   assert.equal(regionCoverage(tileAt(150.9, -33.7)).region, 'nsw');
   assert.equal(regionCoverage(tileAt(-126.3, 52.2)).region, 'canada');
   assert.equal(regionCoverage(tile).region, 'border');
-  assert.deepEqual(new Set(regionCoverage(tile).regions), new Set(['qld', 'nsw', 'canada', 'world']));
+  assert.deepEqual(new Set(regionCoverage(tile).regions), new Set(['qld', 'nsw', 'vic', 'canada', 'world']));
   assert.match(regionRevision, /^[a-f0-9]{20}$/);
 });
 
@@ -163,14 +163,17 @@ test('native QTopo offshore coverage retains reefs and Torres islands while excl
     ['offshore south of declared NSW coverage', 150.5, -37.7, 'world'],
     ['east of Lord Howe source coverage', 159.5, -31.5, 'world'],
     ['native QTopo Coral Sea coverage', 155, -20, 'qld'], ['east of QLD source coverage', 162.8, -20, 'world'],
-    ['Melbourne', 144.9, -37.8, 'world'],
-    ['Victoria south of the Murray', 145.63, -36, 'world'], ['NSW north of the Murray', 145.63, -35.5, 'nsw'],
+    ['Melbourne', 144.9, -37.8, 'vic'],
+    ['Victoria south of the Murray', 145.63, -36, 'vic'], ['NSW north of the Murray', 145.63, -35.5, 'nsw'],
     ['SA west of NSW', 140.9, -33, 'world'], ['NSW east of SA', 141.1, -33, 'nsw'],
     ['Canberra', 149.13, -35.28, 'nsw'],
   ]) {
     assert.equal(regionCoverage(tileAt(lng, lat)).region, expected, name);
-    assert.equal(selectState({ lng, lat }), expected, `${name}: browser selector`);
-    assert.equal(selectState({ lng: lng + 360, lat }), expected, `${name}: wrapped longitude`);
+    // The legacy offshore-selector fixture contains only NSW and QLD, not
+    // the separately loaded authoritative mainland Victoria mask.
+    const legacy = expected === 'vic' ? 'world' : expected;
+    assert.equal(selectState({ lng, lat }), legacy, `${name}: legacy browser selector`);
+    assert.equal(selectState({ lng: lng + 360, lat }), legacy, `${name}: wrapped longitude`);
   }
   assert.deepEqual(new Set(regionCoverage(tileAt(138, -20, 14)).regions), new Set(['qld', 'world']));
 });

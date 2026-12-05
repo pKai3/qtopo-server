@@ -141,7 +141,8 @@ test('saved Default and Mobile profiles share the NSW typography scale in browse
       assert.equal(place(prepared.style, 0, 3)[0].layout['text-size'], expected, id);
       const combined = await cache.getAuto(providers, { ...profile, rasterLayers }, { browser: !rasterLayers });
       assert.deepEqual(validateStyleMin(combined.style), []);
-      assert.equal(combined.style.layers.find(layer => layer.id === 'qld:readability/Populated Place/label/Metropolis Small Scale').layout['text-size'], expected);
+      assert.ok(!combined.style.layers.some(layer => layer.id === 'qld:readability/Populated Place/label/Metropolis Small Scale'), 'Automatic uses World, not QLD, at small-scale label zooms');
+      assert.ok(combined.style.layers.some(layer => layer.id.startsWith('overview:world:')&&layer.type==='symbol'));
     }
     assert.deepEqual(profile.styles, before);
     const raw = await getStyle(config, providers.qld, profile.styles.qld), changed = qldOverviewStyle(raw, profile.styles.nsw);

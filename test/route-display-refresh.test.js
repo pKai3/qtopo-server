@@ -3,13 +3,15 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/review.mjs'),'utf8');
 let routeInputHelpers;
-test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review/routing-mode.mjs')),...(await import('../tools/route-review/trails.mjs')),...(await import('../tools/route-review/vegetation.mjs')),...(await import('../tools/route-review/intermittent-water.mjs')),HEATMAP_ZOOM:15};});
+test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review/routing-mode.mjs')),...(await import('../tools/route-review/trails.mjs')),...(await import('../tools/route-review/vegetation.mjs')),...(await import('../tools/route-review/intermittent-water.mjs')),...(await import('../tools/route-review/mapped-polygons.mjs')),...(await import('../public/preview.mjs')),HEATMAP_ZOOM:15};});
 
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={...routeInputHelpers,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
-  const bodies=names.map(name=>{
+  deps={...routeInputHelpers,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
+  const realDependencies={loadRoutePreferences:['routingEvidenceProvider','loadMappedPolygon'],preferenceMessage:['requestedRoutingSources','sourceData'],renderRouteStatus:['requestedRoutingSources']};
+  const needed=[...new Set([...names,...names.flatMap(name=>realDependencies[name]||[])])];
+  const bodies=needed.map(name=>{
     const match=new RegExp(`^(?:async )?function ${name}\\(`,'m').exec(source);
     assert.ok(match,`${name} exists`);
     const following=/\n(?:async )?function [A-Za-z]/g;following.lastIndex=match.index+match[0].length;
@@ -40,7 +42,7 @@ test('startup enables study creation before the initial elevation download finis
   const tail=source.slice(source.indexOf("  await mapReady;"),source.lastIndexOf('\n}\nstart().catch'));
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
   let finish,loaded=false,enabled=false;
-  const control={},previous={id:'previous'},state={manifest:{cases:[previous]}},deps={state,initialStudy:previous,routingHelp:{enter(){}},mapReady:Promise.resolve(),syncApplicationControls(){},$:()=>control,
+  const control={},previous={id:'previous'},state={manifest:{cases:[previous]}},deps={state,initialMap:null,initialStudy:previous,routingHelp:{enter(){}},mapReady:Promise.resolve(),syncApplicationControls(){},$:()=>control,
     map:{once:(_event,fn)=>fn()},localStorage:{getItem:()=> 'previous'},visibleCases:()=>state.manifest.cases,save(){},showEmptyStudy(){assert.fail('A saved study exists');},
     selectCase:async()=>{await new Promise(resolve=>{finish=resolve;});loaded=true;},
     studyEditor:{async start(){enabled=true;},async open(){assert.fail('No automatic draft with an existing study');}}};
@@ -463,7 +465,7 @@ test('route GPX export is visible in the status header and refuses incomplete or
   assert.ok(button>html.indexOf('id="route-status"')&&button<html.indexOf('id="route-status-retry"'));
   assert.match(html.slice(button,html.indexOf('</button>',button)),/disabled><span id="route-status-spinner".*Export route GPX/);
   assert.ok(!html.includes('id="route-settings-jump"'));
-  const start=source.indexOf("$('export-attempt').onclick=()=>{"),end=source.indexOf("\n$('remove-section')",start);
+  const start=source.indexOf("function proposedRouteSnapshot(){"),end=source.indexOf("\nlet openedAccountStudy",start);
   const control={},exports=[],s={id:'s',name:'Study',notes:'',waypoints:[]};let result={status:'running',completedLegs:[{status:'ok',points:[[1,2],[3,4]]}],provisionalLegs:[{points:[[3,4],[4,5]]}]};
   const deps={routeWarningMessages,$:()=>control,section:()=>s,attempts:{result:()=>result},state:{c:{id:'study',source:{title:'DEM'}},review:{routing:{}},data:{sample:()=>100}},
     satelliteRoutingEnabled:()=>false,sourceResolution:()=> '1 m DEM',routeGpx:route=>route.points,showExport:(...args)=>exports.push(args),notice:message=>assert.fail(message)};
@@ -908,9 +910,9 @@ test('study availability switches off absent layers once, preserving pending and
 
 test('changing road inclusion reloads mapped inputs and ignores an older in-flight response',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
-  const data={preferenceRevision:0},state={c:{bounds:[0,0,1,1]},data,ready:true,review:{routing:routingSettings({...routingSettings(),useIntermittentWater:false})},manifest:{application:{qtopo:true}}};
+  const data={preferenceRevision:0},state={c:{bounds:[0,0,1,1]},data,ready:true,review:{routing:routingSettings({...routingSettings(),useIntermittentWater:false,useWater:false})},manifest:{application:{qtopo:true}}};
   const requests=[],finish=[];
-  const {loadRoutePreferences}=functions(['loadRoutePreferences'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'qld',fetchTrails:(_b,_p,options)=>{requests.push(options);return new Promise(resolve=>finish.push(resolve));},
+  const {loadRoutePreferences}=functions(['loadRoutePreferences'],{state,heatmapInputKey:()=> 'heatmap',studyCacheFetch:()=>async url=>{assert.match(url,/\/api\/routing\/region/);return {ok:true,json:async()=>({provider:'qld'})};},fetchTrails:(_b,_p,options)=>{requests.push(options);return new Promise(resolve=>finish.push(resolve));},
     fetchVegetation:()=>assert.fail('vegetation is off'),loadCopernicusInput(){},copernicusInputSettings:()=>({}),overlayControls:{value:{}},overlayCatalog:{satelliteSources:[]},overlayCatalogFailed:false,
     preferenceMessage:()=>'',renderWeightControls(){},updateAttempts(){},renderAttempts(){}});
   loadRoutePreferences();await new Promise(r=>setImmediate(r));assert.equal(requests[0].includeRoads,false);
@@ -923,12 +925,12 @@ test('changing road inclusion reloads mapped inputs and ignores an older in-flig
 test('Strava road exclusion loads complete road context without trail routing and waits on failures',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const bounds=[152.7,-28.30,152.71,-28.29],data={preferenceRevision:0,heatmapKey:'heatmap',heatmapStatus:'ready'};
-  const state={c:{bounds},data,ready:true,review:{routing:routingSettings({...routingSettings(),useTrails:false,includeRoads:false,useIntermittentWater:false,useHeatmap:true,heatmapExcludeRoads:true})},manifest:{application:{qtopo:true}}};
+  const state={c:{bounds},data,ready:true,review:{routing:routingSettings({...routingSettings(),useTrails:false,includeRoads:false,useIntermittentWater:false,useWater:false,useHeatmap:true,heatmapExcludeRoads:true})},manifest:{application:{qtopo:true}}};
   const requests=[];let finish,reject;
-  const view=functions(['loadRoutePreferences','preferenceMessage'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'qld',fetchTrails:(bounds,provider,options)=>{requests.push({bounds,provider,options});return new Promise((resolve,fail)=>{finish=resolve;reject=fail;});},
+  const view=functions(['loadRoutePreferences','preferenceMessage'],{state,heatmapInputKey:()=> 'heatmap',studyCacheFetch:()=>async url=>{assert.match(url,/\/api\/routing\/region/);return {ok:true,json:async()=>({provider:'qld'})};},fetchTrails:(bounds,provider,options)=>{requests.push({bounds,provider,options});return new Promise((resolve,fail)=>{finish=resolve;reject=fail;});},
     fetchVegetation:()=>assert.fail('vegetation is off'),loadCopernicusInput(){},copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,overlayControls:{value:{}},overlayCatalog:{satelliteSources:[]},overlayCatalogFailed:false,
     renderWeightControls(){},updateAttempts(){},renderAttempts(){}});
-  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading mapped trails and roads/);
+  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading mapped trails and roads/i);
   await new Promise(r=>setImmediate(r));assert.equal(requests.length,1);
   assert.equal(requests[0].options.includeRoads,true);assert.equal(requests[0].options.roadExclusion,true);
   assert.deepEqual(requests[0].bounds,routeInputHelpers.heatmapRoadBounds(bounds));
@@ -961,12 +963,12 @@ test('the master eye changes only heatmap visibility and restores existing sourc
 
 test('stream routing waits for its own inputs and reuses complete empty coverage when weights change',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
-  const data={preferenceRevision:0},state={c:{bounds:[0,0,1,1]},data,ready:true,review:{routing:routingSettings({...routingSettings(),useTrails:false,useIntermittentWater:false,useStreamCrossings:true})},manifest:{application:{qtopo:true}}};
+  const data={preferenceRevision:0},state={c:{bounds:[0,0,1,1]},data,ready:true,review:{routing:routingSettings({...routingSettings(),useTrails:false,useIntermittentWater:false,useWater:false,useStreamCrossings:true})},manifest:{application:{qtopo:true}}};
   const requests=[];let finish;
-  const {loadRoutePreferences,preferenceMessage}=functions(['loadRoutePreferences','preferenceMessage'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'qld',fetchStreams:(bounds,provider)=>{requests.push({bounds,provider});return new Promise(resolve=>{finish=resolve;});},
+  const {loadRoutePreferences,preferenceMessage}=functions(['loadRoutePreferences','preferenceMessage'],{state,heatmapInputKey:()=> 'heatmap',studyCacheFetch:()=>async url=>{assert.match(url,/\/api\/routing\/region/);return {ok:true,json:async()=>({provider:'qld'})};},fetchStreams:(bounds,provider)=>{requests.push({bounds,provider});return new Promise(resolve=>{finish=resolve;});},
     fetchTrails:()=>assert.fail('trails are off'),fetchVegetation:()=>assert.fail('vegetation is off'),loadCopernicusInput(){},copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,overlayControls:{value:{}},overlayCatalog:{satelliteSources:[]},overlayCatalogFailed:false,
     renderWeightControls(){},updateAttempts(){},renderAttempts(){}});
-  assert.equal(loadRoutePreferences(),false);assert.match(preferenceMessage(),/Loading mapped streams/);
+  assert.equal(loadRoutePreferences(),false);assert.match(preferenceMessage(),/Loading mapped streams/i);
   await new Promise(r=>setImmediate(r));assert.equal(requests.length,1);assert.equal(requests[0].provider,'qld');
   finish({type:'FeatureCollection',features:[]});await new Promise(r=>setImmediate(r));
   assert.equal(data.streamsStatus,'ready');assert.equal(preferenceMessage(),'');assert.equal(loadRoutePreferences(),true);
@@ -978,7 +980,7 @@ test('Map entry opens a blank study without selecting or downloading the previou
   const tail=source.slice(source.indexOf("  await mapReady;"),source.lastIndexOf('\n}\nstart().catch'));
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
   const state={newStudyFromMap:true,manifest:{cases:[{id:'previous'}]}},events=[];
-  const deps={state,initialStudy:null,routingHelp:{enter(){}},mapReady:Promise.resolve(),syncApplicationControls(){},$:()=>({}),map:{once:(_event,fn)=>fn()},localStorage:{getItem:()=> 'previous'},visibleCases:()=>state.manifest.cases,save(){},
+  const deps={state,initialMap:null,initialStudy:null,routingHelp:{enter(){}},mapReady:Promise.resolve(),syncApplicationControls(){},$:()=>({}),map:{once:(_event,fn)=>fn()},localStorage:{getItem:()=> 'previous'},visibleCases:()=>state.manifest.cases,save(){},
     showEmptyStudy(){events.push('empty');},selectCase(){assert.fail('No saved-study download on Map entry');},
     location:new URL('https://map.example/routing/?new=1&view=152,-28,12,0,0'),history:{replaceState(_state,_title,url){events.push(url);}},
     studyEditor:{active:false,async start(){events.push('enabled');},async open(){this.active=true;events.push('draft');}}};
@@ -1057,10 +1059,10 @@ test('intermittent-water inputs gate routing independently, retain empty coverag
   const {excludeUnavailableConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
   const data={preferenceRevision:0,cacheBytes:0},state={c:{water:{},bounds:[0,0,1,1]},data,ready:true,review:{routing:routingSettings({...routingSettings(),useTrails:false})},manifest:{application:{qtopo:true}}};
   const requests=[],warnings=[];let finish,fail,trims=0;
-  const view=functions(['loadRoutePreferences','preferenceMessage','routingConsiderationAvailability','enforceRoutingAvailability'],{state,heatmapInputKey:()=> 'heatmap',providerFor:async()=> 'canada',loadOptionalIntermittentWater:(bounds,provider)=>{requests.push({bounds,provider});return new Promise((resolve,reject)=>{finish=resolve;fail=reject;});},
+  const view=functions(['loadRoutePreferences','preferenceMessage','routingConsiderationAvailability','enforceRoutingAvailability'],{state,heatmapInputKey:()=> 'heatmap',studyCacheFetch:()=>async url=>{assert.match(url,/\/api\/routing\/region/);return {ok:true,json:async()=>({provider:'canada'})};},loadOptionalIntermittentWater:(bounds,provider)=>{requests.push({bounds,provider});return new Promise((resolve,reject)=>{finish=resolve;fail=reject;});},
     fetchTrails:()=>assert.fail('trails are off'),fetchVegetation:()=>assert.fail('vegetation is off'),loadCopernicusInput(){},copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,overlayControls:{value:{}},overlayCatalog:{satelliteSources:[]},overlayCatalogFailed:false,
     excludeUnavailableConsiderations,save(){},notice:message=>warnings.push(message),trimDataCache(){trims++;},renderWeightControls(){},updateAttempts(){},renderAttempts(){}});
-  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading tidal areas/);
+  assert.equal(view.loadRoutePreferences(),false);assert.match(view.preferenceMessage(),/Loading wetlands & tidal areas/i);
   await new Promise(resolve=>setImmediate(resolve));assert.equal(requests[0].provider,'canada');
   fail(new Error('Temporary download failure'));await new Promise(resolve=>setImmediate(resolve));
   assert.equal(view.enforceRoutingAvailability(),false,'a failed download is not unsupported data');assert.equal(state.review.routing.useIntermittentWater,true);
@@ -1072,7 +1074,8 @@ test('intermittent-water inputs gate routing independently, retain empty coverag
   assert.equal(view.loadRoutePreferences(),true);assert.equal(requests.length,2,'weights and margins reuse source coverage');
   data.routingProvider='qld';assert.equal(view.enforceRoutingAvailability(),false);assert.equal(state.review.routing.useIntermittentWater,true);
   data.routingProvider='nsw';assert.equal(view.routingConsiderationAvailability().vegetation.available,false);assert.equal(view.routingConsiderationAvailability().intermittentWater.available,true);
-  data.routingProvider='vic';assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useIntermittentWater,false);assert.match(warnings.at(-1),/Tidal areas switched off/);
+  data.routingProvider='vic';assert.equal(view.enforceRoutingAvailability(),false);assert.equal(state.review.routing.useIntermittentWater,true);
+  data.routingProvider=null;assert.equal(view.enforceRoutingAvailability(),true);assert.equal(state.review.routing.useIntermittentWater,false);assert.match(warnings.at(-1),/Wetlands.*switched off/i);
 });
 
 test('route-ready labels do not advertise intermittent water without verified available inputs',async()=>{

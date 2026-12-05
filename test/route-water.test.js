@@ -47,7 +47,7 @@ test('lake detour and every smoothed edge stay out of water even at minimum terr
   assert.equal(result.status,'ok');assert.ok(result.metrics.length>55);
   assert.ok(result.points.some(p=>Math.abs(R*Math.asinh(Math.tan(p[1]*Math.PI/180))-32)>12));
   for(let i=1;i<result.points.length;i++)assert.equal(barrier.segmentBlocked(result.points[i-1],result.points[i]),false);
-  assert.match(result.assumptions.water,/Ordinary edges cannot cross water/);
+  assert.match(result.assumptions.water,/Mapped water: 100% avoidance.*crossing conditions are unverified/);
 });
 
 test('water anchors retain their position with marked local escape connectors',async()=>{

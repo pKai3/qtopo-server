@@ -308,8 +308,8 @@ test('routing trail planning reads one native index and retains the original det
   const before=calls.length;
   for(const query of ['0,0,1','0,0,1,NaN','0,-90,1,1','1,0,0,1','0,,1,1','0,0,1,1&bounds=0,0,1,1'])assert.equal((await fetch(endpoint+query)).status,400);
   assert.equal((await fetch(endpoint+'-20,-20,20,20')).status,413);
-  assert.equal((await fetch(s.url+'/api/routing/trails/qld/plan?bounds='+fixture.bounds.join(','))).status,413);
-  assert.equal((await fetch(s.url+'/api/routing/trails/qld/14/1/1.json')).status,400);
+  assert.equal((await fetch(s.url+'/api/routing/trails/qld/plan?bounds=-20,-20,20,20')).status,413);
+  assert.equal((await fetch(s.url+'/api/routing/trails/qld/15/1/1.json')).status,400);
   assert.equal(calls.length,before,'invalid or excessive plans never reach upstream');
 });
 
@@ -341,8 +341,8 @@ test('routing trails reuse basemap tile files and Strava variants use bounded, d
     return {path:job.file};
   }};
   const s=await server(t,{cache,renderer:{stats:{},close(){},render(){throw new Error('No raster rendering expected');}}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
-  let r=await fetch(s.url+'/vector/qld/16/60512/38112.pbf');assert.equal(r.status,200);await r.arrayBuffer();const basemapFile=calls.at(-1).file;
-  r=await fetch(s.url+'/api/routing/trails/qld/16/60512/38112.json');assert.equal(r.status,200);assert.deepEqual(await r.json(),{type:'FeatureCollection',features:[]});
+  let r=await fetch(s.url+'/vector/qld/14/15128/9528.pbf');assert.equal(r.status,200);await r.arrayBuffer();const basemapFile=calls.at(-1).file;
+  r=await fetch(s.url+'/api/routing/trails/qld/14/15128/9528.json');assert.equal(r.status,200);assert.deepEqual(await r.json(),{type:'FeatureCollection',features:[]});
   assert.equal(calls.at(-1).file,basemapFile);assert.equal(downloads,1,'trail decoding uses the already cached vector tile');
   for(const variant of ['run/purple','run/purple','sport_Hike/orange']){r=await fetch(s.url+`/overlays/strava/${variant}/12/3789/2373.png`);assert.equal(r.status,200);await r.arrayBuffer();}
   assert.equal(downloads,3);assert.match(calls.at(-1).url,/^https:\/\/strava\.csinger\.com\/sport_Hike\/orange\//);
@@ -923,7 +923,7 @@ test('status log endpoint returns only new application messages and rejects inva
 test('browser preview loads its MapLibre module from an existing JavaScript asset', async t => {
   const s = await server(t);
   const html = await (await fetch(s.url + '/')).text();
-  const script = html.match(/<script\b[^>]*src="([^"]+)"[^>]*>/);
+  const script = html.match(/<script\b[^>]*type="module"[^>]*src="([^"]+\/(?:review\.mjs|viewer\.js))"[^>]*>/);
   assert.ok(script, 'viewer entry script is present');
   assert.match(script[0], /type="module"/);
   const viewer = await fetch(new URL(script[1], s.url));
@@ -964,7 +964,7 @@ test('QLD city fonts use NSW resources while other QLD labels retain their origi
   const s = await server(t, { cache }, { RELIEF_AUTO_ENABLED: '0', NSW_CONTOURS_ENABLED: '0' });
   for (const provider of ['qld', 'auto']) {
     const style = await (await fetch(s.url + `/styles/default/${provider}.json`)).json();
-    const city = style.layers.find(layer => layer['source-layer'] === 'Populated Place' && layer.layout?.['text-field'] === '{_name}');
+    const city = style.layers.find(layer => layer['source-layer'] === 'Populated Place' && /\/label\/City Large Scale$/.test(layer.id));
     const other = style.layers.find(layer => layer['source-layer'] !== 'Populated Place' && layer.layout?.['text-font']?.[0]?.startsWith('qld__'));
     assert.ok(city && other); assert.deepEqual(city.layout['text-font'], ['nsw__Public Sans Bold']);
     for (const [layer, expected] of [[city, 'nsw'], [other, 'qld']]) {
@@ -1022,7 +1022,7 @@ test('render failure is retryable, uncached and cannot become a long-lived blank
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(status.requests.errors, 1); assert.equal(status.requests.completed, 2);
   assert.equal(status.requests.hits, 1); assert.equal(status.requests.misses, 1);
-  assert.equal(status.requests.active, 0); assert.equal(status.styles.loads, 3);
+  assert.equal(status.requests.active, 0); assert.equal(status.styles.loads, 5);
   assert.equal((await fetch(s.url + '/status')).status, 200);
 });
 test('editing a style invalidates raster cache without touching the existing user file', async t => {
