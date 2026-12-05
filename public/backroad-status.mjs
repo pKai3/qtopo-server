@@ -1,13 +1,14 @@
+import {attachBackroadContext} from './backroad-context.mjs';
 export const BACKROAD_SOURCE='qtopo-backroad-status';
 export const BACKROAD_BOUNDS=[-141.1,41.6,-52.5,83.2]; // Canada-wide envelope, not a jurisdiction boundary or data availability map.
 export const BACKROAD_MIN_ZOOM=8;
 const SOURCE_HOME='https://backroadstatus.com/';
 export const BACKROAD_TILE_URL='/overlays/backroad-status/{z}/{x}/{y}.mvt';
 export const BACKROAD_MAX_ZOOM=14;
-export function backroadTileIntersects({z,x,y}){
+export function backroadTileIntersects({z,x,y},bounds=BACKROAD_BOUNDS){
   const n=2**z, longitude=i=>360*i/n-180;
   const latitude=i=>Math.atan(Math.sinh(Math.PI*(1-2*i/n)))*180/Math.PI;
-  const [west,south,east,north]=BACKROAD_BOUNDS;
+  const [west,south,east,north]=bounds;
   return longitude(x)<east&&longitude(x+1)>west&&latitude(y)>south&&latitude(y+1)<north;
 }
 const CAVEAT='Reports may be a day old. Unknown or unmarked does not mean passable.';
@@ -137,6 +138,7 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
     item.append(swatch,el('span',caption));legend.append(item);
   }
   status.setAttribute('role','status');details.append(legend,el('p',CAVEAT),status);container.replaceChildren(label,details);
+  const context=typeof map.addImage==='function'?attachBackroadContext(map,{container,Popup,beforeLayer}):null;
   let allowed=enabled===true,popup,failed=false,atlas,loadingIcons=false,disposed=false;
   function loadIcons(){
     if(atlas||loadingIcons||disposed||typeof map.addImage!=='function')return;
@@ -166,7 +168,7 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
     if(map.getSource(BACKROAD_SOURCE))map.removeSource(BACKROAD_SOURCE);
   }
   function sync(){
-    container.hidden=!allowed;details.hidden=!control.checked;
+    container.hidden=!allowed;details.hidden=!control.checked;context?.setEnabled(allowed);
     if(!allowed||!control.checked){status.textContent='';remove();return;}
     if(!visibleCanada(map)){
       status.textContent='Zoom in on Canada to see backroad conditions.';remove();return;
@@ -191,20 +193,22 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
     status.textContent=failed?'Backroad conditions could not load. Re-enable the overlay to retry.':'';
   }
   function click(event){
-    if(!allowed||!control.checked||event.defaultPrevented||event.originalEvent?.detail>1)return false;
+    if(!allowed||event.defaultPrevented||event.originalEvent?.detail>1)return false;
     const layers=getLayers();
-    if(!layers.length)return false;
+    if(!control.checked||!layers.length)return context?.click(event)||false;
     const {x,y}=event.point,hits=map.queryRenderedFeatures([[x-5,y-5],[x+5,y+5]],{layers});
     const feature=hits.find(hit=>hit.layer.id===POINT)||hits[0];
-    if(!feature)return false;
+    if(!feature){close();return context?.click(event)||false;}
     // Use the click for inspection rather than also copying map coordinates.
-    event.preventDefault();
+    event.preventDefault();context?.dismiss();
     const linkedRoad=feature.layer.id===POINT&&feature.properties?.pathId?
       map.querySourceFeatures(BACKROAD_SOURCE,{sourceLayer:'roads',filter:['==',['get','id'],feature.properties.pathId]})[0]:null;
     const data=backroadFeatureDetails(feature,linkedRoad),content=el('div',null,'backroad-popup');
     content.append(el('strong',data.title));
     for(const value of [data.road,data.condition,data.description,'Last updated: '+data.updated,data.source?'Source: '+data.source:'',CAVEAT])if(value)content.append(el('p',value));
-    const source=el('a',data.url===SOURCE_HOME?'Open Service Road Atlas ↗':'View road in Service Road Atlas ↗');
+    const notices=Number((feature.layer.id===POINT?linkedRoad:feature)?.properties?.noticeCount);
+    if(Number.isInteger(notices)&&notices>0)content.append(el('p',notices+' reported road notice'+(notices===1?'':'s')+' · see source'));
+    const source=el('a',data.url===SOURCE_HOME?'Open Service Road Atlas ↗':'View road, bulletins and photos ↗');
     source.href=data.url;source.target='_blank';source.rel='noopener noreferrer';content.append(source);
     close();popup=new Popup({maxWidth:'min(290px, 75vw)'}).setLngLat(event.lngLat).setDOMContent(content).addTo(map);
     return true;

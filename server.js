@@ -13,6 +13,7 @@ const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./l
 const { createCache } = require('./lib/cache');
 const { createMapterhornTiles, TTL:MAPTERHORN_TTL, MAX_ZOOM:MAPTERHORN_MAX_ZOOM } = require('./lib/mapterhorn');
 const { createSatelliteTiles } = require('./lib/satellite');
+const { createBackroadFire } = require('./lib/backroad-fire');
 const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
 const { createComputedHillshade, computedDatasets, validateComputedRequest, COMPUTED_ALPHA_SCALE, COMPUTED_PRESET_OPACITY } = require('./lib/computed-hillshade');
 const {createComputedFallback,fallbackDataset,fallbackReferences}=require('./lib/computed-fallback');
@@ -52,6 +53,7 @@ const { createReliefAuto, createReliefPool } = require('./lib/relief-auto');
 async function createApp(config = loadConfig(), dependencies = {}) {
   const {isHeatmapActivity,isHeatmapColor}=await import('./public/heatmap-options.mjs');
   const {BACKROAD_MIN_ZOOM,BACKROAD_MAX_ZOOM,backroadTileIntersects}=await import('./public/backroad-status.mjs');
+  const {BACKROAD_CONTEXT}=await import('./public/backroad-context.mjs');
   const stravaSources = config.heatmapSources || heatmapSources();
   const admin = createAdminAccess(config);
   process.umask(0o002);
@@ -111,6 +113,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const lightHillshade = createLightHillshade(config, cache, files, dependencies.lightHillshadeTransform);
   const mapterhorn = createMapterhornTiles(config, cache);
   const satellite = createSatelliteTiles(config, cache, dependencies.satelliteOptions);
+  const backroadFire=dependencies.backroadFire||createBackroadFire();
   const computedFallback=createComputedFallback({regionRevision,rasterMask:regionRasterMask,
     ...(dependencies.computedFallbackTransform?{transform:dependencies.computedFallbackTransform}:{}),
     readPrepared:async(provider,reference,tile,context)=>{
@@ -665,6 +668,30 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     headers(res,300);
     if(result.empty)return res.status(204).end();
     await sendFile(res,result.path,'application/vnd.mapbox-vector-tile');
+  }));
+  app.get('/overlays/backroad-status/:layer/:z/:x/:y.mvt',fileRequest(async(req,res,signal)=>{
+    if(!config.backroadStatusEnabled)throw httpError('Backroad Status is disabled',404);
+    const {layer}=req.params,entry=Object.hasOwn(BACKROAD_CONTEXT,layer)?BACKROAD_CONTEXT[layer]:null;
+    if(!entry||layer==='fire')throw httpError('Unknown vector context layer',404);
+    const tile=parseTile(req.params,entry.maxzoom);
+    if(!tile||tile.z<entry.minzoom||Object.keys(req.query).length)throw httpError('Invalid Backroad context tile',400);
+    if(!backroadTileIntersects(tile,entry.bounds)){headers(res,300);return res.status(204).end();}
+    const {z,x,y}=tile;
+    const url=layer==='closures'?'https://backroadstatus.com/api/zones/tiles/'+z+'/'+x+'/'+y+'.mvt':'https://tiles.backroadstatus.com/cutblocks/'+z+'/'+x+'/'+y;
+    const file=path.join(config.resourceDir,'v2','backroad-status',layer,String(z),String(x),y+'.pbf');
+    await holdFile(file);
+    const result=await cache.get({file,url,ttl:layer==='closures'?300000:3600000,kind:'pbf',maxBytes:4*1024**2,emptyStatuses:[204,404],logTag:'BACKROAD'});
+    signal.throwIfAborted();
+    headers(res,layer==='closures'?60:300);
+    if(result.empty)return res.status(204).end();
+    await sendFile(res,result.path,'application/vnd.mapbox-vector-tile');
+  }));
+  app.get('/overlays/backroad-status/fire/:z/:x/:y.geojson',fileRequest(async(req,res,signal)=>{
+    if(!config.backroadStatusEnabled)throw httpError('Backroad Status is disabled',404);
+    const tile=parseTile(req.params,14);
+    if(!tile||tile.z<8||Object.keys(req.query).length)throw httpError('Invalid wildfire tile request',400);
+    const result=backroadTileIntersects(tile,BACKROAD_CONTEXT.fire.bounds)?await backroadFire.readTile(tile):{type:'FeatureCollection',features:[]};
+    signal.throwIfAborted();headers(res,60);res.type('application/geo+json').send(JSON.stringify(result));
   }));
   app.get('/terrain/mapterhorn/:z/:x/:y.webp', fileRequest(async (req, res, signal) => {
     const tile = parseTile(req.params, MAPTERHORN_MAX_ZOOM);

@@ -82,6 +82,42 @@ test('Backroad serves same-origin vector tiles on demand and reuses the server c
   assert.equal((await fetch(enabled.url+hit.replace('693','695'))).status,502);
 });
 
+test('Backroad context endpoints expose only enabled, bounded, fixed upstream layers',async t=>{
+  const seen=[],fireCalls=[];
+  const bytes=Buffer.from([26,8,120,2,10,4,114,111,97,100]);
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(bytes);}});
+  const backroadFire={readTile:async tile=>{fireCalls.push(tile);return {type:'FeatureCollection',features:[]};}};
+  const deps={renderer:{stats:{},close(){}}};
+  const env={RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0'};
+  const disabled=await server(t,deps,env);
+  const prefix='/overlays/backroad-status/';
+  assert.equal((await fetch(disabled.url+prefix+'closures/11/323/696.mvt')).status,404);
+  const enabled=await server(t,{...deps,cache,backroadFire},{...env,BACKROAD_STATUS_ENABLED:'1'});
+  const get=path=>fetch(enabled.url+prefix+path);
+  assert.equal((await get('closures/11/40/696.mvt')).status,204);
+  assert.equal((await get('closures/11/323/696.mvt?url=x')).status,400);
+  assert.equal((await get('other/11/323/696.mvt')).status,404);
+  assert.deepEqual(seen,[]);
+  for(const [resource,url] of [
+    ['closures/11/323/696.mvt','https://backroadstatus.com/api/zones/tiles/11/323/696.mvt'],
+    ['cutblocks/12/647/1395.mvt','https://tiles.backroadstatus.com/cutblocks/12/647/1395'],
+  ]){
+    for(let i=0;i<2;i++){
+      const res=await get(resource);
+      assert.equal(res.status,200);assert.deepEqual(Buffer.from(await res.arrayBuffer()),bytes);
+    }
+    assert.equal(seen.filter(last=>last===url).length,1);
+  }
+  assert.equal((await get('fire/8/40/87.mvt')).status,404);
+  assert.equal((await get('fire/8/0/0.geojson')).status,200);
+  assert.deepEqual(fireCalls,[]);
+  const fire=await get('fire/8/40/87.geojson');
+  assert.equal(fire.status,200);
+  assert.match(fire.headers.get('content-type'),/application\/geo\+json/);
+  assert.deepEqual(await fire.json(),{type:'FeatureCollection',features:[]});
+  assert.deepEqual(fireCalls,[{z:8,x:40,y:87}]);
+});
+
 test('satellite catalog and proxy keep instance authentication private and validate tile queries',async t=>{
   const instance='12345678-1234-1234-1234-123456789abc',seen=[];
   const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(url.includes('GetFeatureInfo')?JSON.stringify({type:'FeatureCollection',features:[{properties:{date:'2026-08-28',time:'19:40:20.981',out4:'1'}}]}):PNG);}});

@@ -583,6 +583,16 @@ Gate, bridge, and other road feature symbols use the [Service Road Atlas sprite 
 The request bounds cover Canada; current upstream map coverage is BC, Alberta, and Yukon.
 Commercial use requires provider permission.
 
+Separate optional layers show Wildlife Act and Land Act vehicle closure
+zones, logging cutblocks, and BC Wildfire Service incidents/perimeters/area
+restrictions. They fetch only the visible area, never change routing costs,
+and retain source links. Use the official rules and bulletins for current
+dates, exceptions, and restrictions. The road popup links to the full bulletin
+and photo history and displays the road tile's notice count when available.
+Backroad weekly imagery requires an eligible signed-in contributor; use the
+separate QTopo satellite controls. Full in-app road bulletins require a
+registered OAuth client and read consent, and are not yet fetched.
+
 Once an operator enables it, the layer still starts off on each page load.
 Turn it on in the map layer panel and zoom in on Canada (road lines from zoom 8,
 gate/bridge/impasse markers from zoom 11). Click for the source's last report
