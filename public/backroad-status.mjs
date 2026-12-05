@@ -137,8 +137,12 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
     }
     item.append(swatch,el('span',caption));legend.append(item);
   }
-  status.setAttribute('role','status');details.append(legend,el('p',CAVEAT),status);container.replaceChildren(label,details);
-  const context=typeof map.addImage==='function'?attachBackroadContext(map,{container,Popup,beforeLayer}):null;
+  status.setAttribute('role','status');details.append(legend,el('p',CAVEAT),status);
+  const canada=el('details',null,'backroad-country'),options=el('div',null,'backroad-country-options');
+  options.append(label,details);
+  canada.append(el('summary','Canada'),options);
+  container.replaceChildren(canada);
+  const context=typeof map.addImage==='function'?attachBackroadContext(map,{container:options,Popup,beforeLayer}):null;
   let allowed=enabled===true,popup,failed=false,atlas,loadingIcons=false,disposed=false;
   function loadIcons(){
     if(atlas||loadingIcons||disposed||typeof map.addImage!=='function')return;

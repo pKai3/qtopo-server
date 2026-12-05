@@ -62,6 +62,8 @@
 .scene-classification-key>a { font-size:10px; }
 
 .backroad-control {margin:12px 0;color:#374e40;font-size:12px}
+.backroad-country>summary {cursor:pointer;color:#285b45;font-weight:650}
+.backroad-country-options {padding:8px 0 0 12px}
 .backroad-toggle {display:flex;align-items:center;gap:6px;font-weight:650;font-size:12px}
 .backroad-toggle input {margin:0;accent-color:#285b45}
 .backroad-details p {margin:5px 0}

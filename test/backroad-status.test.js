@@ -108,10 +108,16 @@ test('overlay opts in, leaves off-area styles alone, survives style changes and 
     removeSource:id=>{assert.equal(layers.size,0);sources.delete(id);},
     on:(event,callback)=>{callbacks[event]=callback;},off:event=>delete callbacks[event],
   };
-  const doc={createElement:()=>({children:[],checked:false,style:{setProperty(){}},append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},setAttribute(){}})};
+  const doc={createElement:tag=>({tag,children:[],checked:false,style:{setProperty(){}},append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},setAttribute(){}})};
   const container={...doc.createElement(),ownerDocument:doc};
   const instance=attachBackroadStatus(map,{container,beforeLayer:()=>'routes'});
-  const control=container.children[0].children[0],status=container.children[1].children[2];
+  const [dropdown]=container.children;
+  assert.equal(dropdown.tag,'details');
+  assert.equal(dropdown.open,undefined,'collapsed by default');
+  const [summary,options]=dropdown.children;
+  assert.equal(summary.tag,'summary');
+  assert.equal(summary.textContent,'Canada');
+  const control=options.children[0].children[0],status=options.children[1].children[2];
   assert.equal(container.hidden,true);
   instance.setEnabled(true);
   assert.equal(container.hidden,false);
