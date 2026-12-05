@@ -82,3 +82,59 @@ test('hosted account origins require HTTPS and disallow URL paths and public HTT
   for(const v of ['http://example.test','https://example.test/subpath','https://user@example.test',''])
     assert.throws(()=>accountOrigin(v));
 });
+
+test('only the bootstrapped owner can view signup requests or change accounts',async t=>{
+  const dataDir=directory(t),origin='http://127.0.0.1:8797';
+  let now=Date.now();
+  const store=createAccounts(dataDir,{now:()=>now});
+  const member=store.invite('mapfriend');
+  const expired=store.ownerInvite('brogan');
+  now+=31*60000;
+  assert.equal(await store.accept(expired,'owner test password'),null);
+  assert.throws(()=>store.ownerInvite('mapfriend'),/already configured/);
+  assert.throws(()=>store.invite('brogan'),/Owner recovery/);
+  const owner=store.ownerInvite('brogan');
+  assert.equal(store.request('newmapper','test@example.test'),true);
+  store.close();
+
+  const http=createAccountHttp({publicUrl:origin,dataDir});
+  const app=express();
+  app.use('/api/account',http.router);
+  const listener=await new Promise(resolve=>{const l=app.listen(0,'127.0.0.1',()=>resolve(l));});
+  t.after(async()=>{listener.closeAllConnections();await new Promise(r=>listener.close(r));http.close();});
+  const base='http://127.0.0.1:'+listener.address().port+'/api/account/';
+  const get=(p,cookie)=>fetch(base+p,{headers:cookie?{Cookie:cookie}:{}});
+  const post=(p,body,cookie,requestOrigin=origin)=>fetch(base+p,{method:'POST',headers:{Origin:requestOrigin,'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(body)});
+  const cookieFrom=res=>res.headers.get('set-cookie').split(';')[0];
+  assert.equal((await get('admin')).status,401);
+  assert.equal((await post('admin/invite',{username:'testfriend'})).status,401);
+  const memberSession=await post('invite',{token:member,password:'member test password'});
+  const memberCookie=cookieFrom(memberSession);
+  assert.deepEqual(await memberSession.json(),{username:'mapfriend'});
+  assert.equal((await get('admin',memberCookie)).status,403);
+  assert.equal((await post('admin/dismiss',{id:1},memberCookie)).status,403);
+
+  const accepted=await post('invite',{token:owner,password:'owner test password'});
+  const ownerCookie=cookieFrom(accepted);
+  assert.deepEqual(await accepted.json(),{username:'brogan',admin:true});
+  assert.equal((await post('invite',{token:owner,password:'owner test password'})).status,400);
+  assert.equal((await get('session',ownerCookie).then(r=>r.json())).admin,true);
+  const response=await get('admin',ownerCookie);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const list=await response.json();
+  assert.equal(list.requests[0].email,'test@example.test');
+  assert.deepEqual(list.users,[{username:'brogan',disabled:0,admin:true},{username:'mapfriend',disabled:0,admin:false}]);
+  assert.equal((await post('admin/invite',{username:'newmapper'},ownerCookie,'https://external.example.test')).status,403);
+  assert.equal((await post('admin/invite',{username:'brogan'},ownerCookie)).status,400);
+  assert.equal((await post('admin/revoke',{username:'brogan'},ownerCookie)).status,400);
+  const invite=await post('admin/invite',{username:'newmapper'},ownerCookie);
+  assert.match((await invite.json()).inviteUrl,/^http:\/\/127\.0\.0\.1:8797\/account\/#invite=[A-Za-z0-9_-]{43}$/);
+  assert.equal((await post('admin/cancel',{username:'newmapper'},ownerCookie)).status,200);
+  assert.equal((await post('admin/dismiss',{id:list.requests[0].id},ownerCookie)).status,200);
+  assert.equal((await post('admin/revoke',{username:'mapfriend'},ownerCookie)).status,200);
+  assert.deepEqual(await get('session',memberCookie).then(r=>r.json()),{enabled:true,username:null});
+  const updated=await get('admin',ownerCookie).then(r=>r.json());
+  assert.equal(updated.requests.length,0);
+  assert.equal(updated.invites.length,0);
+  assert.equal(updated.users.find(x=>x.username==='mapfriend').disabled,1);
+});

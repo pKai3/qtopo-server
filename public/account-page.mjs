@@ -1,7 +1,9 @@
+import { showAccountAdmin } from './account-admin.mjs';
 const guest=document.querySelector('#guest'),signedIn=document.querySelector('#signed-in'),notice=document.querySelector('#account-notice');
 const message=(text,error=false)=>{notice.textContent=text;notice.dataset.error=String(error);};
-const update=username=>{
+const update=(username,admin=false)=>{
   signedIn.hidden=!username;guest.hidden=!!username;
+  showAccountAdmin(!!username && admin === true);
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
 };
 const invite=new URLSearchParams(location.hash.slice(1)).get('invite');
@@ -22,7 +24,7 @@ for(const form of document.querySelectorAll('[data-action]')){
       if(!res.ok)throw new Error(data.error||'Could not complete the request.');
       form.reset();
       if(action==='request')message(data.message);
-      else {update(data.username);message('Signed in.');}
+      else {update(data.username,data.admin);message('Signed in.');}
     }catch(err){message(err.message||'Could not connect to QTopo.',true);}
     finally{button.disabled=false;}
   });
@@ -38,5 +40,5 @@ document.querySelector('#sign-out').addEventListener('click',async event=>{
 try{
   const res=await fetch('/api/account/session',{cache:'no-store'}),data=await res.json();
   if(!res.ok||!data.enabled)message('Accounts are not enabled on this QTopo server.',true);
-  else {update(data.username);message('');}
+  else {update(data.username,data.admin);message('');}
 }catch{message('Account service unavailable.',true);}

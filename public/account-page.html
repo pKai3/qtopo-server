@@ -10,7 +10,23 @@
 <main>
 <p class="eyebrow">QTopo</p><h1>Your account</h1>
 <p id="account-notice" role="status" aria-live="polite">Checking sign-in…</p>
-<section id="signed-in" hidden><h2 id="signed-in-title"></h2><p>You’re signed in on this device.</p><a href="/">Open the map</a> <button id="sign-out" type="button">Sign out</button></section>
+<section id="signed-in" hidden><h2 id="signed-in-title"></h2><p>You’re signed in on this device.</p><a href="/">Open the map</a> <a id="admin-link" href="#admin" hidden>Manage accounts</a> <button id="sign-out" type="button">Sign out</button></section>
+<section id="admin" hidden aria-labelledby="admin-title">
+<div class="admin-heading"><h2 id="admin-title">Manage accounts</h2><button id="admin-refresh" class="secondary" type="button">Refresh</button></div>
+<p id="admin-notice" role="status" class="admin-status"></p>
+<div id="new-invite" hidden>
+<label>Share this single-use link<input id="invite-link" type="text" readonly></label>
+<p>It expires in 48 hours. Send it privately to the person you intend to invite.</p>
+<button type="button" id="copy-invite">Copy invite link</button>
+</div>
+<h3>Signup requests</h3><ul id="admin-requests" class="account-list"></ul>
+<h3>Outstanding invitations</h3><ul id="admin-invites" class="account-list"></ul>
+<h3>Accounts</h3><ul id="admin-users" class="account-list"></ul>
+<form id="manual-invite" class="manual-invite">
+<label>Invite a username<input name="username" required minlength="3" maxlength="32" autocomplete="off" autocapitalize="none"></label>
+<button>Create invite</button>
+</form>
+</section>
 <div id="guest" hidden>
 <section id="sign-in"><h2>Sign in</h2>
 <form data-action="login">

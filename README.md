@@ -576,25 +576,27 @@ Additional endpoints:
 Accounts are optional. Enable with ACCOUNTS_ENABLED=1 and set PUBLIC_URL
 to the exact HTTPS origin, or a loopback HTTP URL for local Docker only.
 Map and routing access are unchanged. Sign-in and invitation acceptance
-are under /account/. The owner can review requests, issue single-use 48-hour
-invites, and revoke sessions:
+are under /account/. Set up the owner once from inside the app container:
 
-    node scripts/accounts.js requests
-    node scripts/accounts.js invite username
-    node scripts/accounts.js revoke username
-    node scripts/accounts.js dismiss request-id
+    node scripts/accounts.js owner-invite your-username
 
-On Unraid, run these inside the app container with the same UID/GID as
-the running app (docker exec --user UID:GID CONTAINER ...). Copy invitation
-links privately to the recipients. Issuing another invite for an existing
-username acts as a password reset when used. Keep DATA_DIR persisted;
-its private accounts folder contains the database and must not be shared.
+Open the resulting private, single-use link within 30 minutes and set your
+password. After signing in, select **Manage accounts** to see signup requests,
+copy member invitations, cancel outstanding invitations, and disable or reset
+member accounts. Member invitations are single-use and expire in 48 hours.
+Only the owner sees the dashboard. To recover the owner account, use the same
+command with the existing owner username; ordinary invites cannot reset it.
+
+On Unraid, run the CLI with the same UID/GID as the running app
+(docker exec --user UID:GID CONTAINER ...). Copy invitation links privately.
+Keep DATA_DIR persisted; its private accounts folder contains the database
+and must not be shared.
 
 To email signup requests, set ACCOUNT_SMTP_HOST, ACCOUNT_SMTP_PORT,
 ACCOUNT_SMTP_USER, ACCOUNT_SMTP_PASS, ACCOUNT_SMTP_FROM and
 ACCOUNT_NOTIFICATION_EMAIL in the container environment. The relay must
 support TLS. Use a send-only credential and verified sender. No inbound mail
-port is required. Without a relay, requests still appear in the owner CLI.
+port is required. Without a relay, requests still appear in Manage accounts.
 QTopo does not email applicants or approve requests automatically.
 
 ## Backroad conditions

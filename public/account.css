@@ -12,3 +12,13 @@ label{display:grid;gap:.3rem;font-weight:600}input{font:inherit;font-weight:400;
 button{justify-self:start;border:0;background:#285840;color:white;border-radius:.4rem;padding:.65rem .9rem;font:inherit;font-weight:650;cursor:pointer}
 button:disabled{opacity:.6;cursor:wait}main a{color:#285840}a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #6695ab;outline-offset:3px}
 @media(max-width:580px){#guest:not([hidden]){grid-template-columns:1fr}}
+
+#admin{margin-top:1rem}.admin-heading,.account-row,.account-actions{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+.admin-heading,.account-row{justify-content:space-between}.admin-heading h2{margin:0}
+.admin-status:empty{display:none}.admin-status[data-error=true]{color:#9a3228}
+#new-invite{background:#edf6ef;padding:.9rem;border-radius:.5rem;margin-top:1rem}
+.account-list{list-style:none;padding:0;margin:0}.account-list li{padding:.65rem 0;border-bottom:1px solid #e0e9e2}
+.account-person{min-width:0;overflow-wrap:anywhere}.account-person small{display:block;color:#466454}
+button.secondary{background:#e7eee8;color:#244b38}button.danger{background:#f8e9e7;color:#892d23}
+.manual-invite{grid-template-columns:minmax(0,1fr) auto;align-items:end}
+@media(max-width:480px){.manual-invite{grid-template-columns:1fr}}
