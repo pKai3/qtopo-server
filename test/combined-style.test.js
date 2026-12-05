@@ -48,9 +48,12 @@ test('catalogue and live saved profiles without a factor preserve finite world s
     const { style } = await cache.getAuto(providers, profile, { browser: true });
     assert.deepEqual(validateStyleMin(JSON.parse(JSON.stringify(style))), []);
     for (const original of originalWorld.layers) {
-      const combined = style.layers.find(layer => layer.id === `world:${original.id}`);
-      if (original.layout?.['text-size'] !== undefined) assert.deepEqual(combined.layout['text-size'], original.layout['text-size']);
-      if (original.paint?.['line-width'] !== undefined) assert.deepEqual(combined.paint['line-width'], original.paint['line-width']);
+      const variants = style.layers.filter(layer => layer.id === `world:${original.id}` || layer.id === `overview:world:${original.id}`);
+      if (original.type !== 'background') assert.ok(variants.length, original.id);
+      for (const combined of variants) {
+        if (original.layout?.['text-size'] !== undefined) assert.deepEqual(combined.layout['text-size'], original.layout['text-size']);
+        if (original.paint?.['line-width'] !== undefined) assert.deepEqual(combined.paint['line-width'], original.paint['line-width']);
+      }
     }
     return style;
   };
@@ -61,7 +64,7 @@ test('catalogue and live saved profiles without a factor preserve finite world s
   await check(catalog.get('readable'));
 });
 
-test('combined browser style namespaces resources, clips every vector source and keeps every symbol above geometry', async t => {
+test('combined browser style namespaces resources, clips detailed vector sources and keeps every symbol above geometry', async t => {
   const { providers, cache } = await setup(t), profile = { ...getProfile('readable'), contourDataset };
   const { style } = await cache.getAuto(providers, profile, { browser: true });
   assert.deepEqual(validateStyleMin(style), []);
@@ -72,8 +75,8 @@ test('combined browser style namespaces resources, clips every vector source and
   assert.equal(style.layers.filter(l => l.type === 'background').length, 1);
   for (const [id, source] of Object.entries(style.sources)) if (source.type === 'vector') {
     const url = new URL(source.tiles[0], 'http://localhost'), region = id.split(':')[0];
-    assert.equal(url.searchParams.get('region'), region);
-    assert.equal(url.searchParams.get('mask'), require('../lib/vector-regions').regionRevision, 'boundary changes invalidate browser tile caches');
+    assert.equal(url.searchParams.get('region'), region === 'overview' ? null : region);
+    assert.equal(url.searchParams.get('mask'), region === 'overview' ? null : require('../lib/vector-regions').regionRevision, 'only clipped tiles depend on regional boundaries');
     assert.equal(source.sparse === true, /^\/vector\/(?:nsw|vic)\//.test(url.pathname));
     if (id === 'qld:qld') assert.equal(url.searchParams.get('values'), '2');
   }
@@ -82,11 +85,13 @@ test('combined browser style namespaces resources, clips every vector source and
   assert.ok(!style.layers.some(l => l.type === 'raster' || l.type === 'hillshade'));
   for (const layer of style.layers) {
     if (layer.layout?.['text-font']) {
-      const font = combinedGlyphRequest(layer.layout['text-font'].join(','));
+      const spec = layer.layout['text-font'];
+      const stacks = spec[0]==='step' ? [spec[2][1],spec.at(-1)[1]] : [spec];
       const qldFont = layer['source-layer'] === 'Populated Place' ? 'nsw' : 'local';
-      assert.equal(font.provider, layer.id.startsWith('qld:') ? qldFont : layer.source==='vic:world-contours' ? 'world' : layer.id.split(':')[0]);
+      const vicSettlement = layer.id.startsWith('vic:') && ['Towns','AD_LOCALITY_AREA_POLYGON/label'].includes(layer['source-layer']);
+      for(const stack of stacks) assert.equal(combinedGlyphRequest(stack.join(',')).provider, layer.id.startsWith('qld:') ? qldFont : layer.source==='vic:world-contours' ? 'world' : vicSettlement ? 'nsw' : layer.id.replace(/^overview:/, '').split(':')[0],layer.id);
     }
-    if (typeof layer.layout?.['icon-image'] === 'string') assert.ok(layer.layout['icon-image'].startsWith(layer.id.split(':')[0] + ':'));
+    if (typeof layer.layout?.['icon-image'] === 'string') assert.ok(layer.layout['icon-image'].startsWith(layer.id.replace(/^overview:/, '').split(':')[0] + ':'));
   }
   const absolute = absoluteStyle(style, 'https://map.example');
   assert.ok(absolute.sprite.every(s => s.url.startsWith('https://map.example/')));
@@ -240,8 +245,9 @@ test('Automatic and explicit Victoria share independently overzoomed, VIC-clippe
   assert.equal(native.sources['vic:esri'].maxzoom,8);
   assert.equal(auto.sources['vic:esri'].sparse,true);
   assert.ok(auto.layers.filter(l=>l.id.startsWith('vic:')).every(l=>l.minzoom>=6));
-  assert.equal(auto.layers.some(l=>l.id.startsWith('overview:world:')),false);
-  assert.ok(auto.sources['world:esri'].tiles[0].includes('worldOverview=1'));
+  assert.ok(auto.layers.some(l=>l.id.startsWith('overview:world:')&&l.maxzoom===6));
+  assert.ok(!auto.sources['overview:world:esri'].tiles[0].includes('region='));
+  assert.ok(auto.sources['world:esri'].tiles[0].includes('region=world'));
   const outside=(await cache.getAuto(providers,'readable',{vicZoom:null,regionDetail:12})).style;
   assert.ok(!outside.sources['vic:esri']);
   assert.ok(outside.sources['world:contours']);

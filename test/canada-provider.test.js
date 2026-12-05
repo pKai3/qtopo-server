@@ -37,9 +37,10 @@ test('Automatic uses Canada’s federal source with a country mask and keeps exp
   assert.match(auto.sources['canada:esri'].tiles[0],/\/vector\/canada\/.*region=canada/);
   assert.ok(auto.layers.some(l=>l.id.startsWith('canada:')&&l.layout?.['text-font']));
   assert.deepEqual(validateStyleMin(auto),[]);
-  assert.ok(auto.sources['world:esri'].tiles.every(url=>url.includes('worldOverview=1')));
-  assert.ok(auto.layers.some(l=>l.source==='world:esri'&&(l.minzoom??0)<6&&(l.maxzoom??24)>6));
-  assert.ok(!Object.keys(auto.sources).some(id=>id.startsWith('overview:world:')));
+  assert.ok(auto.sources['world:esri'].tiles.every(url=>url.includes('region=world')&&!url.includes('worldOverview')));
+  assert.ok(auto.layers.filter(l=>l.source==='world:esri').every(l=>l.minzoom>=6));
+  assert.ok(auto.sources['overview:world:esri'].tiles.every(url=>!url.includes('region=')));
+  assert.ok(auto.layers.filter(l=>l.source==='overview:world:esri').every(l=>l.maxzoom<=6));
   assert.ok(auto.layers.filter(l=>l.id.startsWith('canada:')).every(l=>l.minzoom>=6));
   const raster=(await createStyleCache(config).getAuto(providers,'readable',{regionDetail:5})).style;
   assert.ok(Object.keys(raster.sources).some(id=>id.startsWith('overview:world:')));
@@ -140,6 +141,10 @@ test('installed Canadian palettes migrate shipped fills without overwriting cust
   assert.deepEqual(validateStyleMin(normalized),[]);assert.equal(normalized.name,legacy.name);
   assert.equal(normalizedLayer(ground).paint['fill-color'],'#EBE8DF');assert.equal(normalizedLayer(overview).paint['fill-color'],'#EBE8DF');
   assert.equal(normalizedLayer(wood).paint['fill-color'],'#B6D7A8');assert.equal(normalizedLayer(customWood).paint['fill-color'],'#3B7329');
+  const fade=expression.createPropertyExpression(normalizedLayer(wood).paint['fill-opacity'],'fill-opacity',latest.paint_fill['fill-opacity']).value;
+  for(const [zoom,opacity]of [[8.9,0],[9,0],[9.5,.5],[10,1],[11,1]])assert.equal(fade.evaluate({zoom}),opacity);
+  assert.equal(normalizedLayer(customWood).paint['fill-opacity'],undefined);
+  assert.equal(normalizedLayer('Land Features/Woods/Island/(9-11)').paint['fill-opacity'],undefined);
   for(const id of [ice,largeIce,worldIce])assert.equal(normalizedLayer(id).paint['fill-color'],'#ECF5F8');
   assert.equal(normalizedLayer(ice).paint['fill-opacity'],.8);assert.deepEqual(normalized.layers[0].paint['background-color'],canadaGroundColor());
   assert.deepEqual(normalized.layers.filter(l=>l.source!==CANADA_OVERVIEW_SOURCE).map(l=>[l.id,l.minzoom,l.maxzoom]),orderCanadaIslandRelief(retainCanadaLandFallbacks(structuredClone(legacy))).layers.map(l=>[l.id,l.minzoom,l.maxzoom]),'native-parent fallback extends only its known land masks');
@@ -281,10 +286,28 @@ test('Canada shares World Topo water colours in explicit, automatic and raster s
   assert.equal(find(canada,river).paint['line-color'].at(-1),colour);
   assert.equal(find(canada,'Hydro Features/Waterbody/50k/(12-24)/Intermittent/2').paint['fill-color'],'#EDFAFF');
   for(const style of [(await cache.getAuto(providers,'readable',{browser:true})).style,(await cache.getAuto(providers,'readable',{regionDetail:13})).style]){
-    assert.deepEqual(find(style,'canada:'+lake).paint['fill-color'],ramp);
+    assert.equal(find(style,'canada:'+lake).paint['fill-color'],find(style,'canada:'+ocean).paint['fill-color']);
+    assert.equal(find(style,'canada:World/Waterbody/World/Lakes/(5-11)').paint['fill-color'],find(style,'canada:'+ocean).paint['fill-color'],'coarse Strait of Georgia uses the same fill in both water families');
+    assert.equal(find(style,'canada:Hydro Features/Waterbody/250k/(10-12)').paint['fill-color'],find(style,'canada:'+ocean).paint['fill-color'],'detailed Strait of Georgia also uses the same colour');
+    assert.equal(find(style,'overview:world:Marine area/bathymetry depth 1').paint['fill-color'],find(style,'canada:'+ocean).paint['fill-color']);
     assert.deepEqual(find(style,'canada:'+ocean).paint['fill-color'],find(style,'world:Marine area/bathymetry depth 1').paint['fill-color']);
   }
   const custom=JSON.parse(await fs.readFile(providers.canada.stylePath));
   find(custom,lake).paint['fill-color']='#1255aa';
   assert.equal(find(await getStyle(config,providers.canada,custom),lake).paint['fill-color'],'#1255aa');
+});
+
+test('Canadian woodland is baked at one-third opacity at the first PNG zoom',async t=>{
+  const {config,providers}=await setup(t),cache=createStyleCache(config),wood='Land Features/Wooded Area/(9-24)';
+  const look=(style,id)=>style.layers.find(l=>l.id===id);
+  const native=(await cache.get(providers.canada,{...require('../lib/profiles').getProfile('readable'),renderedPng:true})).style;
+  const explicit=(await cache.get(providers.canada,'readable')).style;
+  const autoNative=(await cache.getAuto(providers,'readable',{regionDetail:9})).style;
+  const autoBrowser=(await cache.getAuto(providers,'readable',{browser:true})).style;
+  for(const [layer,first]of [[look(native,wood),.33],[look(explicit,wood),0],[look(autoNative,'canada:'+wood),.33],[look(autoBrowser,'canada:'+wood),0]]) {
+    const opacity=expression.createPropertyExpression(layer.paint['fill-opacity'],'fill-opacity',latest.paint_fill['fill-opacity']).value;
+    assert.equal(layer.minzoom,9);
+    assert.equal(opacity.evaluate({zoom:9}),first);
+    assert.equal(opacity.evaluate({zoom:10}),1);
+  }
 });

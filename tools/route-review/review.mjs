@@ -2444,8 +2444,10 @@ async function start() {
   map.on('zoom',contourDetail);
   // The Map constructor already has its final style. Set up the empty study
   // UI without tearing that style down or waiting for its tiles to load.
+  const startupNotice=$('notice-message').textContent;
   if(initialMap)showEmptyStudy({initialMap});
   await mapReady;
+  if(initialMap&&!initialMap.error&&$('notice-message').textContent===startupNotice)notice('');
   const first=initialStudy;
   save();if(first)$('case-select').value=first.id;
   // Study creation is independent of the previous study's large DEM download.

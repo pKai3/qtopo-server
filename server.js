@@ -372,7 +372,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       }
       return variant;
     }
-    const prepared = await styles.get(p, profile);
+    const prepared = await styles.get(p, p.id==='canada'?{...profile,renderedPng:true}:profile);
     const variant=p.tileMap && !isReliefOverlay(profile.id) ? prepared.atZoom(await nativeZoom(p, tile)) : prepared;
     if(variant.reliefSnapshot) {
       const key=automaticRelief.renderKey?.(p.id,variant.reliefSnapshot,metatileLayout(tile,config));

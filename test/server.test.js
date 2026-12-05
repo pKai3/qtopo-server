@@ -1347,10 +1347,10 @@ test('automatic raster keeps vector cartography and an opaque ground across ever
   for(const path of ['/4/13/8.png','/3/7/4.png',QLD_INTERIOR_TILE,'/13/7516/4911.png','/4/8/5.png']) {
     assert.equal((await fetch(s.url+'/default-no-hillshade'+path)).status,200);
     const job=jobs.at(-1),ids=new Set(job.style.layers.map(layer=>layer.id));
-    assert.equal(job.style.metadata['qtopo:combined-version'],2);
-    // PNGs render one requested zoom and retain their explicit overview
-    // layers. The browser instead keeps the World source active across z6.
-    const regional = id=>!id.startsWith('world:')&&!id.startsWith('overview:world:');
+    assert.equal(job.style.metadata['qtopo:combined-version'],3);
+    // Both renderers share the same ownership and low-zoom World overview.
+    // Canadian woodland alone deliberately has an earlier tint in PNGs.
+    const regional = id=>!id.startsWith('world:')&&!id.startsWith('overview:world:')&&!id.startsWith('canada:Land Features/Wooded Area/');
     assert.deepEqual(job.style.layers.filter(layer=>regional(layer.id)),
       browser.layers.filter(layer=>regional(layer.id)&&ids.has(layer.id)),
       'raster preserves shared regional paint, zoom gates and ordering');
