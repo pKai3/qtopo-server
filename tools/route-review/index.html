@@ -287,7 +287,7 @@
     <h2 id="saved-title">Saved routes and waypoints</h2>
     <p id="saved-status" class="fine" role="status"></p>
     <div class="dialog-actions"><button type="button" id="saved-pick">Pick waypoint on map</button><button type="button" id="saved-current-route">Save selected route</button><button type="button" id="saved-clear-route" hidden>Hide saved route</button></div>
-    <label class="compact-check"><input type="checkbox" id="saved-show-pins" checked> Show saved waypoints on map</label>
+    <label class="compact-check"><input type="checkbox" id="saved-show-pins" checked> Show standalone waypoints on map</label>
     <form id="saved-edit" hidden>
       <h3 id="saved-edit-title"></h3>
       <label>Name<input name="name" required maxlength="120"></label>
@@ -295,7 +295,7 @@
       <label>Notes<textarea name="notes" rows="2" maxlength="1000"></textarea></label>
       <div class="dialog-actions"><button class="primary" type="submit">Save</button><button id="saved-cancel-edit" type="button">Cancel</button></div>
     </form>
-    <h3>Waypoints</h3><ul id="saved-waypoints" class="saved-items"></ul>
+    <h3>Standalone waypoints</h3><ul id="saved-waypoints" class="saved-items"></ul>
     <h3>Routes</h3><ul id="saved-routes" class="saved-items"></ul>
     <form method="dialog" class="dialog-actions"><button>Close</button></form>
   </dialog>

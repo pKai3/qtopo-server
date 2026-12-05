@@ -398,3 +398,16 @@ test('free GPX anchors survive backup validation without moving or trimming the 
   assert.equal(s.endpoints.end[0],152.1,'returning anchors never hands out mutable review coordinates');
   assert.deepEqual(mergeReviews(emptyReview(m),loaded,m,()=>'imported-anchor').cases.walk.segments.find(s=>s.endpoints).endpoints,s.endpoints);
 });
+
+test('saved proposed GPX keeps route-only stops as ordered waypoints without changing track geometry',async()=>{
+  const {routeGpx}=await core;
+  const route={name:'Ridge route',notes:'',points:[[152,-28],[152.2,-28.2],[152.3,-28.3]]};
+  const sample=()=>100;
+  const stops=[{name:'Creek & camp',point:[152.2,-28.2]},{name:'Ridge <saddle>',point:[152.3,-28.3]}];
+  const gpx=routeGpx(route,sample,'Terrain proposal',{routeStops:stops});
+  assert.match(gpx,/<wpt lat="-28\.2" lon="152\.2"><name>Creek &amp; camp<\/name>/);
+  assert.match(gpx,/<wpt lat="-28\.3" lon="152\.3"><name>Ridge &lt;saddle&gt;<\/name>/);
+  assert.equal([...gpx.matchAll(/<type>QTopo route stop<\/type>/g)].length,2);
+  assert.equal(gpx.slice(gpx.indexOf('<trk>')),routeGpx(route,sample,'Terrain proposal').split('</metadata>')[1]);
+  assert.doesNotMatch(routeGpx(route,sample),/<wpt /);
+});

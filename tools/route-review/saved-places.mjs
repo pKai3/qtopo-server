@@ -20,7 +20,13 @@ export function savedTrack(gpx){
     })).filter(points=>points.length>=2);
   if(!segments.length||segments.some(points=>points.some(p=>!p.every(Number.isFinite)||Math.abs(p[0])>180||Math.abs(p[1])>=85.051129)))
     throw new Error('This route has invalid or missing coordinates.');
-  return segments;
+  const stops=[...xml.getElementsByTagNameNS('*','wpt')].filter(w=>
+    [...w.children].some(el=>el.localName==='type'&&el.textContent==='QTopo route stop')).map((w,i)=>{
+      const point=[w.getAttribute('lon'),w.getAttribute('lat')].map(v=>v==null||v.trim()===''?NaN:Number(v));
+      const name=[...w.children].find(el=>el.localName==='name')?.textContent||'Stop '+(i+1);
+      return {point,name:name.slice(0,120),number:i+1};
+    }).filter(w=>w.point.every(Number.isFinite)&&Math.abs(w.point[0])<=180&&Math.abs(w.point[1])<85.051129);
+  return {segments,stops};
 }
 export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,canPick,canInsert,insert}){
   const trigger=$('saved-places'),dialog=$('saved-dialog'),form=$('saved-edit'),status=$('saved-status'),pins=$('saved-show-pins');
@@ -29,13 +35,14 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
     if(!map.getStyle()?.layers)return;
     const features=pins.checked?items.filter(x=>x.kind==='waypoint').map(x=>({type:'Feature',geometry:{type:'Point',coordinates:x.point},properties:{name:x.name}})):[];
     if(route)for(const coordinates of route.segments)features.push({type:'Feature',geometry:{type:'LineString',coordinates},properties:{}});
+    for(const stop of route?.stops||[])features.push({type:'Feature',geometry:{type:'Point',coordinates:stop.point},properties:{routeStop:true,name:stop.number+'. '+stop.name}});
     const data={type:'FeatureCollection',features};
     const source=map.getSource(sourceId);
     if(source)source.setData(data);
     else if(features.length){
       map.addSource(sourceId,{type:'geojson',data});
       map.addLayer({id:sourceId+'-route',source:sourceId,type:'line',filter:['==',['geometry-type'],'LineString'],paint:{'line-color':'#aa3879','line-width':4,'line-dasharray':[2,1]}});
-      map.addLayer({id:sourceId+'-pins',source:sourceId,type:'circle',filter:['==',['geometry-type'],'Point'],paint:{'circle-color':'#922f73','circle-radius':6,'circle-stroke-color':'white','circle-stroke-width':2}});
+      map.addLayer({id:sourceId+'-pins',source:sourceId,type:'circle',filter:['==',['geometry-type'],'Point'],paint:{'circle-color':['case',['has','routeStop'],'#2c5998','#922f73'],'circle-radius':6,'circle-stroke-color':'white','circle-stroke-width':2}});
       map.addLayer({id:sourceId+'-labels',source:sourceId,type:'symbol',filter:['==',['geometry-type'],'Point'],layout:{'text-field':['get','name'],'text-offset':[0,1],'text-anchor':'top','text-size':12,'text-font':['Open Sans Regular','Arial Unicode MS Regular']},paint:{'text-color':'#681548','text-halo-color':'#fff','text-halo-width':2}});
     }
   }
@@ -77,7 +84,7 @@ export function attachSavedPlaces({map,onNotice,parseCoordinate,routeSnapshot,ca
       actions.append(itemButton('Show',()=>act(async valid=>{
         if(x.point){pins.checked=true;paint();dialog.close();zoom([x.point]);return;}
         const {item}=await json('/'+x.id);if(!valid())return;
-        route={id:x.id,segments:savedTrack(item.gpx)};paint();$('saved-clear-route').hidden=false;
+        route={id:x.id,...savedTrack(item.gpx)};paint();$('saved-clear-route').hidden=false;
         dialog.close();zoom(route.segments.flat());onNotice('Showing saved reference: '+x.name,false,4000);
       })));
       if(x.kind==='route'){

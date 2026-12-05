@@ -324,15 +324,17 @@ export function selectedGpx(entry, recording) {
 }
 
 const escapeXml = text => String(text).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
-export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from the selected DEM. Not a surveyed walking track.', {overrides=[],anchorEscapes=[]}={}) {
+export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from the selected DEM. Not a surveyed walking track.', {overrides=[],anchorEscapes=[],routeStops=[]}={}) {
   if (route.points.length < 2) throw new Error('Add at least two points before exporting');
   if(!Array.isArray(overrides)||overrides.length>101||overrides.some(leg=>!Number.isInteger(leg.startPointIndex)||leg.startPointIndex<0||leg.endPointIndex!==leg.startPointIndex+1||leg.endPointIndex>=route.points.length))throw new Error('Invalid exported straight-line overrides');
   if(!Array.isArray(anchorEscapes)||anchorEscapes.length>102||anchorEscapes.some(item=>!Array.isArray(item.ranges)||item.ranges.length>2||item.ranges.some(r=>!Number.isInteger(r.startPointIndex)||!Number.isInteger(r.endPointIndex)||r.startPointIndex<0||r.endPointIndex<=r.startPointIndex||r.endPointIndex>=route.points.length)))throw new Error('Invalid exported anchor exits');
+  if(!Array.isArray(routeStops)||routeStops.length>100||routeStops.some(w=>!Array.isArray(w?.point)||!w.point.slice(0,2).every(Number.isFinite)||w.point.length<2||Math.abs(w.point[0])>180||Math.abs(w.point[1])>=85.051129))throw new Error('Invalid route stops');
+  const stopXml=routeStops.map((w,i)=>`<wpt lat="${w.point[1]}" lon="${w.point[0]}"><name>${escapeXml(waypointName(w,i))}</name><desc>Required stop ${i+1} for this route</desc><type>QTopo route stop</type></wpt>`).join('');
   const escapeRanges=anchorEscapes.flatMap(item=>item.ranges);
   const escapeNote=escapeRanges.length?` Automatic anchor exits cross an excluded area to reach valid routing terrain: ${escapeRanges.map(r=>`points ${r.startPointIndex+1}–${r.endPointIndex+1}`).join('; ')}. These marked connectors relax water or ground-slope restrictions locally; they do not establish a safe crossing.`:'';
   const directPoints=new Set(overrides.flatMap(leg=>[leg.startPointIndex,leg.endPointIndex]));
   const overrideNote=overrides.length?` User-directed straight-line overrides, not terrain/water-verified: ${overrides.map(leg=>`points ${leg.startPointIndex+1}–${leg.endPointIndex+1}`).join('; ')}. Missing elevations on these edges are omitted.`:'';
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description+overrideNote+escapeNote)}</desc></metadata><trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map((p,i) => {
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description+overrideNote+escapeNote)}</desc></metadata>${stopXml}<trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map((p,i) => {
     const z = sample(p);
     if (z === null&&!directPoints.has(i)) throw new Error('Route leaves the available elevation data');
     return `<trkpt lat="${p[1].toFixed(7)}" lon="${p[0].toFixed(7)}">${z===null?'':`<ele>${z.toFixed(2)}</ele>`}${escapeRanges.some(r=>i>=r.startPointIndex&&i<=r.endPointIndex)?'<cmt>Anchor exit: locally relaxed exclusion</cmt>':''}</trkpt>`;
