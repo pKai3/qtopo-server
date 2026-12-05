@@ -17,6 +17,7 @@ import {attachMapShell} from './map-shell.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachMapTerrain} from './map-terrain.mjs';
+import {createGlobeControl} from './map-globe.mjs';
 import {automaticPreviewProvider} from './preview.mjs';
 (async () => {
   const $ = id => document.getElementById(id);
@@ -104,6 +105,7 @@ import {automaticPreviewProvider} from './preview.mjs';
         return {url};
       } });
     activeMap=map;
+    map.addControl(createGlobeControl(),'bottom-right');
     const backroads=attachBackroadStatus(map,{container:$('backroad-status'),Popup:maplibregl.Popup,enabled:catalog.backroadStatus?.enabled});
     map.on('click',event=>backroads.click(event));
     attachMapNavigation(map);
