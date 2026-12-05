@@ -123,7 +123,17 @@ test('only the bootstrapped owner can view signup requests or change accounts',a
   assert.equal(response.headers.get('cache-control'),'no-store');
   const list=await response.json();
   assert.equal(list.requests[0].email,'test@example.test');
-  assert.deepEqual(list.users,[{username:'brogan',disabled:0,admin:true},{username:'mapfriend',disabled:0,admin:false}]);
+  assert.deepEqual(list.users,[
+    {username:'brogan',disabled:0,admin:true,studyStorage:{limitBytes:null,overrideBytes:null}},
+    {username:'mapfriend',disabled:0,admin:false,studyStorage:{limitBytes:5*1024**3,overrideBytes:null}},
+  ]);
+  assert.equal((await post('admin/study-cache-limit',{username:'mapfriend',limitGiB:0},memberCookie)).status,403);
+  assert.equal((await post('admin/study-cache-limit',{username:'brogan',limitGiB:0},ownerCookie)).status,400);
+  assert.equal((await post('admin/study-cache-limit',{username:'mapfriend',limitGiB:-1},ownerCookie)).status,400);
+  assert.equal((await post('admin/study-cache-limit',{username:'mapfriend',limitGiB:0},ownerCookie)).status,200);
+  assert.deepEqual(await get('study-storage',memberCookie).then(r=>r.json()),{items:[],usedBytes:0,limitBytes:0});
+  assert.equal((await post('admin/study-cache-limit',{username:'mapfriend',limitGiB:null},ownerCookie)).status,200);
+  assert.equal((await get('study-storage',memberCookie).then(r=>r.json())).limitBytes,5*1024**3);
   assert.equal((await post('admin/invite',{username:'newmapper'},ownerCookie,'https://external.example.test')).status,403);
   assert.equal((await post('admin/invite',{username:'brogan'},ownerCookie)).status,400);
   assert.equal((await post('admin/revoke',{username:'brogan'},ownerCookie)).status,400);

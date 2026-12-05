@@ -847,3 +847,54 @@ test('a whole saved study is a durable, private, independently editable copy of 
   assert.deepEqual(await manifest(alice),['demo',item.caseId]);
   assert.equal((await(await get(endpoint,alice)).json()).item.snapshot.entry.recordedNotes,'edited from another browser');
 });
+
+test('releasing a private study removes cached sources but preserves its original data and study ID across restart',async t=>{
+  const root=await directory(t);
+  const gpx='<gpx><trk><trkseg><trkpt lon="152" lat="-28"/><trkpt lon="152.001" lat="-28.001"/></trkseg></trk></gpx>';
+  const source=path.join(root,'pool-source'),cached=[];
+  await fs.writeFile(source,'source bytes');
+  let publications=0,releases=0;
+  const opts={studiesDir:root,basePack:root,statfs:ampleDisk,
+    onReady(){publications++;},onRelease(){releases++;},
+    setStudySources(id,files){cached.push({id,files});return true;},
+    runner:async({jobDir})=>{
+      await fakeOutput(jobDir);
+      await fs.mkdir(path.join(jobDir,'terrain'));
+      await fs.link(source,path.join(jobDir,'terrain','dem'));
+      return 0;
+    }};
+  let jobs=createStudyJobs(opts);
+  t.after(()=>jobs.close());
+  const {id}=jobs.create({title:'Archived route',gpx},'member');
+  await until(()=>jobs.get(id).state==='ready');
+  assert.equal(cached.at(-1).files[0].bytes,12);
+  assert.equal(publications,1);
+  assert.throws(()=>jobs.releaseCache(id,'someone-else'),/not found/);
+  assert.equal(jobs.releaseCache(id,'member').state,'released');
+  assert.equal(releases,1);
+  assert.equal(jobs.isLiveCacheStudy(id),false);
+  assert.equal(await fs.readFile(path.join(root,id,'original.gpx'),'utf8'),gpx);
+  assert.equal((await fs.stat(source)).nlink,1);
+  await assert.rejects(fs.access(path.join(root,id,'output')),{code:'ENOENT'});
+  await jobs.close();jobs=createStudyJobs(opts);
+  assert.equal(jobs.get(id).state,'released');
+  assert.equal(publications,1,'startup must not recompute released studies');
+  jobs.rebuildCache(id,'member');
+  await until(()=>jobs.get(id).state==='ready');
+  assert.equal(publications,2);
+  assert.equal(jobs.ownerOf(id),'member');
+});
+
+test('raw source hardlinks from a rejected study do not stay outside shared cache limits',async t=>{
+  const root=await directory(t),source=path.join(root,'source');
+  await fs.writeFile(source,'too large');
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,onReady:()=>assert.fail('must not publish'),setStudySources:(_id,files)=>files.length===0,
+    runner:async({jobDir})=>{await fakeOutput(jobDir);await fs.mkdir(path.join(jobDir,'terrain'));await fs.link(source,path.join(jobDir,'terrain','dem'));return 0;}});
+  t.after(()=>jobs.close());
+  const {id}=jobs.create(endpoint,'member');
+  await until(()=>jobs.get(id).state==='error');
+  assert.match(jobs.get(id).message,/cache allowance reached/);
+  assert.equal((await fs.stat(source)).nlink,1);
+  await fs.access(path.join(root,id,'request.json'));
+  await assert.rejects(fs.access(path.join(root,id,'output')),{code:'ENOENT'});
+});

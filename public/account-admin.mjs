@@ -62,6 +62,18 @@ async function run(fn) {
   catch (err) { if (valid()) announce(err.message || 'Could not reach QTopo.', true); }
   finally { if (generation === current) { busy = false; panel.removeAttribute('aria-busy'); } }
 }
+const GiB=1024**3;
+const quotaNumber=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
+function editStudyLimit(user){
+  const storage=user.studyStorage;
+  if(!storage)return;
+  const value=window.prompt('Saved-study cache limit for '+user.username+' (GiB). Enter 0 for no protected cache, or leave blank to restore the 5 GiB default.',
+    storage.overrideBytes===null?'':String(storage.overrideBytes/GiB));
+  if(value===null)return;
+  const limitGiB=value.trim()===''?null:Number(value);
+  if(limitGiB!==null&&(!Number.isFinite(limitGiB)||limitGiB<0||!Number.isSafeInteger(Math.round(limitGiB*GiB))))return announce('Enter a non-negative limit in GiB.',true);
+  change('study-cache-limit',{username:user.username,limitGiB},'Saved-study cache limit updated.');
+}
 async function refresh(valid) {
   const data = await request();
   if (!valid()) return;
@@ -85,8 +97,9 @@ async function refresh(valid) {
   render('invites', invites.map(i => row(i.username, 'Expires ' + time(i.expires), [
     ['Cancel invite', () => change('cancel', {username:i.username}, 'Invite cancelled.'), 'secondary']
   ])), 'No outstanding invites.');
-  render('users', users.map(u => row(u.username, u.admin ? 'Owner' : u.disabled ? 'Disabled' : 'Active',
+  render('users', users.map(u => row(u.username, u.admin ? 'Administrator · Unlimited study cache' : (u.disabled?'Disabled':'Active')+(u.studyStorage?' · '+quotaNumber.format(u.studyStorage.limitBytes/GiB)+' GiB study cache':''),
     u.admin ? [] : [
+      ['Set cache limit',()=>editStudyLimit(u),'secondary'],
       [u.disabled ? 'Reinvite' : 'Reset password', () => issue(u.username), 'secondary'],
       ...(!u.disabled ? [['Disable', () => {
         if (window.confirm('Disable ' + u.username + ' and sign them out?'))
