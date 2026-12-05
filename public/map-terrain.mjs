@@ -5,12 +5,18 @@ export const MAPTERHORN_DEM = Object.freeze({
   attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Terrain: Mapterhorn & contributors</a>',
 });
 export const TERRAIN_SOURCE = 'mapterhorn-terrain';
+export const TERRAIN_MAX_VIEW_ZOOM = 15;
 
 export function attachMapTerrain(map, {document = globalThis.document, storage = globalThis.localStorage,
   location = globalThis.location, history = globalThis.history, position = 'top-right'} = {}) {
   const params = new URLSearchParams(location?.search);
   let enabled = params.get('terrain') === 'mapterhorn', button, container, removed = false, initialView = true, ready = false;
-  const basemapDetail = new Map();
+  const basemapDetail = new Map(), flatMaxZoom = map.getMaxZoom?.();
+  function syncZoomLimit(active = enabled) {
+    if (!Number.isFinite(flatMaxZoom)) return;
+    const max = active ? Math.min(flatMaxZoom, TERRAIN_MAX_VIEW_ZOOM) : flatMaxZoom;
+    if (map.getMaxZoom() !== max) map.setMaxZoom(max);
+  }
   if (!params.has('terrain')) try { enabled = storage?.getItem('qtopo-terrain') === 'mapterhorn'; } catch {}
   function syncBasemapDetail(active = enabled) {
     const style = map.getStyle();
@@ -39,7 +45,9 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
     }
   }
   function apply(styleReady = false) {
-    if (removed || !styleReady && (!ready || !map.getStyle())) return;
+    if (removed) return;
+    syncZoomLimit();
+    if (!styleReady && (!ready || !map.getStyle())) return;
     syncBasemapDetail();
     if (enabled) {
       if (!map.getSource(TERRAIN_SOURCE)) map.addSource(TERRAIN_SOURCE, structuredClone(MAPTERHORN_DEM));
@@ -73,7 +81,7 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
     const next = !enabled;
     if (next) { enabled = true; sync(); apply(); remember(); }
     map.easeTo({pitch:next ? 55 : 0,duration:500});
-    pitched();
+    if (!next) pitched();
   }
   const loaded = () => {
     ready = true;
@@ -92,7 +100,7 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
       map.on('pitch', pitched); map.on('style.load', loaded); map.on('styledata', changed);
       if (map.isStyleLoaded()) loaded(); return container;
     },
-    onRemove() { removed = true; syncBasemapDetail(false); map.off('pitch', pitched); map.off('style.load', loaded); map.off('styledata', changed); container.remove(); },
+    onRemove() { removed = true; syncBasemapDetail(false); syncZoomLimit(false); map.off('pitch', pitched); map.off('style.load', loaded); map.off('styledata', changed); container.remove(); },
   };
   map.addControl(control, position);
   return control;
