@@ -1,5 +1,6 @@
 import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from './map-overlays.mjs';
 import {attachOverlayControls} from './overlay-controls.mjs';
+import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
 import {overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from '/vendor/maplibre/maplibre-gl.mjs';
 import { createStateSelector, selectPreview, previewProviders, providerForPreviewMode, regionalTileURL, attachRegionalTileRefresh, basemapRasterPreviewURL, basemapRasterExportURL, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL } from './preview.mjs';
@@ -103,6 +104,8 @@ import {automaticPreviewProvider} from './preview.mjs';
         return {url};
       } });
     activeMap=map;
+    const backroads=attachBackroadStatus(map,{container:$('backroad-status'),Popup:maplibregl.Popup,enabled:catalog.backroadStatus?.enabled});
+    map.on('click',event=>backroads.click(event));
     attachMapNavigation(map);
     map.on('remove',()=>satelliteWatcher?.stop());
     attachRegionalTileRefresh(map);
@@ -212,7 +215,7 @@ import {automaticPreviewProvider} from './preview.mjs';
       }
     }
     map.on('style.load', () => { applyLayers(); showRegions();applyOverlays(); });
-    map.on('error', e => {if(e.sourceId==='strava-heatmap')return;console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
+    map.on('error', e => {if(e.sourceId==='strava-heatmap'||e.sourceId===BACKROAD_SOURCE)return;console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
     attachMapCoordinates({ map, element: $('coordinates') });
     map.on('moveend', () => {
       // Selective refresh only touches visible tiles. On the next pan, discard

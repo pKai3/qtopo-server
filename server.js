@@ -129,7 +129,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
     dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,
     studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,
-    maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,
+    maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,backroadStatusEnabled:config.backroadStatusEnabled,
     onStudyDeleted: id => {cachePins?.release(id);storageChanged();}, onStorageChanged: storageChanged,
   }):null;
   if (routeReview) cachePins = await createCachePins({ studiesDir: config.routeStudiesDir,
@@ -494,6 +494,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const available = profileCatalog.list().map(p => currentProfile(p.id)).filter(Boolean);
     const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x', 'mobile-light', 'readable-light', 'nsw-2m']);
     res.set('Cache-Control', 'no-cache').json({
+      backroadStatus: { enabled: config.backroadStatusEnabled === true },
       heatmapSources: heatmapCatalog(stravaSources),
       satelliteSources: await satellite.catalog(origin(req),{refresh:req.query.refreshSatellite==='1'}),
       routing: routeReview?{href:'/routing/'}:null,

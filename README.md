@@ -571,6 +571,25 @@ Additional endpoints:
 - `/api/logs` — restricted management log: the most recent 500 entries, with incremental cursors; memory only, reset on restart.
 - `/tiles_raster/…`, `/tiles_vector/…` — legacy 308 redirects.
 
+## BC backroad conditions
+
+Map and Routing can show a display-only **BC backroad conditions** layer from
+[Service Road Atlas](https://backroadstatus.com/developer/docs/tiles.html).
+Leave `BACKROAD_STATUS_ENABLED=0` until the provider's access terms have been
+confirmed and the browser origin is allowed to use the tiles. Commercial
+deployments need provider permission. The client uses the provider's vector
+tiles directly; QTopo does not proxy or prefetch them. Confirm CORS and the
+content security policy of any fronting proxy for the actual deployment origin.
+
+Once an operator enables it, the layer still starts off on each page load.
+Turn it on in the map layer panel and zoom in on BC (road lines from zoom 8,
+gate/bridge/impasse markers from zoom 11). Click for the source's last report
+update and a link to the road, or to the atlas when a feature has no visible
+parent road. Unknown roads are dashed; unknown or unmarked does not mean
+passable. Tiles can lag the source site by up to 24 hours, and individual
+observations may be older. This layer does not affect route calculations,
+raster tiles, or Gaia exports.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -579,6 +598,7 @@ Additional endpoints:
 | ADMIN_ALLOWED_NETWORKS | empty (web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; map, routing and status are public |
 | ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
 | REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
+| BACKROAD_STATUS_ENABLED | 0 | Offer the optional BC backroad conditions layer on Map and Routing after access/CORS are confirmed (set to 1) |
 | STRAVA_HEATMAP_SOURCES | empty (v19/v20 global sources only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
 | COPERNICUS_INSTANCE_ID | empty (disabled) | CDSE configuration instance UUID for satellite imagery; kept server-side |
 | COPERNICUS_LAYER | TRUE-COLOR | Preferred default configured layer ID; also recognizes TRUE_COLOR, then falls back to the first available layer |

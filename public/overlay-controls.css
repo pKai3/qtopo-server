@@ -60,3 +60,16 @@
 .scene-classification-items span { display:flex;align-items:center;gap:6px;min-width:0; }
 .scene-classification-items i { display:block;flex:none;width:14px;height:14px;border:1px solid #65726466;border-radius:2px; }
 .scene-classification-key>a { font-size:10px; }
+
+.backroad-control {margin:12px 0;color:#374e40;font-size:12px}
+.backroad-toggle {display:flex;align-items:center;gap:6px;font-weight:650;font-size:12px}
+.backroad-toggle input {margin:0;accent-color:#285b45}
+.backroad-details p {margin:5px 0}
+.backroad-status {color:#8c3f30}
+.backroad-key {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;margin:7px 0;padding:0;list-style:none}
+.backroad-key li {display:flex;align-items:center;gap:5px}
+.backroad-key i {width:13px;border-top:3px solid var(--swatch);flex:none}
+.backroad-key .backroad-key-unknown {border-top-style:dashed}
+.backroad-key .backroad-key-point {width:8px;height:8px;margin:0 2.5px;border:0;border-radius:50%;background:var(--swatch)}
+.backroad-popup {color:#26392f;overflow-wrap:anywhere}
+.backroad-popup p {margin:5px 0}

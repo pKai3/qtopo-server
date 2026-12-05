@@ -19,7 +19,7 @@ function hashFile(file) {
 }
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, onStudyDeleted = () => {}, onStorageChanged = () => {} }) {
+  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, backroadStatusEnabled = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, onStudyDeleted = () => {}, onStorageChanged = () => {} }) {
   if(initializeEmpty) {
     fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
     const target=path.join(dataDir,'manifest.json');
@@ -80,7 +80,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   add('/map-terrain.mjs',path.join(ROOT,'public'),'map-terrain.mjs');
   for(const name of ['study-draft.mjs','study-elevation.mjs','study-map.mjs','study-context.mjs','trails.mjs','streams.mjs','intermittent-water.mjs','vegetation.mjs','heatmap.mjs','heatmap-area.mjs','heatmap-strength.mjs','heatmap-roads.mjs','heatmap-following.mjs','routing-mode.mjs','study-bounds.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   for(const name of ['processed-heatmap.mjs','processed-heatmap-worker.mjs','processed-heatmap-display.mjs','recorded-score.mjs','recorded-score-worker.mjs','heat-state-index.mjs','route-storage.mjs','route-edge-cache.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
-  for(const name of ['shared-map-extras.mjs','shared-map-extras.css','contour-status.mjs','map-search.mjs','map-shell.mjs','map-shell.css','map-attribution.mjs','map-toolbar.mjs','navigation.css','preview.mjs','map-overlays.mjs','satellite-acquisition.mjs','scene-classification-legend.mjs','satellite-environment.mjs','routing-input.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css','copy-icon.mjs','vector-hillshade.json'])add(`/${name}`,path.join(ROOT,'public'),name);
+  for(const name of ['shared-map-extras.mjs','shared-map-extras.css','contour-status.mjs','map-search.mjs','map-shell.mjs','map-shell.css','map-attribution.mjs','map-toolbar.mjs','navigation.css','preview.mjs','map-overlays.mjs','satellite-acquisition.mjs','scene-classification-legend.mjs','satellite-environment.mjs','routing-input.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css','backroad-status.mjs','copy-icon.mjs','vector-hillshade.json'])add(`/${name}`,path.join(ROOT,'public'),name);
   add('/assets/icons/favicon.ico',path.join(ROOT,'assets/icons'),'favicon.ico');
   const ids = new Set();
   function registerCase(c, root, strict=false, replace=false) {
@@ -185,7 +185,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://services.arcgisonline.com; worker-src 'self' blob:; connect-src 'self' blob: https://photon.komoot.io https://services.arcgisonline.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://services.arcgisonline.com; worker-src 'self' blob:; connect-src 'self' blob: https://photon.komoot.io https://services.arcgisonline.com" + (embedded&&backroadStatusEnabled?" https://tiles.backroadstatus.com":"") + "; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
     const fail = (code, message) => { res.writeHead(code, { 'Content-Type': 'text/plain' }); res.end(message); };
     const json=(code,value)=>{const bytes=Buffer.from(JSON.stringify(value));res.writeHead(code,{'Content-Type':'application/json','Content-Length':bytes.length});res.end(req.method==='HEAD'?undefined:bytes);};
     try {

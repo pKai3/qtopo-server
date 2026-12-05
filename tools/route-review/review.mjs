@@ -1,6 +1,7 @@
 import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from './map-overlays.mjs';
 import {sha256Hex} from './asset-checksum.mjs';
 import {attachOverlayControls,attachHeatmapControls,attachLayerOpacity} from './overlay-controls.mjs';
+import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
 import {copyIcon} from './copy-icon.mjs';
 import {heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from './vendor/maplibre-gl.mjs';
@@ -65,7 +66,7 @@ const cache = new Map();
 const deletedStudyIds=new Set();
 const baseStyles=new Map();
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey,pendingRouteAnimation,applicationNavigation,sharedMapExtras,studyCacheTracker;
-let overlays,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
+let overlays,backroads,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
 const layerOpacities={},originalOpacities=new Map();
 let studyMap,studyContextView,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
 let manifestRefresh=Promise.resolve();
@@ -1831,7 +1832,7 @@ async function start() {
   for(const button of $('contour-source').children)button.onclick=()=>{for(const other of $('contour-source').children)other.setAttribute('aria-pressed',String(button===other));contourPreferences.source=button.dataset.value;saveContourPreferences();$('show-contours').checked=button.dataset.value==='dem';applyLayers();};
   $('routing-basemap').disabled=!state.manifest.application?.qtopo;
   const catalogReady=state.manifest.application?.qtopo?fetch('/api/providers',{signal:AbortSignal.timeout(10000)}).then(r=>r.json()).then(catalog=>{
-    overlayCatalog=catalog;const previous=liveBasemapId(initialParams.get('profile')||(state.applicationMode==='map'?catalog.defaultProfile:null)||$('routing-basemap').value);
+    overlayCatalog=catalog;backroads?.setEnabled(catalog.backroadStatus?.enabled);const previous=liveBasemapId(initialParams.get('profile')||(state.applicationMode==='map'?catalog.defaultProfile:null)||$('routing-basemap').value);
     overlayControls.setHeatmapSources(catalog.heatmapSources);
     setRoutingSatelliteSources(catalog.satelliteSources);
     const heatmapKey=state.review&&heatmapInputKey(state.review.routing);
@@ -1880,6 +1881,7 @@ async function start() {
   studyCacheTracker=createStudyCacheTracker({getStudy:()=>activeCacheStudy()?{id:activeCacheStudy(),bounds:state.c.bounds}:null});
   map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center:[(west+east)/2,(south+north)/2],zoom:state.applicationMode==='map'?10:state.manifest.cases.length?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
   map.on('remove',()=>studyCacheTracker.dispose());
+  backroads=attachBackroadStatus(map,{container:$('backroad-status'),Popup:maplibregl.Popup,enabled:overlayCatalog?.backroadStatus?.enabled,beforeLayer:()=>['boundary','study-draft'].find(id=>map.getLayer(id))});
   const mapReady=new Promise(resolve=>map.once('load',resolve));
   applicationNavigation=attachMapNavigation(map,{onNavigate:({mode,newStudy})=>setApplicationMode(mode,{newStudy}),onError:error=>notice(error.message,true)});
   attachRegionalTileRefresh(map);
@@ -1934,19 +1936,21 @@ async function start() {
     // Drafts expose an explicit “Add search result” action in the editor.
     if(!studyEditor.active)routingLayout.beginMapInteraction();
   }});
-  map.on('error',e=>{if(e.sourceId!=='strava-heatmap')notice(`Map error: ${e.error?.message||'Could not render terrain'}`,true);});
+  map.on('error',e=>{if(e.sourceId!=='strava-heatmap'&&e.sourceId!==BACKROAD_SOURCE)notice(`Map error: ${e.error?.message||'Could not render terrain'}`,true);});
   map.on('click',e=>{
-    if(state.applicationMode==='map')return;
+    if(state.applicationMode==='map'){backroads.click(e);return;}
     // The second click belongs to the double-click gesture, not another edit.
     if(e.originalEvent?.detail>1){e.preventDefault();return;}
     if(studyEditor.active||state.picking||state.drawing||drag||suppressClick)e.preventDefault();
     if(studyEditor.active){if(suppressClick){suppressClick=false;return;}studyEditor.pick([e.lngLat.lng,e.lngLat.lat]);return;}
-    if(!state.ready||drag)return;
+    if(drag)return;
+    if(!state.ready){backroads.click(e);return;}
     if(suppressClick){suppressClick=false;return;}
     if(state.picking)return pickSectionPoint(e);
     if(!state.drawing) {
       const hits=map.queryRenderedFeatures(e.point,{layers:['alternatives','sections','attempts']});
       if(hits[0])selectRoute(hits[0].layer.id==='alternatives'?hits[0].properties.id:`section:${hits[0].properties.id}`);
+      else backroads.click(e);
       return;
     }
     const route=alternative(),point=[e.lngLat.lng,e.lngLat.lat];if(!route)return;
