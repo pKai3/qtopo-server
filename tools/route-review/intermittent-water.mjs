@@ -27,6 +27,10 @@ export function intermittentWaterInputBytes(collection) {
   }
   return vertices*256+entries*16+collection.features.length*512;
 }
+// Unsupported is not empty evidence and must not be reported as a download failure.
+export function loadOptionalIntermittentWater(bounds,provider,options) {
+  return provider==='canada'?fetchIntermittentWater(bounds,provider,options):null;
+}
 export async function fetchIntermittentWater(bounds,provider,{signal,onProgress=()=>{},fetchImpl=fetch}={}) {
   if(provider!=='canada')throw new Error('Mapped intermittent water is unavailable for this basemap.');
   if(!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||bounds[0]>=bounds[2]||bounds[1]>=bounds[3])throw new Error('Invalid intermittent-water bounds.');

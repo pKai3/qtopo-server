@@ -95,3 +95,16 @@ test('routing and score workers receive intermittent polygons and invalidate cac
   near(routeWorkerPlan({...memory,settings:{useIntermittentWater:true}}).perWorkerBytes-routeWorkerPlan({...memory,settings:{useIntermittentWater:false}}).perWorkerBytes,bytes);
   near(recordedScoreMemoryBytes({recordedPoints:2,intermittentWaterBytes:bytes,settings:{useIntermittentWater:true}})-recordedScoreMemoryBytes({recordedPoints:2,intermittentWaterBytes:bytes,settings:{useIntermittentWater:false}}),bytes);
 });
+
+test('unsupported tidal routing skips the network, but Canadian evidence failure still rejects',async()=>{
+  const {loadOptionalIntermittentWater}=await import('../tools/route-review/intermittent-water.mjs');
+  const {routingEvidenceRequests,routingPreferenceData}=await import('../tools/route-review/routing-mode.mjs');
+  const bounds=[146,-28,147,-27],settings={useTrails:false,useIntermittentWater:true};
+  const fetchImpl=async()=>assert.fail('Queensland must not request Canadian evidence');
+  const evidence=loadOptionalIntermittentWater(bounds,'qld',{fetchImpl});
+  assert.equal(evidence,null);
+  assert.equal(routingPreferenceData({intermittentWater:evidence},settings).intermittentWater,null);
+  assert.deepEqual(routingEvidenceRequests({...settings,useIntermittentWater:false},false),[]);
+  assert.equal(routingEvidenceRequests(settings,false)[0][0],'intermittentWater');
+  await assert.rejects(()=>loadOptionalIntermittentWater(bounds,'canada',{fetchImpl:async()=>new Response(null,{status:502})}),/coverage could not load/);
+});

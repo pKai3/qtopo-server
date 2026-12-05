@@ -7,7 +7,7 @@ import {heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysTo
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import {fetchTrails,heatmapRoadBounds} from './trails.mjs';
 import {fetchStreams} from './streams.mjs';
-import {fetchIntermittentWater} from './intermittent-water.mjs';
+import {loadOptionalIntermittentWater} from './intermittent-water.mjs';
 import {fetchVegetation} from './vegetation.mjs';
 import {fetchHeatmap,HEATMAP_ZOOM} from './heatmap.mjs';
 import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
@@ -31,7 +31,7 @@ import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarn
 import {createPendingRouteAnimation} from './pending-route.mjs';
 import { SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
 import {renderCostRows,createCostComparison} from './cost-breakdown.mjs';
-import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData, routingTrailRequest } from './routing-mode.mjs';
+import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData, routingTrailRequest, routingEvidenceRequests } from './routing-mode.mjs';
 import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, routeAttemptProfile, createElevationChart } from './profile.mjs';
@@ -740,7 +740,7 @@ function profileInputs(settings){
     }
     data=variants.get(key);
     if(!loadRoutePreferences(settings,data)) {
-      const failure=['trails','streams','intermittentWater','vegetation','heatmap','copernicus'].find(k=>data[k+'Status']==='error');
+      const failure=routingEvidenceRequests(settings,satelliteRoutingEnabled(settings)).find(([k])=>data[k+'Status']==='error')?.[0];
       if(failure)throw new Error(data[failure+'Error']||'Required routing evidence is unavailable.');
       return null;
     }
@@ -757,19 +757,19 @@ function loadRoutePreferences(settings=state.review.routing,data=state.data) {
   for(const [kind,enabled]of [['trails',routingTrailRequest(settings).enabled],['streams',settings.useStreamCrossings],['intermittentWater',settings.useIntermittentWater],['vegetation',settings.useVegetation],['heatmap',settings.useHeatmap]]) {
     const key=kind==='heatmap'?heatmapInputKey(settings):kind==='trails'?trailRequest.key:kind;
     if(data[kind+'Key']!==key){data[kind+'Key']=key;data[kind+'Status']=undefined;}
-    if(!enabled||data[kind+'Status']==='ready'||data[kind+'Status']==='error')continue;
+    if(!enabled||['ready','error','unsupported'].includes(data[kind+'Status']))continue;
     if(data[kind+'Status']==='loading')continue;
     data[kind+'Status']='loading';
     const onProgress=(done,total)=>{if(data[kind+'Key']!==key)return;data[kind+'Progress']=`${done}/${total} tiles`;if(state.data===primary&&state.ready)renderAttempts();};
     const load=kind!=='heatmap'?(state.manifest.application?.qtopo?providerFor([(c.bounds[0]+c.bounds[2])/2,(c.bounds[1]+c.bounds[3])/2]):Promise.resolve(null)).then(provider=>{
-      data.routingProvider=provider;data.routingProviderKnown=true;
-      if(kind==='intermittentWater')return fetchIntermittentWater(c.bounds,provider,{onProgress,fetchImpl});
+      for(const input of [data,primary]){input.routingProvider=provider;input.routingProviderKnown=true;}
+      if(kind==='intermittentWater')return loadOptionalIntermittentWater(c.bounds,provider,{onProgress,fetchImpl});
       if(!['qld','nsw','canada'].includes(provider))throw new Error(kind==='trails'&&trailRequest.roadExclusion?'Mapped roads are unavailable for this basemap. Turn off Strava road exclusion to route.':`Mapped ${kind} is unavailable for this basemap.`);
       return (kind==='vegetation'?fetchVegetation:kind==='streams'?fetchStreams:fetchTrails)(kind==='trails'&&trailRequest.roadExclusion?heatmapRoadBounds(c.bounds,HEATMAP_ZOOM):c.bounds,provider,{onProgress,includeRoads:trailRequest.includeRoads,roadExclusion:trailRequest.roadExclusion,fetchImpl});
     }):processedHeatmap?.heatmapFor(caseDataKey(c),settings.heatmapActivity,settings.heatmapSource,settings.heatmapRevision)
       ||fetchHeatmap(c.bounds,{onProgress,activity:settings.heatmapActivity,source:settings.heatmapSource,revision:settings.heatmapRevision,fetchImpl});
     data[kind+'Promise']=load;
-    load.then(value=>{if(data[kind+'Key']!==key)return;data[kind]=value;data[kind+'Status']='ready';data.preferenceRevision++;if(['vegetation','intermittentWater'].includes(kind)){data.cacheBytes=(data.cacheBytes||0)+(value.cacheBytes||0);if(state.c)trimDataCache();}}).catch(error=>{if(data[kind+'Key']!==key)return;data[kind+'Status']='error';data[kind+'Error']=error.message;})
+    load.then(value=>{if(data[kind+'Key']!==key)return;data[kind]=value;data[kind+'Status']=kind==='intermittentWater'&&value===null?'unsupported':'ready';delete data[kind+'Error'];data.preferenceRevision++;if(value&&['vegetation','intermittentWater'].includes(kind)){data.cacheBytes=(data.cacheBytes||0)+(value.cacheBytes||0);if(state.c)trimDataCache();}}).catch(error=>{if(data[kind+'Key']!==key)return;data[kind+'Status']='error';data[kind+'Error']=error.message;})
       .finally(()=>{if(state.data===primary&&state.ready){renderWeightControls();updateAttempts();renderAttempts();if(data===primary&&(kind==='trails'||kind==='heatmap'))void applyMapOverlays();}});
   }
   loadCopernicusInput(data,{bounds:c.bounds,settings,selection:copernicusInputSettings(overlayControls?.value),fetchImpl,
@@ -783,7 +783,7 @@ function loadRoutePreferences(settings=state.review.routing,data=state.data) {
 function preferenceMessage(settings=state.review?.routing,data=state.data) {
   if(!data||!settings)return '';
   if(settings.useGlaciers&&!data.glaciers)return 'Glacier data is unavailable. Prepare this study again or turn off the glacier consideration.';
-  const requested=[['vegetation',settings.useVegetation,'Mapped vegetation'],['trails',routingTrailRequest(settings).enabled,settings.heatmapExcludeRoads?'Mapped trails and roads':'Mapped trails'],['streams',settings.useStreamCrossings,'Mapped streams'],['intermittentWater',settings.useIntermittentWater,'Tidal areas'],['heatmap',settings.useHeatmap,'Strava heatmap'],['copernicus',satelliteRoutingEnabled(settings),'Copernicus routing data']].filter(([,enabled])=>enabled);
+  const requested=routingEvidenceRequests(settings,satelliteRoutingEnabled(settings));
   return requested.filter(([key])=>['loading','error'].includes(data[key+'Status'])).map(([key,,label])=>data[key+'Status']==='error'?data[key+'Error']:`Loading ${label.toLowerCase()} · ${data[key+'Progress']||'starting…'}`).join(' · ');
 }
 function renderWaterDetails() {
@@ -1275,7 +1275,7 @@ function attemptBeingEdited(id) { return drag&&(drag.boundary||drag.waypointId)&
 function renderRouteStatus(result,preparing) {
   const box=$('route-status'),pending=preferenceMessage(),failed=!!result&&!['ok','queued','running'].includes(result.status);
   box.hidden=!state.ready||studyEditor.previewing||!!preparing;
-  const prefError=[['trails',routingTrailRequest(state.review.routing).enabled],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap],['copernicus',satelliteRoutingEnabled(state.review.routing)]].some(([k,enabled])=>enabled&&state.data[k+'Status']==='error')||(state.review.routing.useGlaciers&&!state.data.glaciers);
+  const prefError=routingEvidenceRequests(state.review.routing,satelliteRoutingEnabled(state.review.routing)).some(([k])=>state.data[k+'Status']==='error')||(state.review.routing.useGlaciers&&!state.data.glaciers);
   box.classList.toggle('error',failed||prefError);
   const selectedMode=routingMode(state.review.routing).label;
   const completedMode=result?.assumptions?routingMode({useTrails:result.assumptions.trails?.enabled===true,useHeatmap:result.assumptions.heatmap?.enabled===true}).label:selectedMode;

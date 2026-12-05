@@ -25,6 +25,14 @@ export function routingTrailRequest(settings={}) {
   return {enabled:settings.useTrails!==false||roadExclusion,includeRoads,roadExclusion,
     key:`trails:${includeRoads}${roadExclusion?':heatmap-roads':''}`};
 }
+export function routingEvidenceRequests(settings,includeSatellite) {
+  return [['vegetation',settings.useVegetation,'Mapped vegetation'],
+    ['trails',routingTrailRequest(settings).enabled,settings.heatmapExcludeRoads?'Mapped trails and roads':'Mapped trails'],
+    ['streams',settings.useStreamCrossings,'Mapped streams'],
+    ['intermittentWater',settings.useIntermittentWater,'Tidal areas'],
+    ['heatmap',settings.useHeatmap,'Strava heatmap'],['copernicus',includeSatellite,'Copernicus routing data']]
+    .filter(([,enabled])=>enabled);
+}
 // Road evidence is also needed by the heat filter when trail routing is off.
 export function routingPreferenceData(data,settings={}) {
   return {intermittentWater:settings.useIntermittentWater!==false?data.intermittentWater:null,streams:settings.useStreamCrossings===true?data.streams:null,trails:routingTrailRequest(settings).enabled?data.trails:null,heatmap:settings.useHeatmap===true?data.heatmap:null,
