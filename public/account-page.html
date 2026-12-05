@@ -10,7 +10,17 @@
 <main>
 <p class="eyebrow">QTopo</p><h1>Your account</h1>
 <p id="account-notice" role="status" aria-live="polite">Checking sign-in…</p>
-<section id="signed-in" hidden><h2 id="signed-in-title"></h2><p>You’re signed in on this device.</p><a href="/">Open the map</a> <a id="admin-link" href="#admin" hidden>Manage accounts</a> <button id="sign-out" type="button">Sign out</button></section>
+<section id="signed-in" hidden><h2 id="signed-in-title"></h2><p>You’re signed in on this device.</p><a href="/">Open the map</a> <a id="admin-link" href="#admin" hidden>Manage accounts</a> <button id="sign-out" type="button">Sign out</button>
+<details id="change-password"><summary>Change password</summary>
+<form data-action="password">
+<input name="accountUsername" type="text" autocomplete="username" hidden>
+<label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required maxlength="128"></label>
+<label>New password<input name="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+<label>Confirm new password<input name="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+<button>Save new password</button>
+</form>
+</details>
+</section>
 <section id="admin" hidden aria-labelledby="admin-title">
 <div class="admin-heading"><h2 id="admin-title">Manage accounts</h2><button id="admin-refresh" class="secondary" type="button">Refresh</button></div>
 <p id="admin-notice" role="status" class="admin-status"></p>

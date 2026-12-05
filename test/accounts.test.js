@@ -138,3 +138,37 @@ test('only the bootstrapped owner can view signup requests or change accounts',a
   assert.equal(updated.invites.length,0);
   assert.equal(updated.users.find(x=>x.username==='mapfriend').disabled,1);
 });
+
+test('signed-in password change checks current password and rotates all sessions and reset links',async t=>{
+  const dataDir=directory(t),origin='http://127.0.0.1:8797';
+  const store=createAccounts(dataDir);
+  const owner='brogan-test';
+  const oldPassword='previous owner password',newPassword='next owner password';
+  const first=await store.accept(store.ownerInvite(owner),oldPassword);
+  const second=await store.login(owner,oldPassword);
+  const reset=store.ownerInvite(owner);
+  store.close();
+  const http=createAccountHttp({publicUrl:origin,dataDir});
+  const app=express();
+  app.use('/api/account',http.router);
+  const listener=await new Promise(resolve=>{const l=app.listen(0,'127.0.0.1',()=>resolve(l));});
+  t.after(async()=>{listener.closeAllConnections();await new Promise(r=>listener.close(r));http.close();});
+  const base='http://127.0.0.1:'+listener.address().port+'/api/account/';
+  const cookie=s=>'qtopo_local_session='+s.token;
+  const post=(path,body,session)=>fetch(base+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(session?{Cookie:cookie(session)}:{})},body:JSON.stringify(body)});
+  const body={currentPassword:oldPassword,newPassword};
+  assert.equal((await post('password',body)).status,401);
+  assert.equal((await post('password',{...body,currentPassword:'wrong owner password'},first)).status,403);
+  assert.equal((await post('password',{...body,newPassword:'short'},first)).status,400);
+  const changed=await post('password',body,first);
+  assert.equal(changed.status,200);
+  assert.deepEqual(await changed.json(),{username:owner,admin:true});
+  const fresh=changed.headers.get('set-cookie').split(';')[0];
+  for(const session of [first,second]){
+    assert.equal((await fetch(base+'session',{headers:{Cookie:cookie(session)}}).then(r=>r.json())).username,null);
+  }
+  assert.equal((await fetch(base+'session',{headers:{Cookie:fresh}}).then(r=>r.json())).admin,true);
+  assert.equal((await post('login',{username:owner,password:oldPassword})).status,401);
+  assert.equal((await post('login',{username:owner,password:newPassword})).status,200);
+  assert.equal((await post('invite',{token:reset,password:'unused reset password'})).status,400);
+});

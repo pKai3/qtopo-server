@@ -584,6 +584,8 @@ Open the resulting private, single-use link within 30 minutes and set your
 password. After signing in, select **Manage accounts** to see signup requests,
 copy member invitations, cancel outstanding invitations, and disable or reset
 member accounts. Member invitations are single-use and expire in 48 hours.
+Signed-in users can change their password on /account/. A successful change
+signs out all other sessions and cancels outstanding reset links.
 Only the owner sees the dashboard. To recover the owner account, use the same
 command with the existing owner username; ordinary invites cannot reset it.
 
