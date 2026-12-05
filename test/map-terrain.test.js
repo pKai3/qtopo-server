@@ -70,11 +70,11 @@ test('tilted basemap polygons use bounded consistent detail while contour and el
 test('3D caps the camera at z15 and restores the flat limit after the map untilts',async()=>{
   const {attachMapTerrain,MAPTERHORN_DEM}=await import('../public/map-terrain.mjs');
   const listeners=new Map(),sources={},limits=[];
-  let maxZoom=24,zoom=17,pitch=0,terrain,button;
+  let maxZoom=24,zoom=17,pitch=0,terrain,button,movePulses=0;
   const document={createElement:()=>({append(node){button=node;},setAttribute(){},remove(){}})};
   const map={isStyleLoaded:()=>true,getStyle:()=>({layers:[]}),getSource:id=>sources[id],
     addSource:(id,s)=>sources[id]=s,removeSource:id=>delete sources[id],getTerrain:()=>terrain,setTerrain:value=>terrain=value,
-    getPitch:()=>pitch,easeTo(){},getMaxZoom:()=>maxZoom,
+    getPitch:()=>pitch,easeTo(){},getMaxZoom:()=>maxZoom,getZoom:()=>zoom,fire:e=>{assert.equal(e,'move');movePulses++;},
     setMaxZoom:value=>{limits.push(value);maxZoom=value;zoom=Math.min(zoom,maxZoom);},
     on:(event,fn)=>listeners.set(event,fn),off:event=>listeners.delete(event),addControl:c=>c.onAdd(map)};
   const control=attachMapTerrain(map,{document,location:{search:'?terrain=off'},storage:null,history:null});
@@ -85,7 +85,7 @@ test('3D caps the camera at z15 and restores the flat limit after the map untilt
   listeners.get('style.load')();
   button.onclick();
   pitch=15;listeners.get('pitch')();assert.equal(maxZoom,15);
-  pitch=0;listeners.get('pitch')();assert.equal(maxZoom,24);
+  pitch=0;listeners.get('pitch')();assert.equal(maxZoom,24);assert.equal(movePulses,1);
   pitch=30;listeners.get('style.load')();assert.equal(maxZoom,15);
   control.onRemove();assert.equal(maxZoom,24);
   assert.deepEqual(limits,[15,24,15,24]);

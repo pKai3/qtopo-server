@@ -15,7 +15,12 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
   function syncZoomLimit(active = enabled) {
     if (!Number.isFinite(flatMaxZoom)) return;
     const max = active ? Math.min(flatMaxZoom, TERRAIN_MAX_VIEW_ZOOM) : flatMaxZoom;
-    if (map.getMaxZoom() !== max) map.setMaxZoom(max);
+    if (map.getMaxZoom() === max) return;
+    const zoom = map.getZoom?.();
+    map.setMaxZoom(max);
+    // MapLibre's zoom buttons update on move, but setMaxZoom emits no move
+    // if the camera was already within bounds (notably when returning flat).
+    if (!removed && zoom === map.getZoom?.() && Number.isFinite(zoom)) map.fire?.('move');
   }
   if (!params.has('terrain')) try { enabled = storage?.getItem('qtopo-terrain') === 'mapterhorn'; } catch {}
   function syncBasemapDetail(active = enabled) {
