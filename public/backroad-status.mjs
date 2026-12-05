@@ -1,5 +1,5 @@
 export const BACKROAD_SOURCE='qtopo-backroad-status';
-export const BACKROAD_BOUNDS=[-139.2,48.1,-113.7,60.1]; // Approximate BC tile coverage, not a jurisdiction boundary.
+export const BACKROAD_BOUNDS=[-141.1,41.6,-52.5,83.2]; // Canada-wide envelope, not a jurisdiction boundary or data availability map.
 export const BACKROAD_MIN_ZOOM=8;
 const SOURCE_HOME='https://backroadstatus.com/';
 export const BACKROAD_TILE_URL='/overlays/backroad-status/{z}/{x}/{y}.mvt';
@@ -110,7 +110,7 @@ export function backroadFeatureDetails(feature,linkedRoad){
   };
 }
 
-function visibleBC(map){
+function visibleCanada(map){
   const b=map.getBounds(),[west,south,east,north]=BACKROAD_BOUNDS;
   return map.getZoom()>=BACKROAD_MIN_ZOOM&&b.getWest()<=east&&b.getEast()>=west&&b.getSouth()<=north&&b.getNorth()>=south;
 }
@@ -125,7 +125,7 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
   }
   const control=el('input'),label=el('label',null,'backroad-toggle'),details=el('div',null,'backroad-details'),legend=el('ul',null,'backroad-key');
   const status=el('p',null,'backroad-status');
-  control.type='checkbox';label.append(control,el('span','BC backroad conditions'));
+  control.type='checkbox';label.append(control,el('span','Backroad conditions'));
   const iconSwatches=new Map();
   for(const [caption,color] of [...Object.values(COLORS),...Object.values(FEATURE_COLORS)]){
     const item=el('li'),swatch=el('i');
@@ -168,8 +168,8 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
   function sync(){
     container.hidden=!allowed;details.hidden=!control.checked;
     if(!allowed||!control.checked){status.textContent='';remove();return;}
-    if(!visibleBC(map)){
-      status.textContent='Zoom in on British Columbia to see conditions.';remove();return;
+    if(!visibleCanada(map)){
+      status.textContent='Zoom in on Canada to see backroad conditions.';remove();return;
     }
     // A style switch can invalidate the current layers. style.load will retry.
     if(!map.getStyle())return;

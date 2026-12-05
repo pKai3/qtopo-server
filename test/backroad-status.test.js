@@ -50,6 +50,19 @@ test('vector layers separate known data from unknown and validate against MapLib
   assert.equal(evaluate(points.filter,{name:'HYDROPOWER_STATION'}),false);
 });
 
+test('the same Canada-wide bounds gate browser and server tile requests',async()=>{
+  const {BACKROAD_BOUNDS,backroadTileIntersects,backroadStyle}=await import('../public/backroad-status.mjs');
+  const tile=(lon,lat)=>{
+    const z=12,n=2**z;
+    return {z,x:Math.floor((lon+180)/360*n),y:Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*n/2)};
+  };
+  assert.deepEqual(backroadStyle().source.bounds,BACKROAD_BOUNDS);
+  for(const [lon,lat] of [[-123.1,49.7],[-113.49,53.55],[-135.06,60.72],[-79.4,43.65],[-52.7,47.56],[-62.35,82.5]])
+    assert.equal(backroadTileIntersects(tile(lon,lat)),true);
+  for(const [lon,lat] of [[153,-27.4],[-157.85,21.3],[-74,40.7],[-20,50]])
+    assert.equal(backroadTileIntersects(tile(lon,lat)),false);
+});
+
 test('feature symbols use the original Service Road Atlas atlas and retain the popup layer ID',async()=>{
   const {BACKROAD_SOURCE,backroadStyle,backroadSymbolLayer}=await import('../public/backroad-status.mjs');
   const {validateStyleMin,createExpression}=await import('@maplibre/maplibre-gl-style-spec');

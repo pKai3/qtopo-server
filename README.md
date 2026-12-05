@@ -571,19 +571,20 @@ Additional endpoints:
 - `/api/logs` — restricted management log: the most recent 500 entries, with incremental cursors; memory only, reset on restart.
 - `/tiles_raster/…`, `/tiles_vector/…` — legacy 308 redirects.
 
-## BC backroad conditions
+## Backroad conditions
 
-Map and Routing can show a display-only **BC backroad conditions** layer from
+Map and Routing can show a display-only **Backroad conditions** layer from
 [Service Road Atlas](https://backroadstatus.com/developer/docs/tiles.html).
 Set BACKROAD_STATUS_ENABLED=1 to offer this optional layer. QTopo fetches raw
 vector tiles on demand and caches them for an hour alongside its other map
 resources. The browser draws and styles the tiles from QTopo's own URL;
 there is no browser CORS dependency, bulk download, prefetch, or PNG conversion.
 Gate, bridge, and other road feature symbols use the [Service Road Atlas sprite atlas](https://tiles.backroadstatus.com/sprite/backroadstatus@2x.json), with dot markers as a fallback if it is unavailable.
+The request bounds cover Canada; current upstream map coverage is BC, Alberta, and Yukon.
 Commercial use requires provider permission.
 
 Once an operator enables it, the layer still starts off on each page load.
-Turn it on in the map layer panel and zoom in on BC (road lines from zoom 8,
+Turn it on in the map layer panel and zoom in on Canada (road lines from zoom 8,
 gate/bridge/impasse markers from zoom 11). Click for the source's last report
 update and a link to the road, or to the atlas when a feature has no visible
 parent road. Unknown roads are dashed; unknown or unmarked does not mean
@@ -599,7 +600,7 @@ raster tiles, or Gaia exports.
 | ADMIN_ALLOWED_NETWORKS | empty (web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; map, routing and status are public |
 | ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
 | REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
-| BACKROAD_STATUS_ENABLED | 0 | Offer the optional cached BC backroad conditions layer on Map and Routing (set to 1) |
+| BACKROAD_STATUS_ENABLED | 0 | Offer the optional cached backroad conditions layer on Map and Routing (set to 1) |
 | STRAVA_HEATMAP_SOURCES | empty (v19/v20 global sources only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
 | COPERNICUS_INSTANCE_ID | empty (disabled) | CDSE configuration instance UUID for satellite imagery; kept server-side |
 | COPERNICUS_LAYER | TRUE-COLOR | Preferred default configured layer ID; also recognizes TRUE_COLOR, then falls back to the first available layer |
