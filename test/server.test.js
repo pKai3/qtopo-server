@@ -1351,8 +1351,9 @@ test('automatic raster keeps vector cartography and an opaque ground across ever
     // Both renderers share the same ownership and low-zoom World overview.
     // Canadian woodland alone deliberately has an earlier tint in PNGs.
     const regional = id=>!id.startsWith('world:')&&!id.startsWith('overview:world:')&&!id.startsWith('canada:Land Features/Wooded Area/');
+    const nativeCutover = layer=>layer.minzoom===6.01?{...layer,minzoom:6}:layer;
     assert.deepEqual(job.style.layers.filter(layer=>regional(layer.id)),
-      browser.layers.filter(layer=>regional(layer.id)&&ids.has(layer.id)),
+      browser.layers.filter(layer=>regional(layer.id)&&ids.has(layer.id)).map(nativeCutover),
       'raster preserves shared regional paint, zoom gates and ordering');
     const withoutMinZoom = ({minzoom,...layer})=>layer;
     for (const layer of job.style.layers.filter(layer=>layer.id.startsWith('world:'))) {

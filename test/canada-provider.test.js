@@ -40,10 +40,20 @@ test('Automatic uses Canada’s federal source with a country mask and keeps exp
   assert.ok(auto.sources['world:esri'].tiles.every(url=>url.includes('region=world')&&!url.includes('worldOverview')));
   assert.ok(auto.layers.filter(l=>l.source==='world:esri').every(l=>l.minzoom>=6));
   assert.ok(auto.sources['overview:world:esri'].tiles.every(url=>!url.includes('region=')));
-  assert.ok(auto.layers.filter(l=>l.source==='overview:world:esri').every(l=>l.maxzoom<=6));
+  const overview=auto.layers.filter(l=>l.source==='overview:world:esri');
+  assert.ok(auto.sources['overview:world:esri'].maxzoom>=6,'the overview retains the z6 tile detail');
+  const cutover=auto.layers.find(l=>l.id==='canada:Background/Waterbody/Oceans/(1-7)/1').minzoom;
+  assert.ok(cutover>6&&cutover<6.05,'native z6 overview buckets survive at fractional camera zoom 5.958');
+  assert.ok(overview.filter(l=>l.type==='line'||l.type==='symbol').every(l=>l.maxzoom<=cutover));
+  assert.ok(overview.some(l=>l.type==='symbol'&&l.maxzoom===cutover));
+  const marine=overview.find(l=>l['source-layer']==='Marine area');
+  assert.ok(marine.maxzoom>6 && marine.maxzoom<8,'water survives the handoff while detailed tiles arrive');
+  assert.ok(auto.layers.indexOf(marine)<auto.layers.findIndex(l=>l.id.startsWith('canada:')&&l.type==='fill'));
+  assert.ok(overview.filter(l=>l.maxzoom>cutover).every(l=>l.type==='fill'&&['Land','Marine area','Bathymetry'].includes(l['source-layer'])));
   assert.ok(auto.layers.filter(l=>l.id.startsWith('canada:')).every(l=>l.minzoom>=6));
   const raster=(await createStyleCache(config).getAuto(providers,'readable',{regionDetail:5})).style;
-  assert.ok(Object.keys(raster.sources).some(id=>id.startsWith('overview:world:')));
+  assert.ok(raster.sources['overview:world:esri'].maxzoom>5,'native PNG retains its original tile detail');
+  assert.ok(raster.layers.filter(l=>l.source==='overview:world:esri').every(l=>l.maxzoom<=6));
 });
 
 test('CBMT styles normalize relative resources, retain published detail and supply opaque ground for PNGs',async t=>{

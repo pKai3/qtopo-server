@@ -245,7 +245,7 @@ test('Automatic and explicit Victoria share independently overzoomed, VIC-clippe
   assert.equal(native.sources['vic:esri'].maxzoom,8);
   assert.equal(auto.sources['vic:esri'].sparse,true);
   assert.ok(auto.layers.filter(l=>l.id.startsWith('vic:')).every(l=>l.minzoom>=6));
-  assert.ok(auto.layers.some(l=>l.id.startsWith('overview:world:')&&l.maxzoom===6));
+  assert.ok(auto.layers.some(l=>l.id.startsWith('overview:world:')&&l.maxzoom>6&&l.maxzoom<6.05));
   assert.ok(!auto.sources['overview:world:esri'].tiles[0].includes('region='));
   assert.ok(auto.sources['world:esri'].tiles[0].includes('region=world'));
   const outside=(await cache.getAuto(providers,'readable',{vicZoom:null,regionDetail:12})).style;
