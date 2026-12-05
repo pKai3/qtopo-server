@@ -3,15 +3,23 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>Account · QTopo</title>
-<link rel="stylesheet" href="/account.css"><script type="module" src="/account-page.mjs"></script>
+<link rel="icon" href="/assets/icons/favicon.ico">
+<link rel="stylesheet" href="/status.css">
+<link rel="stylesheet" href="/navigation.css">
+<link rel="stylesheet" href="/account.css">
+<script type="module" src="/navigation.mjs"></script>
+<script type="module" src="/account-page.mjs"></script>
 </head>
 <body>
-<header><nav aria-label="QTopo pages"><a href="/">Map</a><a href="/routing/">Routing</a><a href="/account/" aria-current="page">Account</a></nav></header>
 <main>
-<p class="eyebrow">QTopo</p><h1>Your account</h1>
+<nav class="app-navigation page-navigation" aria-label="QTopo pages" data-load-navigation>
+<a href="/">Map</a><a id="routing-link" href="/routing/">Routing</a><a href="/status">Status</a><a href="/account/" aria-current="page">Account</a>
+</nav>
+<header><div><a class="brand" href="/">QTopo <span>↗ Open map</span></a><h1>Your account</h1></div></header>
+<div class="account-content">
 <p id="account-notice" role="status" aria-live="polite">Checking sign-in…</p>
-<section id="signed-in" hidden><h2 id="signed-in-title"></h2><p id="admin-role-badge" class="account-role" hidden>Administrator</p><p>You’re signed in on this device. Your saved routes and waypoints are not visible to other members. The site administrator can view and edit them, and can publish a separate map-only demo copy of a route.</p><a href="/">Open the map</a> <a id="admin-link" href="#admin" hidden>Manage accounts</a> <button id="sign-out" type="button">Sign out</button>
-<details id="change-password"><summary>Change password</summary>
+<section class="panel" id="signed-in" hidden><h2 id="signed-in-title"></h2><p id="admin-role-badge" class="account-role" hidden>Administrator</p><p>You’re signed in on this device. Your saved routes and waypoints are not visible to other members. The site administrator can view and edit them, and can publish a separate map-only demo copy of a route.</p><a href="/">Open the map</a> <a id="admin-link" href="#admin" hidden>Manage accounts</a> <button id="sign-out" type="button">Sign out</button>
+<details class="panel" id="change-password"><summary>Change password</summary>
 <form data-action="password">
 <input name="accountUsername" type="text" autocomplete="username" hidden>
 <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required maxlength="128"></label>
@@ -21,7 +29,7 @@
 </form>
 </details>
 </section>
-<section id="admin" hidden aria-labelledby="admin-title">
+<section class="panel" id="admin" hidden aria-labelledby="admin-title">
 <div class="admin-heading"><h2 id="admin-title">Administration</h2><button id="admin-refresh" class="secondary" type="button">Refresh</button></div>
 <p id="admin-notice" role="status" class="admin-status"></p>
 <div id="new-invite" hidden>
@@ -32,7 +40,7 @@
 <h3>Signup requests</h3><ul id="admin-requests" class="account-list"></ul>
 <h3>Outstanding invitations</h3><ul id="admin-invites" class="account-list"></ul>
 <h3>Accounts</h3><ul id="admin-users" class="account-list"></ul>
-<details id="admin-library-tools">
+<details class="panel" id="admin-library-tools">
 <summary>Manage saved routes and waypoints</summary>
 <label>Account<select id="admin-library-user"><option value="">Choose an account</option></select></label>
 <p class="admin-library-description">Changes to originals are visible to their account holder. Copies leave originals intact.</p>
@@ -64,21 +72,21 @@
 </form>
 </section>
 <div id="guest" hidden>
-<section id="sign-in"><h2>Sign in</h2>
+<section class="panel" id="sign-in"><h2>Sign in</h2>
 <form data-action="login">
 <label>Username<input name="username" autocomplete="username" required maxlength="32" autocapitalize="none"></label>
 <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
 <button>Sign in</button>
 </form>
 </section>
-<section id="request"><h2>Request access</h2><p>Requests go to the owner. You can browse without an account. If you later save a route or waypoint, the site administrator can view and edit it. A route may be copied to the public demos separately; private notes and account details are not copied.</p>
+<section class="panel" id="request"><h2>Request access</h2><p>Requests go to the owner. You can browse without an account. If you later save a route or waypoint, the site administrator can view and edit it. A route may be copied to the public demos separately; private notes and account details are not copied.</p>
 <form data-action="request">
 <label>Preferred username<input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{2,31}" autocapitalize="none"></label>
 <label>Email<input name="email" type="email" autocomplete="email" required maxlength="200"></label>
 <button>Send request</button>
 </form>
 </section>
-<details id="invite"><summary>Have an invitation?</summary>
+<details class="panel" id="invite"><summary>Have an invitation?</summary>
 <form data-action="invite">
 <label>Invite code<input name="token" autocomplete="off" required minlength="43" maxlength="43" spellcheck="false" autocapitalize="none"></label>
 <label>New password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
@@ -86,6 +94,7 @@
 <button>Accept invite</button>
 </form>
 </details>
+</div>
 </div>
 </main>
 </body>
