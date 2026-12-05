@@ -74,7 +74,7 @@ const cache = new Map();
 const deletedStudyIds=new Set();
 const baseStyles=new Map();
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey,pendingRouteAnimation,applicationNavigation,sharedMapExtras,studyCacheTracker;
-let savedPlaces,globeProjection;
+let savedPlaces;
 let overlays,backroads,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
 const layerOpacities={},originalOpacities=new Map();
 let studyMap,studyContextView,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
@@ -130,7 +130,6 @@ async function setApplicationMode(mode,{newStudy=false}={}) {
   const enteringRouting=mode==='routing'&&state.applicationMode!=='routing';
   if(mode==='map'&&state.applicationMode!=='map')state.routingTab=sidebarTabs.active;
   state.applicationMode=mode;
-  globeProjection?.sync();
   if(mode==='map') {
     state.newStudyFromMap=false;state.picking=null;state.drawing=false;map.getCanvas().style.cursor='';
     if(studyEditor.previewing)await studyEditor.close({restore:false});
@@ -2115,8 +2114,7 @@ async function start() {
   // Bottom controls are prepended: add the scale first to keep it underneath.
   map.addControl(new maplibregl.ScaleControl({maxWidth:110,unit:'metric'}),'bottom-right');
   attachMapTerrain(map,{position:'bottom-right'});
-  globeProjection=createGlobeControl({mapMode:()=>state.applicationMode==='map'});
-  map.addControl(globeProjection,'bottom-right');
+  map.addControl(createGlobeControl(),'bottom-right');
   map.addControl(new maplibregl.NavigationControl({visualizePitch:true}),'bottom-right');
   map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true},trackUserLocation:true}),'bottom-right');
   map.addControl(collapsedAttributionControl(maplibregl.AttributionControl),'bottom-left');

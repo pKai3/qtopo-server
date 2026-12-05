@@ -63,7 +63,7 @@
 
 .backroad-control {margin:12px 0;color:#374e40;font-size:12px}
 .backroad-country>summary {cursor:pointer;color:#285b45;font-weight:650}
-.backroad-country-options {padding:8px 0 0 12px}
+.backroad-country-options {display:grid;gap:5px;padding:8px 0 0 12px}
 .backroad-toggle {display:flex;align-items:center;gap:6px;font-weight:650;font-size:12px}
 .backroad-toggle input {margin:0;accent-color:#285b45}
 .backroad-details p {margin:5px 0}
@@ -74,7 +74,7 @@
 .backroad-key .backroad-key-unknown {border-top-style:dashed}
 .backroad-key .backroad-key-point {width:8px;height:8px;margin:0 2.5px;border:0;border-radius:50%;background:var(--swatch)}
 .backroad-key .backroad-key-sprite {width:var(--sprite-width);height:var(--sprite-height);border:0;background-image:url('/backroadstatus-sprites@2x.png');background-repeat:no-repeat;background-size:var(--sprite-size);background-position:var(--sprite-position)}
-.backroad-extras {margin-top:8px;display:grid;gap:5px}
+.backroad-extras {display:contents}
 .backroad-extras[hidden] {display:none}
 .backroad-context-message {color:#8c3f30;margin:0}
 .backroad-context-message:empty {display:none}

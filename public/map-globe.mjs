@@ -1,25 +1,22 @@
 // Only the camera projection changes. Tile URLs, study bounds, and routing
 // coordinates remain in their original Web Mercator / longitude-latitude form.
 const key='qtopo-map-globe';
-export function createGlobeControl({mapMode=()=>true,storage,document=globalThis.document}={}){
+export function createGlobeControl({storage,document=globalThis.document}={}){
   if(storage===undefined)try{storage=globalThis.localStorage;}catch{}
   let wanted=true,map,group,button;
   try{wanted=storage?.getItem(key)!=='off';}catch{}
   const click=()=>{
-    if(!mapMode())return;
     wanted=!wanted;try{storage?.setItem(key,wanted?'on':'off');}catch{}
     sync();
   };
   function sync(){
     if(!map||!button)return;
-    const available=mapMode(),type=available&&wanted?'globe':'mercator';
-    group.hidden=!available;
+    const type=wanted?'globe':'mercator';
     button.setAttribute('aria-pressed',String(type==='globe'));
     button.title=type==='globe'?'Switch to flat map':'Show globe when zoomed out';
     if(map.getStyle()&&(map.getProjection()?.type??'mercator')!==type)map.setProjection({type});
   }
   return {
-    sync,
     onAdd(value){
       map=value;
       group=document.createElement('div');group.className='maplibregl-ctrl maplibregl-ctrl-group qtopo-globe-control';
