@@ -400,6 +400,20 @@ test('coverage planning uses original ranges, validates waypoints and retains wa
   assert.throws(()=>coverageRequest(request,snapshot),/checksum/);
 });
 
+test('manual water refresh queues a new revision without changing the prepared extent or DEM',async t=>{
+  const root=await directory(t),c=await terrainFixture(root,'wet',{water:true}),snapshot={case:c,directory:path.join(root,c.id)};
+  const request={caseId:c.id,segments:[{start:0,end:1,waypoints:[]}]};
+  const ready=coverageRequest(request,snapshot),refresh=coverageRequest({...request,refreshSources:true},snapshot);
+  assert.equal(ready.ready,true);assert.equal(refresh.ready,false);
+  assert.notEqual(ready.fingerprint,refresh.fingerprint);
+  assert.deepEqual(refresh.request.bounds,c.bounds);assert.equal(refresh.request.refreshSources,true);
+  assert.equal(coverageRequest({...request,refreshSources:false},snapshot).fingerprint,ready.fingerprint);
+  assert.throws(()=>coverageRequest({...request,refreshSources:'yes'},snapshot),/true or false/);
+  assert.throws(()=>coverageRequest({...request,refreshSources:true,bounds:c.bounds},snapshot),/Save terrain area/);
+  assert.throws(()=>coverageRequest({...request,refreshSources:true,demSource:'mapterhorn'},snapshot),/Save terrain area/);
+  await fs.access(path.join(snapshot.directory,'water.geojson'));
+});
+
 test('Canadian terrain cannot reuse legacy BC water proof in Alberta',async t=>{
   const root=await directory(t),c=await terrainFixture(root,'canada',{kind:'endpoints',water:true}),dir=path.join(root,c.id);
   const x=6378137*-115.57*Math.PI/180,y=6378137*Math.asinh(Math.tan(51.18*Math.PI/180));

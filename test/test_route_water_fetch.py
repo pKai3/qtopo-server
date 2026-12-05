@@ -377,6 +377,54 @@ class CanadianTileIntegrationTests(TemporaryTest):
         with self.assertRaisesRegex(water.WaterError,'checksum'):
             water.cache_metadata(directory,bounds,water.CBMT_PROVIDER)
 
+    def test_expansion_reuses_old_study_pins_but_only_downloads_new_tiles(self):
+        full,serve,calls=self.source();west,south,east,north=full
+        original=[west,south,(west+east)/2-1e-8,north]
+        self.case['bounds']=original
+        expanded_cache=self.root/'expanded-cache';expanded_cache.mkdir()
+        with patch.dict(os.environ,{'QTOPO_STUDY_CACHE_DIR':'','VECTOR_TTL_HOURS':'1'}),\
+                patch.object(water.urllib.request,'urlopen',side_effect=serve):
+            active=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+            self.assertEqual(len(calls),2)
+            original_query=next(self.cache.glob('query-*/metadata.json')).parent
+            tile=next(original_query.glob('tile-*.pbf'))
+            os.utime(tile,(0,0))
+            pinned=water.study_pinned_water(active,self.cache)
+            self.assertEqual(len(pinned),1)
+            self.assertEqual(next(iter(pinned.values()))[1],tile)
+            calls.clear()
+            expanded=water.ensure_water({**active,'bounds':full},self.output,expanded_cache,
+                guard=lambda n=0:None,pinned=pinned)
+        self.assertEqual(len(calls),2,'the index and only the new tile are fetched')
+        self.assertFalse(any(call.endswith('/1449.pbf') for call in calls))
+        self.assertEqual(len(expanded['water']['tileCoverage']['tiles']),2)
+        query=next(expanded_cache.glob('query-*/metadata.json')).parent
+        ledger=json.loads((query/'requests.json').read_text())
+        self.assertEqual(sum(x.get('cache')=='pinned-study-source' for x in ledger['requests']),1)
+        self.assertTrue(all(x.get('elapsedMs',-1)>=0 for x in ledger['requests'] if not x.get('cache')))
+        self.assertGreaterEqual(ledger['previousLedgerWriteMs'],0)
+        bad={**active,'water':{**active['water'],'tileCoverage':{}}}
+        self.assertEqual(water.study_pinned_water(bad,self.cache),{})
+
+    def test_manual_refresh_bypasses_pins_and_both_local_map_and_query_cache(self):
+        bounds,serve,calls=self.source(glacier=True);self.case['bounds']=bounds
+        with patch.object(water.urllib.request,'urlopen',side_effect=serve):
+            active=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+            active=water.ensure_glaciers(active,self.output,self.cache,guard=lambda n=0:None)
+            query=next(self.cache.glob('query-*/metadata.json')).parent
+            index,_=water.map_cache_paths()
+            index.parent.mkdir(parents=True);shutil.copyfile(query/'index.json',index)
+            tile=active['water']['tileCoverage']['plan']['tiles'][0]
+            raw_path,_=water.map_cache_paths(tile)
+            raw_path.parent.mkdir(parents=True);shutil.copyfile(query/tile['file'],raw_path)
+            calls.clear()
+            refreshed=water.ensure_water(active,self.output,self.cache,guard=lambda n=0:None,
+                pinned=water.study_pinned_water(active,self.cache),refresh=True)
+            self.assertEqual(len(calls),2,'refresh fetches the index and tile, even with every local cache present')
+            refreshed=water.ensure_glaciers(refreshed,self.output,self.cache,guard=lambda n=0:None,refresh=True)
+            self.assertEqual(len(calls),2,'glaciers use precisely the checked refresh tiles without another fetch')
+        self.assertEqual(refreshed['glaciers']['tileCoverage'],refreshed['water']['tileCoverage'])
+
     def test_missing_boundary_tile_never_publishes_partial_or_empty_water(self):
         bounds,serve,_=self.source(missing=True);self.case['bounds']=bounds;events=[]
         with patch.object(water.urllib.request,'urlopen',side_effect=serve),patch.object(water.time,'sleep'),\
