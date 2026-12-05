@@ -22,7 +22,7 @@ test('plot boundary values expose current thresholds and the 15-percent sidehill
   assert.ok(points.filter(p=>p[0]<0).every(p=>p[1]===0));
   assert.equal(sidehillPenalty(.15),.15);assert.equal(sidehillPenalty(.30),.60);assert.equal(sidehillPenalty(-.30),.60);
   assert.equal(spurPenalty(.15,.08),.5);assert.equal(spurPenalty(0,.08),0);
-  assert.match(costPlot('water',s).setting,/blocked/);
+  assert.match(costPlot('water',s).setting,/barrier enabled/);
   assert.equal(costPlot('water',s).charts[0].max,99,'never graph a hard barrier as zero cost');
 });
 

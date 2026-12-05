@@ -1,3 +1,4 @@
+import {validateRouteSet} from './multi-route.mjs';
 import { routingSettings } from './routing-config.mjs';
 import { validateRoutingProfiles, mergeRoutingProfiles } from './routing-profiles.mjs';
 
@@ -222,6 +223,7 @@ export function validateReview(value, manifest) {
       if (length > MAX_ROUTE_METRES) throw new Error('Review routes are limited to 500 km');
       return { id: r.id, name: r.name, notes: r.notes, draft: r.draft, points };
     }) };
+    if(entry.comparison!==undefined)output.cases[c.id].comparison=validateRouteSet(entry.comparison);
   }
   return output;
 }
@@ -240,16 +242,42 @@ export function mergeReviews(current, imported, manifest, newId) {
     const a = merged.cases[c.id], b = incoming.cases[c.id];
     const separator = '\n\n— Imported notes —\n\n';
     if (b.recordedNotes && !a.recordedNotes.split(separator).includes(b.recordedNotes)) a.recordedNotes = [a.recordedNotes, b.recordedNotes].filter(Boolean).join(separator);
+    const routesMapped=new Map(),sectionsMapped=new Map();
     for (const route of b.routes) {
       const importedName = `${route.name.slice(0, 149)} (imported)`;
-      if (a.routes.some(r => r.notes === route.notes && r.draft === route.draft && (r.name === route.name || r.name === importedName)
-          && JSON.stringify(r.points) === JSON.stringify(route.points))) continue;
+      const same=a.routes.find(r=>r.notes===route.notes&&r.draft===route.draft&&(r.name===route.name||r.name===importedName)&&JSON.stringify(r.points)===JSON.stringify(route.points));
+      if(same){routesMapped.set(route.id,same.id);continue;}
       const existing = a.routes.find(r => r.id === route.id);
-      a.routes.push(existing ? { ...route, id: newId(), name: importedName } : route);
+      const placed=existing?{...route,id:newId(),name:importedName}:route;
+      a.routes.push(placed);routesMapped.set(route.id,placed.id);
     }
     for (const section of b.segments) {
-      if (a.segments.some(s => s.start===section.start && s.end===section.end && JSON.stringify(s.endpoints)===JSON.stringify(section.endpoints) && s.notes===section.notes && JSON.stringify(s.waypoints)===JSON.stringify(section.waypoints) && JSON.stringify(s.ignoredSummits||[])===JSON.stringify(section.ignoredSummits||[]) && JSON.stringify(s.straightLegs||[])===JSON.stringify(section.straightLegs||[]) && (s.name===section.name || s.name===`${section.name.slice(0,149)} (imported)`))) continue;
-      a.segments.push(a.segments.some(s=>s.id===section.id) ? {...section,id:newId(),name:`${section.name.slice(0,149)} (imported)`} : section);
+      const same=a.segments.find(s=>s.start===section.start&&s.end===section.end&&JSON.stringify(s.endpoints)===JSON.stringify(section.endpoints)&&s.notes===section.notes&&JSON.stringify(s.waypoints)===JSON.stringify(section.waypoints)&&JSON.stringify(s.ignoredSummits||[])===JSON.stringify(section.ignoredSummits||[])&&JSON.stringify(s.straightLegs||[])===JSON.stringify(section.straightLegs||[])&&(s.name===section.name||s.name===`${section.name.slice(0,149)} (imported)`));
+      if(same){sectionsMapped.set(section.id,same.id);continue;}
+      const placed=a.segments.some(s=>s.id===section.id)?{...section,id:newId(),name:`${section.name.slice(0,149)} (imported)`}:section;
+      a.segments.push(placed);sectionsMapped.set(section.id,placed.id);
+    }
+    if(b.comparison){
+      const current=a.comparison||{version:1,points:[],routes:[]};
+      const pointIds=new Map(),used=new Set(current.points.map(p=>p.id));
+      const routesUsed=new Set(current.routes.map(r=>r.id));
+      const points=b.comparison.points.map(p=>{
+        let id=p.id;
+        if(used.has(id))id=newId();used.add(id);pointIds.set(p.id,id);
+        return {...p,id};
+      });
+      const reference=ref=>ref?{...ref,pointId:pointIds.get(ref.pointId)}:null;
+      const incomingRoutes=b.comparison.routes.flatMap(route=>{
+        const source=route.sourceSectionId??route.id;
+        const mapped=route.kind==='computed'?sectionsMapped.get(source):route.kind==='drawn'?routesMapped.get(source):null;
+        if(route.kind!=='imported'&&!mapped)return [];
+        if(mapped&&current.routes.some(r=>r.kind===route.kind&&(r.sourceSectionId??r.id)===mapped))return [];
+        if(route.kind==='imported'&&current.routes.some(r=>r.kind==='imported'&&r.name===route.name&&r.notes===route.notes&&JSON.stringify(r.geometry)===JSON.stringify(route.geometry)))return [];
+        let id=mapped||route.id;
+        if(routesUsed.has(id))id=newId();routesUsed.add(id);
+        return [{...route,id,...(mapped?{sourceSectionId:mapped}:{}),start:reference(route.start),end:reference(route.end),stops:route.stops.map(reference)}];
+      });
+      a.comparison=validateRouteSet({version:1,points:[...current.points,...points],routes:[...current.routes,...incomingRoutes]});
     }
   }
   return validateReview(merged, manifest);
@@ -324,21 +352,31 @@ export function selectedGpx(entry, recording) {
 }
 
 const escapeXml = text => String(text).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
-export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from the selected DEM. Not a surveyed walking track.', {overrides=[],anchorEscapes=[]}={}) {
+export function routeGpx(route, sample, description = 'Drawn alternative; elevations sampled from the selected DEM. Not a surveyed walking track.', {overrides=[],anchorEscapes=[],routeStops=[]}={}) {
   if (route.points.length < 2) throw new Error('Add at least two points before exporting');
   if(!Array.isArray(overrides)||overrides.length>101||overrides.some(leg=>!Number.isInteger(leg.startPointIndex)||leg.startPointIndex<0||leg.endPointIndex!==leg.startPointIndex+1||leg.endPointIndex>=route.points.length))throw new Error('Invalid exported straight-line overrides');
   if(!Array.isArray(anchorEscapes)||anchorEscapes.length>102||anchorEscapes.some(item=>!Array.isArray(item.ranges)||item.ranges.length>2||item.ranges.some(r=>!Number.isInteger(r.startPointIndex)||!Number.isInteger(r.endPointIndex)||r.startPointIndex<0||r.endPointIndex<=r.startPointIndex||r.endPointIndex>=route.points.length)))throw new Error('Invalid exported anchor exits');
+  if(!Array.isArray(routeStops)||routeStops.length>100||routeStops.some(w=>!Array.isArray(w?.point)||!w.point.slice(0,2).every(Number.isFinite)||w.point.length<2||Math.abs(w.point[0])>180||Math.abs(w.point[1])>=85.051129))throw new Error('Invalid route stops');
+  const stopXml=routeStops.map((w,i)=>`<wpt lat="${w.point[1]}" lon="${w.point[0]}"><name>${escapeXml(waypointName(w,i))}</name><desc>Required stop ${i+1} for this route</desc><type>QTopo route stop</type></wpt>`).join('');
   const escapeRanges=anchorEscapes.flatMap(item=>item.ranges);
   const escapeNote=escapeRanges.length?` Automatic anchor exits cross an excluded area to reach valid routing terrain: ${escapeRanges.map(r=>`points ${r.startPointIndex+1}–${r.endPointIndex+1}`).join('; ')}. These marked connectors relax water or ground-slope restrictions locally; they do not establish a safe crossing.`:'';
   const directPoints=new Set(overrides.flatMap(leg=>[leg.startPointIndex,leg.endPointIndex]));
   const overrideNote=overrides.length?` User-directed straight-line overrides, not terrain/water-verified: ${overrides.map(leg=>`points ${leg.startPointIndex+1}–${leg.endPointIndex+1}`).join('; ')}. Missing elevations on these edges are omitted.`:'';
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description+overrideNote+escapeNote)}</desc></metadata><trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map((p,i) => {
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>${escapeXml(description+overrideNote+escapeNote)}</desc></metadata>${stopXml}<trk><name>${escapeXml(route.name)}</name><desc>${escapeXml(route.notes)}</desc><trkseg>\n${route.points.map((p,i) => {
     const z = sample(p);
     if (z === null&&!directPoints.has(i)) throw new Error('Route leaves the available elevation data');
     return `<trkpt lat="${p[1].toFixed(7)}" lon="${p[0].toFixed(7)}">${z===null?'':`<ele>${z.toFixed(2)}</ele>`}${escapeRanges.some(r=>i>=r.startPointIndex&&i<=r.endPointIndex)?'<cmt>Anchor exit: locally relaxed exclusion</cmt>':''}</trkpt>`;
   }).join('\n')}\n</trkseg></trk></gpx>\n`;
 }
 
+// A fixed imported route stays a track with independent segments; it must
+// never be joined across a recording gap or labeled calculated geometry.
+export function fixedComparisonGpx({name,notes='',geometry}){
+  if(!Array.isArray(geometry)||!geometry.some(segment=>segment.length>=2))throw new Error('Choose an imported route with a track segment.');
+  const parts=geometry.map(segment=>'<trkseg>'+segment.map(([lon,lat,ele])=>
+    `<trkpt lat="${lat}" lon="${lon}">${Number.isFinite(ele)?`<ele>${ele}</ele>`:''}</trkpt>`).join('')+'</trkseg>').join('');
+  return `<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="QTopo" xmlns="http://www.topografix.com/GPX/1/1"><metadata><desc>Imported comparison geometry; gaps are preserved. This is not a terrain-validated route.</desc></metadata><trk><name>${escapeXml(name)}</name><desc>${escapeXml(notes)}</desc>${parts}</trk></gpx>`;
+}
 // randomUUID, unlike getRandomValues, is unavailable on plain HTTP LAN hosts.
 export function reviewId(crypto = globalThis.crypto) {
   if (crypto.randomUUID) return crypto.randomUUID();

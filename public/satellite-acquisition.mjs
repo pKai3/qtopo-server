@@ -15,9 +15,9 @@ export function satelliteAcquisitionText(info) {
 // Ask MapLibre for its raster tile coverage rather than using map zoom: raster
 // sources round zoom, 256px tiles add a zoom, and pitched views use mixed LODs.
 // Canonical coordinates also preserve the native tile while overzooming.
-export function satelliteCentreSample(map,source) {
+export function satelliteCentreSample(map,source,position=map.getCenter?.()) {
   if(!source?.tiles?.[0]||!map.coveringTiles||!map.getCenter)return null;
-  const {lng,lat}=map.getCenter();if(!Number.isFinite(lng)||!Number.isFinite(lat)||Math.abs(lat)>MAX_LAT)return null;
+  const {lng,lat}=position||{};if(!Number.isFinite(lng)||!Number.isFinite(lat)||Math.abs(lat)>MAX_LAT)return null;
   const size=source.tileSize||256,u=((lng+180)/360%1+1)%1;
   const v=Math.max(0,Math.min(1-Number.EPSILON,(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2));
   const tiles=map.coveringTiles({tileSize:size,minzoom:source.minzoom??0,maxzoom:source.maxzoom??18,roundZoom:true});

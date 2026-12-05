@@ -3,12 +3,12 @@ const project=p=>[R*p[0]*RAD,R*Math.asinh(Math.tan(p[1]*RAD))];
 const validPoint=p=>Array.isArray(p)&&p.length>=2&&p.slice(0,2).every(Number.isFinite)&&Math.abs(p[0])<=180&&Math.abs(p[1])<85.05112878;
 
 export async function fetchStreams(bounds,provider,{signal,onProgress=()=>{},fetchImpl=fetch}={}) {
-  if(!['qld','nsw','canada'].includes(provider))throw new Error('Mapped stream crossings are unavailable for this basemap.');
+  if(!['qld','nsw','canada','vic','world'].includes(provider))throw new Error('Mapped stream crossings are unavailable for this basemap.');
   const timeout=()=>signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000);
-  const response=await fetchImpl(`/api/routing/streams/${provider}/plan?bounds=${encodeURIComponent(bounds.join(','))}`,{signal:timeout()});
+  const response=await fetchImpl(`/api/routing/streams/${provider}/plan?bounds=${encodeURIComponent(bounds.join(','))}${provider==='canada'?'&sourceZoom=12':provider==='qld'?'&sourceZoom=14':''}`,{signal:timeout()});
   if(!response.ok)throw new Error(response.status===413?'Stream coverage is too large for one study.':'Mapped streams could not load. Retry, or turn off stream crossings.');
   const {tiles}=await response.json();
-  if(!Array.isArray(tiles)||tiles.length>1024||tiles.some(t=>!t||!Number.isInteger(t.z)||t.z<0||t.z>16||!Number.isInteger(t.x)||!Number.isInteger(t.y)||t.x<0||t.y<0||t.x>=2**t.z||t.y>=2**t.z))throw new Error('Invalid stream tile plan');
+  if(!Array.isArray(tiles)||tiles.length>1024||tiles.some(t=>!t||!Number.isInteger(t.z)||t.z<0||t.z>16||(provider==='canada'&&t.z!==12)||(provider==='qld'&&t.z!==14)||!Number.isInteger(t.x)||!Number.isInteger(t.y)||t.x<0||t.y<0||t.x>=2**t.z||t.y>=2**t.z))throw new Error('Invalid stream tile plan');
   const features=[],seen=new Set();let next=0,done=0,vertices=0,segments=0;
   await Promise.all(Array.from({length:Math.min(8,tiles.length)},async()=>{
     while(next<tiles.length) {

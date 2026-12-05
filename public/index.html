@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/map-shell.css">
   <script src="/viewer.js" type="module"></script>
   <script src="/map-activity.js" defer></script>
+<script type="module" src="/account-nav.mjs"></script>
 </head>
 <body class="viewer-page">
   <main id="map" aria-label="Topographic map"></main>
@@ -21,7 +22,7 @@
     <nav class="app-navigation" aria-label="QTopo pages">
       <a href="/" aria-current="page">Map</a>
       <a id="routing-link" href="/routing/" title="Create and review bushbash routes">Routing</a>
-      <a href="/status">Status</a>
+      <a href="/status">Status</a><a href="/account/" hidden data-account-link>Sign in</a>
     </nav>
     <div id="map-search-shell" class="map-search-shell">
       <form id="map-search" class="map-search-panel" role="search">
@@ -60,6 +61,7 @@
         <details class="advanced-previews"><summary id="show-map-layers">Show on map</summary>
         <button id="copy-live-url" type="button" class="copy-icon" title="Copy live hillshade URL" aria-label="Copy live hillshade URL" hidden></button>
         <fieldset id="layers" aria-labelledby="show-map-layers"></fieldset>
+        <div id="backroad-status" class="backroad-control" hidden></div>
         <label class="check"><input id="regions" type="checkbox"> Legacy regions of interest</label>
         </details>
         <p id="status" role="status" aria-live="polite">Loading maps…</p>

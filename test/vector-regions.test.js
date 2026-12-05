@@ -19,8 +19,10 @@ async function fixture(features, name = 'mixed') {
   writer.writeMessage(3, (_, layer) => {
     layer.writeStringField(1, name); layer.writeVarintField(15, 2); layer.writeVarintField(5, 100);
     layer.writeStringField(3, 'name'); layer.writeMessage(4, (_, v) => v.writeStringField(1, 'retained'));
+    layer.writeStringField(3, '_symbol');
+    for (const value of [0,1,6]) layer.writeMessage(4, (_, v) => v.writeVarintField(4, value));
     for (const f of features) layer.writeMessage(2, (_, feature) => {
-      feature.writeVarintField(1, f.id); feature.writePackedVarint(2, [0, 0]); feature.writeVarintField(3, f.type);
+      feature.writeVarintField(1, f.id); feature.writePackedVarint(2, f.symbol === undefined ? [0, 0] : [0, 0, 1, [0,1,6].indexOf(f.symbol)+1]); feature.writeVarintField(3, f.type);
       let x = 0, y = 0; const geometry = [];
       const point = p => { for (const d of [p[0] - x, p[1] - y]) geometry.push(d < 0 ? -2 * d - 1 : 2 * d); [x, y] = p; };
       if (f.type === 1) { geometry.push(f.paths.length * 8 + 1); for (const p of f.paths) point(p[0]); }
@@ -140,9 +142,9 @@ test('detailed masks clip dispersed multipart islands through bounded local subs
 test('production footprint covers Queensland, NSW and the rest of the world without a midpoint switch', () => {
   assert.equal(regionCoverage(tileAt(152.98, -27.47)).region, 'qld');
   assert.equal(regionCoverage(tileAt(150.9, -33.7)).region, 'nsw');
-  assert.equal(regionCoverage(tileAt(-126.3, 52.2)).region, 'world');
+  assert.equal(regionCoverage(tileAt(-126.3, 52.2)).region, 'canada');
   assert.equal(regionCoverage(tile).region, 'border');
-  assert.deepEqual(new Set(regionCoverage(tile).regions), new Set(['qld', 'nsw', 'world']));
+  assert.deepEqual(new Set(regionCoverage(tile).regions), new Set(['qld', 'nsw', 'vic', 'canada', 'world']));
   assert.match(regionRevision, /^[a-f0-9]{20}$/);
 });
 
@@ -161,14 +163,17 @@ test('native QTopo offshore coverage retains reefs and Torres islands while excl
     ['offshore south of declared NSW coverage', 150.5, -37.7, 'world'],
     ['east of Lord Howe source coverage', 159.5, -31.5, 'world'],
     ['native QTopo Coral Sea coverage', 155, -20, 'qld'], ['east of QLD source coverage', 162.8, -20, 'world'],
-    ['Melbourne', 144.9, -37.8, 'world'],
-    ['Victoria south of the Murray', 145.63, -36, 'world'], ['NSW north of the Murray', 145.63, -35.5, 'nsw'],
+    ['Melbourne', 144.9, -37.8, 'vic'],
+    ['Victoria south of the Murray', 145.63, -36, 'vic'], ['NSW north of the Murray', 145.63, -35.5, 'nsw'],
     ['SA west of NSW', 140.9, -33, 'world'], ['NSW east of SA', 141.1, -33, 'nsw'],
     ['Canberra', 149.13, -35.28, 'nsw'],
   ]) {
     assert.equal(regionCoverage(tileAt(lng, lat)).region, expected, name);
-    assert.equal(selectState({ lng, lat }), expected, `${name}: browser selector`);
-    assert.equal(selectState({ lng: lng + 360, lat }), expected, `${name}: wrapped longitude`);
+    // The legacy offshore-selector fixture contains only NSW and QLD, not
+    // the separately loaded authoritative mainland Victoria mask.
+    const legacy = expected === 'vic' ? 'world' : expected;
+    assert.equal(selectState({ lng, lat }), legacy, `${name}: legacy browser selector`);
+    assert.equal(selectState({ lng: lng + 360, lat }), legacy, `${name}: wrapped longitude`);
   }
   assert.deepEqual(new Set(regionCoverage(tileAt(138, -20, 14)).regions), new Set(['qld', 'world']));
 });
@@ -281,4 +286,48 @@ test('legacy two-state border coverage preserves exact render padding and runs w
     for (const key of Object.keys(saved)) polygon[key] = () => { throw new Error('Coverage must not construct polygons'); };
     for (let i = 0; i < cases.length; i++) assert.deepEqual(clipper.regionCoverage(cases[i][0], { buffer: cases[i][1] }), expectations[i]);
   } finally { Object.assign(polygon, saved); }
+});
+
+test('automatic ownership uses Canadian cartography in Canada, not northern US or Alaska',()=>{
+  const {regionCoverage,regionRasterMask}=require('../lib/vector-regions');
+  function at(lon,lat,z=14){const n=2**z;return {z,x:Math.floor((lon+180)/360*n),y:Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n)};}
+  for(const point of [[-123.12,49.28],[-114.07,51.05],[-79.38,43.65],[-83.03,42.3],[-63.56,44.646],[-53,47],[-95,74],[-140.9,64]])assert.equal(regionCoverage(at(...point)).region,'canada');
+  for(const point of [[-123.18,49.30],[-123.148,49.309],[-123.15,49.313]])assert.equal(regionCoverage(at(...point)).region,'canada','Canadian coverage includes the native Vancouver shoreline and harbour');
+  assert.equal(regionCoverage(at(-122.46,48.95)).region,'world','Canadian coverage must not claim the US border');
+
+  for(const point of [[-122.34,47.61],[-114.30,48.20],[-83.12,42.36],[-149.9,61.2],[-123.071,48.984],[-83.045,42.333],[-141.1,64]])assert.equal(regionCoverage(at(...point)).region,'world');
+  const seam=at(-116.18,49,12);
+  assert.deepEqual(regionCoverage(seam).regions.sort(),['canada','world']);
+  const ca=regionRasterMask('canada',seam),world=regionRasterMask('world',seam);
+  assert.ok(ca.includes(1)&&world.includes(1));assert.ok(ca.every((value,i)=>value+world[i]===1));
+});
+
+test('Canadian border clips MVT even when neither Australian ownership edge is nearby',async()=>{
+  const canada={type:'Polygon',coordinates:[ring(5,65,15,95).map(coordinate)]};
+  const clipper=createRegionClipper({nsw,qldBounds,canada});
+  const {bytes,decode}=await fixture([
+    {id:1,type:3,paths:[ring(10,70,25,90)]},
+    {id:2,type:2,paths:[[[25,75],[10,75]]]},
+    {id:3,type:1,paths:[[[10,80]],[[25,80]]]},
+  ]);
+  const ours=features(decode(clipper.clipRegionTile(bytes,'canada',tile)));
+  const other=features(decode(clipper.clipRegionTile(bytes,'world',tile)));
+  assert.equal(signedArea(paths(ours[0])[0]),100);
+  assert.equal(signedArea(paths(other[0])[0]),200);
+  assert.deepEqual(paths(ours[1]),[[[15,75],[10,75]]]);
+  assert.deepEqual(paths(other[1]),[[[25,75],[15,75]]]);
+  assert.deepEqual(paths(ours[2]),[[[10,80]]]);
+  assert.deepEqual(paths(other[2]),[[[25,80]]]);
+});
+
+test('only World international boundary strokes straddle Canadian coverage in Automatic', async () => {
+  const canada = { type:'Polygon', coordinates:[ring(20,20,70,70).map(coordinate)] };
+  const clipper = createRegionClipper({ nsw, qldBounds:[137.8,-29.2,138,-29.1], canada });
+  const name = 'Boundary line', crossing = [[10,40],[60,40]], interior = [[30,45],[65,45]];
+  const {bytes,decode} = await fixture([
+    {id:1,type:2,symbol:0,paths:[crossing]}, {id:2,type:2,symbol:1,paths:[crossing]},
+    {id:3,type:2,symbol:6,paths:[interior]},
+  ], name);
+  const result = features(decode(clipper.clipRegionTile(bytes,'world',tile)),name);
+  assert.deepEqual(result.map(paths), [[crossing], [[[10,40],[20,40]]], [interior]]);
 });

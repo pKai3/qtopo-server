@@ -81,21 +81,25 @@ export async function copyMapCoordinates(position,{clipboard=globalThis.navigato
   return text;
 }
 
-export function setCoordinateReadout(element,position,detail='') {
+export function setCoordinateReadout(element,position,detail='',overlay='') {
   const coordinates=`${position.lat.toFixed(5)}, ${position.lng.toFixed(5)}`,suffix=detail?` · ${detail}`:'';
   const doc=element.ownerDocument;
-  if(!doc){element.textContent=coordinates+suffix;return;}
+  if(!doc){element.textContent=coordinates+suffix+(overlay?' · '+overlay:'');return;}
   let value=element.querySelector('.map-coordinate-value'),rest=element.querySelector('.map-coordinate-detail');
   if(!value||!rest) {
     value=doc.createElement('span');value.className='map-coordinate-value';
     rest=doc.createElement('span');rest.className='map-coordinate-detail';element.replaceChildren(value,rest);
   }
   value.textContent=coordinates;rest.textContent=suffix;
+  let line=element.querySelector('.map-coordinate-overlays');
+  if(overlay&&!line){line=doc.createElement('span');line.className='map-coordinate-overlays';element.append(line);}
+  if(line){line.textContent=overlay;line.hidden=!overlay;}
+
 }
 
 export function attachMapCoordinates({ map, element, render, canCopy=()=>true, copy=copyMapCoordinates, onCopy,
   reducedMotion=()=>globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches===true,
-  schedule=setTimeout,cancel=clearTimeout }) {
+  schedule=setTimeout,cancel=clearTimeout, overlayReadout }) {
   let pointer,toast,status,wave,timer,disposed=false,copyRevision=0;
   const clearFeedback=()=>{
     cancel(timer);timer=undefined;toast?.remove();wave?.remove();wave=null;
@@ -103,8 +107,9 @@ export function attachMapCoordinates({ map, element, render, canCopy=()=>true, c
   };
   const draw=(position,point)=>{
     const layer=hoveredLayerName(map,point);
-    if(render)render(position,layer);
-    else setCoordinateReadout(element,position,`zoom ${map.getZoom().toFixed(1)}${layer?` · ${layer}`:''}`);
+    const overlay=overlayReadout?.(point?position:null)||'';
+    if(render)render(position,layer,overlay);
+    else setCoordinateReadout(element,position,`zoom ${map.getZoom().toFixed(1)}${layer?` · ${layer}`:''}`,overlay);
   };
   const copied=async event=>{
     const original=event.originalEvent;
@@ -151,6 +156,7 @@ export function attachMapCoordinates({ map, element, render, canCopy=()=>true, c
   map.on('resize', update);
   // Refresh a stationary hover after tiles arrive or the basemap changes.
   map.on('idle', update);
+  map.on('overlayreadout', update);
   update();
   return () => {
     disposed=true;copyRevision++;clearFeedback();status?.remove();map.off('click',copied);
@@ -159,5 +165,6 @@ export function attachMapCoordinates({ map, element, render, canCopy=()=>true, c
     map.off('move', update);
     map.off('resize', update);
     map.off('idle', update);
+    map.off('overlayreadout', update);
   };
 }

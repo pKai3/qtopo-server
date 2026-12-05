@@ -24,7 +24,7 @@ async function main() {
   const profiles = createProfileCatalog(config);
   await profiles.refresh(true);
   // Match automatic native cartography, including its Default Light layer,
-  // display-zoom masks and absent NSW source for this Brisbane neighbourhood.
+  // display-zoom masks and absent NSW and Victoria sources near Brisbane.
   const profile={...profiles.get(config.defaultProfile),rasterLayers:'all'};
   let status;
   for (let i = 0; i < 180; i++) {
@@ -41,8 +41,8 @@ async function main() {
   const cachedTiles = [];
   for (const t of expected) {
     const layout=metatileLayout(t,config);
-    assert.ok(layout.tiles.every(tile=>!regionCoverage(tile,{buffer:config.renderBufferPx/512}).regions.includes('nsw')),'fixture must not require an indexed NSW source');
-    const {revision}=await styles.getAuto(providers,profile,{nswZoom:null,regionDetail:t.z});
+    assert.ok(layout.tiles.every(tile=>!regionCoverage(tile,{buffer:config.renderBufferPx/512}).regions.some(id=>id==='nsw'||id==='vic')),'fixture must not require indexed NSW or Victoria sources');
+    const {revision}=await styles.getAuto(providers,profile,{nswZoom:null,vicZoom:null,regionDetail:t.z});
     const file = path.join(config.rasterDir, 'v2', 'auto', revision, `${t.z}`, `${t.x}`, `${t.y}.png`);
     const data = await fs.readFile(file);
     assert.equal(data.readUInt32BE(16), 1024); assert.equal(data.readUInt32BE(20), 1024);

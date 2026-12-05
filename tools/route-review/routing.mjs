@@ -111,15 +111,22 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const heatCenterAt=weights.heatmapCenter?heatSamples.center:()=>0;
   const heatCenter=v=>heatCenterAt(x0+(v.x+.5)*dx,y0+(v.y+.5)*dy);
   const mappedWater=!settings.useWater||options.water===undefined?null:createWaterBarrier(options.water,{bufferMeters:settings.waterBufferMeters});
-  const intermittentWater=!settings.useIntermittentWater||options.intermittentWater==null?null:createWaterBarrier(options.intermittentWater,{bufferMeters:settings.intermittentWaterBufferMeters});
+  const wetAreas=settings.useIntermittentWater?options.intermittentWater:null;
+  const wetlands=wetAreas?.features?.filter(f=>f.properties?.kind==='wetland')||[];
+  const tidal=wetlands.length?{...wetAreas,features:wetAreas.features.filter(f=>f.properties?.kind!=='wetland')}:wetAreas;
+  const intermittentWater=tidal&&(!wetlands.length||tidal.features.length)?createWaterBarrier(tidal,{bufferMeters:settings.intermittentWaterBufferMeters}):null;
+  const wetland=wetlands.length?createWaterBarrier({...wetAreas,features:wetlands}):null;
+  const wetlandRate=weights.intermittentWater/100;
   const streams=settings.useStreamCrossings?createStreamCrossings(options.streams):null;
   const glaciers=settings.useGlaciers&&options.glaciers!=null?createWaterBarrier(options.glaciers):null;
   let vegetation=null;
   if(settings.useVegetation) {
     if(options.vegetation==null)throw new Error('Mapped vegetation data has not loaded. Retry or turn off mapped vegetation routing.');
-    try{vegetation=createWaterBarrier(options.vegetation);}catch(error){throw new Error(`Invalid mapped vegetation polygons: ${error.message}`);}
+    try {
+      vegetation=createWaterBarrier(options.vegetation);
+    }catch(error){throw new Error(`Invalid mapped vegetation polygons: ${error.message}`);}
   }
-  const copernicus=settings.useCopernicusWater||settings.useCopernicusVegetation||settings.useCopernicusSnow?createCopernicusSampler(options.copernicus,{waterBufferMeters:settings.useCopernicusWater?settings.satelliteWaterBufferMeters:0}):null;
+  const copernicus=settings.useCopernicusWater||settings.useCopernicusVegetation||settings.useCopernicusSnow?createCopernicusSampler(options.copernicus,{estimateVegetation:settings.useCopernicusVegetation,waterBufferMeters:settings.useCopernicusWater?settings.satelliteWaterBufferMeters:0}):null;
   const project=coordinate=>[MERCATOR*radians(coordinate[0]),MERCATOR*Math.asinh(Math.tan(radians(coordinate[1])))];
   const hardMapped=mappedWater&&weights.water===100,hardIntermittent=intermittentWater&&weights.intermittentWater===100,hardSatellite=copernicus&&settings.useCopernicusWater&&weights.copernicusWater===100;
   const blockedWaterIntervals=(a,b)=>{
@@ -131,7 +138,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     return merged;
   };
   const water=hardMapped||hardIntermittent||hardSatellite?{pointBlocked:p=>!!(hardMapped&&mappedWater.pointBlocked(p))||!!(hardIntermittent&&intermittentWater.pointBlocked(p))||!!(hardSatellite&&copernicus.sampleProjected(project(p)).water>0),
-    segmentBlocked:(a,b)=>!!(hardMapped&&mappedWater.segmentBlocked(a,b))||!!(hardIntermittent&&intermittentWater.segmentBlocked(a,b))||!!(hardSatellite&&blockedWaterIntervals(a,b).length),blockedIntervals:blockedWaterIntervals}:null;
+    segmentBlocked:(a,b,allowMapped=false)=>!!(!allowMapped&&((hardMapped&&mappedWater.segmentBlocked(a,b))||(hardIntermittent&&intermittentWater.segmentBlocked(a,b))))||!!(hardSatellite&&copernicus.waterIntervals(project(a),project(b)).length),blockedIntervals:blockedWaterIntervals}:null;
   const mappedWaterRate=waterAvoidanceCost(weights.water),intermittentWaterRate=waterAvoidanceCost(weights.intermittentWater),satelliteWaterRate=waterAvoidanceCost(weights.copernicusWater);
   const unknownCostPerMetre=Math.min(COPERNICUS_COST_MODEL.unknownMaxCostPerMetre,COPERNICUS_COST_MODEL.unknownWeightFraction*((settings.useCopernicusWater?weights.copernicusWater:0)+(settings.useCopernicusVegetation?weights.copernicusVegetation:0)+(settings.useCopernicusSnow?weights.copernicusSnow:0)));
   if (!Number.isFinite(spacing) || spacing < 1 || spacing > 200
@@ -245,12 +252,12 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     budget: configuredMaxExpanded===undefined?'Shared request cap: 10,000,000 node expansions across all terrain-routed legs; straight overrides need no search budget; no partial route on exhaustion':'Explicit shared node-expansion cap across all legs of one request; no partial route on exhaustion',
     weights,
     environment:{glaciers:{enabled:settings.useGlaciers,available:!!glaciers,polygonCount:glaciers?.polygonCount??null,costPerMetre:weights.glaciers},
-      vegetation:{enabled:settings.useVegetation,available:!!vegetation,polygonCount:vegetation?.polygonCount??null,costPerMetre:weights.vegetation,provenance:settings.useVegetation&&options.vegetation?.provenance?structuredClone(options.vegetation.provenance):null,model:'Union of mapped vegetation polygons; broad land cover, not measured undergrowth or verified passability.'},
+      vegetation:{enabled:settings.useVegetation,available:!!vegetation,polygonCount:vegetation?.polygonCount??null,costPerMetre:weights.vegetation,provenance:settings.useVegetation&&options.vegetation?.provenance?structuredClone(options.vegetation.provenance):null,model:'Union of mapped vegetation polygons. Mangroves are handled under Tidal areas where mapped. Not verified passability.'},
       copernicus:{waterEnabled:settings.useCopernicusWater,vegetationEnabled:settings.useCopernicusVegetation,snowEnabled:settings.useCopernicusSnow,snowCostPerMetre:weights.copernicusSnow,
         waterBufferMeters:settings.satelliteWaterBufferMeters,bufferModel:'Nearest classified water-pixel strength expanded by Euclidean pixel-centre distance, corrected to ground metres per row; retained imagery grid resolution. Current SCL snow/ice pixels are excluded; mapped glacier outlines do not suppress source water or margins. Cloud targets can have a nearby-water margin and retain their separate unknown cost.',
         available:!!(copernicus?.validPixels||copernicus?.snowPixels),tiles:copernicus?.tileCount??0,validPixels:copernicus?.validPixels??0,snowPixels:copernicus?.snowPixels??0,unknownPixels:copernicus?.unknownPixels??0,
         provenance:copernicus?.provenance??null,model:COPERNICUS_COST_MODEL,unknownCostPerMetre,
-        unknown:'Cloud, shadow, invalid and missing pixels have no inferred class; half of the enabled satellite weights, capped together at 2 per metre, is charged separately; the vegetation share receives the same trail/Strava reduction as known vegetation. SCL11 snow/ice has no spectral water, vegetation or unknown penalty. Ice cost is distance × max(mapped glacier weight × mapped ice flag, satellite snow weight × satellite ice flag); enabled flags are binary. Snow/ice includes seasonal snow.'},
+        unknown:'Supported cloud, cloud-shadow or terrain-shadow gaps use a surrounding-area vegetation estimate instead of the vegetation unknown cost. Water and snow are still unobserved; unsupported gaps remain unknown. half of the enabled satellite weights, capped together at 2 per metre, is charged separately; the vegetation share receives the same trail/Strava reduction as known vegetation. SCL11 snow/ice has no spectral water, vegetation or unknown penalty. Ice cost is distance × max(mapped glacier weight × mapped ice flag, satellite snow weight × satellite ice flag); enabled flags are binary. Snow/ice includes seasonal snow.'},
       costs:'Water below 100% costs signal × metres × 100 × p/(100-p); at 100% it blocks ordinary edges. Vegetation costs on mapped trails and included roads retain the selected percentage; Strava additionally multiplies them by 1-strength. Water and ice costs are not discounted; overlapping ice detections pay their higher weight once. Polygon and pixel boundaries are checked during routing, smoothing and recorded scoring.'},
     costFormula: 'Leaving a mapped trail adds leaveTrail once per departure. A Strava exit adds leaveHeatmap only after roughly 24 m of longitudinal progress within about 4 m of a local trace centre with eligible heat (v19 at least 0.1; v20 any positive intensity). Fixed spatial progress bins preserve short-edge continuity. By default the fixed penalty preserves roughly 8 m aligned-gap tolerance and immediate transverse exits. Gradual exit penalty instead charges leaveHeatmap × min(continuous off-trace metres / 50,1), in any direction, retaining partial charges on rejoining. Optional refund on rejoining cancels sub-50 m excursions; its nonnegative search costs are deferred until completion or the endpoint. Starts, required waypoints and mapped-trail edges reset commitment. heatmapDepartures counts completed exits, while partial charges are included in breakdown.leaveHeatmap. Strava centre preference adds heatmapCenter times the integral of transverse distance beyond a 5 m free corridor, divided by local trace width. Mapped trail edges pay trailCost times distance, ascent and descent; hillside, gully, spur and steep-grade penalties apply only off trail. Optional road exclusion masks all Strava evidence within the configured ground-metre road buffer before processing, including raw slope exceptions. It uses only road-tagged lines and conservatively includes boundary pixels; it does not alter mapped-trail routing or displayed source tiles. Heat elsewhere multiplies terrain components by 1-(1-heatmapCost)*q(strength), where q is the selected linear, square-root or fourth-root curve. The curve is applied after area averaging and changes only terrain/vegetation preference; raw slope evidence, trace recognition, commitment and centre preference are unchanged. The optional strength-drop trial adds heatmapDrop times decreases beyond 10 percentage points per descending run in q(strength), sampled on an origin-anchored native half-cell profile. Flat samples preserve the allowance; a rise starts a new run and costs zero. Straight subdivisions share the same interpolated profile; rotating an edge band does not itself add a vertex fee. This adds no history states and does not charge mapped-trail edges. When area integration is enabled, travel strength is the selected Original/Processed heat average across a ground-metre band perpendicular to each edge, with triangular weights falling to zero at half the configured total width. Along-edge integration remains at native scale; empty/outside pixels stay zero. Centre and exit controls remain separate, and raw point evidence alone grants slope exceptions. Otherwise the selected processing mode supplies travel strength. In Original mode this is exactly source alpha/255. In legacy Processed mode, travel strength is at least linear alpha/255; local transverse linear-opacity mass may boost broad traces, attenuated towards the edges and capped at1. Narrow raw ridges accumulate opacity evidence over up to16 connected pixel steps in each direction; both sides need at least3 pixels of support, with transverse contrast and no inferred pixels. Components: distance*ground metres + ascent*cumulative rise + descent*cumulative fall + steepGrade*integral(max(0,abs(along-grade)-0.35)^2 ds) + crossSlope*integral(cross-slope grade^2 / 0.15 ds) + gully*integral(local gully strength ds) + spur*integral(flank penalty ds)',
     grade: 'Rise/run in ground metres; native-sampled cumulative ascent/descent; quadratic penalty beyond 35% along-grade',
@@ -272,8 +279,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     anchorEscapes:{...ANCHOR_ESCAPE_LIMITS,objective:'Shortest ground-distance path on the available lattice to an unblocked lattice node; no destination-dependent lake shortcut, no missing-elevation exception. Connector geometry is retained unsmoothed and rechecked. Trail/Strava following history resets at its junction with ordinary routing.'},
     nativeMissingCells: missingCells,
     waterBufferMeters:settings.waterBufferMeters,
-    intermittentWater:{enabled:settings.useIntermittentWater&&!!intermittentWater,requestedEnabled:settings.useIntermittentWater,available:!!intermittentWater,avoidancePercent:weights.intermittentWater,bufferMeters:settings.intermittentWaterBufferMeters,polygonCount:intermittentWater?.polygonCount??0,hardExcluded:!!hardIntermittent,formula:'Below 100%: metres inside mapped intermittent water or its margin × 100 × p/(100-p). At 100% crossing is blocked except marked local anchor exits and explicit straight overrides. No trail or Strava discount.'},
-    water: !settings.useWater?'Mapped-water avoidance is disabled.':mappedWater?`Mapped water: ${weights.water}% avoidance across ${mappedWater.polygonCount} polygon parts and a ${settings.waterBufferMeters} m margin. ${hardMapped?'Ordinary edges cannot cross water.':'Cost = metres in water or margin × p/(100-p).'} Satellite water uses the same curve and blocks at 100%. Blocked anchors may use marked local exits, without re-entering water. Explicit straight overrides apply only to selected legs.`:'Water polygons were not supplied for this case; no mapped-water exclusion is available.',
+    intermittentWater:{enabled:settings.useIntermittentWater&&!!(intermittentWater||wetland),requestedEnabled:settings.useIntermittentWater,available:!!(intermittentWater||wetland),wetlandCostPerMetre:wetland?wetlandRate:0,wetlandPolygonCount:wetland?.polygonCount??0,avoidancePercent:weights.intermittentWater,bufferMeters:settings.intermittentWaterBufferMeters,polygonCount:(intermittentWater?.polygonCount??0)+(wetland?.polygonCount??0),hardExcluded:!!hardIntermittent,formula:'Tidal or intermittent water: 100% blocks crossings; below 100%, cost is metres × 100 × p/(100-p). Wetland and bog: metres × p/100, never a hard block. Mapped trails or included roads bypass both; Strava does not.'},
+    water: !settings.useWater?'Mapped-water avoidance is disabled.':mappedWater?`Mapped water: ${weights.water}% avoidance across ${mappedWater.polygonCount} polygon parts and a ${settings.waterBufferMeters} m margin. ${hardMapped?'Mapped trails and included roads bypass this layer; crossing conditions are unverified.':'Cost = metres in water or margin × 100 × p/(100-p), except while following a mapped trail or included road.'} Satellite water uses the same curve and blocks at 100%. Blocked anchors may use marked local exits, without re-entering water. Explicit straight overrides apply only to selected legs.`:'Water polygons were not supplied for this case; no mapped-water exclusion is available.',
     straightOverrides: Object.freeze({legIndices:[],validation:'Explicit straight legs are user-directed geometry, not searched or terrain/water-verified. Their cost and gain/loss are excluded from verified terrain metrics.'}),
     approximation: 'Coarse lattice can miss narrow passages or better routes; native DEM noise can inflate climb cost; incomplete gully stencils omit unavailable bank pairs; crest preference requires coverage on both flanks and can miss or misclassify terrain forms',
     limitations: 'Satellite indices are dated land-cover proxies, not verified vegetation passability or water depth. Glacier outlines do not establish glacier safety. No verified cliff passability, water flow, land access or safety model; not a safe-route or continuous-terrain optimality claim',
@@ -457,7 +464,14 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   }
 
   function evaluateEdge(a, b, onTrail=false, violations) {
-    if(water?.segmentBlocked(a.coordinate,b.coordinate)) {
+    // Only the enabled mapped lines grant an exception to mapped water and
+    // tidal areas. Approach edges, Strava and satellite water are unchanged.
+    const mappedCrossing=onTrail&&(
+      ((hardMapped||mappedWaterRate>0)&&mappedWater?.segmentBlocked(a.coordinate,b.coordinate))
+      ||((hardIntermittent||intermittentWaterRate>0)&&intermittentWater?.segmentBlocked(a.coordinate,b.coordinate))
+      ||(wetlandRate>0&&wetland?.segmentBlocked(a.coordinate,b.coordinate))
+    )&&trailConnector(a,b);
+    if(water?.segmentBlocked(a.coordinate,b.coordinate,mappedCrossing)) {
       if(!violations)return null;
       violations.add('water');
     }
@@ -519,8 +533,16 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       maxGully=Math.max(maxGully,g);previousGully=g;previousSpur=s;
     }
     const glacierLength=glaciers?length*glaciers.segmentFraction(a.coordinate,b.coordinate):0;
-    const waterLength=mappedWater&&mappedWaterRate?length*mappedWater.blockedIntervals(a.coordinate,b.coordinate).reduce((sum,[from,to])=>sum+to-from,0):0;
-    const intermittentWaterLength=intermittentWater?length*intermittentWater.blockedIntervals(a.coordinate,b.coordinate).reduce((sum,[from,to])=>sum+to-from,0):0;
+    const waterLength=mappedWater&&mappedWaterRate&&!mappedCrossing?length*mappedWater.blockedIntervals(a.coordinate,b.coordinate).reduce((sum,[from,to])=>sum+to-from,0):0;
+    const tidalIntervals=intermittentWater?.blockedIntervals(a.coordinate,b.coordinate)||[];
+    const tidalLength=length*tidalIntervals.reduce((sum,[from,to])=>sum+to-from,0);
+    // Two overlapping polygons must not pay both the hard/steep tidal
+    // setting and the ordinary wetland rate. Each barrier returns a union.
+    const wetlandLength=wetland?length*wetland.blockedIntervals(a.coordinate,b.coordinate).reduce((sum,[a,b])=>{
+      const overlap=tidalIntervals.reduce((n,[c,d])=>n+Math.max(0,Math.min(b,d)-Math.max(a,c)),0);
+      return sum+Math.max(0,b-a-overlap);
+    },0):0;
+    const intermittentWaterLength=tidalLength+wetlandLength;
     const vegetationIntervals=vegetation?.blockedIntervals(a.coordinate,b.coordinate,{includeBuffer:false})||[];
     const vegetationLength=length*vegetationIntervals.reduce((sum,[from,to])=>sum+to-from,0);
     const vegetationTravelCost=vegetationTravel(a,b,onTrail,costTravelAt,steps);
@@ -535,7 +557,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         for(let j=interval;j<vegetationIntervals.length&&vegetationIntervals[j][0]<to;j++)paidVegetationLength+=length*Math.max(0,Math.min(to,vegetationIntervals[j][1])-Math.max(from,vegetationIntervals[j][0]))*factor;
       }
     }
-    const unknownCost=factor=>Math.min(COPERNICUS_COST_MODEL.unknownMaxCostPerMetre,COPERNICUS_COST_MODEL.unknownWeightFraction*((settings.useCopernicusWater?weights.copernicusWater:0)+(settings.useCopernicusSnow?weights.copernicusSnow:0)+(settings.useCopernicusVegetation?weights.copernicusVegetation*factor:0)));
+    const unknownCost=(factor,vegetationEstimated)=>Math.min(COPERNICUS_COST_MODEL.unknownMaxCostPerMetre,COPERNICUS_COST_MODEL.unknownWeightFraction*((settings.useCopernicusWater?weights.copernicusWater:0)+(settings.useCopernicusSnow?weights.copernicusSnow:0)+(settings.useCopernicusVegetation&&!vegetationEstimated?weights.copernicusVegetation*factor:0)));
     const environment=copernicus?.segment([x0+(a.x+.5)*dx,y0+(a.y+.5)*dy],[x0+(b.x+.5)*dx,y0+(b.y+.5)*dy],
       undefined,
       {extraCuts:vegetationTravelCost.cuts,vegetationFactor:vegetationTravelCost.factor,unknownCost,
@@ -555,7 +577,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     const forwardDrop=dropWeight*(variation?.forward??0),reverseDrop=dropWeight*(variation?.reverse??0);
     const breakdown={heatmapDrop:forwardDrop,streamCrossings:weights.streamCrossings*streamCrossings,distance:weights.distance*paidLength,ascent:weights.ascent*paidAscent,descent:weights.descent*paidDescent,
       steepGrade:weights.steepGrade*steep,crossSlope:weights.crossSlope*cross,gully:weights.gully*gullyIntegral,spur:weights.spur*spurIntegral,leaveHeatmap:0,heatmapCenter:weights.heatmapCenter*centerIntegral,
-      water:mappedWaterRate*waterLength,intermittentWater:intermittentWaterRate*intermittentWaterLength,glaciers:mappedIceCost,vegetation:weights.vegetation*paidVegetationLength,copernicusWater:settings.useCopernicusWater?satelliteWaterRate*length*(environment?.water??0):0,
+      water:mappedWaterRate*waterLength,intermittentWater:mappedCrossing?0:intermittentWaterRate*tidalLength+wetlandRate*wetlandLength,glaciers:mappedIceCost,vegetation:weights.vegetation*paidVegetationLength,copernicusWater:settings.useCopernicusWater?satelliteWaterRate*length*(environment?.water??0):0,
       copernicusVegetation:settings.useCopernicusVegetation?weights.copernicusVegetation*length*(environment?.vegetation??0):0,copernicusSnow:satelliteIceCost,copernicusUnknown:length*(environment?.unknownCost??unknownCostPerMetre*(environment?.unknown??0))};
     const forward=Object.values(breakdown).reduce((a,b)=>a+b,0);
     return {forward,reverse:forward-breakdown.ascent-breakdown.descent+weights.ascent*paidDescent+weights.descent*paidAscent-forwardDrop+reverseDrop,
@@ -573,9 +595,9 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   }
 
   function trailConnector(a,b) {
-    if(!trails.nodes.length||!trails.onTrail(a.coordinate)||!trails.onTrail(b.coordinate))return false;
+    if(!trails.nodes.length||!trails.onTrail(a.coordinate,.25)||!trails.onTrail(b.coordinate,.25))return false;
     const steps=Math.max(1,Math.ceil(distance(a.coordinate,b.coordinate)));
-    for(let i=1;i<steps;i++)if(!trails.onTrail(interpolate(a,b,i/steps).coordinate))return false;
+    for(let i=1;i<steps;i++)if(!trails.onTrail(interpolate(a,b,i/steps).coordinate,.25))return false;
     return true;
   }
   function trailLatticeNeighbour(lattice,trail,fromTrail) {

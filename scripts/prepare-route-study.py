@@ -100,6 +100,8 @@ def validate_request(request):
         terrain.validate_terrain_case({'id':request['id'],'title':request['title'],'bounds':request['bounds']})
     if request.get('requestedBounds') is not None:
         terrain.validate_terrain_case({'id':request['id'],'title':request['title'],'bounds':request['requestedBounds']})
+    if 'refreshSources' in request and (request.get('mode')!='coverage' or type(request['refreshSources']) is not bool):
+        raise ValueError('Refresh sources is available only for a prepared study')
     if request.get('mode') == 'coverage':
         terrain.validate_terrain_case({'id':request.get('targetCaseId'), 'title':request['title'], 'bounds':request.get('bounds')})
         if not isinstance(request.get('sourceIdentity'),str) or not re.fullmatch(r'[a-f0-9]{64}',request['sourceIdentity']):
@@ -902,12 +904,13 @@ def selected_dem_source(spec,fetcher_dir):
     return 'mapterhorn'
 
 
-def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_dirs=()):
+def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_dirs=(), *, pinned_water=None):
     if selected_dem_source(spec,fetcher_dir)=='mapterhorn':
         if spec.get('demSource','auto')=='auto':
             progress('discovery','Using Mapterhorn: no configured regional elevation source covers this area.')
         if dem_canada.supports(spec['bounds']):
-            water_tools.preflight_canadian_water(dem_canada.review_bounds(spec['bounds']),directory.parent/'water',progress,guard)
+            water_tools.preflight_canadian_water(dem_canada.review_bounds(spec['bounds']),directory.parent/'water',progress,guard,
+                **({'pinned':pinned_water} if pinned_water else {}))
         ledger=DownloadLedger(directory/'download-budget.json',fingerprint({'bounds':spec['bounds'],'source':'mapterhorn'}))
         remaining=MAX_DOWNLOAD-ledger.charged
         if remaining<=0:raise ValueError('The study download budget is exhausted')
@@ -919,7 +922,8 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_di
     if dem_canada.supports(spec['bounds']):
         # Reject incomplete basemap-water coverage before any large DEM read.
         # The completed barrier cache also serves the later rounded review grid.
-        water_tools.preflight_canadian_water(dem_canada.review_bounds(spec['bounds']),directory.parent/'water',progress,guard)
+        water_tools.preflight_canadian_water(dem_canada.review_bounds(spec['bounds']),directory.parent/'water',progress,guard,
+                **({'pinned':pinned_water} if pinned_water else {}))
         return fetch_canadian_region(spec,directory,progress,guard,points,reuse_dirs)
     if not fetcher_dir or not (fetcher_dir / 'dem_arcgis.py').is_file():
         raise ValueError('The shared terrain fetcher is not configured for this viewer')
@@ -1247,8 +1251,22 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     guard()
     progress('planning','Reading study and checking downloaded terrain…')
     coverage = request.get('mode')=='coverage'
+    refresh_sources = request.get('refreshSources') is True
+    pinned_water = None
     if coverage:
         original,original_dir,spec,full,points = coverage_inputs(request,job_dir,base_pack,studies_dir)
+        if refresh_sources:
+            if spec['bounds']!=original['bounds']:
+                raise ValueError('Refreshing basemap tiles does not change the prepared extent')
+            if water_tools.checked_unavailable_water(original):
+                raise ValueError('No mapped-water source is configured for this study')
+        elif dem_canada.supports(spec['bounds']):
+            # Only the retained raw inputs proven by this active study may
+            # bypass the general vector refresh clock.
+            owner_cache=(original_dir.parent.parent/'water'
+                if studies_dir and original_dir.is_relative_to(studies_dir.resolve())
+                and original_dir.parent.name=='output' else None)
+            pinned_water=water_tools.study_pinned_water(original,owner_cache)
     else:
         full = read_gpx(job_dir/'original.gpx') if request['kind']=='recording' else None
         spec = study_spec(request,full)
@@ -1285,7 +1303,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             raise ValueError('Unexpected preparation-directory link')
         shutil.rmtree(stage)
     stage.mkdir()
-    donors = existing_cases(base_pack,studies_dir)
+    donors = [] if refresh_sources else existing_cases(base_pack,studies_dir)
     if coverage:
         donors.insert(0,(original,original_dir))
     resolved_source=selected_dem_source(spec,fetcher_dir)
@@ -1293,7 +1311,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     if spec['demSource']=='auto':donors.sort(key=lambda donor:donor[0].get('source',{}).get('id')=='mapterhorn')
     for case,directory in donors:
         mapterhorn=case.get('source',{}).get('id')=='mapterhorn'
-        if (spec['demSource']=='mapterhorn' and not mapterhorn) or (mapterhorn and resolved_source!='mapterhorn'):
+        if not refresh_sources and ((spec['demSource']=='mapterhorn' and not mapterhorn) or (mapterhorn and resolved_source!='mapterhorn')):
             continue
         if contains(case['bounds'],spec['bounds']):
             try:
@@ -1311,9 +1329,12 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             result = reuse_terrain(case,directory,spec,stage) if coverage else reuse_case(case,directory,spec,full,stage)
             break
     else:
+        if refresh_sources:
+            raise ValueError('The existing numeric terrain could not be verified; mapped water was not refreshed')
         target = job_dir/'terrain'; target.mkdir(exist_ok=True)
         reusable=[original_dir.parent.parent/'terrain'] if coverage and original_dir.parent.name=='output' else []
-        spacing = fetch_region(spec,target,fetcher_dir,progress,guard,points,reuse_dirs=reusable)
+        spacing = fetch_region(spec,target,fetcher_dir,progress,guard,points,reuse_dirs=reusable,
+            **({'pinned_water':pinned_water} if pinned_water else {}))
         spec['contourIntervalMetres'] = 1 if spacing <= 1 else 5 if spacing <= 5 else 20
         progress('preparation','Preparing the numeric routing grid…')
         if coverage:
@@ -1332,6 +1353,9 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
             result['initialWaypoints'] = copy.deepcopy(request['waypoints'])
     result.update(planningBounds=spec['bounds'],marginMetres=request.get('marginMetres',500),studyRequestSha256=identity,
                   studyInputFiles={'request':request_file_sha,**({'gpx':spec['sourceSha256']} if full and not coverage else {})})
+    if refresh_sources:
+        result['planningBounds']=copy.deepcopy(original.get('planningBounds',original['bounds']))
+        if 'marginMetres' in original:result['marginMetres']=original['marginMetres']
     if spec['demSource']=='mapterhorn' or result.get('source',{}).get('id')=='mapterhorn':result['demSource']=spec['demSource']
     else:result.pop('demSource',None)
     if 'requestedBounds' in request:
@@ -1341,8 +1365,10 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
         result['requestedBounds']=request['bounds']
     if full and not coverage:
         result['recorded']['gapPolicy'] = 'Explicit GPX segment boundaries only; point spacing does not imply a missing recording.'
-    result = water_tools.ensure_water(result,stage/spec['id'],job_dir/'water',progress,guard)
-    result = water_tools.ensure_glaciers(result,stage/spec['id'],job_dir/'water',progress,guard)
+    result = water_tools.ensure_water(result,stage/spec['id'],job_dir/'water',progress,guard,
+        **({'refresh':True} if refresh_sources else {'pinned':pinned_water} if pinned_water else {}))
+    result = water_tools.ensure_glaciers(result,stage/spec['id'],job_dir/'water',progress,guard,
+        **({'refresh':True} if refresh_sources else {}))
     terrain.write_json(stage/'case.json',result)
     guard()
     stage.rename(output)

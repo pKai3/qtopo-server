@@ -1,5 +1,6 @@
 import {HEATMAP_ZOOM,heatmapTraceSamplers} from './heatmap.mjs';
 import {excludeHeatmapRoads} from './heatmap-roads.mjs';
+import {heatmapStrengthCurve} from './heatmap-strength.mjs';
 
 const PALETTES={bluered:['#2145db','#ef3434'],hot:['#6d122c','#ef7d14','#fff0a0'],mobileblue:['#203fb5','#3ecbff'],purple:['#40277c','#d28aff'],orange:['#ba4512','#ffbd59'],gray:['#444444','#dddddd']};
 export const PROCESSED_TILE_SIZE=512;
@@ -16,13 +17,13 @@ export function heatmapTileWindow(heat,x,y) {
   }
   return {z:HEATMAP_ZOOM,minX,minY,columns,rows,tileSize:512,data,source:heat.source,activity:heat.activity,revision:heat.revision};
 }
-export function processedHeatmapPixels(heat,x,y,color='orange',{roads,roadBufferMetres}={}) {
+export function processedHeatmapPixels(heat,x,y,color='orange',{roads,roadBufferMetres,strengthCurve='linear'}={}) {
   if(roads!=null)heat=excludeHeatmapRoads(heat,roads,{bufferMetres:roadBufferMetres??30}).heat;
   const palette=(PALETTES[color]||PALETTES.orange).map(hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)));
-  const {travel}=heatmapTraceSamplers(heat),pixels=new Uint8ClampedArray(512*512*4);
+  const {travel}=heatmapTraceSamplers(heat),curve=heatmapStrengthCurve(strengthCurve),pixels=new Uint8ClampedArray(512*512*4);
   const world=2*Math.PI*6378137,step=world/(2**HEATMAP_ZOOM*512);
   for(let row=0;row<512;row++)for(let col=0;col<512;col++) {
-    const value=travel((x*512+col+.5)*step-world/2,world/2-(y*512+row+.5)*step);
+    const value=curve(travel((x*512+col+.5)*step-world/2,world/2-(y*512+row+.5)*step));
     if(!value)continue;
     const pos=value*(palette.length-1),a=Math.min(palette.length-2,Math.floor(pos)),f=pos-a,index=(row*512+col)*4;
     for(let channel=0;channel<3;channel++)pixels[index+channel]=Math.round(palette[a][channel]*(1-f)+palette[a+1][channel]*f);

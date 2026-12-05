@@ -107,6 +107,8 @@ These names always select the current recipe; no version suffix is required. QLD
 
 Readable and Mobile use softer land/contour colours and stronger text halos. Walking trails have dark green strokes and light outlines in both bundled and installed profiles. Maintained Readable and Mobile styles ship with the app, so fresh installs and local previews use the same defaults as the live map. Power lines are thin grey dashes at every display scale. In QLD, opaque water polygons cover waterway skeleton lines inside permanent water bodies while keeping external creek segments and drawing shorelines, roads and bridges above them. QLD point symbols that previously centred icon and text together let their label choose a clear side; the icon remains at its actual location. Existing custom label offsets are respected. NSW uses its own published ordering and collision rules, with larger features and revised water/contour colours. Pre-rendered NSW map sheets cannot be restyled.
 
+In the browser, Automatic keeps the same World Topographic vector source across z6. Below z6 its native overview tiles are unmasked; at z6 and above the server clips them to locations outside the regional maps. Regional layers start at z6. The Globe control flattens gradually before that handoff. The server caches native vector tiles on demand rather than preloading entire zoom levels.
+
 Advanced clients can request `/raster/{profile}/{provider}/{z}/{x}/{y}.png` or `/styles/{profile}/{provider}.json`. `/styles/default/auto.json` combines QLD, NSW and the global fallback in one vector style. Geometry is clipped at regional boundaries; labels from all sources sit above Strava. The global fallback uses Esri World Basemap v2 and World Contours v2, with its built-in hillshade removed. Selected shading is applied once. Legacy provider-specific routes follow the configured default. `/api/providers` lists profiles, aliases, retired-choice visibility and absolute tile templates; `/?profile=mobile&mode=raster` opens the Mobile preview.
 
 ### Optional DEM hillshade
@@ -571,6 +573,92 @@ Additional endpoints:
 - `/api/logs` — restricted management log: the most recent 500 entries, with incremental cursors; memory only, reset on restart.
 - `/tiles_raster/…`, `/tiles_vector/…` — legacy 308 redirects.
 
+## QTopo accounts
+
+Accounts are optional. Enable with ACCOUNTS_ENABLED=1 and set PUBLIC_URL
+to the exact HTTPS origin, or a loopback HTTP URL for local Docker only.
+Map and routing access are unchanged. Sign-in and invitation acceptance
+are under /account/. Set up the owner once from inside the app container:
+
+    node scripts/accounts.js owner-invite your-username
+
+Open the resulting private, single-use link within 30 minutes and set your
+password. After signing in, select **Manage accounts** to see signup requests,
+copy member invitations, cancel outstanding invitations, and disable or reset
+member accounts. Member invitations are single-use and expire in 48 hours.
+Signed-in users can change their password on /account/. A successful change
+signs out all other sessions and cancels outstanding reset links.
+Only the owner sees the dashboard. To recover the owner account, use the same
+command with the existing owner username; ordinary invites cannot reset it.
+
+On Unraid, run the CLI with the same UID/GID as the running app
+(docker exec --user UID:GID CONTAINER ...). Copy invitation links privately.
+Keep DATA_DIR persisted; its private accounts folder contains the database
+and must not be shared.
+
+To email signup requests, set ACCOUNT_SMTP_HOST, ACCOUNT_SMTP_PORT,
+ACCOUNT_SMTP_USER, ACCOUNT_SMTP_PASS, ACCOUNT_SMTP_FROM and
+ACCOUNT_NOTIFICATION_EMAIL in the container environment. The relay must
+support TLS. Use a send-only credential and verified sender. No inbound mail
+port is required. Without a relay, requests still appear in Manage accounts.
+QTopo does not email applicants or approve requests automatically.
+
+Signed-in users can open **Saved** on the map to place named waypoints, edit
+their notes, and show them as pins. In Routing, saved pins can be copied into
+the selected section as independent required stops; edits do not propagate back
+to the pin. Save a drawn, imported or completed proposed route as an account GPX
+snapshot, including any attached required stops; show it on the map or download it
+later. A snapshot does not overwrite a study or change a routing calculation,
+and browser-local study drafts are not migrated. Other members cannot access
+someone’s saved places. The site administrator can inspect and edit them,
+duplicate them to their own Saved list, or publish a separate geometry-only
+demo route without the owner’s private notes. Existing study demos remain
+separate. Password changes do not remove saved places.
+
+
+### Canadian study hydrography
+New Canadian terrain preparations use zoom-12 source tiles for mapped water
+and glaciers. The separate stream and intermittent-water overlays used in
+routing also request zoom 12. Previously verified zoom-16 study revisions
+remain readable. Expansions reuse overlapping pinned source tiles when they
+match the requested source. **Terrain area & source → Refresh tiles** fetches
+fresh source data for that saved area without changing the study's bounds or
+elevation. None of this changes the browsing map zoom or the DEM resolution. Queensland
+routing downloads basemap vector inputs (trails, roads, vegetation, and
+streams) at zoom 14. Queensland browsing basemaps, elevation, and separate
+mapped water-area sources are unchanged.
+
+## Backroad conditions
+
+Map and Routing can show a display-only **Backroad conditions** layer from
+[Service Road Atlas](https://backroadstatus.com/developer/docs/tiles.html).
+Set BACKROAD_STATUS_ENABLED=1 to offer this optional layer. QTopo fetches raw
+vector tiles on demand and caches them for an hour alongside its other map
+resources. The browser draws and styles the tiles from QTopo's own URL;
+there is no browser CORS dependency, bulk download, prefetch, or PNG conversion.
+Gate, bridge, and other road feature symbols use the [Service Road Atlas sprite atlas](https://tiles.backroadstatus.com/sprite/backroadstatus@2x.json), with dot markers as a fallback if it is unavailable.
+The request bounds cover Canada; current upstream map coverage is BC, Alberta, and Yukon.
+Commercial use requires provider permission.
+
+Separate optional layers show Wildlife Act and Land Act vehicle closure
+zones, logging cutblocks, and BC Wildfire Service incidents/perimeters/area
+restrictions. They fetch only the visible area, never change routing costs,
+and retain source links. Use the official rules and bulletins for current
+dates, exceptions, and restrictions. The road popup links to the full bulletin
+and photo history and displays the road tile's notice count when available.
+Backroad weekly imagery requires an eligible signed-in contributor; use the
+separate QTopo satellite controls. Full in-app road bulletins require a
+registered OAuth client and read consent, and are not yet fetched.
+
+Once an operator enables it, the layer still starts off on each page load.
+Turn it on in the map layer panel and zoom in on Canada (road lines from zoom 8,
+gate/bridge/impasse markers from zoom 11). Click for the source's last report
+update and a link to the road, or to the atlas when a feature has no visible
+parent road. Unknown roads are dashed; unknown or unmarked does not mean
+passable. Tiles can lag the source site by up to 24 hours, and individual
+observations may be older. This layer does not affect route calculations,
+raster tiles, or Gaia exports.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -579,6 +667,7 @@ Additional endpoints:
 | ADMIN_ALLOWED_NETWORKS | empty (web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; map, routing and status are public |
 | ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
 | REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
+| BACKROAD_STATUS_ENABLED | 0 | Offer the optional cached backroad conditions layer on Map and Routing (set to 1) |
 | STRAVA_HEATMAP_SOURCES | empty (v19/v20 global sources only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
 | COPERNICUS_INSTANCE_ID | empty (disabled) | CDSE configuration instance UUID for satellite imagery; kept server-side |
 | COPERNICUS_LAYER | TRUE-COLOR | Preferred default configured layer ID; also recognizes TRUE_COLOR, then falls back to the first available layer |
@@ -764,7 +853,11 @@ The bundled NSW style is a snapshot of its published service style, with its sou
 
 Automatic vector and default raster coverage preserves Queensland and NSW land borders from the [ABS ASGS 2021 State and Territory boundary](https://geo.abs.gov.au/arcgis/rest/services/ASGS2021/STE/MapServer/0), including QLD's western step, NSW's southern border and ACT coverage. © Australian Bureau of Statistics, CC BY 4.0. Queensland's offshore coverage follows the existing QTopo `Seas` polygon, keeping its reef coverage and native northern outline below Papua New Guinea. NSW uses a rough 100 km offshore collar within its source footprint. Other states and foreign land remain on the world basemap. These are display masks, not surveyed maritime boundaries. Bundled land, sea and exclusion inputs record their source URLs and checksums; `assets/basemap-regions.geojson` is the combined result. The older shared-border file remains for regional DEM work and legacy relief composition.
 
+Canada’s Automatic coverage uses the [Statistics Canada 2021 digital boundary](https://www150.statcan.gc.ca/n1/pub/92-160-g/92-160-g2021002-eng.htm): the digital province and territory polygons are dissolved, projected to WGS84 and trimmed at the Web Mercator poles. Coastal waters inside this boundary let CBMT draw its own shoreline. Automatic uses one World international border stroke while retaining CBMT province and territory boundaries. This is display coverage only.
+
 World spot heights respect Esri's per-feature `_minzoom` and `_maxzoom` thresholds, including at zooms 9–11. This preserves the publisher's scale hierarchy without changing named peaks or QLD/NSW labels.
+
+Victoria uses the existing Vicmap Colour vectors inside the ABS ASGS 2021 Victorian land boundary, including islands, from z6. Existing offshore ownership and World fallback outside the boundary are unchanged. Explicit Victoria and Automatic Victoria both use Esri World contour lines and contour elevations only; the terrain and routing evidence provider selections do not change. The Victoria land outline comes from the existing ABS exclusions input and is built with GDAL/GEOS in Docker, leaving the editable Queensland/NSW/Canada coverage file untouched.
 
 The normalized clipping masks are prebuilt in `assets/basemap-region-masks.json.gz` to keep first-request work small. Shared arcs provide overview detail through zooms 5, 8 and 11, with exact source geometry from zoom 12. Every provider uses the same display-zoom tier, including overzoomed NSW tiles, so the simplifications do not open seams. After changing the land or offshore inputs, run `python3 scripts/build-offshore-regions.py` (requires GDAL/GEOS), then `node scripts/build-region-masks.js`, and commit the source and derived assets; the latter script's `--check` verifies the derived mask. `scripts/extract-qld-seas.js` reproduces the native sea input from nine cached zoom-5 QTopo tiles without network access. Runtime loading checks its schema and source checksum and reports an explicit rebuild instruction if they disagree.
 

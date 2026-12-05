@@ -400,6 +400,20 @@ test('coverage planning uses original ranges, validates waypoints and retains wa
   assert.throws(()=>coverageRequest(request,snapshot),/checksum/);
 });
 
+test('manual water refresh queues a new revision without changing the prepared extent or DEM',async t=>{
+  const root=await directory(t),c=await terrainFixture(root,'wet',{water:true}),snapshot={case:c,directory:path.join(root,c.id)};
+  const request={caseId:c.id,segments:[{start:0,end:1,waypoints:[]}]};
+  const ready=coverageRequest(request,snapshot),refresh=coverageRequest({...request,refreshSources:true},snapshot);
+  assert.equal(ready.ready,true);assert.equal(refresh.ready,false);
+  assert.notEqual(ready.fingerprint,refresh.fingerprint);
+  assert.deepEqual(refresh.request.bounds,c.bounds);assert.equal(refresh.request.refreshSources,true);
+  assert.equal(coverageRequest({...request,refreshSources:false},snapshot).fingerprint,ready.fingerprint);
+  assert.throws(()=>coverageRequest({...request,refreshSources:'yes'},snapshot),/true or false/);
+  assert.throws(()=>coverageRequest({...request,refreshSources:true,bounds:c.bounds},snapshot),/Save terrain area/);
+  assert.throws(()=>coverageRequest({...request,refreshSources:true,demSource:'mapterhorn'},snapshot),/Save terrain area/);
+  await fs.access(path.join(snapshot.directory,'water.geojson'));
+});
+
 test('Canadian terrain cannot reuse legacy BC water proof in Alberta',async t=>{
   const root=await directory(t),c=await terrainFixture(root,'canada',{kind:'endpoints',water:true}),dir=path.join(root,c.id);
   const x=6378137*-115.57*Math.PI/180,y=6378137*Math.asinh(Math.tan(51.18*Math.PI/180));
@@ -422,7 +436,7 @@ test('Canadian terrain cannot reuse legacy BC water proof in Alberta',async t=>{
   c.water.coverageBounds=c.bounds;
   c.water.jurisdiction.queryBounds=[-115.58,51.17,-115.56,51.19];
   assert.equal(coverageRequest(request,snapshot).ready,false,'whole terrain extent needs provincial proof');
-  const {planTiles}=require('../scripts/canada-water-tiles'),sha='a'.repeat(64),plan=planTiles(c.bounds,1,sha);
+  const {planTiles}=require('../scripts/canada-water-tiles'),sha='a'.repeat(64),plan=planTiles(c.bounds,1,sha,16);
   c.water.featureCount=0;c.water.tileCoverage={complete:true,plan,index:{bytes:100,sha256:sha},
     tiles:plan.tiles.map(t=>({id:t.id,complete:true,bytes:100,sha256:sha,featureCount:0,vertexCount:0,sourceExtents:{}}))};
   assert.equal(coverageRequest(request,snapshot).ready,true,'complete decoded-empty CBMT tiles establish shared coverage');
@@ -771,4 +785,65 @@ test('local API persists and publishes studies without exposing originals or all
   assert.equal((await request('/data/manifest.json')).json().cases.length,1);
   assert.equal((await request(`/api/studies/${job.id}`)).json().state,'error');
   assert.equal((await request(`/data/${job.id}/hillshade.png`)).status,404,'failed publication must not leave partially registered files');
+});
+
+test('a whole saved study is a durable, private, independently editable copy of a prepared shared study',async t=>{
+  const root=await directory(t),base=path.join(root,'base'),studiesDir=path.join(root,'jobs'),vendorDir=path.join(root,'vendor'),accountDir=path.join(root,'account-data');
+  await fs.mkdir(base);await fs.mkdir(vendorDir);
+  const c=await terrainFixture(base,'demo',{kind:'endpoints',water:true});
+  const datasetId='f'.repeat(64);
+  await fs.writeFile(path.join(base,'manifest.json'),JSON.stringify({version:2,datasetId,cases:[c]}));
+  for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendorDir,name),'fixture');
+  const {createAccounts}=require('../lib/accounts'),{createAccountHttp}=require('../lib/account-http');
+  const {createReviewHandler}=require('../scripts/route-review-server');
+  const express=require('express'),seed=createAccounts(accountDir);
+  const alice=await seed.accept(seed.invite('alice'),'local test password only'),bob=await seed.accept(seed.invite('bob'),'local test password only');
+  seed.close();
+  const app=express(),server=await new Promise(resolve=>{const l=app.listen(0,'127.0.0.1',()=>resolve(l));});
+  const origin='http://127.0.0.1:'+server.address().port;
+  const api=createAccountHttp({dataDir:accountDir,publicUrl:origin},{studies:()=>review});
+  const opts={dataDir:base,studiesDir,vendorDir,minFreeBytes:0,statfs:ampleDisk,embedded:true,studyIdentity:api.studyIdentity};
+  let review=createReviewHandler(opts);
+  app.use('/api/account',api.router);app.use('/routing',(req,res)=>review.handle(req,res));
+  t.after(async()=>{review.close();api.close();server.closeAllConnections();await new Promise(r=>server.close(r));});
+  const get=(url,user)=>fetch(origin+url,{headers:user?{Cookie:'qtopo_local_session='+user.token}:{}});
+  const post=(url,user,value)=>fetch(origin+url,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'qtopo_local_session='+user.token},body:JSON.stringify(value)});
+  const {emptyReview}=await import('../tools/route-review/core.mjs');
+  const original=emptyReview({version:2,datasetId,cases:[c]}),entry=original.cases.demo;
+  entry.recordedNotes='private notes';
+  entry.segments[0].name='Private alternative';
+  entry.segments[0].waypoints.push({id:'stop',name:'Waypoint 1',point:c.endpoints.start});
+  const profilePath='/api/account/routing-profiles';
+  const profile={id:'test',name:'Alice only',settings:original.routing};
+  assert.deepEqual(await (await get(profilePath,alice)).json(),{profiles:[],revision:0});
+  assert.equal((await post(profilePath,alice,{profiles:[profile],revision:0})).status,200);
+  assert.equal((await post(profilePath,alice,{profiles:[],revision:0})).status,409);
+  assert.deepEqual(await (await get(profilePath,bob)).json(),{profiles:[],revision:0});
+  assert.equal((await get(profilePath)).status,401);
+  assert.equal((await (await get(profilePath,alice)).json()).profiles[0].name,profile.name);
+  const input={caseId:'demo',name:'My editable study',snapshot:{entry,routing:{...original.routing,latticeSpacingMetres:8},view:{selected:'section:endpoint-route'}}};
+  const saved=await post('/api/account/studies/save',alice,input);
+  assert.equal(saved.status,200);
+  const {item}=await saved.json();assert.notEqual(item.caseId,'demo');
+  const manifest=async user=>(await(await get('/routing/data/manifest.json',user)).json()).cases.map(x=>x.id);
+  assert.deepEqual(await manifest(),['demo']);assert.deepEqual(await manifest(bob),['demo']);
+  assert.deepEqual(await manifest(alice),['demo',item.caseId]);
+  const asset='/routing/data/'+item.caseId+'/elevation.f32';
+  assert.equal((await get(asset,alice)).status,200);assert.equal((await get(asset,bob)).status,404);
+  assert.equal((await get('/routing/api/studies/'+item.caseId,bob)).status,404);
+  assert.equal((await post('/routing/api/studies/delete',bob,{caseId:item.caseId})).status,404);
+  const endpoint='/api/account/studies/'+item.id;
+  assert.equal((await get(endpoint)).status,401);assert.equal((await get(endpoint,bob)).status,404);
+  assert.deepEqual((await(await get('/api/account/studies',bob)).json()).items,[]);
+  const view=(await(await get(endpoint,alice)).json()).item;
+  assert.equal(view.snapshot.entry.recordedNotes,'private notes');
+  assert.equal(view.snapshot.entry.segments[0].waypoints.length,1);
+  assert.equal(view.snapshot.routing.latticeSpacingMetres,8);
+  const update={...input,id:item.id,caseId:item.caseId,expectedUpdated:item.updated,snapshot:{...input.snapshot,entry:{...entry,recordedNotes:'edited from another browser'}}};
+  assert.equal((await post('/api/account/studies/save',alice,update)).status,200);
+  assert.equal((await post('/api/account/studies/save',alice,update)).status,409);
+  review.close();review=createReviewHandler(opts);
+  assert.deepEqual(await manifest(bob),['demo']);
+  assert.deepEqual(await manifest(alice),['demo',item.caseId]);
+  assert.equal((await(await get(endpoint,alice)).json()).item.snapshot.entry.recordedNotes,'edited from another browser');
 });

@@ -1,0 +1,32 @@
+.account-content{max-width:860px}
+#account-notice{min-height:1.5em;color:#315846}
+#account-notice[data-error=true]{color:#9a3228}
+#guest:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:start}
+details{grid-column:1/-1}summary{cursor:pointer;font-weight:650}form{display:grid;gap:.8rem;margin-top:1rem}
+label{display:grid;gap:.3rem;font-weight:600}input{font:inherit;font-weight:400;border:1px solid #a9bcb0;border-radius:.35rem;padding:.55rem;width:100%}
+button{justify-self:start;border:0;background:#285840;color:white;border-radius:.4rem;padding:.65rem .9rem;font:inherit;font-weight:650;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}main a{color:#285840}a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #6695ab;outline-offset:3px}
+@media(max-width:580px){#guest:not([hidden]){grid-template-columns:1fr}}
+
+#change-password{margin-top:1rem}#admin{margin-top:1rem}.admin-heading,.account-row,.account-actions{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+.admin-heading,.account-row{justify-content:space-between}.admin-heading h2{margin:0}
+.admin-status:empty{display:none}.admin-status[data-error=true]{color:#9a3228}
+#new-invite{background:#edf6ef;padding:.9rem;border-radius:.5rem;margin-top:1rem}
+.account-list{list-style:none;padding:0;margin:0}.account-list li{padding:.65rem 0;border-bottom:1px solid #e0e9e2}
+.account-person{min-width:0;overflow-wrap:anywhere}.account-person small{display:block;color:#466454}
+button.secondary{background:#e7eee8;color:#244b38}button.danger{background:#f8e9e7;color:#892d23}
+.manual-invite{grid-template-columns:minmax(0,1fr) auto;align-items:end}
+@media(max-width:480px){.manual-invite{grid-template-columns:1fr}}
+
+#admin-library-tools{margin-top:1rem}#admin-library-tools summary{margin-bottom:.8rem}
+#admin-library-tools form:not([hidden]){display:grid;border:1px solid #bacbc1;border-radius:.5rem;padding:1rem}
+#admin-library-tools h4{margin-bottom:.45rem}#admin-library-tools form h4{margin:0}
+#admin-library-tools select,#admin-library-tools textarea{width:100%;padding:.5rem;font:inherit}
+.admin-library-description{color:#385447;font-size:.9rem}
+
+.account-role:not([hidden]){display:inline-block;margin:0;padding:.2rem .65rem;border-radius:1rem;background:#e1eee6;color:#194732;font-size:.85rem;font-weight:700}
+
+#admin-track-preview:not([hidden]){margin:1rem 0;padding:.85rem;border:1px solid #bacbc1;border-radius:.5rem}
+#admin-track-preview figcaption{font-weight:700;margin-bottom:.4rem;overflow-wrap:anywhere}
+#admin-track-outline{width:100%;height:auto;display:block;background:#f2f8f4;border-radius:.35rem}
+#admin-track-outline polyline{fill:none;stroke:#386c50;stroke-width:3;stroke-linejoin:round;stroke-linecap:round}

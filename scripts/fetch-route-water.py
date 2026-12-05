@@ -60,11 +60,11 @@ CANADA_BOUNDS = [-139,48,-110,60]
 QLD_BOUNDS = [138,-29.5,155,-9]
 NSW_BOUNDS = [140.9,-37.6,154,-28.15]
 CBMT_PROVIDER = 'canada-cbmt-water'
-CBMT_RECIPE = 'cbmt-inland-z16-v1'
 CBMT_URL = 'https://tiles.arcgis.com/tiles/HsjBaDykC1mjhXz9/arcgis/rest/services/CBMT_CBCT_3857_V_OSM/VectorTileServer'
 CBMT_INDEX = CBMT_URL+'/tilemap?f=json'
 CBMT_TOOL = Path(__file__).with_name('canada-water-tiles.js')
-GLACIER_RECIPE = 'cbmt-glaciers-z16-v1'
+GLACIER_RECIPE = 'cbmt-glaciers-z12-v1'
+GLACIER_RECIPES = {12: GLACIER_RECIPE, 16: 'cbmt-glaciers-z16-v1'}
 GLACIER_LAYERS = ['Glaciers/(9-24)']
 AB_WATER_TYPES = ['CANAL-MAJ','DUGOUT','LAKE-PER','OXBOW-PER','RESERVOIR','RIV-MAJ']
 JURISDICTIONS = {
@@ -213,11 +213,14 @@ class RegionalClient:
         self.max_requests=MAX_REQUESTS
         self.downloaded,self.reused,self.requests,self.started = 0,0,[],time.monotonic()
         self.lock=threading.RLock(); self.reserved=0; self.active=0; self.completed=0; self.total=0; self.last_report=0
-        self.unit='layers'; self.chunks=[]
+        self.unit='layers'; self.chunks=[]; self.ledger_seconds=0
         self.source_pool=pool_for_environment()
 
     def _save(self):
-        atomic_json(self.directory/'requests.json',{'downloadedBytes':self.downloaded,'reusedBytes':self.reused,'requests':self.requests})
+        start=time.monotonic()
+        atomic_json(self.directory/'requests.json',{'downloadedBytes':self.downloaded,'reusedBytes':self.reused,
+            'previousLedgerWriteMs':round(self.ledger_seconds*1000),'requests':self.requests})
+        self.ledger_seconds+=time.monotonic()-start
 
     def report(self,force=False):
         with self.lock:
@@ -282,6 +285,54 @@ class RegionalClient:
                 if target:target.unlink(missing_ok=True)
                 return None
 
+    def reuse_pinned_tile(self,tile,pinned):
+        """Use exact published bytes from this study, independent of display TTL."""
+        entry=pinned.get(tile['url'])
+        if not entry:return None
+        proof,candidate=entry
+        identity={'kind':'basemap-source','url':tile['url']}
+        shared=self.source_pool.describe(identity) if self.source_pool else None
+        # Shared aliases may now describe newer content. The subject study
+        # owns the previous checksum; use its file or the object of that hash.
+        candidates=([candidate] if candidate else [])+(
+            [self.source_pool.root/'objects'/(proof['sha256']+'.blob')] if self.source_pool else [])
+        for source in candidates:
+            target=None;ledger_started=False
+            try:
+                before=source.lstat()
+                if (not stat.S_ISREG(before.st_mode) or before.st_size!=proof['bytes']
+                        or common.sha(source)!=proof['sha256']):
+                    continue
+                with self.lock:
+                    if len(self.requests)>=self.max_requests or self.downloaded+self.reused+self.reserved+before.st_size>MAX_DOWNLOAD_BYTES:
+                        raise WaterError('Water inputs exceeded their bounded size/request limit')
+                    self.guard(0)
+                    target=self.directory/f'response-{len(self.requests):04d}.bin'
+                    try:
+                        os.link(source,target,follow_symlinks=False)
+                    except OSError:
+                        self.guard(before.st_size)
+                        shutil.copyfile(source,target,follow_symlinks=False)
+                    retained=target.lstat()
+                    if not stat.S_ISREG(retained.st_mode) or retained.st_size!=before.st_size:
+                        raise OSError('Pinned study water input changed')
+                    if (retained.st_dev,retained.st_ino)!=(before.st_dev,before.st_ino):
+                        try:checked_retained_file(self.directory,{**proof,'file':target.name})
+                        except WaterError as error:raise OSError('Pinned study water copy changed') from error
+                    elif (retained.st_mtime_ns,retained.st_size)!=(before.st_mtime_ns,before.st_size):
+                        raise OSError('Pinned study water input changed')
+                    acquired=shared['createdAt'] if shared and shared['sha256']==proof['sha256'] else 0
+                    ledger_started=True
+                    self.requests.append({'url':tile['url'],'retrievedAt':now(),'bytes':proof['bytes'],
+                        'complete':True,'file':target.name,'sha256':proof['sha256'],'cache':'pinned-study-source',
+                        'sourceModifiedAt':acquired})
+                    self.reused+=proof['bytes'];self._save()
+                    return target
+            except OSError:
+                if ledger_started:raise
+                if target:target.unlink(missing_ok=True)
+        return None
+
     def get(self,url,params=None,*,binary=False):
         last=None
         for attempt in range(RETRIES):
@@ -303,41 +354,48 @@ class RegionalClient:
             headers={'Accept-Encoding':'identity','User-Agent':'qtopo-route-water/1'}
             if not binary:headers['Cache-Control']='no-cache'
             request=urllib.request.Request(complete_url,headers=headers)
+            call_start=time.monotonic();reads=0;writes=0
             try:
-                with urllib.request.urlopen(request,timeout=30) as response,path.open('wb') as stream:
-                    encoding=response.headers.get('Content-Encoding','identity').lower()
-                    if response.status!=200 or encoding not in (('identity','gzip') if binary else ('identity',)):
-                        raise WaterError('Water service returned an unsupported response')
-                    record.update(encoding=encoding,etag=response.headers.get('ETag'),lastModified=response.headers.get('Last-Modified'))
-                    length=response.headers.get('Content-Length')
-                    if length is not None:
-                        if not re.fullmatch(r'\d+',length) or int(length)>remaining:
-                            raise WaterError('Water response exceeds the bounded response size')
-                        length=int(length)
-                    deadline=time.monotonic()+45
-                    while length is None or record['bytes']<length:
-                        if time.monotonic()>deadline:
-                            raise TimeoutError('Water response deadline exceeded')
-                        available=remaining-record['bytes']
-                        if available<=0:
-                            raise WaterError('Water response reached its limit without a verified end')
-                        data=response.read(min(65536,available,length-record['bytes'] if length is not None else available))
-                        if not data:
-                            if length is not None and record['bytes']!=length:
-                                raise OSError('Truncated water response body')
-                            break
-                        stream.write(data)
-                        with self.lock:
-                            record['bytes']+=len(data); self.downloaded+=len(data); self.reserved-=len(data)
-                        self.report()
+                with urllib.request.urlopen(request,timeout=30) as response:
+                    record['headersMs']=round((time.monotonic()-call_start)*1000)
+                    with path.open('wb') as stream:
+                        encoding=response.headers.get('Content-Encoding','identity').lower()
+                        if response.status!=200 or encoding not in (('identity','gzip') if binary else ('identity',)):
+                            raise WaterError('Water service returned an unsupported response')
+                        record.update(encoding=encoding,etag=response.headers.get('ETag'),lastModified=response.headers.get('Last-Modified'))
+                        length=response.headers.get('Content-Length')
+                        if length is not None:
+                            if not re.fullmatch(r'\d+',length) or int(length)>remaining:
+                                raise WaterError('Water response exceeds the bounded response size')
+                            length=int(length)
+                        deadline=time.monotonic()+45
+                        while length is None or record['bytes']<length:
+                            if time.monotonic()>deadline:
+                                raise TimeoutError('Water response deadline exceeded')
+                            available=remaining-record['bytes']
+                            if available<=0:
+                                raise WaterError('Water response reached its limit without a verified end')
+                            begin=time.monotonic()
+                            data=response.read(min(65536,available,length-record['bytes'] if length is not None else available))
+                            reads+=time.monotonic()-begin
+                            if not data:
+                                if length is not None and record['bytes']!=length:
+                                    raise OSError('Truncated water response body')
+                                break
+                            begin=time.monotonic();stream.write(data);writes+=time.monotonic()-begin
+                            with self.lock:
+                                record['bytes']+=len(data); self.downloaded+=len(data); self.reserved-=len(data)
+                            self.report()
                 value=path if binary else json.loads(path.read_text())
                 if not binary and (not isinstance(value,dict) or value.get('error') or value.get('remark') or value.get('exceededTransferLimit')):
                     raise WaterError('Water query returned an error or truncated result: '+str(value.get('error') or value.get('remark') or 'transfer limit'))
                 with self.lock:
-                    record.update(complete=True,sha256=common.sha(path)); self._save()
+                    record.update(complete=True,sha256=common.sha(path),bodyReadMs=round(reads*1000),
+                        fileWriteMs=round(writes*1000),elapsedMs=round((time.monotonic()-call_start)*1000));self._save()
                 return value
             except (OSError,urllib.error.URLError,ValueError) as error:
-                last=error; record['error']=str(error)
+                last=error;record.update(error=str(error),bodyReadMs=round(reads*1000),
+                    fileWriteMs=round(writes*1000),elapsedMs=round((time.monotonic()-call_start)*1000))
                 if path.is_file():
                     record['sha256']=common.sha(path)
                 with self.lock: self._save()
@@ -667,13 +725,38 @@ def map_cache_paths(tile=None):
     return path,ttl
 
 
-def fetch_cbmt_cache(bounds,cache_dir,progress,guard):
+def study_pinned_water(case,owner_cache=None):
+    """Only native inputs covered by the active study's published proof."""
+    previous=case.get('water',{}) if isinstance(case,dict) else {}
+    bounds=case.get('bounds') if isinstance(case,dict) else None
+    if not bounds or 'tileCoverage' not in previous or not checked_canadian_water(previous,bounds):
+        return {}
+    proof=previous['tileCoverage'];plan=proof['plan']
+    # The owner cache is optional for legacy packs. Wrong-basename or linked
+    # query directories and incomplete metadata never become reuse candidates.
+    directory=None
+    if owner_cache and owner_cache.is_dir() and not owner_cache.is_symlink():
+        for metadata in sorted(owner_cache.glob('query-*/metadata.json'),reverse=True):
+            try:
+                if (metadata.is_symlink() or metadata.parent.is_symlink() or not metadata.is_file()
+                        or metadata.stat().st_size>16*MIB or not re.fullmatch(r'query-[a-f0-9]{32}',metadata.parent.name)):
+                    continue
+                saved=json.loads(metadata.read_text())
+                if saved.get('provider')==CBMT_PROVIDER and saved.get('completeQuery') is True and saved.get('tileCoverage')==proof:
+                    directory=metadata.parent;break
+            except (OSError,ValueError,TypeError):
+                continue
+    exact={tile['id']:tile for tile in proof['tiles']}
+    return {tile['url']:(exact[tile['id']],directory/tile['file'] if directory else None) for tile in plan['tiles']}
+
+
+def fetch_cbmt_cache(bounds,cache_dir,progress,guard,*,pinned=None,refresh=False):
     directory=cache_dir/('query-'+uuid.uuid4().hex);directory.mkdir()
     client=RegionalClient(directory,guard,progress)
     client.unit='tiles'
     try:
         path,ttl=map_cache_paths()
-        index=client.reuse_binary(path,CBMT_INDEX,ttl) or client.get(CBMT_INDEX,binary=True)
+        index=(None if refresh else client.reuse_binary(path,CBMT_INDEX,ttl)) or client.get(CBMT_INDEX,binary=True)
         guard(index.stat().st_size)
         shutil.copyfile(index,directory/'index.json')
         plan=cbmt_command('plan','--index',directory/'index.json','--bounds',json.dumps(bounds))
@@ -687,13 +770,17 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard):
         def fetch_tile(index,tile):
             try:
                 cached,ttl=map_cache_paths(tile)
-                path=client.reuse_binary(cached,tile['url'],ttl)
+                path=None if refresh else client.reuse_pinned_tile(tile,pinned or {}) or client.reuse_binary(cached,tile['url'],ttl)
                 if path is None:
                     with client.lock:client.chunks[index]['state']='downloading'
                     client.report(True);path=client.get(tile['url'],binary=True)
                 with client.lock:
                     guard(path.stat().st_size+client.reserved)
-                    shutil.copyfile(path,directory/tile['file'])
+                    target=directory/tile['file']
+                    try:
+                        os.link(path,target,follow_symlinks=False)
+                    except OSError:
+                        shutil.copyfile(path,target)
                     client.completed+=1;client.chunks[index]['state']='ready'
                 client.report(True)
             except Exception:
@@ -716,6 +803,7 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard):
         if not checked_tile_coverage(coverage,bounds):raise WaterError('Incomplete Canadian basemap water proof')
         guard(raw.stat().st_size*6+MIB)
         count,vertices=assemble_cbmt(plan,raw,directory/'water.geojson')
+        zoom=plan['requestedZoom']
         meta={'cacheVersion':CACHE_VERSION,'provider':CBMT_PROVIDER,'completeQuery':True,'retrievedAt':now(),
             'title':'Canada Topographic (CBMT) — mapped inland water','url':CBMT_URL,
             'metadataUrl':'https://open.canada.ca/data/en/dataset/7dd22445-fa7f-49f4-ae9a-2cf70af8f875',
@@ -725,8 +813,8 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard):
             'sourceFeatureCount':decoded['featureCount'],'sha256':common.sha(directory/'water.geojson'),
             'tileCoverage':coverage,'layers':[],'responses':client.requests,'downloadedBytes':client.downloaded,'reusedBytes':client.reused,
             'sourceGeometry':{'file':raw.name,'bytes':raw.stat().st_size,'sha256':common.sha(raw)},
-            'limitations':LIMITATIONS+'The same permanent inland-water polygon classes displayed by CBMT at zoom 16, including liquid-waste areas and water inside island holes. Intermittent water, line-only streams, wetlands, glaciers and background/ocean fills are excluded. A complete published tile with no selected inland-water polygon is not proof of dry land.',
-            'processing':'Every requested zoom-16 cell resolves through the retained official sparse tile index; all native parent tiles are fetched, checksummed and decoded. Original water rings are topology-checked, clipped to their native tile footprint and study extent, and unioned with GEOS. Island holes retained. No simplification, inferred water, rasterization or geometry repair.'}
+            'limitations':LIMITATIONS+f'The permanent inland-water polygon classes displayed by CBMT at requested zoom {zoom}, including liquid-waste areas and water inside island holes. Intermittent water, line-only streams, wetlands, glaciers and background/ocean fills are excluded. Native source detail can omit small features; a complete published tile with no selected inland-water polygon is not proof of dry land.',
+            'processing':f'Every requested zoom-{zoom} cell resolves through the retained official sparse tile index; all native parent tiles are fetched, checksummed and decoded. Original water rings are topology-checked, clipped to their native tile footprint and study extent, and unioned with GEOS. Island holes retained. No simplification, inferred water, rasterization or geometry repair.'}
         atomic_json(directory/'metadata.json',meta)
         if client.source_pool:
             # Publish only after the native index/tiles have passed complete
@@ -747,8 +835,8 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard):
         atomic_json(directory/'error.json',{'state':'error','message':str(error),'downloadedBytes':client.downloaded,'retrievedAt':now()});raise
 
 
-def fetch_cache(bounds,provider_id,cache_dir,progress,guard):
-    if provider_id==CBMT_PROVIDER:return fetch_cbmt_cache(bounds,cache_dir,progress,guard)
+def fetch_cache(bounds,provider_id,cache_dir,progress,guard,*,pinned=None,refresh=False):
+    if provider_id==CBMT_PROVIDER:return fetch_cbmt_cache(bounds,cache_dir,progress,guard,pinned=pinned,refresh=refresh)
     directory=cache_dir/('query-'+uuid.uuid4().hex); directory.mkdir()
     client=RegionalClient(directory,guard,progress)
     try:
@@ -799,24 +887,29 @@ def ready_tile_progress(meta):
             **({'completed':len(tiles),'total':len(tiles),'unit':'tiles','activeDownloads':0} if tiles else {})}
 
 
-def cached_or_fetch(bounds,provider_id,cache_dir,progress,guard):
+def cached_or_fetch(bounds,provider_id,cache_dir,progress,guard,*,pinned=None,refresh=False,required_proof=None):
+    if refresh:return fetch_cache(bounds,provider_id,cache_dir,progress,guard,refresh=True)
     candidates=[]
     for file in cache_dir.glob('query-*/metadata.json'):
         try:
             if file.is_symlink() or file.parent.is_symlink():
                 continue
             meta=cache_metadata(file.parent,bounds,provider_id)
+            if required_proof is not None and meta.get('tileCoverage')!=required_proof:continue
             b=meta['coverageBounds']; candidates.append(((b[2]-b[0])*(b[3]-b[1]),file.parent,meta))
         except (ValueError,OSError,KeyError,TypeError):
             continue
     if candidates:
         _,source,meta=min(candidates,key=lambda item:item[0])
-        progress('water','Reusing complete cached water coverage…',downloadedBytes=0,**ready_tile_progress(meta))
+        progress('water','Reusing cached basemap tiles…',downloadedBytes=0,**ready_tile_progress(meta))
         return source,meta
+    if required_proof is not None:raise WaterError('Extracted glacier inputs could not be matched to the checked basemap tiles')
+    # Keep the existing no-option API for non-study callers and test fixtures.
+    if pinned:return fetch_cache(bounds,provider_id,cache_dir,progress,guard,pinned=pinned)
     return fetch_cache(bounds,provider_id,cache_dir,progress,guard)
 
 
-def preflight_canadian_water(bounds,cache_dir,progress=None,guard=None):
+def preflight_canadian_water(bounds,cache_dir,progress=None,guard=None,*,pinned=None):
     """Cache complete checked barriers before downloading a Canadian DEM.
 
     Call with outward-rounded terrain bounds. The later ensure_water call can
@@ -830,10 +923,10 @@ def preflight_canadian_water(bounds,cache_dir,progress=None,guard=None):
     if cache_dir.is_symlink():raise WaterError('Unexpected water-cache link')
     cache_dir.mkdir(parents=True,exist_ok=True)
     guard=guard or default_guard(cache_dir);guard()
-    return cached_or_fetch(bounds,CBMT_PROVIDER,cache_dir,progress or (lambda *a,**kw:None),guard)[1]
+    return cached_or_fetch(bounds,CBMT_PROVIDER,cache_dir,progress or (lambda *a,**kw:None),guard,**({'pinned':pinned} if pinned else {}))[1]
 
 
-def ensure_water(case,case_dir,cache_dir,progress=None,guard=None):
+def ensure_water(case,case_dir,cache_dir,progress=None,guard=None,*,pinned=None,refresh=False):
     """Return a new case with a checked water asset; raise on unknown coverage."""
     case_dir,cache_dir=Path(case_dir),Path(cache_dir)
     bounds=valid_bounds(case['bounds'])
@@ -861,7 +954,7 @@ def ensure_water(case,case_dir,cache_dir,progress=None,guard=None):
         # Discard only that reuse candidate; acquisition errors still escape.
         existing_bounds=None
     canadian=contains(CANADA_BOUNDS,bounds)
-    if (existing_bounds and contains(existing_bounds,bounds) and
+    if (not refresh and existing_bounds and contains(existing_bounds,bounds) and
             (not canadian or checked_canadian_water(existing,existing_bounds))):
         path=case_dir/'water.geojson'; proof=case.get('files',{}).get('water.geojson',{})
         layers=existing.get('queryLayers',[])
@@ -877,11 +970,11 @@ def ensure_water(case,case_dir,cache_dir,progress=None,guard=None):
             if len(collection['features'])!=existing.get('featureCount'):
                 raise WaterError('Existing mapped water feature count does not match its provenance')
             if existing['coverageBounds']==bounds:
-                progress('water','Reusing verified prepared water polygons…',downloadedBytes=0,**ready_tile_progress(existing))
+                progress('water','Reusing verified basemap data…',downloadedBytes=0,**ready_tile_progress(existing))
                 result=copy.deepcopy(case);result.pop('waterCoverage',None)
                 return result
     provider_id=provider_for(case)
-    source,meta=cached_or_fetch(bounds,provider_id,cache_dir,progress,guard)
+    source,meta=cached_or_fetch(bounds,provider_id,cache_dir,progress,guard,**({'refresh':True} if refresh else {'pinned':pinned} if pinned else {}))
     guard((source/'water.geojson').stat().st_size*4+MIB)
     with tempfile.TemporaryDirectory(prefix='.water-publish-',dir=case_dir) as temporary:
         output=Path(temporary)/'water.geojson'
@@ -907,11 +1000,12 @@ def ensure_water(case,case_dir,cache_dir,progress=None,guard=None):
 def checked_glacier_coverage(meta,bounds):
     """Glaciers use the same complete raw tiles, but a separate layer recipe."""
     try:
-        if (meta.get('recipe')!=GLACIER_RECIPE or meta.get('sourceLayers')!=GLACIER_LAYERS or
-                meta.get('completeQuery') is not True or not contains(valid_bounds(meta.get('coverageBounds')),bounds) or
-                not checked_tile_coverage(meta.get('tileCoverage'),bounds)):
+        coverage=meta.get('tileCoverage')
+        if (meta.get('sourceLayers')!=GLACIER_LAYERS or meta.get('completeQuery') is not True or
+                not contains(valid_bounds(meta.get('coverageBounds')),bounds) or not checked_tile_coverage(coverage,bounds)):
             return False
-        water_tiles={tile['id']:tile for tile in meta['tileCoverage']['tiles']}
+        if meta.get('recipe')!=GLACIER_RECIPES[coverage['plan']['requestedZoom']]:return False
+        water_tiles={tile['id']:tile for tile in coverage['tiles']}
         decoded=meta['decodedTiles']
         if (type(meta.get('sourceFeatureCount')) is not int or not 0<=meta['sourceFeatureCount']<=MAX_SOURCE_FEATURES or
                 len(decoded)!=len(water_tiles) or {tile['id'] for tile in decoded}!=set(water_tiles)):return False
@@ -954,22 +1048,24 @@ def cached_glaciers(directory,water_meta,bounds,progress,guard):
     decoded=cbmt_command('glaciers','--plan',directory/'plan.json','--tiles-dir',directory,'--output',raw)
     output=directory/'glaciers.geojson'
     guard(raw.stat().st_size*6+MIB)
-    count,vertices=assemble_cbmt(water_meta['tileCoverage']['plan'],raw,output)
+    plan=water_meta['tileCoverage']['plan']
+    count,vertices=assemble_cbmt(plan,raw,output)
+    recipe=GLACIER_RECIPES[plan['requestedZoom']]
     meta={key:water_meta[key] for key in ('url','metadataUrl','licence','copyright','retrievedAt','coverageBounds','queryBounds','tileCoverage')}
-    meta.update(title='Canada Topographic (CBMT) — mapped glacier outlines',recipe=GLACIER_RECIPE,
+    meta.update(title='Canada Topographic (CBMT) — mapped glacier outlines',recipe=recipe,
         sourceLayers=GLACIER_LAYERS,completeQuery=True,decodedTiles=decoded['tiles'],
         sourceFeatureCount=decoded['featureCount'],featureCount=count,vertexCount=vertices,
         sourceGeometry={'file':raw.name,'bytes':raw.stat().st_size,'sha256':common.sha(raw)},
         geometry={'file':output.name,'bytes':output.stat().st_size,'sha256':common.sha(output)},
         limitations='Published glacier polygons only; not a current ice survey or a measure of passability. Snowfields and line-only features are not inferred. Empty coverage means no glacier polygons in these published layers, not proof of ice-free ground.',
         processing='Glacier outlines decoded separately from the same fully checked CBMT tiles as water, clipped to native tile footprints and study bounds, then unioned without simplification or geometry repair. Retained for future routing use; no water barrier or routing penalty is assigned.')
-    if decoded.get('recipe')!=GLACIER_RECIPE or not checked_glacier_coverage(meta,bounds):
+    if decoded.get('recipe')!=recipe or not checked_glacier_coverage(meta,bounds):
         raise WaterError('Incomplete Canadian glacier coverage proof')
     atomic_json(metadata,meta)
     return meta
 
 
-def ensure_glaciers(case,case_dir,cache_dir,progress=None,guard=None):
+def ensure_glaciers(case,case_dir,cache_dir,progress=None,guard=None,*,refresh=False):
     """Publish independent glacier outlines without changing water barriers."""
     bounds=valid_bounds(case['bounds'])
     if not contains(CANADA_BOUNDS,bounds):return case
@@ -981,7 +1077,7 @@ def ensure_glaciers(case,case_dir,cache_dir,progress=None,guard=None):
     guard=guard or default_guard(cache_dir);guard()
     existing=case.get('glaciers',{})
     source=None
-    if isinstance(existing,dict) and existing.get('file')=='glaciers.geojson' and checked_glacier_coverage(existing,bounds):
+    if not refresh and isinstance(existing,dict) and existing.get('file')=='glaciers.geojson' and checked_glacier_coverage(existing,bounds):
         try:
             checked_retained_file(case_dir,{**case.get('files',{}).get('glaciers.geojson',{}),'file':'glaciers.geojson'})
             collection=json.loads((case_dir/'glaciers.geojson').read_text());validate_collection(collection,MAX_OUTPUT_VERTICES)
@@ -993,7 +1089,10 @@ def ensure_glaciers(case,case_dir,cache_dir,progress=None,guard=None):
         except (ValueError,OSError):
             pass
     if source is None:
-        directory,water_meta=cached_or_fetch(bounds,CBMT_PROVIDER,cache_dir,progress,guard)
+        required_proof=case.get('water',{}).get('tileCoverage') if refresh else None
+        if refresh and required_proof is None:raise WaterError('Fresh mapped water proof is missing')
+        directory,water_meta=cached_or_fetch(bounds,CBMT_PROVIDER,cache_dir,progress,guard,
+            **({'required_proof':required_proof} if refresh else {}))
         meta=cached_glaciers(directory,water_meta,bounds,progress,guard)
         source=directory/'glaciers.geojson'
     guard(source.stat().st_size*4+MIB)

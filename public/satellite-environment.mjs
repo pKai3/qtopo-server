@@ -1,4 +1,6 @@
-const RECIPE='s2l2a-indices-v2',TILE_SIZE=256,MAX_TILES=64,MAX_LAT=85.0511287798066,WORLD=2*Math.PI*6378137;
+import {SCENE_CLASSES,isSceneClassificationLayer} from './scene-classification-legend.mjs';
+import {satelliteCentreSample} from './satellite-acquisition.mjs';
+const RECIPE='s2l2a-indices-v4',TILE_SIZE=256,MAX_TILES=64,MAX_LAT=85.0511287798066,WORLD=2*Math.PI*6378137;
 const validDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 const unavailable=()=>new Error('Copernicus routing needs a configured Sentinel-2 L2A layer with SCL. Reload the map after configuring it, or turn off satellite routing inputs.');
 function recipeSelection(settings={},source) {
@@ -50,14 +52,14 @@ function pixelCounts(pixels,tile,projectedBounds) {
   let valid=0,snow=0;
   for(let i=0;i<pixels.length;i+=4) {
     if(pixels[i+3]===0)continue;
-    if(pixels[i+3]!==255||![4,5,6,11].includes(pixels[i+2]))throw new Error('Copernicus routing received display colours instead of numeric indices. Check the Sentinel-2 L2A configuration.');
-    if(pixels[i+2]===11)snow++;else valid++;
+    if(pixels[i+3]!==255||(![4,5,6,11].includes(pixels[i+2])&&!([2,3,8,9,10].includes(pixels[i+2])&&pixels[i]===0&&pixels[i+1]===0)))throw new Error('Copernicus routing received display colours instead of numeric indices. Check the Sentinel-2 L2A configuration.');
+    if(pixels[i+2]===11)snow++;else if([4,5,6].includes(pixels[i+2]))valid++;
   }
   const scale=2**tile.z*TILE_SIZE,[w,n,e,s]=projectedBounds;
   const x0=Math.max(0,Math.floor(w*scale-tile.x*TILE_SIZE)),x1=Math.min(TILE_SIZE,Math.ceil(e*scale-tile.x*TILE_SIZE));
   const y0=Math.max(0,Math.floor(n*scale-tile.y*TILE_SIZE)),y1=Math.min(TILE_SIZE,Math.ceil(s*scale-tile.y*TILE_SIZE));
   let validPixels=0,snowPixels=0;
-  for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)if(pixels[(y*TILE_SIZE+x)*4+3]===255){if(pixels[(y*TILE_SIZE+x)*4+2]===11)snowPixels++;else validPixels++;}
+  for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)if(pixels[(y*TILE_SIZE+x)*4+3]===255){const scl=pixels[(y*TILE_SIZE+x)*4+2];if(scl===11)snowPixels++;else if([4,5,6].includes(scl))validPixels++;}
   return {valid,snow,validPixels,snowPixels,totalPixels:Math.max(0,x1-x0)*Math.max(0,y1-y0)};
 }
 
@@ -96,4 +98,82 @@ export async function fetchRoutingEnvironment(bounds,{source,from='',to='',cloud
     z:plan.z,tileSize:TILE_SIZE,validPixels,snowPixels,observedPixels,totalPixels,validFraction:validPixels/totalPixels,snowFraction:snowPixels/totalPixels,observedFraction:observedPixels/totalPixels,tileHashes:hashes,
     sampleSpacingMeters:WORLD*Math.cos((bounds[1]+bounds[3])/2*Math.PI/180)/(2**plan.z*TILE_SIZE),
     bandSpacingMeters:10,classificationSpacingMeters:20}};
+}
+
+// Probe the selected display class tile exactly, or the numeric index recipe
+// (never invert the colour ramp of a provider's rendered vegetation overlay).
+const sceneNames=new Map(SCENE_CLASSES.map(([id,name])=>[id,name]));
+const sceneRGB=new Map(SCENE_CLASSES.map(([id,,hex])=>[parseInt(hex.slice(1),16),id]));
+function cursorTarget(map,position,{settings,source}={}) {
+  if(!position||settings?.satellite!=='copernicus'||settings.satelliteOpacity===0||!source?.available)return null;
+  const displayed=map.getStyle()?.sources?.['satellite-imagery'];
+  if(!displayed?.tiles?.[0])return null;
+  const url=new URL(displayed.tiles[0],'http://localhost');
+  const layerId=url.searchParams.get('layer')||source.defaultLayer;
+  if(settings.copernicusLayer&&settings.copernicusLayer!==layerId)return null;
+  const layer=source.layers?.find(item=>item.id===layerId)||{id:layerId};
+  if(isSceneClassificationLayer(layer)) {
+    const sample=satelliteCentreSample(map,displayed,position);
+    if(!sample)return null;
+    const {tile:{z,x,y},pixel:{i,j}}=sample;
+    return {type:'scl',url:displayed.tiles[0].replace('{z}',z).replace('{x}',x).replace('{y}',y),i,j};
+  }
+  const id=String(layer.id||'')+' '+String(layer.label||'');
+  const type=/\bndvi\b|vegetation[ _-]*index/i.test(id)?'NDVI':/\bndwi\b|(?:water[ _-]*index)/i.test(id)&&!/\b(ndmi|mndwi)\b/i.test(id)?'NDWI':null;
+  if(!type)return null;
+  const selection=recipeSelection({from:url.searchParams.get('from')||'',to:url.searchParams.get('to')||'',cloudCover:url.searchParams.get('cloudCover')??5},source);
+  const [u,v]=project([position.lng,position.lat]);
+  if(!Number.isFinite(u)||!Number.isFinite(v)||v<0||v>=1)return null;
+  const z=map.getZoom()>=12.5?13:12,n=2**z,gx=((u%1+1)%1)*n,gy=v*n,x=Math.floor(gx),y=Math.floor(gy);
+  const request=new URL(selection.template.replace('{z}',z).replace('{x}',x).replace('{y}',y),'http://localhost');
+  for(const key of ['layer','from','to','cloudCover'])request.searchParams.set(key,String(selection[key]));
+  return {type,url:selection.template.startsWith('/')?request.pathname+request.search:request.href,
+    i:Math.floor((gx-x)*256),j:Math.floor((gy-y)*256)};
+}
+export function satelliteCursorLabel(target,pixels){
+  const i=(target.j*256+target.i)*4;
+  if(!pixels?.[i+3])return target.type==='scl'?'SCL: No data':target.type+': no data';
+  if(target.type==='scl') {
+    const id=sceneRGB.get((pixels[i]<<16)|(pixels[i+1]<<8)|pixels[i+2]);
+    return id===undefined?'SCL: class unavailable':'SCL '+id+': '+sceneNames.get(id);
+  }
+  const id=pixels[i+2];
+  if(![4,5,6].includes(id))return target.type+': masked'+(sceneNames.has(id)?' ('+sceneNames.get(id)+')':'');
+  return target.type+' '+(pixels[i+(target.type==='NDVI'?1:0)]*2/255-1).toFixed(2)+' · SCL '+id+': '+sceneNames.get(id);
+}
+export function createSatelliteCursor(map,getContext,{getTile=async(url,signal)=>{
+  const response=await fetch(url,{signal});if(!response.ok)throw new Error('Satellite pixel unavailable');
+  return decodeImage(await response.blob());
+},delay=120,schedule=setTimeout,cancel=clearTimeout,now=Date.now}={}) {
+  let desired='',pending=null,disposed=false;
+  const cache=new Map();
+  function stop(){if(pending){cancel(pending.timer);pending.controller.abort();pending=null;}}
+  function remember(key,value){cache.delete(key);cache.set(key,value);if(cache.size>12)cache.delete(cache.keys().next().value);}
+  function read(position) {
+    if(disposed)return '';
+    let t;try{t=position&&!map.isMoving?.()?cursorTarget(map,position,getContext()):null;}catch{}
+    desired=t?.url||'';
+    if(pending&&pending.key!==desired)stop();
+    if(!desired)return '';
+    const item=cache.get(desired);
+    if(item&&(item.pixels||item.retryAfter>now())){
+      remember(desired,item);
+      return item.pixels?satelliteCursorLabel(t,item.pixels):(t.type==='scl'?'SCL: value unavailable':t.type+': value unavailable');
+    }
+    if(!pending){
+      const key=desired,controller=new AbortController(),job={key,controller};pending=job;
+      job.timer=schedule(async()=>{
+        try {
+          const pixels=await getTile(key,AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]));
+          if(!controller.signal.aborted)remember(key,{pixels});
+        }catch{if(!controller.signal.aborted)remember(key,{retryAfter:now()+15000});}
+        finally {
+          if(pending===job)pending=null;
+          if(!disposed&&desired===key)map.fire('overlayreadout');
+        }
+      },delay);
+    }
+    return '';
+  }
+  return {read,dispose(){disposed=true;desired='';stop();cache.clear();}};
 }

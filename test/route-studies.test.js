@@ -375,13 +375,10 @@ test('panning during basemap loading keeps the pending map, and closing a draft 
     requests[0].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'nsw-background',type:'background'}]})});await tick();
     assert.ok(style.layers.some(l=>l.id==='study-base-nsw-background'));
     provider='qld';listeners.get('moveend')();await tick();assert.equal(requests.length,1,'crossing the border does not reload the style');
-    provider='canada';listeners.get('moveend')();await tick();assert.equal(requests.length,2);
-    assert.equal(requests[1].url,'/styles/default/canada.json');
-    requests[1].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'canada-background',type:'background'}]})});await tick();
-    assert.ok(style.layers.some(l=>l.id==='study-base-canada-background'));
-    profile='mobile';void editor.refreshBasemap();await tick();assert.equal(requests.length,3);
+    provider='canada';listeners.get('moveend')();await tick();assert.equal(requests.length,1,'Canada does not trigger a style reload either');
+    profile='mobile';void editor.refreshBasemap();await tick();assert.equal(requests.length,2);
     await editor.end();
-    requests[2].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'late-canada-background',type:'background'}]})});await tick();
+    requests[1].resolve({ok:true,json:async()=>({version:8,sources:{},layers:[{id:'late-background',type:'background'}]})});await tick();
     assert.deepEqual(style,original);assert.deepEqual(errors,[]);
   }finally{global.fetch=originalFetch;}
 });

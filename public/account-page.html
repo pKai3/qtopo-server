@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Account · QTopo</title>
+<link rel="icon" href="/assets/icons/favicon.ico">
+<link rel="stylesheet" href="/status.css">
+<link rel="stylesheet" href="/navigation.css">
+<link rel="stylesheet" href="/account.css">
+<script type="module" src="/navigation.mjs"></script>
+<script type="module" src="/account-page.mjs"></script>
+</head>
+<body>
+<main>
+<nav class="app-navigation page-navigation" aria-label="QTopo pages" data-load-navigation>
+<a href="/">Map</a><a id="routing-link" href="/routing/">Routing</a><a href="/status">Status</a><a href="/account/" aria-current="page">Account</a>
+</nav>
+<header><div><a class="brand" href="/">QTopo <span>↗ Open map</span></a><h1>Your account</h1></div></header>
+<div class="account-content">
+<p id="account-notice" role="status" aria-live="polite">Checking sign-in…</p>
+<section class="panel" id="signed-in" hidden><h2 id="signed-in-title"></h2><p id="admin-role-badge" class="account-role" hidden>Administrator</p><p>You’re signed in on this device. Your saved routes and waypoints are not visible to other members. The site administrator can view and edit them, and can publish a separate map-only demo copy of a route.</p><a href="/">Open the map</a> <a id="admin-link" href="#admin" hidden>Manage accounts</a> <button id="sign-out" type="button">Sign out</button>
+<h3>Saved studies</h3><ul class="account-list" id="account-saved-studies"></ul>
+<details class="panel" id="change-password"><summary>Change password</summary>
+<form data-action="password">
+<input name="accountUsername" type="text" autocomplete="username" hidden>
+<label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required maxlength="128"></label>
+<label>New password<input name="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+<label>Confirm new password<input name="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+<button>Save new password</button>
+</form>
+</details>
+</section>
+<section class="panel" id="admin" hidden aria-labelledby="admin-title">
+<div class="admin-heading"><h2 id="admin-title">Administration</h2><button id="admin-refresh" class="secondary" type="button">Refresh</button></div>
+<p id="admin-notice" role="status" class="admin-status"></p>
+<div id="new-invite" hidden>
+<label>Share this single-use link<input id="invite-link" type="text" readonly></label>
+<p>It expires in 48 hours. Send it privately to the person you intend to invite.</p>
+<button type="button" id="copy-invite">Copy invite link</button>
+</div>
+<h3>Signup requests</h3><ul id="admin-requests" class="account-list"></ul>
+<h3>Outstanding invitations</h3><ul id="admin-invites" class="account-list"></ul>
+<h3>Accounts</h3><ul id="admin-users" class="account-list"></ul>
+<details class="panel" id="admin-library-tools">
+<summary>Manage saved routes and waypoints</summary>
+<label>Account<select id="admin-library-user"><option value="">Choose an account</option></select></label>
+<p class="admin-library-description">Changes to originals are visible to their account holder. Copies leave originals intact.</p>
+<ul id="admin-library" class="account-list"></ul>
+<figure id="admin-track-preview" hidden>
+<figcaption id="admin-track-preview-title"></figcaption>
+<svg id="admin-track-outline" viewBox="0 0 640 260" role="img" aria-label="Outline of the selected saved track, north up"></svg>
+<p>Geometry only, north up. Separate track segments are not connected.</p>
+<button id="admin-track-preview-close" type="button" class="secondary">Close preview</button>
+</figure>
+<form id="admin-library-edit" hidden>
+<h4 id="admin-library-edit-title"></h4>
+<label>Name<input name="name" required maxlength="120"></label>
+<label>Notes<textarea name="notes" rows="3" maxlength="1000"></textarea></label>
+<label id="admin-library-coordinate">Latitude, longitude<input name="coordinate" placeholder="-28.28, 152.69"></label>
+<div class="account-actions"><button type="submit">Save original</button><button id="admin-library-cancel" class="secondary" type="button">Cancel</button></div>
+</form>
+<form id="admin-library-track" hidden>
+<h4 id="admin-library-track-title"></h4>
+<label>Replacement GPX track<input name="track" type="file" accept=".gpx,application/gpx+xml" required></label>
+<div class="account-actions"><button type="submit" class="danger">Replace original track</button><button id="admin-library-track-cancel" class="secondary" type="button">Cancel</button></div>
+</form>
+<h4>Published demo copies</h4><ul id="admin-library-demos" class="account-list"></ul>
+<h4>Recent administrator actions</h4><ul id="admin-library-log" class="account-list"></ul>
+</details>
+<form id="manual-invite" class="manual-invite">
+<label>Invite a username<input name="username" required minlength="3" maxlength="32" autocomplete="off" autocapitalize="none"></label>
+<button>Create invite</button>
+</form>
+</section>
+<div id="guest" hidden>
+<section class="panel" id="sign-in"><h2>Sign in</h2>
+<form data-action="login">
+<label>Username<input name="username" autocomplete="username" required maxlength="32" autocapitalize="none"></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+<button>Sign in</button>
+</form>
+</section>
+<section class="panel" id="request"><h2>Request access</h2><p>Requests go to the owner. You can browse without an account. If you later save a route or waypoint, the site administrator can view and edit it. A route may be copied to the public demos separately; private notes and account details are not copied.</p>
+<form data-action="request">
+<label>Preferred username<input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{2,31}" autocapitalize="none"></label>
+<label>Email<input name="email" type="email" autocomplete="email" required maxlength="200"></label>
+<button>Send request</button>
+</form>
+</section>
+<details class="panel" id="invite"><summary>Have an invitation?</summary>
+<form data-action="invite">
+<label>Invite code<input name="token" autocomplete="off" required minlength="43" maxlength="43" spellcheck="false" autocapitalize="none"></label>
+<label>New password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+<p>Other members cannot see your saved items. The administrator can view and edit them and may publish a separate demo copy of a route.</p>
+<button>Accept invite</button>
+</form>
+</details>
+</div>
+</div>
+</main>
+</body>
+</html>

@@ -108,7 +108,7 @@ export function createRecordedScoreQueue({makeWorker,onUpdate=()=>{},delay=300})
       for(const job of jobs)if(!cache.has(job.key))pending.set(job.key,{status:'queued',metrics:null,feasible:null,message:'Recorded cost queued…'});
       reservation=pending.size?{id:epoch,active:true,bytes:recordedScoreMemoryBytes({bufferBytes:value.buffer.byteLength,
         sharedBuffer:isShared(value.buffer),recordedPoints:value.recording.points.length,
-        heatmapBytes:value.heatmap?.data?.byteLength||0,streamBytes:streamInputBytes(inputs.streams),intermittentWaterBytes:intermittentWaterInputBytes(inputs.intermittentWater),copernicusBytes:copernicusInputBytes(inputs.copernicus,{waterBufferMeters:settings.useCopernicusWater?settings.satelliteWaterBufferMeters:0}),settings}),until:new Promise(resolve=>{releaseMemory=resolve;})}:null;
+        heatmapBytes:value.heatmap?.data?.byteLength||0,streamBytes:streamInputBytes(inputs.streams),intermittentWaterBytes:intermittentWaterInputBytes(inputs.intermittentWater),copernicusBytes:copernicusInputBytes(inputs.copernicus,{estimateVegetation:settings.useCopernicusVegetation,waterBufferMeters:settings.useCopernicusWater?settings.satelliteWaterBufferMeters:0}),settings}),until:new Promise(resolve=>{releaseMemory=resolve;})}:null;
       onUpdate();timer=setTimeout(start,delay);
     },
     memoryReservation(){return reservation;},

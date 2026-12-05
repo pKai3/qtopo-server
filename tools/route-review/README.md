@@ -77,7 +77,7 @@ For a standalone terrain-only development harness, run `REVIEW_DATA_DIR=/absolut
 
 Queensland cases can show **Water** and **Vegetation** from QTopo's existing readable style and `/vector/qld/{z}/{x}/{y}.pbf?values=2` endpoint. Creek lines, named watercourses, mapped water areas and vegetation categories use the same tile cache and Esri-value fixes as the main map. These overlays are restricted to QLD-sourced cases. Independent visibility switches preserve the camera, selections, waypoints and routing results; preferences persist in the browser. Failed style loading offers **Retry map layers** without blocking terrain routing.
 
-The collapsible key distinguishes general vegetation, rainforest, forest plantation and mangrove. These broad categories do not describe undergrowth density or traversability, and can be enabled as a separate routing penalty. Creek lines are not automatic barriers; the optional Stream crossings factor can penalize crossings separately. Routing uses the water polygons retained for the study extent, independently of the Water display checkbox. Canadian studies use the detailed inland-water layers from CBMT vector tiles; those map geometries do not establish safe crossings or the absence of unmapped water.
+The collapsible key distinguishes general vegetation, rainforest, forest plantation and mangrove. These broad categories do not describe undergrowth density or traversability. Mangroves belong to Tidal areas for routing; other mapped vegetation uses a separate penalty where supported. Creek lines are not automatic barriers; the optional Stream crossings factor can penalize crossings separately. Routing uses the water polygons retained for the study extent, independently of the Water display checkbox. Canadian studies use the detailed inland-water layers from CBMT vector tiles; those map geometries do not establish safe crossings or the absence of unmapped water.
 
 ## Create a study in the viewer
 
@@ -140,13 +140,15 @@ Expand **Routing settings**, then **Routing weights**, to adjust distance, ascen
 
 Defaults are distance 1, ascent 14, descent 3, sidehilling 12, spur preference 8, gullies 8 and steep grades 16. The last term penalises grades above 35%. Cross-slope comes from the terrain gradient perpendicular to travel. Gully strength measures a depression relative to opposing banks over an 8 m radius; it is a local shape proxy, not mapped hydrology. Precise weights and assumptions are returned with every calculation in `routing.mjs`. These relative costs do not imply walking speeds; DEM noise can inflate the native-sampled ascent cost.
 
-The **Routing considerations** menu groups water/ice, vegetation, trails/activity and terrain in two columns. Mapped sources stay on the left and satellite/Strava sources on the right. Hover a control for its numeric cost formula. The eye in each card changes display only; enabling a source shows it by default. Satellite dates sit in a collapsed menu immediately below vegetation. Numeric inputs finish loading before route search begins; the coloured evidence overlays render separately.
+The **Routing considerations** menu groups water/ice, vegetation, trails/activity and terrain. In Water & glaciers, mapped water, wetlands, streams and glaciers appear first; satellite water and snow/ice follow under a separate divider. The info control opens the source table. Hover a control for its numeric cost formula. The eye in each card changes display only; enabling a source shows it by default. Satellite dates sit in a collapsed menu immediately below vegetation. Numeric inputs finish loading before route search begins; the coloured evidence overlays render separately.
+
+Vicmap supplies mapped water, swamps, stream centrelines, mapped paths and included roads/vehicle tracks. Outside the supported regional basemaps, World Topo supplies water bodies, swamps/marshes, intermittent water, stream centrelines, ice-mass polygons, mapped paths, and included local/service/4WD roads. World Topo’s overview vegetation and indistinct park/open-space polygons are not treated as mapped vegetation, and Vicmap has no routing-grade vegetation or glacier source in its current basemap. These sources follow the study area, not the basemap selected for display. Existing prepared water and glacier inputs still take precedence. Unavailable data does not indicate safe access or dry ground.
 
 Mapped and satellite water share a 0–100% avoidance scale. Below 100%, added cost is `ground metres × water signal × 100 × p / (100 − p)`, with `p` the percentage. Mapped water has binary signal; satellite water has graded signal. At 100%, any positive water signal blocks ordinary routing edges, including trails and strong heat. Mapped and satellite margins are independently adjustable from 0 to 200 ground metres, defaulting to zero. Each margin follows its source's soft/hard setting. Mapped boundaries use exact polygon intersections and latitude-corrected distance; satellite margins expand the nearest classified water signal on the retained pixel grid using a bounded Euclidean distance transform. Current SCL snow/ice classifications are excluded from satellite water; historical mapped glacier outlines do not suppress water detections. Missing/cloudy pixels do not seed margins but may carry a nearby-water margin and their separate uncertainty cost. Marked local anchor escapes and explicit straight-line overrides remain the only exceptions to hard water.
 
 Mapped glaciers and satellite SCL 11 snow/ice retain separate toggles, weights and displays. Their combined cost is `distance × max(mapped weight × mapped ice, satellite weight × satellite ice)`: enabled detections are binary, and overlap pays the higher weight once. Satellite snow includes seasonal snow. Mapped vegetation adds its weight per metre inside the polygon union; satellite vegetation is graded by NDVI. On mapped trails and optional included roads, both vegetation costs are multiplied by `trailVegetationPercent / 100` (0–100%, default 0 for existing behaviour). Strava additionally multiplies vegetation cost by one minus the selected, curved travel strength described below, reaching zero at full strength; water and ice costs are unaffected.
 
-Copernicus routing uses dated Sentinel-2 L2A classifications and indices, with their acquisition parameters retained in route assumptions. SCL water class 6 has full water strength; other clear pixels use `clamp((NDWI - 0.1) / 0.4, 0, 1)`. Vegetation uses `clamp((NDVI - 0.2) / 0.6, 0, 1)`. Mapped glacier outlines never suppress the current satellite water signal, including newly exposed meltwater lakes. SCL 11 is recognized snow/ice rather than water, vegetation or missing imagery. Cloud, shadow and missing pixels are explicitly unknown and add `min(2, 0.5 × enabled satellite weights)` per metre, with the vegetation share reduced by the same trail/Strava factor; they are not interpreted as clear ground. Route metrics separately retain observed, unknown and snow/ice lengths, plus observed coverage percentage. Exact polygon intersections and nearest-pixel intervals are evaluated consistently for search, connectors, smoothing and recorded-route scoring. These proxies do not establish glacier safety, water depth or vegetation passability.
+Copernicus routing uses dated Sentinel-2 L2A classifications and indices, with their acquisition parameters retained in route assumptions. SCL water class 6 has full water strength; other clear pixels use `clamp((NDWI - 0.1) / 0.4, 0, 1)`. Vegetation uses `clamp((NDVI - 0.2) / 0.6, 0, 1)`. Mapped glacier outlines never suppress the current satellite water signal, including newly exposed meltwater lakes. SCL 11 is recognized snow/ice rather than water, vegetation or missing imagery. Supported cloud, cloud-shadow or terrain-shadow patches are filled through the centre, shown as green shading with diagonal hatching. Cloud or mixed gaps have a 112-pixel and 1.8 km span limit. Pure terrain shadows can extend up to 288 pixels and 4 km if their masked area fits within 112² pixels and 1.8² km². Each gap receives one estimate from an outward sample area roughly the size of the gap, making the combined footprint about twice as large. At least a third of that area must be observed clear land. The mean uses measured NDVI from all clear land regardless of its bare or vegetated label; means at or below 0.2 stay uncoloured. The hatching strengthens with vegetation signal. Estimates replace only the vegetation share of uncertainty; they do not count as observed coverage. Other cloud, shadow and missing pixels remain unknown and add `min(2, 0.5 × enabled satellite weights)` per metre, with the vegetation share reduced by the same trail/Strava factor; they are not interpreted as clear ground. Route metrics separately retain observed, unknown and snow/ice lengths, plus observed coverage percentage. Exact polygon intersections and nearest-pixel intervals are evaluated consistently for search, connectors, smoothing and recorded-route scoring. These proxies do not establish glacier safety, water depth or vegetation passability.
 
 Spur preference adds a nonnegative flank penalty, reduced where the centre is higher than both sides across the terrain gradient. It examines 12, 32 and 64 m radii, using an 8 m gradient to reduce sensitivity to single-cell bumps. If `c` is the largest positive minimum flank drop divided by radius and `s` is the gradient magnitude, the penalty per metre is `min(1, s / 0.15) / (1 + c / 0.08)`. Flat terrain is neutral; unknown gradient uses an undiscounted penalty instead of pretending it is flat. This is a local crest proxy, not a connected ridge network. Increasing the weight can justify extra distance or climbing to stay on a crest. All terms remain nonnegative; the A* lower bound uses distance and unavoidable net-elevation costs scaled by the lowest enabled trail/heat multiplier.
 
@@ -216,9 +218,9 @@ trace strengthening and continuity processing described below. Both modes retain
 original pixel strength for slope exceptions. The choice is saved in reviews and
 routing profiles; older settings retain Processed. Switching modes recalculates
 routes and recorded scores, while reusing the same downloaded source tiles.
-The v20 source always uses **Original** intensity for both routing and display;
-its Processed control is disabled because the legacy trace processor is calibrated
-for v19. Restored v20 settings also switch to Original. v19 retains both choices.
+The v20 source always uses **Original** intensity as its routing input: the legacy
+trace processor is calibrated for v19. Its **Processed** display applies the selected
+strength curve to that original intensity without enabling the legacy processor.
 
 The **Strava heatmap** routing card keeps its checkbox and weight visible.
 Its **Advanced** dropdown starts collapsed and groups the strength curve,
@@ -247,7 +249,7 @@ on native heat pixels before processing, band averaging, recognition, and
 Strava slope exceptions; it does not grant new slope exceptions or fill terrain
 coverage. The raster boundary is conservative by at most one native heat pixel diagonal.
 The same checkbox hides excluded heat in v19 **Original** and **Processed**, and
-v20 **Original**. Original keeps the selected source palette and opacity
+v20 **Original** and **Processed**. Original keeps the selected source palette and opacity
 outside the excluded pixels. Filtering covers the loaded study heatmap footprint;
 Original display outside that footprint continues normally. Disabling the filter
 restores the source heat without changing its palette or opacity.
@@ -354,16 +356,20 @@ routes. Both sources fetch at most eight tiles concurrently and use the same
 server resource cache as maps.
 
 In routing mode, **Strava display → Original / Processed** selects the supplied
-heatmap or processed routing strength, linked to **Routing input**. Processed uses the same linear,
-width-aware and continuity sampler at the native zoom-15 pixels, including
-neighbouring tile context, and is clipped to the prepared terrain area. At
+heatmap or effective heat. Processed applies the selected Linear, Square root or
+Fourth root strength curve to each native zoom-15 pixel. v19 retains its width-aware
+and continuity processing, including neighbouring tile context; v20 uses original
+intensity before the curve. The display is clipped to the prepared terrain area. At
 lower zooms each display pixel retains its strongest native signal, so averaging
 does not erase narrow faint traces. Palette colour and alpha both increase with
 effective strength; native alpha is exactly strength × 255, before the display
-opacity slider. It shows strength rather
-than terrain cost, slope exceptions or the separate centre/departure penalties.
-Palette and opacity remain display settings; switching Original / Processed
-recalculates routes using the selected input. Four small browser workers process requested tiles, sharing existing
+opacity slider. This shows each pixel's strength potential; direction-dependent band
+averaging remains a routing calculation, where the curve is applied after averaging.
+It does not show terrain cost, slope exceptions or the separate centre/departure penalties.
+Palette and opacity remain display settings. For v19, Original / Processed remains
+linked to the routing input and recalculates routes; for v20 it changes only the display.
+Changing the strength curve redraws Processed pixels without downloading the heat again.
+Four small browser workers process requested tiles, sharing existing
 routing input when available. Off-screen requests and hidden views cancel their
 pixel work, and completed tiles use a bounded cache. The original tile URL remains
 available in Original view; processed diagnostics are local to the study.
@@ -385,13 +391,13 @@ Straight overrides have no verified cost and are excluded from subtotals.
 
 ## Mapped water and explicit crossings
 
-**Tidal areas** (the mapped intermittent-water class) is a separate Canadian routing consideration, enabled at 100% by default where supported. It uses only `Waterbody/50k/(12-24)` class `_symbol=0`; permanent water, conservation boundaries and stream centre lines remain separate. Existing studies load these clipped polygons from the shared native basemap cache without preparing their DEM again. Below 100%, the added cost is `ground metres inside the polygon or its margin × 100 × p / (100 − p)`; 100% blocks ordinary edges, including trails and Strava. Its own 0–200 m margin follows the same setting. Local anchor exits and explicit straight overrides remain available. The map eye changes display only. The class describes intermittent mapped water, not current flooding or dry conditions. Unsupported basemaps disable this consideration; failed supported downloads require retry rather than silently becoming dry land.
+**Wetlands & tidal areas** shares one routing control, at 100% by default where supported. Existing tidal/intermittent classes stay distinct: QLD's z14 mangroves; NSW's z12 intertidal flats and mangroves; Canada's z12 intermittent water. Ordinary wetlands are QLD swamps, NSW wet/dry swamps, Canada's mapped bogs/wetlands, and Vicmap swamp polygons. Reefs, flood-prone zones and tundra ponds are not treated as swamps; permanent water and stream crossings remain separate. At 100%, tidal/intermittent polygons and their optional margin block crossings except on mapped trails or included roads, marked local exits or straight overrides. Below 100%, tidal cost is metres × 100 × p/(100−p). Ordinary wetlands are never hard barriers and cost metres × p/100, without that margin and without double-charging overlaps with tidal areas. Enabled mapped trails and roads bypass both; Strava does not. The eye only controls display. The classes do not indicate current conditions. QLD, NSW and Canada reuse existing native basemap tile downloads; Victoria can reuse a native parent from z11 to z14 (smaller-aerial-detail swamps depend on native availability). Missing supported data requires retry rather than assuming dry ground.
 
 **Stream crossings** is an optional soft cost: `cost = weight × mapped stream crossings`, with a 0–2000 weight and a default of 100 when enabled. It is off in existing profiles. The detailed QLD watercourse, NSW HydroLine centreline, and Canadian 50K watercourse classes are extracted from the same cached basemap tiles as trails. Generalized duplicate river layers, labels, polygon boundaries and NSW connector lines are excluded. A line does not establish flow, depth or bridge clearance; trails and Strava do not discount this factor. Water-area barriers still apply independently.
 
 Final route and recorded totals count changes of bank, including following a stream before leaving on the opposite side. Same-bank touches, simply starting/ending at a stream and duplicate geometry add no crossing. Search uses an edge-local estimate with half-cost contacts at edge endpoints so it does not need unbounded incoming-direction states; final totals reprice the complete line, including joins between independently calculated legs. Thus search can avoid a same-bank touch more strongly than its final cost indicates. Smoothing cannot add a crossing. Stream geometry is bounded before it enters browser workers, and its private index memory is included in worker admission.
 
-`scripts/add-review-water.py --previous-pack /path/to/pack --inputs /path/to/water-inputs --output /path/to/new-pack` adds private per-case `water.geojson` and provenance. Inputs must cover the whole prepared DEM, have matching hashes/counts, and valid Polygon/MultiPolygon geometry. Preparation clips polygons while retaining island holes. The browser verifies each asset hash; routing checks exact projected polygons on every edge, connector and smoothing step. At 100% avoidance, shoreline contact is blocked. In-water anchors remain exact and receive a marked shortest local exit; normal constraints resume beyond it. Displaying or hiding the blue water layer does not affect routing. Cases without polygon data explicitly report unavailable water exclusion; absence of mapped features is not evidence that no water exists.
+`scripts/add-review-water.py --previous-pack /path/to/pack --inputs /path/to/water-inputs --output /path/to/new-pack` adds private per-case `water.geojson` and provenance. Inputs must cover the whole prepared DEM, have matching hashes/counts, and valid Polygon/MultiPolygon geometry. Preparation clips polygons while retaining island holes. The browser verifies each asset hash; routing checks exact projected polygons on every edge, connector and smoothing step. At 100% avoidance, shoreline contact is blocked unless the router follows a mapped trail or a road with Include roads enabled. Those mapped lines also bypass the below-100% cost of mapped water and tidal areas. The exception does not apply to satellite water, Strava traces, or approaches off the mapped line, and is not proof that a bridge exists or a crossing is safe. In-water anchors remain exact and receive a marked shortest local exit; normal constraints resume beyond it. Displaying or hiding the blue water layer does not affect routing. Cases without polygon data explicitly report unavailable water exclusion; absence of mapped features is not evidence that no water exists.
 
 For a deliberate crossing, put required stops on either side, expand **Straight-line overrides**, and enable their numbered leg. Only that leg bypasses search, terrain and water checks; it appears as a dashed rose line. Other legs retain all checks. Overrides attach to the two stop IDs and are cleared if editing or reordering makes those stops nonadjacent. Save/import/undo retains the choices; exports label the direct edges. Outside-DEM anchors are only allowed when every adjoining leg is explicitly straight. Wet anchors can instead use the bounded local escape described above. Direct-leg cost and gain/loss are not presented as verified routing metrics; the chart/table can still sample available DEM elevations along them.
 
@@ -500,3 +506,29 @@ unknown costs are never replaced with zero.
 See [the implementation plan](IMPLEMENTATION_PLAN.md) for persistent multiple
 routes, linked/copied anchors and waypoints, drawn-route scoring, and GPS import
 with approved study-boundary expansion. Those are planned follow-up features.
+
+### Experimental v20 ridge preprocessor (offline only)
+
+`createV20HeatmapSampler` in `heatmap-v20.mjs` accepts the normal zoom-15,
+512 px grayscale heat buffer. It keeps raw evidence separate from geometric
+membership and a monotone travel score. Road-masked pixels contribute neither.
+Crossings do not force a tangent; nearby parallel arms do not boost their
+intervening saddle. Each sampler uses a fixed memo of about 576 KiB.
+The module is not used by the live routing worker or the Processed overlay.
+
+Use `test/heatmap-v20.test.js` in the Node 24 test container for synthetic
+crossings, shoulders, gaps, blobs, seams and exclusion masks. To reproduce
+a saved-study ablation, use the same cached heat buffer, elevation grid,
+endpoints and review settings. Sample the fine-grid reference at roughly
+0.25 m ground spacing for recognized length and mean utility. In the
+coarse ablation swap the sampler without changing the rest of the solver.
+The local Whistler fixture used v20 Run, with lattice requests of 1.5 m
+reference and 4 m coarse, Strava multiplier 0.05, departure 400 and centre 6.
+
+Coverage increased from 246.2 m to 436.8 m of a 460.6 m reference. This is
+one reference trace, not a general precision or recall estimate. The coarse
+solve still cut the switchback: 166.1 m with this sampler, 163.6 m with the
+raw-strength control, and 184.7 m with the legacy width filter applied to
+v20 experimentally. Median of three local timings: 0.665 s, 0.459 s and
+1.212 s, respectively. Leave live behavior unchanged. Do not commit the
+private study inputs or provider data.

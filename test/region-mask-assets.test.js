@@ -53,7 +53,8 @@ test('production masks load and classify full states without any polygon Boolean
     const clipper = loadPreparedRegionClipper();
     assert.equal(clipper.regionRevision, regionRevision);
     for (const [lon, lat, expected] of [[152.98, -27.47, 'qld'], [150.9, -33.7, 'nsw'], [149.13, -35.28, 'nsw'],
-      [137.9, -20, 'world'], [142.219, -10.58, 'qld'], [-126.3, 52.2, 'world']]) {
+      [144.9631, -37.8136, 'vic'], [147.001, -38.943, 'world'], [138.60, -34.93, 'world'], [146.915, -36.08, 'nsw'],
+      [137.9, -20, 'world'], [142.219, -10.58, 'qld'], [-114.07, 51.04, 'canada'], [-145.0, 52.2, 'world']]) {
       assert.equal(clipper.regionCoverage(tileAt(lon, lat)).region, expected);
     }
     assert.deepEqual(new Set(clipper.regionCoverage(tileAt(138, -20, 14)).regions), new Set(['qld', 'world']));

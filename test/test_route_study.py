@@ -28,6 +28,13 @@ def write_json(path,value):
     path.write_text(json.dumps(value))
 
 
+def legacy_cbmt_plan(index,bounds):
+    """Fixture index uses a root-level sparse ancestor, valid only for legacy proofs."""
+    return json.loads(study.terrain.run('node','-e',
+        "const {planTiles}=require(process.argv[1]);process.stdout.write(JSON.stringify(planTiles(JSON.parse(process.argv[2]),1,process.argv[3],16)))",
+        study.water_tools.CBMT_TOOL,json.dumps(bounds),study.terrain.sha(index)))
+
+
 def gpx(points, second=None):
     def segment(values):
         return '<trkseg>'+''.join(f'<trkpt lon="{p[0]}" lat="{p[1]}"><ele>100</ele></trkpt>' for p in values)+'</trkseg>'
@@ -380,9 +387,9 @@ class ReuseTests(TemporaryTest):
         # A checked empty glacier asset is independent of the legacy water
         # fixture. Reuse must preserve it without reaching the network.
         index=self.root/'index.json';write_json(index,{'index':1})
-        plan=study.water_tools.cbmt_command('plan','--index',index,'--bounds',json.dumps(self.case['bounds']))
+        plan=legacy_cbmt_plan(index,self.case['bounds'])
         tile={'id':'0/0/0','bytes':1,'sha256':'a'*64,'featureCount':0,'vertexCount':0,'sourceExtents':{}}
-        self.case['glaciers']={'file':'glaciers.geojson','recipe':study.water_tools.GLACIER_RECIPE,
+        self.case['glaciers']={'file':'glaciers.geojson','recipe':study.water_tools.GLACIER_RECIPES[16],
             'sourceLayers':study.water_tools.GLACIER_LAYERS,'completeQuery':True,'coverageBounds':list(self.case['bounds']),
             'sourceFeatureCount':0,'featureCount':0,'vertexCount':0,'decodedTiles':[tile],
             'tileCoverage':{'complete':True,'plan':plan,'index':{'bytes':index.stat().st_size,'sha256':study.terrain.sha(index)},
@@ -461,7 +468,7 @@ class ReuseTests(TemporaryTest):
         study.prepare(self.job,self.pack,self.studies)
         file=self.job/'output/case.json';case=json.loads(file.read_text())
         index=self.root/'index.json';index.write_text('{"index":1}')
-        plan=study.water_tools.cbmt_command('plan','--index',index,'--bounds',json.dumps(case['bounds']))
+        plan=legacy_cbmt_plan(index,case['bounds'])
         case['water'].pop('jurisdiction')
         case['water']['tileCoverage']={'complete':True,'plan':plan,'index':{'bytes':index.stat().st_size,'sha256':study.terrain.sha(index)},
             'tiles':[{'id':tile['id'],'complete':True,'bytes':100,'sha256':'b'*64,'featureCount':0,'vertexCount':0,'sourceExtents':{}} for tile in plan['tiles']]}
@@ -603,8 +610,7 @@ class ReuseTests(TemporaryTest):
             prepared['bounds']=spec['bounds']; prepared['water']['coverageBounds']=spec['bounds']
             prepared['water']['jurisdiction']['queryBounds']=spec['bounds']
             prepared['glaciers']['coverageBounds']=spec['bounds']
-            prepared['glaciers']['tileCoverage']['plan']=study.water_tools.cbmt_command(
-                'plan','--index',self.root/'index.json','--bounds',json.dumps(spec['bounds']))
+            prepared['glaciers']['tileCoverage']['plan']=legacy_cbmt_plan(self.root/'index.json',spec['bounds'])
             return prepared
         with patch.object(study,'fetch_region',return_value=1) as fetch,patch.object(study.terrain,'prepare_terrain',side_effect=prepare):
             result=study.prepare(self.job,self.pack,self.studies)

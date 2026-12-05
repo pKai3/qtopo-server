@@ -5,12 +5,53 @@ export const MAPTERHORN_DEM = Object.freeze({
   attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Terrain: Mapterhorn & contributors</a>',
 });
 export const TERRAIN_SOURCE = 'mapterhorn-terrain';
+export const TERRAIN_MAX_VIEW_ZOOM = 15;
 
 export function attachMapTerrain(map, {document = globalThis.document, storage = globalThis.localStorage,
   location = globalThis.location, history = globalThis.history, position = 'top-right'} = {}) {
   const params = new URLSearchParams(location?.search);
   let enabled = params.get('terrain') === 'mapterhorn', button, container, removed = false, initialView = true, ready = false;
-  const basemapDetail = new Map();
+  const basemapDetail = new Map(), flatMaxZoom = map.getMaxZoom?.();
+  let fullPixelRatio, resizingForMotion = false;
+  function setMotionResolution(active) {
+    // In pinned MapLibre 6.19, setPixelRatio calls resize(), which can call
+    // stop() during a direct mouse/touch drag. That resets the gesture and
+    // turns its pointer-up into a click. Use the same backing-store resize
+    // without the resize lifecycle; fail closed if the internal hook changes.
+    if (resizingForMotion || !map.getPixelRatio || typeof map._resizeInternal!=='function') return;
+    let ratio;
+    if (active) {
+      if (fullPixelRatio !== undefined) return;
+      fullPixelRatio = map.getPixelRatio();
+      ratio = fullPixelRatio * 0.5;
+    } else {
+      if (fullPixelRatio === undefined) return;
+      ratio = fullPixelRatio;
+      fullPixelRatio = undefined;
+    }
+    resizingForMotion = true;
+    try {
+      map._overridePixelRatio = ratio;
+      map._resizeInternal(false);
+      map.triggerRepaint?.();
+    } finally { resizingForMotion = false; }
+  }
+  const moving = () => {
+    if (!removed && enabled && map.isMoving?.()) setMotionResolution(true);
+  };
+  const stopped = () => {
+    if (!map.isMoving?.()) setMotionResolution(false);
+  };
+  function syncZoomLimit(active = enabled) {
+    if (!Number.isFinite(flatMaxZoom)) return;
+    const max = active ? Math.min(flatMaxZoom, TERRAIN_MAX_VIEW_ZOOM) : flatMaxZoom;
+    if (map.getMaxZoom() === max) return;
+    const zoom = map.getZoom?.();
+    map.setMaxZoom(max);
+    // MapLibre's zoom buttons update on move, but setMaxZoom emits no move
+    // if the camera was already within bounds (notably when returning flat).
+    if (!removed && zoom === map.getZoom?.() && Number.isFinite(zoom)) map.fire?.('move');
+  }
   if (!params.has('terrain')) try { enabled = storage?.getItem('qtopo-terrain') === 'mapterhorn'; } catch {}
   function syncBasemapDetail(active = enabled) {
     const style = map.getStyle();
@@ -39,7 +80,10 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
     }
   }
   function apply(styleReady = false) {
-    if (removed || !styleReady && (!ready || !map.getStyle())) return;
+    if (removed) return;
+    syncZoomLimit();
+    if (enabled) moving(); else setMotionResolution(false);
+    if (!styleReady && (!ready || !map.getStyle())) return;
     syncBasemapDetail();
     if (enabled) {
       if (!map.getSource(TERRAIN_SOURCE)) map.addSource(TERRAIN_SOURCE, structuredClone(MAPTERHORN_DEM));
@@ -73,7 +117,7 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
     const next = !enabled;
     if (next) { enabled = true; sync(); apply(); remember(); }
     map.easeTo({pitch:next ? 55 : 0,duration:500});
-    pitched();
+    if (!next) pitched();
   }
   const loaded = () => {
     ready = true;
@@ -89,10 +133,15 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
       container = document.createElement('div'); container.className = 'maplibregl-ctrl maplibregl-ctrl-group map-terrain-control';
       button = document.createElement('button'); button.type = 'button'; button.onclick = toggle; container.append(button); sync();
       map.dragRotate?.enable(); map.touchPitch?.enable();
+      map.on('movestart', moving); map.on('moveend', stopped);
       map.on('pitch', pitched); map.on('style.load', loaded); map.on('styledata', changed);
-      if (map.isStyleLoaded()) loaded(); return container;
+      // A prepared style can emit style.load before this control attaches.
+      // isStyleLoaded() still reports false while its tile requests are
+      // pending; getStyle() is present as soon as style setters are legal.
+      if (map.getStyle()) loaded();
+      return container;
     },
-    onRemove() { removed = true; syncBasemapDetail(false); map.off('pitch', pitched); map.off('style.load', loaded); map.off('styledata', changed); container.remove(); },
+    onRemove() { removed = true; map.off('movestart', moving); map.off('moveend', stopped); setMotionResolution(false); syncBasemapDetail(false); syncZoomLimit(false); map.off('pitch', pitched); map.off('style.load', loaded); map.off('styledata', changed); container.remove(); },
   };
   map.addControl(control, position);
   return control;

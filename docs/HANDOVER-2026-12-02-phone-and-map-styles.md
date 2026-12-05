@@ -1,6 +1,6 @@
 # Handover: phone layout and regional map styling
 
-**Historical checkpoint.** Implementation resumed on 2 December. See [the implementation and validation record](IMPLEMENTATION-2026-12-02-routing-and-raster.md) for the current state. The remaining text records the earlier interrupted checkpoint, including its then-unfinished tasks; it is not the current release status.
+**Historical checkpoint.** Implementation resumed on 2 December. See [the implementation and validation record](implementation-plan.md) for the current state. The remaining text records the earlier interrupted checkpoint, including its then-unfinished tasks; it is not the current release status.
 
 ## Where the work is
 

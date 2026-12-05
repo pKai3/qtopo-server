@@ -22,8 +22,8 @@ const outer=[[-64,-64],[4160,-64],[4160,4160],[-64,4160],[-64,-64]],hole=[[1024,
 test('vegetation selects actual cover classes, never administrative forest or park boundaries',()=>{
   for(const provider of Object.keys(LAYERS))for(const name of LAYERS[provider])assert.equal(selectedVegetation(provider,name,{_symbol:2}),true);
   for(const name of ['StateForest','NationalPark','Land Features/Glacier/(11-24)'])for(const p of Object.keys(LAYERS))assert.equal(selectedVegetation(p,name,{_symbol:2}),false);
-  assert.equal(selectedVegetation('nsw','DLSArea',{_symbol:1}),false);
-  assert.equal(selectedVegetation('nsw','DLSArea',{_symbol:3}),false);
+  assert.equal(selectedVegetation('nsw','DLSArea',{_symbol:2}),false);
+  assert.equal(selectedVegetation('qld','Mangrove'),false);
 });
 
 test('Ape Lake vegetation covers every detailed source cell using 39 native downloads',async()=>{
@@ -36,21 +36,21 @@ test('Ape Lake vegetation covers every detailed source cell using 39 native down
   for(const b of [null,[0,0,0,1],'0,,1,1',[0,-90,1,1]])assert.throws(()=>vegetationBounds(b),/Invalid/);
 });
 
-test('Mt Barney vegetation keeps all 270 detailed Queensland tiles and the browser accepts the complete plan',async()=>{
+test('Mt Barney vegetation uses the 20 Queensland zoom-14 tiles and the browser accepts the complete plan',async()=>{
   const {fetchVegetation}=await import('../tools/route-review/vegetation.mjs');
   const bounds=[152.6473623930753,-28.30347941035842,152.73789344132206,-28.232602340671495];
-  const plan=await planVegetationTiles(bounds,{id:'qld'},()=>assert.fail('Queensland uses direct z16 tiles'));
-  assert.equal(plan.tiles.length,270);assert.equal(plan.candidates,270);
-  assert.ok(plan.tiles.every(tile=>tile.z===16),'preserve the detailed vegetation geometry');
-  const selected=plan.tiles.find(tile=>tile.x===60566&&tile.y===38139);
+  const plan=await planVegetationTiles(bounds,{id:'qld'},()=>assert.fail('Queensland uses direct z14 tiles'));
+  assert.equal(plan.tiles.length,20);assert.equal(plan.candidates,20);
+  assert.ok(plan.tiles.every(tile=>tile.z===14),'use the Queensland routing ceiling');
+  const selected=plan.tiles.find(tile=>tile.x===15141&&tile.y===9534);
   const polygons=await decodeVegetation(await fixture([{name:'Vegetation',rings:[outer,hole]}]),'qld',selected,bounds);
   const seen=new Set();
   const value=await fetchVegetation(bounds,'qld',{fetchImpl:async url=>{
     if(url.includes('/plan?'))return Response.json(plan);
-    seen.add(url);return Response.json(url.includes('/16/60566/38139.json')?polygons:{type:'FeatureCollection',features:[]});
+    seen.add(url);return Response.json(url.includes('/14/15141/9534.json')?polygons:{type:'FeatureCollection',features:[]});
   }});
-  assert.equal(seen.size,270);assert.equal(value.features.length,1);assert.equal(value.features[0].geometry.coordinates[0].length,2);
-  assert.equal(value.provenance.complete,true);assert.equal(value.provenance.tileCount,270);
+  assert.equal(seen.size,20);assert.equal(value.features.length,1);assert.equal(value.features[0].geometry.coordinates[0].length,2);
+  assert.equal(value.provenance.complete,true);assert.equal(value.provenance.tileCount,20);
   await assert.rejects(()=>planVegetationTiles([152,-29,154,-27],{id:'qld'},()=>16),/too large/);
   await assert.rejects(()=>fetchVegetation(bounds,'qld',{fetchImpl:async()=>new Response('',{status:413})}),/too large.*Reduce the terrain area/);
   await assert.rejects(()=>fetchVegetation(bounds,'qld',{fetchImpl:async()=>Response.json({...plan,tiles:Array.from({length:1025},(_,x)=>({z:16,x,y:0}))})}),/Invalid.*plan/);
@@ -68,14 +68,15 @@ test('vegetation clips tile buffers and study bounds while retaining holes and r
   assert.equal((await decodeVegetation(await fixture([{name:'Administrative/Park',rings:[outer]}]),'canada',tile,bounds)).features.length,0,'a decoded tile without vegetation is valid');
   await assert.rejects(()=>decodeVegetation(Buffer.alloc(0),'canada',tile,bounds),/no usable coverage/);
   await assert.rejects(async()=>decodeVegetation(await fixture([{name:LAYERS.canada[0],rings:[outer],type:2}]),'canada',tile,bounds),/polygons/);
-  const nsw=await decodeVegetation(await fixture([{name:'DLSArea',symbol:1,rings:[outer]}]),'nsw',tile,bounds);
-  assert.equal(nsw.features.length,0);
-  assert.equal((await decodeVegetation(await fixture([{name:'DLSArea',symbol:2,rings:[outer]}]),'nsw',tile,bounds)).features.length,1);
+  const mangroves=await fixture([{name:'DLSArea',symbol:2,rings:[outer]},{name:'Mangrove',rings:[outer]}]);
+  assert.equal((await decodeVegetation(mangroves,'qld',tile,bounds)).features.length,0);
+  await assert.rejects(()=>decodeVegetation(mangroves,'nsw',tile,bounds),{status:404});
+  await assert.rejects(()=>planVegetationTiles(bounds,{id:'nsw'},()=>assert.fail('NSW has no supported mapped vegetation source')), /unavailable/);
 });
 
 test('browser requires every vegetation tile, accepts known empty coverage and rejects partial or mismatched inputs',async()=>{
   const {fetchVegetation}=await import('../tools/route-review/vegetation.mjs'),bounds=[0,0,.01,.01];
-  const plan={recipe:'mapped-vegetation-v1',provider:'canada',bounds,tiles:[{z:16,x:32768,y:32767},{z:16,x:32769,y:32767}],sourceLayers:LAYERS.canada};
+  const plan={recipe:'mapped-vegetation-v2',provider:'canada',bounds,tiles:[{z:16,x:32768,y:32767},{z:16,x:32769,y:32767}],sourceLayers:LAYERS.canada};
   const seen=[],progress=[],fetchImpl=async url=>{seen.push(url);return Response.json(url.includes('/plan?')?plan:{type:'FeatureCollection',features:[]});};
   const result=await fetchVegetation(bounds,'canada',{fetchImpl,onProgress:(done,total)=>progress.push([done,total])});
   assert.equal(seen.length,3);assert.equal(result.provenance.complete,true);assert.equal(result.provenance.tileCount,2);assert.equal(result.features.length,0);assert.deepEqual(progress.at(-1),[2,2]);

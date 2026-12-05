@@ -49,6 +49,75 @@ test('public status reads a cached retained-storage aggregate without starting s
   assert.equal(scans, 0);
 });
 
+test('Backroad serves same-origin vector tiles on demand and reuses the server cache',async t=>{
+  const hit='/overlays/backroad-status/11/324/693.mvt',seen=[];
+  const payload=Buffer.from([26,8,120,2,10,4,114,111,97,100]); // Minimal MVT layer.
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{
+    seen.push(url);
+    if(url.endsWith('/695'))return new Response('Too many requests',{status:429});
+    if(url.endsWith('/694'))return new Response(null,{status:204});
+    return new Response(payload,{headers:{'Content-Type':'application/x-protobuf'}});
+  }});
+  const deps={renderer:{stats:{},close(){}}};
+  const env={RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0'};
+  const disabled=await server(t,deps,env);
+  assert.equal((await fetch(disabled.url+hit)).status,404);
+  const enabled=await server(t,{...deps,cache},{...env,BACKROAD_STATUS_ENABLED:'1'});
+  assert.equal((await(await fetch(enabled.url+'/api/providers')).json()).backroadStatus.enabled,true);
+  for(const [request,status] of [[hit+'?url=other',400],[hit.replace('/11/324/','/15/324/'),400],[hit.replace('/324/','/2048/'),400],[hit.replace('/324/','/40/'),204]]){
+    assert.equal((await fetch(enabled.url+request)).status,status);
+  }
+  assert.deepEqual(seen,[]);
+  const results=await Promise.all([fetch(enabled.url+hit),fetch(enabled.url+hit)]);
+  for(const res of results){
+    assert.equal(res.status,200);
+    assert.match(res.headers.get('content-type'),/mapbox-vector-tile/);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()),payload);
+  }
+  assert.equal((await fetch(enabled.url+hit,{method:'HEAD'})).status,200);
+  assert.deepEqual(seen,['https://tiles.backroadstatus.com/roads/11/324/693']);
+  assert.equal((await fetch(enabled.url+hit.replace('693','694'))).status,204);
+  assert.equal((await fetch(enabled.url+hit.replace('693','694'))).status,204);
+  assert.equal(seen.length,2);
+  assert.equal((await fetch(enabled.url+hit.replace('693','695'))).status,502);
+});
+
+test('Backroad context endpoints expose only enabled, bounded, fixed upstream layers',async t=>{
+  const seen=[],fireCalls=[];
+  const bytes=Buffer.from([26,8,120,2,10,4,114,111,97,100]);
+  const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(bytes);}});
+  const backroadFire={readTile:async tile=>{fireCalls.push(tile);return {type:'FeatureCollection',features:[]};}};
+  const deps={renderer:{stats:{},close(){}}};
+  const env={RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0'};
+  const disabled=await server(t,deps,env);
+  const prefix='/overlays/backroad-status/';
+  assert.equal((await fetch(disabled.url+prefix+'closures/11/323/696.mvt')).status,404);
+  const enabled=await server(t,{...deps,cache,backroadFire},{...env,BACKROAD_STATUS_ENABLED:'1'});
+  const get=path=>fetch(enabled.url+prefix+path);
+  assert.equal((await get('closures/11/40/696.mvt')).status,204);
+  assert.equal((await get('closures/11/323/696.mvt?url=x')).status,400);
+  assert.equal((await get('other/11/323/696.mvt')).status,404);
+  assert.deepEqual(seen,[]);
+  for(const [resource,url] of [
+    ['closures/11/323/696.mvt','https://backroadstatus.com/api/zones/tiles/11/323/696.mvt'],
+    ['cutblocks/12/647/1395.mvt','https://tiles.backroadstatus.com/cutblocks/12/647/1395'],
+  ]){
+    for(let i=0;i<2;i++){
+      const res=await get(resource);
+      assert.equal(res.status,200);assert.deepEqual(Buffer.from(await res.arrayBuffer()),bytes);
+    }
+    assert.equal(seen.filter(last=>last===url).length,1);
+  }
+  assert.equal((await get('fire/8/40/87.mvt')).status,404);
+  assert.equal((await get('fire/8/0/0.geojson')).status,200);
+  assert.deepEqual(fireCalls,[]);
+  const fire=await get('fire/8/40/87.geojson');
+  assert.equal(fire.status,200);
+  assert.match(fire.headers.get('content-type'),/application\/geo\+json/);
+  assert.deepEqual(await fire.json(),{type:'FeatureCollection',features:[]});
+  assert.deepEqual(fireCalls,[{z:8,x:40,y:87}]);
+});
+
 test('satellite catalog and proxy keep instance authentication private and validate tile queries',async t=>{
   const instance='12345678-1234-1234-1234-123456789abc',seen=[];
   const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(url.includes('GetFeatureInfo')?JSON.stringify({type:'FeatureCollection',features:[{properties:{date:'2026-08-28',time:'19:40:20.981',out4:'1'}}]}):PNG);}});
@@ -76,7 +145,7 @@ test('satellite catalog and proxy keep instance authentication private and valid
 });
 
 test('numeric Copernicus endpoint supplies verified recipe and mask coverage without exposing its instance',async t=>{
-  const instance='12345678-1234-1234-1234-123456789abc',seen=[],pixels=new Uint8Array(256*256*4);pixels.set([96,213,4,255]);pixels.set([0,0,11,255],4);
+  const instance='12345678-1234-1234-1234-123456789abc',seen=[],pixels=new Uint8Array(256*256*4);pixels.set([96,213,4,255]);pixels.set([0,0,11,255],4);pixels.set([0,0,3,255],8);pixels.set([0,0,9,255],12);pixels.set([0,0,2,255],16);
   const cache=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(PNG);}});
   const s=await server(t,{cache,renderer:{stats:{},close(){}},satelliteOptions:{readPixels:async()=>pixels}},{RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0',COPERNICUS_INSTANCE_ID:instance,COPERNICUS_LAYERS:'["TRUE_COLOR"]'});
   const catalog=await(await fetch(s.url+'/api/providers')).json(),input=catalog.satelliteSources[1].routingEnvironment;
@@ -84,9 +153,13 @@ test('numeric Copernicus endpoint supplies verified recipe and mask coverage wit
   const url=input.tiles[0].replace('{z}','13').replace('{x}','1221').replace('{y}','2697')+'&from=2024-07-01&to=2024-08-31&cloudCover=20';
   const response=await fetch(url);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/image\/png/);
   const metadata=JSON.parse(response.headers.get('X-QTopo-Environment'));
-  assert.equal(metadata.recipe,'s2l2a-indices-v2');assert.equal(metadata.validPixels,1);assert.equal(metadata.snowPixels,1);assert.equal(metadata.observedPixels,2);
+  assert.equal(metadata.recipe,'s2l2a-indices-v4');assert.equal(metadata.validPixels,1);assert.equal(metadata.snowPixels,1);assert.equal(metadata.observedPixels,2);
   assert.equal(metadata.from,'2024-07-01');assert.equal(JSON.stringify(metadata).includes(instance),false);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()),PNG);assert.equal(seen.length,1);
+  const script=Buffer.from(new URL(seen[0]).searchParams.get('EVALSCRIPT'),'base64').toString();
+  const encode=require('node:vm').runInNewContext(script+'\nevaluatePixel');
+  assert.deepEqual(Array.from(encode({SCL:2,dataMask:1,B03:.2,B04:.3,B08:.7})),[0,0,2,255]);
+  assert.deepEqual(Array.from(encode({SCL:2,dataMask:0})),[0,0,2,0]);
   assert.equal((await fetch(url.replace('/13/','/14/'))).status,400);
   assert.equal((await fetch(url.replace('.png?','.jpg?'))).status,400);
   assert.equal((await fetch(url.replace(/v=[^&]+/,'v=obsolete'))).status,409);
@@ -235,8 +308,8 @@ test('routing trail planning reads one native index and retains the original det
   const before=calls.length;
   for(const query of ['0,0,1','0,0,1,NaN','0,-90,1,1','1,0,0,1','0,,1,1','0,0,1,1&bounds=0,0,1,1'])assert.equal((await fetch(endpoint+query)).status,400);
   assert.equal((await fetch(endpoint+'-20,-20,20,20')).status,413);
-  assert.equal((await fetch(s.url+'/api/routing/trails/qld/plan?bounds='+fixture.bounds.join(','))).status,413);
-  assert.equal((await fetch(s.url+'/api/routing/trails/qld/14/1/1.json')).status,400);
+  assert.equal((await fetch(s.url+'/api/routing/trails/qld/plan?bounds=-20,-20,20,20')).status,413);
+  assert.equal((await fetch(s.url+'/api/routing/trails/qld/15/1/1.json')).status,400);
   assert.equal(calls.length,before,'invalid or excessive plans never reach upstream');
 });
 
@@ -247,13 +320,13 @@ test('existing studies load bounded mapped vegetation through the native basemap
   const s=await server(t,{cache,renderer:{stats:{},close(){}}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
   const query='?bounds='+fixture.bounds.join(','),base=s.url+'/api/routing/vegetation/canada/';
   const response=await fetch(base+'plan'+query);assert.equal(response.status,200);
-  const plan=await response.json();assert.equal(plan.tiles.length,39);assert.equal(plan.recipe,'mapped-vegetation-v1');assert.equal(calls.length,1);
+  const plan=await response.json();assert.equal(plan.tiles.length,39);assert.equal(plan.recipe,'mapped-vegetation-v2');assert.equal(calls.length,1);
   const tile=plan.tiles.find(t=>t.z===14),url=base+`${tile.z}/${tile.x}/${tile.y}.json`+query;
   const result=await fetch(url);assert.equal(result.status,200);assert.equal((await result.json()).type,'FeatureCollection');
   assert.equal((await fetch(base+`16/${tile.x*4}/${tile.y*4}.json`+query)).status,409,'clients cannot silently mix native source revisions');
   assert.equal((await fetch(base+'plan?bounds=0,,1,1')).status,400);
   const barney=await fetch(s.url+'/api/routing/vegetation/qld/plan?bounds=152.6473623930753,-28.30347941035842,152.73789344132206,-28.232602340671495');
-  assert.equal(barney.status,200);assert.equal((await barney.json()).tiles.length,270,'Mt Barney keeps all detailed QLD tiles');
+  assert.equal(barney.status,200);assert.equal((await barney.json()).tiles.length,20,'Mt Barney keeps all detailed z14 QLD tiles');
   assert.equal((await fetch(s.url+'/routing/vegetation.mjs')).status,200,'the browser loader is served by integrated routing');
   assert.equal((await fetch(s.url+'/routing/heatmap-strength.mjs')).status,200,'routing workers can load strength trials');
   for(const name of ['cost-functions','cost-plots','cost-breakdown'])assert.equal((await fetch(s.url+`/routing/${name}.mjs`)).status,200,'routing cost explanations and shared functions are served');
@@ -268,8 +341,8 @@ test('routing trails reuse basemap tile files and Strava variants use bounded, d
     return {path:job.file};
   }};
   const s=await server(t,{cache,renderer:{stats:{},close(){},render(){throw new Error('No raster rendering expected');}}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
-  let r=await fetch(s.url+'/vector/qld/16/60512/38112.pbf');assert.equal(r.status,200);await r.arrayBuffer();const basemapFile=calls.at(-1).file;
-  r=await fetch(s.url+'/api/routing/trails/qld/16/60512/38112.json');assert.equal(r.status,200);assert.deepEqual(await r.json(),{type:'FeatureCollection',features:[]});
+  let r=await fetch(s.url+'/vector/qld/14/15128/9528.pbf');assert.equal(r.status,200);await r.arrayBuffer();const basemapFile=calls.at(-1).file;
+  r=await fetch(s.url+'/api/routing/trails/qld/14/15128/9528.json');assert.equal(r.status,200);assert.deepEqual(await r.json(),{type:'FeatureCollection',features:[]});
   assert.equal(calls.at(-1).file,basemapFile);assert.equal(downloads,1,'trail decoding uses the already cached vector tile');
   for(const variant of ['run/purple','run/purple','sport_Hike/orange']){r=await fetch(s.url+`/overlays/strava/${variant}/12/3789/2373.png`);assert.equal(r.status,200);await r.arrayBuffer();}
   assert.equal(downloads,3);assert.match(calls.at(-1).url,/^https:\/\/strava\.csinger\.com\/sport_Hike\/orange\//);
@@ -582,6 +655,20 @@ test('explicit QLD Default browser styles preserve queried world overview source
     assert.equal((template.match(/\?/g)||[]).length,1);
   }
 });
+test('continuous World source serves unmasked parents but clips from z6', async t => {
+  const raw=await fs.readFile(path.join(__dirname,'fixtures/world-canada-overview-z6.pbf'));
+  const s=await server(t,{cache:{stats:{},async get({file}) {
+    await atomicWrite(file,raw);return {path:file};
+  }}},{NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'});
+  const tile=async (z,x,y,query='?region=world&worldOverview=1')=> {
+    const reply=await fetch(s.url+`/vector/world/${z}/${x}/${y}.pbf${query}`);
+    assert.equal(reply.status,200);return Buffer.from(await reply.arrayBuffer());
+  };
+  assert.deepEqual(await tile(5,4,10),raw);
+  const detailed=await tile(6,9,21);
+  assert.notDeepEqual(detailed,raw);
+  assert.deepEqual(detailed,await tile(6,9,21,'?region=world'));
+});
 test('reported QLD tile URL repairs omitted geometry types without replacing or redownloading the source cache', async t => {
   const { qldUntypedTile, features } = require('./fixtures/qld-untyped-tile');
   const { VectorTile } = await import('@mapbox/vector-tile'), { PbfReader } = await import('pbf');
@@ -836,7 +923,7 @@ test('status log endpoint returns only new application messages and rejects inva
 test('browser preview loads its MapLibre module from an existing JavaScript asset', async t => {
   const s = await server(t);
   const html = await (await fetch(s.url + '/')).text();
-  const script = html.match(/<script\b[^>]*src="([^"]+)"[^>]*>/);
+  const script = html.match(/<script\b[^>]*type="module"[^>]*src="([^"]+\/(?:review\.mjs|viewer\.js))"[^>]*>/);
   assert.ok(script, 'viewer entry script is present');
   assert.match(script[0], /type="module"/);
   const viewer = await fetch(new URL(script[1], s.url));
@@ -877,7 +964,7 @@ test('QLD city fonts use NSW resources while other QLD labels retain their origi
   const s = await server(t, { cache }, { RELIEF_AUTO_ENABLED: '0', NSW_CONTOURS_ENABLED: '0' });
   for (const provider of ['qld', 'auto']) {
     const style = await (await fetch(s.url + `/styles/default/${provider}.json`)).json();
-    const city = style.layers.find(layer => layer['source-layer'] === 'Populated Place' && layer.layout?.['text-field'] === '{_name}');
+    const city = style.layers.find(layer => layer['source-layer'] === 'Populated Place' && /\/label\/City Large Scale$/.test(layer.id));
     const other = style.layers.find(layer => layer['source-layer'] !== 'Populated Place' && layer.layout?.['text-font']?.[0]?.startsWith('qld__'));
     assert.ok(city && other); assert.deepEqual(city.layout['text-font'], ['nsw__Public Sans Bold']);
     for (const [layer, expected] of [[city, 'nsw'], [other, 'qld']]) {
@@ -935,7 +1022,7 @@ test('render failure is retryable, uncached and cannot become a long-lived blank
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(status.requests.errors, 1); assert.equal(status.requests.completed, 2);
   assert.equal(status.requests.hits, 1); assert.equal(status.requests.misses, 1);
-  assert.equal(status.requests.active, 0); assert.equal(status.styles.loads, 3);
+  assert.equal(status.requests.active, 0); assert.equal(status.styles.loads, 5);
   assert.equal((await fetch(s.url + '/status')).status, 200);
 });
 test('editing a style invalidates raster cache without touching the existing user file', async t => {
@@ -1260,8 +1347,20 @@ test('automatic raster keeps vector cartography and an opaque ground across ever
   for(const path of ['/4/13/8.png','/3/7/4.png',QLD_INTERIOR_TILE,'/13/7516/4911.png','/4/8/5.png']) {
     assert.equal((await fetch(s.url+'/default-no-hillshade'+path)).status,200);
     const job=jobs.at(-1),ids=new Set(job.style.layers.map(layer=>layer.id));
-    assert.equal(job.style.metadata['qtopo:combined-version'],2);
-    assert.deepEqual(job.style.layers,browser.layers.filter(layer=>ids.has(layer.id)),'raster preserves the browser paint, zoom gates and ordering');
+    assert.equal(job.style.metadata['qtopo:combined-version'],3);
+    // Both renderers share the same ownership and low-zoom World overview.
+    // Canadian woodland alone deliberately has an earlier tint in PNGs.
+    const regional = id=>!id.startsWith('world:')&&!id.startsWith('overview:world:')&&!id.startsWith('canada:Land Features/Wooded Area/');
+    const nativeCutover = layer=>layer.minzoom===6.01?{...layer,minzoom:6}:layer;
+    assert.deepEqual(job.style.layers.filter(layer=>regional(layer.id)),
+      browser.layers.filter(layer=>regional(layer.id)&&ids.has(layer.id)).map(nativeCutover),
+      'raster preserves shared regional paint, zoom gates and ordering');
+    const withoutMinZoom = ({minzoom,...layer})=>layer;
+    for (const layer of job.style.layers.filter(layer=>layer.id.startsWith('world:'))) {
+      const same=browser.layers.find(item=>item.id===layer.id);
+      assert.ok(same,'raster World layer exists in the browser');
+      assert.deepEqual(withoutMinZoom(layer),withoutMinZoom(same),'the World handoff only changes the browser zoom gate');
+    }
     const background=job.style.layers.find(layer=>layer.type==='background');
     assert.equal(background.paint['background-color'],'#f2eadb');assert.equal(background.paint['background-opacity']??1,1);
     for(const id of ['qld:qld','world:esri'])assert.deepEqual(job.style.sources[id].bounds,browser.sources[id].bounds,'regional source bounds still limit unrelated tile requests');

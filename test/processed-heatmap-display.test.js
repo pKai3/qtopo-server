@@ -92,6 +92,39 @@ test('duplicate tiles share work, palette changes preserve heat input and a repl
   assert.match(f.map.getSource('strava-processed').tiles[0],/purple\.png$/);assert.equal(f.calls.length,2);
 });
 
+test('strength curve changes replace cached pixels and cancel stale work while retaining the routing input',async t=>{
+  const f=await fixture(t),h=heat(),input=Promise.resolve(h),context={key:'study',bounds:bounds(h),heat:input};
+  f.display.update(settings(),context);await tick();
+  const cached=f.request(15,100,100),first=f.calls[0];first.worker.finish(first);assert.equal((await cached.result).error,undefined);
+  const old=f.request(15,101,100),oldCall=f.calls.at(-1),oldURL=f.map.getSource('strava-processed').tiles[0];
+  f.display.update(settings(),{...context,strengthCurve:'sqrt'});
+  assert.equal((await old.result).error?.name,'AbortError');assert.equal(oldCall.worker.terminated,true);
+  assert.notEqual(f.map.getSource('strava-processed').tiles[0],oldURL);
+  assert.strictEqual(f.display.heatmapFor('study','all'),input);
+  const next=f.request(15,100,100),nextCall=f.calls.at(-1);
+  assert.notStrictEqual(nextCall,oldCall);assert.equal(nextCall.message.strengthCurve,'sqrt');
+  oldCall.worker.finish(oldCall);nextCall.worker.finish(nextCall);assert.equal((await next.result).error,undefined);
+  f.display.update(settings(),{...context,strengthCurve:'fourth-root'});
+  const root=f.request(15,100,100),rootCall=f.calls.at(-1);assert.equal(rootCall.message.strengthCurve,'fourth-root');
+  rootCall.worker.finish(rootCall);assert.equal((await root.result).error,undefined);
+  assert.match(f.statuses.at(-1),/Effective heat.*Fourth root/);
+});
+
+test('curve changes during v20 download reuse it and Original road masks ignore strength curves',async t=>{
+  const input=deferred(),loads=[],f=await fixture(t,{loadHeatmap:(bounds,options)=>{loads.push(options);return input.promise;}});
+  const h=heat(),context={key:'study',bounds:bounds(h)},value=settings({heatmapSource:'global-v20'});
+  f.display.update(value,context);const loan=f.display.heatmapFor('study','all','global-v20');
+  f.display.update(value,{...context,strengthCurve:'fourth-root'});assert.equal(loads.length,1);assert.equal(loads[0].signal.aborted,false);
+  assert.strictEqual(f.display.heatmapFor('study','all','global-v20'),loan);
+  input.resolve({...h,source:'global-v20'});await tick();
+  const tile=f.request(15,100,100),call=f.calls.at(-1);assert.equal(call.message.strengthCurve,'fourth-root');
+  assert.equal(call.message.heat.source,'global-v20');call.worker.finish(call);assert.equal((await tile.result).error,undefined);
+  const original=settings({heatmapView:'original'}),maskContext={...context,heat:h,roadFilter:{roads:{type:'FeatureCollection',features:[]},bufferMetres:30}};
+  f.display.update(original,maskContext);await tick();const url=f.map.getSource('strava-processed').tiles[0];
+  f.display.update(original,{...maskContext,strengthCurve:'sqrt'});
+  assert.equal(f.map.getSource('strava-processed').tiles[0],url,'Original pixels and masks do not depend on the curve');
+});
+
 test('case and activity changes reject obsolete tile work and never install a late old-study input',async t=>{
   const f=await fixture(t),h=heat(),second=deferred();
   f.display.update(settings(),{key:'one',bounds:bounds(h),heat:h});await tick();

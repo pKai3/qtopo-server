@@ -1,34 +1,45 @@
 import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from './map-overlays.mjs';
 import {sha256Hex} from './asset-checksum.mjs';
 import {attachOverlayControls,attachHeatmapControls,attachLayerOpacity} from './overlay-controls.mjs';
+import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
 import {copyIcon} from './copy-icon.mjs';
+import {attachRoutingHelp} from './display-settings.mjs';
 import {heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import {fetchTrails,heatmapRoadBounds} from './trails.mjs';
 import {fetchStreams} from './streams.mjs';
-import {fetchIntermittentWater} from './intermittent-water.mjs';
-import {fetchVegetation} from './vegetation.mjs';
+import {loadOptionalIntermittentWater,supportsTidalRouting} from './intermittent-water.mjs';
+import {fetchMappedPolygons,supportsMappedPolygons} from './mapped-polygons.mjs';
+import {fetchVegetation,supportsVegetationRouting} from './vegetation.mjs';
 import {fetchHeatmap,HEATMAP_ZOOM} from './heatmap.mjs';
 import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
+import {createAccountAutosave} from './account-autosave.mjs';
+import {attachSavedPlaces} from './saved-places.mjs';
 import { reviewPath } from './urls.mjs';
 import {createStudyCacheTracker,studyCacheFetch} from './study-cache.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
-import { createStateSelector, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, basemapRasterExportURL, basemapRasterPreviewURL, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL, regionalTileURL, attachRegionalTileRefresh } from './preview.mjs';
+import { createStateSelector, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, basemapRasterExportURL, basemapRasterPreviewURL, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL, regionalTileURL, attachRegionalTileRefresh, applyBasemapRegionView, basemapSourceLabel } from './preview.mjs';
 import { rasterPreviewStyle,splitRasterLabels } from './raster-preview.mjs';
 import { createStudyMap, composeDraftStyle, composeReviewStyle, syncStudyContours, PICK_CURSOR, studyMapProvider, studyBasemapProvider, downloadChunkLayers } from './study-map.mjs';
-import { reviewId, elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg, waypointName, normalizeWaypointNames } from './core.mjs';
-import { createAttemptQueue, routeSearchProgress } from './attempts.mjs';
+import { reviewId, elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, fixedComparisonGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg, waypointName, normalizeWaypointNames } from './core.mjs';
+import { routeSearchProgress } from './attempts.mjs';
+import {createMultiAttemptQueue} from './multi-attempts.mjs';
+import {createMultiRouteScoring} from './multi-route-scoring.mjs';
+import {addRoute,setRoutePoint,insertRouteStop,breakRoutePointLink,validateRouteSet} from './multi-route.mjs';
+import {synchronizeComparison,materializeComputedSection,writeComparisonToLegacy} from './study-comparison-state.mjs';
+import {createStudyComparisonPanel} from './study-comparison-panel.mjs';
+import {attachComparisonImport} from './comparison-import-ui.mjs';
 import { createRecordedScoreQueue } from './recorded-score.mjs';
 import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarningMessages, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
 import {createPendingRouteAnimation} from './pending-route.mjs';
 import { SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
 import {renderCostRows,createCostComparison} from './cost-breakdown.mjs';
-import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData, routingTrailRequest } from './routing-mode.mjs';
+import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData, routingTrailRequest, routingEvidenceRequests } from './routing-mode.mjs';
 import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, routeAttemptProfile, createElevationChart } from './profile.mjs';
 import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
-import { createStudyEditor, parseStudyCoordinate, studyProgress } from './studies.mjs';
+import { createStudyEditor, initialRoutingStudy, parseStudyCoordinate, studyProgress, waitForStudyLoadingPaint } from './studies.mjs';
 import { studyAreaDraft } from './study-draft.mjs';
 import { caseAssetBase, caseDataKey, coverageRequest, coveragePlan, coverageMessage, createCoverageCoordinator } from './coverage.mjs';
 import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped, smartWaypointIndex } from './waypoints.mjs';
@@ -40,7 +51,9 @@ import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
 import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
 import {attachMapCoordinates,setCoordinateReadout} from '../map-coordinates.mjs';
+import {createSatelliteCursor} from '../satellite-environment.mjs';
 import {attachMapTerrain} from '../map-terrain.mjs';
+import {createGlobeControl} from '../map-globe.mjs';
 import {attachRoutingLayout,attachRoutingFooter,routingFitPadding} from './routing-layout.mjs';
 import {routingDisplaySettings} from './display-settings.mjs';
 import {createRoutingEvidenceDisplay,evidenceDisplaySettings} from './routing-evidence-display.mjs';
@@ -65,7 +78,8 @@ const cache = new Map();
 const deletedStudyIds=new Set();
 const baseStyles=new Map();
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey,pendingRouteAnimation,applicationNavigation,sharedMapExtras,studyCacheTracker;
-let overlays,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
+let savedPlaces;
+let overlays,backroads,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
 const layerOpacities={},originalOpacities=new Map();
 let studyMap,studyContextView,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
 let manifestRefresh=Promise.resolve();
@@ -95,7 +109,8 @@ function syncApplicationLayers() {
     const routing=routeSources.has(layer.source)||layer.id.startsWith('routing-evidence-');
     const terrain=['relief','contours','contour-labels'].includes(layer.id);
     if(!drafting&&!routing&&!terrain)continue;
-    const hide=drafting?mapMode||!draft:mapMode||draft||!state.ready;
+    const areaPin=draft&&studyEditor.editingArea&&['waypoints','ends'].includes(layer.source);
+    const hide=drafting?mapMode||!draft:mapMode||!areaPin&&(draft||!state.ready);
     const visibility=map.getLayoutProperty(layer.id,'visibility')||'visible';
     if(hide){if(!modeHiddenLayers.has(layer.id))modeHiddenLayers.set(layer.id,visibility);if(visibility!=='none')map.setLayoutProperty(layer.id,'visibility','none');}
     else if(modeHiddenLayers.has(layer.id)){const previous=modeHiddenLayers.get(layer.id);modeHiddenLayers.delete(layer.id);if(visibility!==previous)map.setLayoutProperty(layer.id,'visibility',previous);}
@@ -108,7 +123,8 @@ function syncApplicationControls() {
   $('map-panel').setAttribute('aria-label',mapMode?'Map controls':'Terrain and route controls');
   if(mapMode){sidebarTabs.select('layers',{persist:false});document.title='QTopo · Maps';map?.doubleClickZoom.enable();}
   else {document.title=state.ready&&state.c?`${state.c.title} · Bushbash review`:'QTopo · Routing';map?.doubleClickZoom.disable();}
-  if(mapMode||studyEditor.previewing||!state.ready)syncStudyContours(map,false);
+  if((mapMode||studyEditor.previewing||!state.ready)&&map?.getStyle()?.layers)syncStudyContours(map,false);
+  syncStudyLoadingMap();
   overlayControls?.setStudyMode?.(!mapMode);
   sharedMapExtras?.setEnabled(mapMode);
   syncApplicationLayers();
@@ -120,6 +136,7 @@ async function setApplicationMode(mode,{newStudy=false}={}) {
   const enteringRouting=mode==='routing'&&state.applicationMode!=='routing';
   if(mode==='map'&&state.applicationMode!=='map')state.routingTab=sidebarTabs.active;
   state.applicationMode=mode;
+  applyBasemapRegionView(map,mode==='map'?routingBasemapProvider():null);
   if(mode==='map') {
     state.newStudyFromMap=false;state.picking=null;state.drawing=false;map.getCanvas().style.cursor='';
     if(studyEditor.previewing)await studyEditor.close({restore:false});
@@ -135,7 +152,7 @@ async function setApplicationMode(mode,{newStudy=false}={}) {
     if(state.routingTab)sidebarTabs.select(state.routingTab,{persist:false});
     applyLayers();renderRoutes();
   }
-  syncApplicationControls();if(enteringRouting)routingLayout.openProfile();void applyMapOverlays();
+  syncApplicationControls();if(enteringRouting){routingLayout.openProfile();routingHelp.enter(mode);}void applyMapOverlays();
 }
 function adoptMapProfiles(profiles) {
   if(!overlayCatalog)return;
@@ -162,6 +179,7 @@ async function openPreparedStudy(id) {
     await refreshManifest();
     if(generation!==state.generation||deletedStudyIds.has(id))return;
     state.newStudyFromMap=false;$('case-select').value=id;await selectCase(id);
+    if(state.ready&&state.c?.id===id)queueStudySave(true);
 }
 async function beginStudyDraft() {
     routingLayout.openControls();
@@ -232,18 +250,20 @@ function removeStudyFromBrowser(id) {
 }
 function visibleCases() {return state.manifest.cases;}
 function renderCaseOptions() {
-  const current=state.c?.id,cases=visibleCases(),preparing=state.preparingStudy;
-  $('case-select').replaceChildren(...cases.map(c=>{const option=document.createElement('option');option.value=c.id;option.textContent=c.title;return option;}));
-  if(preparing){
-    const option=document.createElement('option');option.value=`preparing:${preparing.id}`;option.textContent=preparing.title||'New study';option.disabled=true;
-    $('case-select').append(option);$('case-select').value=option.value;
-  }else if(cases.some(c=>c.id===current))$('case-select').value=current;
-  const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Choose an existing study…';
-  $('draft-case-select').replaceChildren(placeholder,...cases.map(c=>{const option=document.createElement('option');option.value=c.id;option.textContent=c.title;return option;}));
+  const cases=visibleCases(),preparing=state.preparingStudy;
+  const current=!state.newStudyFromMap&&cases.some(c=>c.id===state.c?.id)?state.c.id:'';
+  const option=(value,label,disabled=false)=>Object.assign(document.createElement('option'),{value,textContent:label,disabled});
+  const options=()=>[option('','Choose an existing study',true),...cases.map(c=>option(c.id,c.title))];
+  const picker=$('case-select');
+  picker.replaceChildren(...options());
+  if(preparing)picker.append(option(`preparing:${preparing.id}`,preparing.title||'New study',true));
+  picker.value=preparing?`preparing:${preparing.id}`:current;
+  $('draft-case-select').replaceChildren(...options());
   $('draft-case-select').value='';$('draft-study-picker').hidden=!cases.length;
-  $('case-select').disabled=!cases.length;$('delete-study').disabled=!cases.length||!!preparing;$('edit-study-area').disabled=!cases.length||!!preparing;
+  picker.disabled=!cases.length;$('delete-study').disabled=!current||!!preparing;$('edit-study-area').disabled=!current||!!preparing;
 }
 async function switchStudy(id) {
+  accountAutosave.flush();
   if(!visibleCases().some(c=>c.id===id))return;
   state.newStudyFromMap=false;
   await studyEditor.close({restore:false});
@@ -264,20 +284,25 @@ async function refreshLibrary({preferredId}={}) {
       const cases=visibleCases();
       if(preferredId&&cases.some(c=>c.id===preferredId)){$('case-select').value=preferredId;await selectCase(preferredId);}
       else if(!cases.some(c=>c.id===state.c?.id)){
-        if(cases.length){$('case-select').value=cases[0].id;await selectCase(cases[0].id);}
-        else showEmptyStudy();
+        // The integrated map never opens a study without an explicit choice.
+        if(cases.length&&!state.manifest?.application?.qtopo){$('case-select').value=cases[0].id;await selectCase(cases[0].id);}
+        else await showEmptyStudy();
       }
     }
   }
 }
-function showEmptyStudy() {
+function showEmptyStudy({initialMap}={}) {
   studyContextView?.clear();renderStudyLoading();
   $('route-status').hidden=true;
   state.generation++;abort?.abort();coverage.deactivate();attempts.reset();recordedScores.reset();state.ready=false;state.c=null;state.data=null;
   studyMap?.setOutside(null,false);
-  state.drawing=false;state.picking=null;document.body.classList.add('empty-study');$('empty-studies').hidden=false;
-  $('case-detail').textContent='';$('readout').textContent='Find a place, then create a route.';
+  state.drawing=false;state.picking=null;document.body.classList.toggle('empty-study',state.applicationMode!=='map');$('empty-studies').hidden=false;
+  renderCaseOptions();
+  const hasStudies=visibleCases().length>0;
+  $('empty-studies').textContent=hasStudies?'Choose a study or create a new route.':'No studies yet. Create a new route to begin.';
+  $('case-detail').textContent='';$('readout').textContent=hasStudies?'Choose an existing study, or create a route.':'Find a place, then create a route.';
   for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;
+  if(initialMap){readout(map.getCenter());if(initialMap.error)notice(initialMap.error,true);return;}
   const generation=state.generation,selection=overlayGeneration;
   map.setStyle(composeDraftStyle(null,map.getStyle()),{diff:true});notice('');
   const center=map.getCenter();
@@ -294,11 +319,15 @@ const recordedScores=createRecordedScoreQueue({
   makeWorker:()=>new Worker(new URL('./recorded-score-worker.mjs',import.meta.url),{type:'module'}),
   onUpdate:()=>{if(state.ready)renderAttempts();},
 });
-const attempts = createAttemptQueue({
+const fixedScores=createMultiRouteScoring({
+  makeWorker:()=>new Worker(new URL('./multi-route-scoring.mjs',import.meta.url),{type:'module'}),
+  onUpdate:()=>{if(state.ready)renderStudyComparison();},
+});
+const attempts = createMultiAttemptQueue({
   makeWorker: () => new Worker(new URL('./routing-worker.mjs', import.meta.url), {type:'module'}),
   onUpdate: () => { if(state.ready) {
     if(!drag&&currentEntry().segments.some(s=>attempts.result(s.id)?.status==='outside-coverage'))updateAttempts();
-    renderAttemptGeometry();renderAttempts();
+    queueComparisonScores();renderAttemptGeometry();renderAttempts();
   } else renderAttemptGeometry(); },
 });
 
@@ -309,49 +338,64 @@ function setLiveSearchPreview() {
 function updateAttempts(retry = false) {
   if (!state.ready||drag) return;
   if(enforceRoutingAvailability())renderWeightControls();
-  if(state.assetRefresh){attempts.reset();recordedScores.reset();return;}
+  if(state.assetRefresh){attempts.reset();recordedScores.reset();fixedScores.reset();return;}
   const key=`${caseDataKey(state.c)}:${JSON.stringify(coverageRequest(state.c,currentEntry().segments))}`;
   if(coverageAssessment?.cacheKey!==key)coverageAssessment={...coveragePlan(state.c,currentEntry().segments,state.data),cacheKey:key};
   if(attemptedCoverageKey===key&&currentEntry().segments.some(s=>attempts.result(s.id)?.status==='outside-coverage')) {
     coverageAssessment.outsideAttempt=true;coverageAssessment.needs=true;
   }
   state.coverage=coverage.update(coverageAssessment,{retry});
-  if(state.coverage){attempts.reset();recordedScores.reset();attemptedCoverageKey=null;renderAttemptGeometry();return;}
+  if(state.coverage){attempts.reset();recordedScores.reset();fixedScores.reset();attemptedCoverageKey=null;renderAttemptGeometry();return;}
   attemptedCoverageKey=key;
-  if(!loadRoutePreferences()){attempts.reset();recordedScores.reset();renderAttemptGeometry();return;}
-  const preferences=routingPreferenceData(state.data,state.review.routing);
-  const inputs={caseId:state.c.id,dataKey:JSON.stringify([routingDataIdentity(state.c),preferences.trails?state.data.trailsKey:null,preferences.streams?state.data.streamsKey:null,preferences.intermittentWater?state.data.intermittentWaterKey:null,preferences.heatmap?state.data.heatmapKey:null,preferences.copernicus?state.data.copernicusKey:null]),...preferences,water:state.data.water,grid:state.c.grid,buffer:state.data.buffer,settings:state.review.routing};
-  if(state.data.recording)recordedScores.update({...inputs,recording:state.data.recording,sections:currentEntry().segments},retry);
-  attempts.update({...inputs,memoryReservation:state.data.recording?recordedScores.memoryReservation():null,sections:currentEntry().segments.map(s=>({
-    id:s.id,...sectionEndpoints(state.c,s,state.data.recording),waypoints:s.waypoints.map(w=>w.point),straightLegs:straightLegModes(s),
+  const selectedReady=loadRoutePreferences();
+  const inputs={caseId:state.c.id,dataKey:routingDataIdentity(state.c),water:state.data.water,grid:state.c.grid,buffer:state.data.buffer,settings:state.review.routing};
+  if(state.data.recording&&selectedReady)recordedScores.update({...inputs,...profileInputs(state.review.routing),recording:state.data.recording,sections:currentEntry().segments},retry);
+  queueComparisonScores();
+  const combined=[recordedScores.memoryReservation(),fixedScores.memoryReservation()].filter(r=>r?.active);
+  const memoryReservation=combined.length?{id:combined.map(x=>x.id).join('+'),bytes:combined.reduce((n,x)=>n+x.bytes,0),until:Promise.all(combined.map(x=>x.until)),active:true}:null;
+  attempts.update({...inputs,inputsForSettings:profileInputs,prioritySectionId:section()?.id,memoryReservation,sections:currentEntry().segments.map(s=>({
+    id:s.id,settings:comparisonModel()?.routes.find(r=>r.id===s.id)?.settings,...sectionEndpoints(state.c,s,state.data.recording),
+    waypoints:s.waypoints.map(w=>w.point),straightLegs:straightLegModes(s),
   }))}, retry);
+
 }
 
-function notice(message, error = false, temporary = false) {
-  clearTimeout(noticeTimer);
-  $('notice').textContent = message;
-  $('notice').classList.toggle('error', error);
-  $('notice').hidden = !message;
-  positionNotice();
-  if (temporary) noticeTimer = setTimeout(() => notice(''), typeof temporary === 'number' ? temporary : 4500);
+function notice(message, error = false) {
+  const box=$('notice'),label=$('notice-message'),copy=$('notice-copy');
+  if(message&&!box.hidden&&label.textContent===message&&noticeTimer)return;
+  clearTimeout(noticeTimer);noticeTimer=undefined;
+  label.textContent=message;copy.title='Copy message';copy.setAttribute('aria-label','Copy message');
+  box.classList.toggle('error',error);box.hidden=!message;positionNotice();
+  if(message)noticeTimer=setTimeout(()=>notice(''),5000);
 }
+$('notice-close').onclick=()=>notice('');
+$('notice-copy').onclick=async()=>{
+  const label=$('notice-message'),text=label.textContent,button=$('notice-copy');
+  if(!text)return;
+  try{
+    await navigator.clipboard.writeText(text);
+    if(label.textContent===text){button.title='Copied';button.setAttribute('aria-label','Message copied');}
+  }catch{
+    if(label.textContent===text){button.title='Could not copy';button.setAttribute('aria-label','Could not copy message');}
+  }
+};
 function positionNotice() {
   const element=$('notice');if(element.hidden)return;
   const parent=element.offsetParent;if(!parent)return;
   const top=parent.getBoundingClientRect().top;
-  const boxes=['route-hud','study-loading','study-preparation'].map(id=>$(id)?.getBoundingClientRect()).filter(box=>box?.width&&box.height);
+  const boxes=['route-hud','study-loading-card','study-preparation'].map(id=>$(id)?.getBoundingClientRect()).filter(box=>box?.width&&box.height);
   if(boxes.length)element.style.top=`${Math.max(...boxes.map(box=>box.bottom))-top+8}px`;
   else element.style.removeProperty('top');
 }
 function save() {
   try {
     localStorage.setItem(storageKey, JSON.stringify(state.review));
-    $('save-state').textContent = 'Saved in this browser';
-    $('save-state').classList.remove('error');
+    if(!accountUser){$('save-state').textContent = 'Saved in this browser';$('save-state').classList.remove('error');}
   } catch {
     $('save-state').textContent = 'Save failed — export a backup';
     $('save-state').classList.add('error');
   }
+  queueStudySave();
 }
 function profileNotice(message, error=false) {
   $('routing-profile-status').textContent=message;
@@ -369,6 +413,7 @@ function renderRoutingProfiles(selected) {
 }
 function saveProfileLibrary(message) {
   save();
+  if(accountUser){accountAutosave.schedule('profiles',JSON.stringify(state.review.routingProfiles));return;}
   try {localStorage.setItem(PROFILE_STORAGE_KEY,JSON.stringify(state.review.routingProfiles));profileNotice(message);}
   catch {profileNotice('Profiles could not be saved in this browser. Export profiles to keep a copy.',true);}
 }
@@ -376,6 +421,8 @@ function applyRoutingSettings(value) {
   const previous=state.review.routing;
   const available=excludeUnavailableConsiderations(routingSettings(value),routingConsiderationAvailability());
   state.review.routing=available.settings;
+  const selected=comparisonModel()?.routes.find(r=>r.id===selectedComparisonId());
+  if(selected)selected.settings=structuredClone(available.settings);
   for(const [flag,key]of [['useWater','water'],['useIntermittentWater','intermittentWater'],['useGlaciers','glaciers'],['useVegetation','vegetation'],['useTrails','trails'],['useStreamCrossings','streams'],['useCopernicusWater','satelliteWater'],['useCopernicusVegetation','satelliteVegetation'],['useCopernicusSnow','satelliteSnow']])if(state.review.routing[flag]&&!previous?.[flag])evidenceDisplay[key]=true;
   if(state.review.routing.includeRoads&&!previous?.includeRoads)evidenceDisplay.trails=true;
   try{localStorage.setItem('qtopo-routing-evidence-display',JSON.stringify(evidenceDisplay));}catch{}
@@ -408,7 +455,7 @@ $('delete-routing-profile').onclick=()=>{
 };
 $('export-routing-profiles').onclick=()=>showExport('qtopo-routing-profiles.json',JSON.stringify(routingProfileExport(state.review.routingProfiles),null,2),'application/json');
 window.addEventListener('storage',event=>{
-  if(event.key!==PROFILE_STORAGE_KEY||!state.review)return;
+  if(accountUser||event.key!==PROFILE_STORAGE_KEY||!state.review)return;
   try {state.review.routingProfiles=validateRoutingProfiles(event.newValue?JSON.parse(event.newValue):[]);renderRoutingProfiles();save();profileNotice('Saved profiles updated from another tab.');}
   catch {profileNotice('Could not read profiles changed in another tab. Export a backup of this review.',true);}
 });
@@ -432,12 +479,148 @@ function syncSummits() {
     return normalizeWaypointNames(pruneStraightLegs(normalizeWaypointModes(updated,recording,state.data?.distances)));
   });
 }
-function changed() { syncSummits(); save(); updateAttempts(); renderRoutes(); }
+function syncComparison(removeMissingLegacy=false) {
+  try{synchronizeComparison(currentEntry(),state.c,state.data.recording,state.review.routing,{
+    selectedId:state.selected,removeMissingLegacy,
+    confirmShared:({affectedRouteNames})=>window.confirm('Move this linked point in '+affectedRouteNames.join(', ')+'?'),
+    onInvalid:error=>notice(error.message,true,true),
+  });}catch(error){notice('Route comparison: '+error.message,true,true);}
+}
+function changed() { syncSummits();syncComparison(true);save(); updateAttempts(); renderRoutes(); }
 function selectRoute(id) {
   state.selected = id;
   state.drawing = alternative()?.draft ?? false;
   state.picking = null;
+  const route=comparisonModel()?.routes.find(r=>r.id===selectedComparisonId());
+  if(route){state.review.routing=structuredClone(route.settings);renderWeightControls();}
+  updateAttempts();
   renderRoutes();
+}
+function comparisonModel(){return state.c&&state.review?.cases[state.c.id]?.comparison;}
+function selectedComparisonId(){return state.selected?.replace(/^section:/,'');}
+function routeShown(id){return comparisonModel()?.routes.find(r=>r.id===id)?.visible!==false;}
+let comparisonImporter;
+const comparisonPanel=createStudyComparisonPanel({
+  panel:$('study-comparison'),getModel:()=>state.ready?comparisonModel():null,selected:selectedComparisonId,
+  profiles:()=>state.review?.routingProfiles||[],parseCoordinate:parseStudyCoordinate,
+  onCreate:(options,baseId)=>{
+    const entry=currentEntry(),base=entry.segments.find(s=>s.id===baseId)||section()||entry.segments[0];
+    if(entry.segments.length>=50)throw new Error('This study has 50 computed routes.');
+    if(!isEndpointCase(state.c)&&!base)throw new Error('Select a recording section first to anchor this route.');
+    const id=reviewId(),next=addRoute(entry.comparison,{...options,id,sourceSectionId:id,kind:'computed',
+      settings:comparisonModel().routes.find(r=>r.id===baseId)?.settings||state.review.routing});
+    checkpoint();
+    const prior=entry.comparison;entry.comparison=next;
+    try{materializeComputedSection(entry,state.c,state.data.recording,id,base);}
+    catch(error){entry.comparison=prior;throw error;}
+    save();selectRoute('section:'+id);fitSection();
+  },
+  onLink:(id,ref,spec)=>{
+    const entry=currentEntry(),next=ref?setRoutePoint(entry.comparison,id,ref,spec):insertRouteStop(entry.comparison,id,spec);
+    checkpoint();entry.comparison=next;writeComparisonToLegacy(entry,state.c,state.data.recording,[id]);changed();
+  },
+  onBreak:(id,ref)=>{
+    const entry=currentEntry(),next=breakRoutePointLink(entry.comparison,id,ref);
+    checkpoint();entry.comparison=next;writeComparisonToLegacy(entry,state.c,state.data.recording,[id]);changed();
+  },
+  onShow:(id,value)=>{
+    const r=comparisonModel()?.routes.find(r=>r.id===id);if(!r)return;
+    r.visible=value;save();renderRoutes();
+  },
+  onSelect:id=>{
+    const route=comparisonModel()?.routes.find(r=>r.id===id);if(!route)return;
+    selectRoute(route.kind==='computed'?'section:'+id:id);
+    if(route.kind==='computed')fitSection();
+    else {
+      const points=route.geometry?.flat()||[];
+      if(points.length>1){const b=new maplibregl.LngLatBounds();for(const p of points)b.extend(p.slice(0,2));map.fitBounds(b,{padding:60,maxZoom:17});}
+    }
+  },
+  onRemove:id=>{
+    const entry=currentEntry();checkpoint();entry.comparison=validateRouteSet({...entry.comparison,routes:entry.comparison.routes.filter(r=>r.id!==id)});
+    if(state.selected===id)state.selected=defaultSelection();
+    changed();
+  },
+  onImport:()=>comparisonImporter?.open(),
+  onChange:()=>{if(state.ready){updateAttempts();renderStudyComparison();}},
+});
+function comparisonJobList(){
+  const cfg=comparisonPanel.config();
+  if(!state.ready||!cfg.open)return [];
+  const common=cfg.profile?.settings||state.review.routing;
+  const jobs=[];
+  for(const route of comparisonModel()?.routes||[]){
+    if(!comparisonPanel.selectedFor(route))continue;
+    if(route.kind==='computed'){
+      const result=attempts.result(route.id);
+      if(cfg.mode==='common'&&result?.status==='ok'&&result.points?.length>=2)jobs.push({id:'common:'+route.id,settings:common,points:result.points,overrides:result.overrides,waypointIndices:result.waypointIndices});
+    }else if(!route.draft&&route.geometry?.some(s=>s.length>=2)){
+      jobs.push({id:cfg.mode+':'+route.id,settings:cfg.mode==='common'?common:route.settings,segments:route.geometry});
+    }
+  }
+  return jobs;
+}
+function queueComparisonScores(){
+  if(!state.ready||state.assetRefresh||state.coverage){fixedScores.reset();return;}
+  fixedScores.update({caseId:state.c.id,dataKey:routingDataIdentity(state.c),grid:state.c.grid,buffer:state.data.buffer,water:state.data.water,
+    inputsForSettings:settings=>{try{return profileInputs(settings);}catch{return null;}},
+    jobs:comparisonJobList(),settings:state.review.routing});
+}
+const fixedStatsCache=new WeakMap();
+function fixedGeometryStats(segments){
+  if(segments&&fixedStatsCache.get(segments)?.data===state.data)return fixedStatsCache.get(segments).stats;
+  const parts=segments?.filter(s=>s.length>=2)||[];
+  if(!parts.length)return null;
+  try{
+    const stats=parts.map(p=>routeStats(p,state.data.sample));
+    const complete=stats.every(p=>p.complete);
+    const result={length:stats.reduce((sum,p)=>sum+p.length,0),
+      ascent:complete?stats.reduce((sum,p)=>sum+p.ascent,0):null,descent:complete?stats.reduce((sum,p)=>sum+p.descent,0):null};
+    fixedStatsCache.set(segments,{data:state.data,stats:result});return result;
+  }catch{return null;}
+}
+function renderStudyComparison(){
+  const cfg=comparisonPanel.config();
+  if(!cfg.open){comparisonPanel.render([]);return;}
+  comparisonPanel.render((comparisonModel()?.routes||[]).map(r=>{
+    const result=r.kind==='computed'?attempts.result(r.id):null;
+    const own=r.kind==='computed'?result?.status==='ok'?{...result,partial:!!result.overrides?.length,feasible:true}:result:fixedScores.result('own:'+r.id);
+    const common=fixedScores.result('common:'+r.id);
+    const stats=result?.status==='ok'?calculatedStats(result):r.kind==='computed'?null:fixedGeometryStats(r.geometry);
+    return {id:r.id,label:r.name,kind:r.kind,score:own,commonScore:common,stats,
+      settingsLabel:state.review.routingProfiles.find(p=>JSON.stringify(p.settings)===JSON.stringify(r.settings))?.name||routingMode(r.settings).label};
+  }));
+}
+function addImportedComparison(parsed,snapshot){
+  if(!state.ready||state.c.id!==snapshot.id)throw new Error('Return to the study you previewed before importing.');
+  const entry=currentEntry(),id=reviewId();
+  const next=addRoute(entry.comparison,{id,kind:'imported',name:(parsed.name||'Imported GPX').slice(0,160),geometry:parsed.segments,settings:state.review.routing});
+  checkpoint();entry.comparison=next;save();selectRoute(id);notice('Imported as a comparison route. Your original recording and routes are unchanged.',false,4500);
+}
+async function prepareComparisonBounds(bounds,snapshot){
+  if(!state.ready||state.c.id!==snapshot.id)throw new Error('The active study changed.');
+  const draft=studyAreaDraft(state.c,currentEntry().segments,state.data.recording);
+  const requested=await studyEditor.prepareCoverage({...draft.request,bounds,demSource:state.c.demSource||draft.request.demSource||'auto'});
+  const started=Date.now();
+  let job=requested;
+  if(job.state==='error'&&job.id&&job.requestMatched!==false)job=await studyEditor.retryCoverage(job.id);
+  while(Date.now()-started<45*60000){
+    if(state.c?.id!==snapshot.id)throw new Error('The active study changed. The import has not been saved.');
+    if(job.state==='error')throw new Error(job.error||job.message||'Terrain preparation failed.');
+    if(job.requestMatched===false)throw new Error('Another terrain preparation is already active. Wait for it to finish, then retry this import.');
+    if(job.state==='ready'||job.routingReady){
+      await refreshManifest(job);
+      const actual=state.c?.bounds;
+      if(actual&&actual[0]<=bounds[0]+1e-9&&actual[1]<=bounds[1]+1e-9&&actual[2]>=bounds[2]-1e-9&&actual[3]>=bounds[3]-1e-9)return;
+      throw new Error('The finished terrain does not cover the previewed area. Your route has not been imported.');
+    }
+    await new Promise(resolve=>setTimeout(resolve,1500));
+    const response=await fetch(reviewPath('/api/studies'),{cache:'no-store'});
+    if(!response.ok)throw new Error('Could not check terrain preparation.');
+    const {jobs=[]}=await response.json();
+    job=jobs.find(item=>item.id===requested.id)||job;
+  }
+  throw new Error('Terrain preparation is taking too long. The route was not imported; check the preparation list.');
 }
 function showExport(name, content, type) {
   if (exportUrl) URL.revokeObjectURL(exportUrl);
@@ -519,7 +702,7 @@ function preserveValidatedEntries(review,validated) {
   return validated;
 }
 function preparationStatus() {
-  return state.assetRefresh?{state:'refreshing',message:'Loading prepared terrain and mapped water…'}:state.coverage;
+  return state.assetRefresh?{state:'refreshing',message:'Loading prepared terrain and basemap data…'}:state.coverage;
 }
 function refreshManifest(job) {
   const refresh=async()=>{
@@ -543,7 +726,7 @@ function refreshManifest(job) {
 }
 async function refreshCaseAssets(c) {
   const token={generation:state.generation,caseId:c.id};state.assetRefresh=token;
-  attempts.reset();recordedScores.reset();attemptedCoverageKey=null;renderAttemptGeometry();renderAttempts();
+  attempts.reset();recordedScores.reset();fixedScores.reset();attemptedCoverageKey=null;renderAttemptGeometry();renderAttempts();
   abort?.abort();const controller=new AbortController();abort=controller;
   try {
     const data=await loadData(c,controller.signal);
@@ -568,45 +751,123 @@ function recordingStats(start,end) {
   }
   return cache.get(key);
 }
-function loadRoutePreferences() {
-  const c=state.c,data=state.data,settings=state.review.routing;
+const profileEvidence=new WeakMap();
+function profileInputs(settings){
+  if(!state.ready)return null;
+  const primary=state.data;
+  const resourceKey=s=>JSON.stringify([routingTrailRequest(s).enabled?routingTrailRequest(s).key:null,s.useHeatmap?heatmapInputKey(s):null,!!s.useVegetation,!!s.useStreamCrossings,!!s.useIntermittentWater,satelliteRoutingEnabled(s)?[s.useCopernicusWater,s.useCopernicusVegetation,s.useCopernicusSnow]:null]);
+  const key=resourceKey(settings),mainKey=resourceKey(state.review.routing);
+  let data=primary;
+  if(key!==mainKey){
+    if(!profileEvidence.has(primary))profileEvidence.set(primary,new Map());
+    const variants=profileEvidence.get(primary);
+    if(!variants.has(key)){
+      if(variants.size>=8)throw new Error('This study has too many different routing data combinations.');
+      variants.set(key,{water:primary.water,glaciers:primary.glaciers,preferenceRevision:0});
+    }
+    data=variants.get(key);
+    if(!loadRoutePreferences(settings,data)) {
+      const failure=requestedRoutingSources(settings).find(([k])=>sourceData(data,k)[k+'Status']==='error')?.[0];
+      if(failure)throw new Error(sourceData(data,failure)[failure+'Error']||'Required routing evidence is unavailable.');
+      return null;
+    }
+  }else if(preferenceMessage(settings,data)){
+    return null;
+  }
+  const preferences=routingPreferenceData(data,settings);
+  return {...preferences,water:primary.water,glaciers:settings.useGlaciers||settings.useCopernicusWater?primary.glaciers:null,grid:state.c.grid,buffer:primary.buffer,
+    dataKey:JSON.stringify([routingDataIdentity(state.c),settings.useWater!==false?primary.waterKey:null,settings.useGlaciers||settings.useCopernicusWater?primary.glaciersKey:null,preferences.trails?data.trailsKey:null,preferences.streams?data.streamsKey:null,preferences.intermittentWater?data.intermittentWaterKey:null,preferences.heatmap?data.heatmapKey:null,preferences.copernicus?data.copernicusKey:null,settings.useCopernicusVegetation?'shadow-area-v2':null])};
+}
+function sourceData(data,key){
+  return key==='water'||key==='glaciers'?state.data:data;
+}
+function requestedRoutingSources(settings){
+  return [...(settings.useWater!==false?[['water',true,'Mapped water']]:[]),
+    ...(settings.useGlaciers?[['glaciers',true,'Mapped glaciers']]:[]),
+    ...routingEvidenceRequests(settings,satelliteRoutingEnabled(settings))];
+}
+function routingEvidenceProvider(c,primary,fetchImpl){
+  if(!state.manifest.application?.qtopo)return Promise.resolve(null);
+  return primary.routingProviderPromise ||= fetchImpl('/api/routing/region?bounds='+encodeURIComponent(c.bounds.join(',')),{signal:AbortSignal.timeout(15000)})
+    .then(async response=>{
+      if(!response.ok)throw new Error('Could not identify the basemap for this study. Retry to load routing evidence.');
+      const {provider}=await response.json();
+      if(!['qld','nsw','vic','canada','world'].includes(provider))throw new Error('Invalid routing basemap source.');
+      primary.routingProvider=provider;primary.routingProviderKnown=true;
+      return provider;
+    }).catch(error=>{primary.routingProviderPromise=null;throw error;});
+}
+function loadMappedPolygon(kind,enabled,c,primary,fetchImpl){
+  if(!enabled||c[kind]||['loading','ready','error','unsupported'].includes(primary[kind+'Status']))return;
+  primary[kind+'Status']='loading';
+  routingEvidenceProvider(c,primary,fetchImpl).then(provider=>{
+    if(!supportsMappedPolygons(provider,kind))return null;
+    return fetchMappedPolygons(c.bounds,provider,{kind,fetchImpl,onProgress:(done,total)=>{
+      primary[kind+'Progress']=`${done}/${total} tiles`;
+      if(state.data===primary&&state.ready)renderAttempts();
+    }});
+  }).then(collection=>{
+    primary[kind+'Status']=collection?'ready':'unsupported';
+    if(!collection)return;
+    primary[kind]=collection;
+    primary[kind+'Key']=`${primary.routingProvider}:${kind}:mapped-routing-polygons-v1`;
+    primary.cacheBytes=(primary.cacheBytes||0)+collection.cacheBytes;
+    if(state.data===primary&&kind==='water')map?.getSource('water')?.setData(collection);
+  }).catch(error=>{
+    primary[kind+'Status']='error';primary[kind+'Error']=error.message;
+  }).finally(()=>{
+    if(state.data===primary&&state.ready){trimDataCache();renderWeightControls();updateAttempts();renderAttempts();}
+  });
+}
+function loadRoutePreferences(settings=state.review.routing,data=state.data) {
+  const c=state.c,primary=state.data;
   const fetchImpl=studyCacheFetch(c.id),trailRequest=routingTrailRequest(settings);
-  for(const [kind,enabled]of [['trails',routingTrailRequest(state.review.routing).enabled],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap]]) {
-    const key=kind==='heatmap'?heatmapInputKey(settings):kind==='trails'?trailRequest.key:kind;
+  if(!primary.routingProviderKnown&&state.manifest.application?.qtopo&&!primary.routingProviderPromise){
+    routingEvidenceProvider(c,primary,fetchImpl).then(()=>{
+      if(state.data===primary&&state.ready&&state.c?.id===c.id)renderWeightControls();
+    }).catch(()=>{});
+  }
+  loadMappedPolygon('water',settings.useWater!==false,c,primary,fetchImpl);
+  loadMappedPolygon('glaciers',settings.useGlaciers,c,primary,fetchImpl);
+  for(const [kind,enabled]of [['trails',routingTrailRequest(settings).enabled],['streams',settings.useStreamCrossings],['intermittentWater',settings.useIntermittentWater],['vegetation',settings.useVegetation],['heatmap',settings.useHeatmap]]) {
+    const key=kind==='heatmap'?heatmapInputKey(settings):kind==='trails'?trailRequest.key:kind==='intermittentWater'?'mapped-intermittent-water-v3':kind;
     if(data[kind+'Key']!==key){data[kind+'Key']=key;data[kind+'Status']=undefined;}
-    if(!enabled||data[kind+'Status']==='ready'||data[kind+'Status']==='error')continue;
+    if(!enabled||['ready','error','unsupported'].includes(data[kind+'Status']))continue;
     if(data[kind+'Status']==='loading')continue;
     data[kind+'Status']='loading';
-    const onProgress=(done,total)=>{if(data[kind+'Key']!==key)return;data[kind+'Progress']=`${done}/${total} tiles`;if(state.data===data&&state.ready)renderAttempts();};
-    const load=kind!=='heatmap'?(state.manifest.application?.qtopo?providerFor([(c.bounds[0]+c.bounds[2])/2,(c.bounds[1]+c.bounds[3])/2]):Promise.resolve(null)).then(provider=>{
-      data.routingProvider=provider;data.routingProviderKnown=true;
-      if(kind==='intermittentWater')return fetchIntermittentWater(c.bounds,provider,{onProgress,fetchImpl});
-      if(!['qld','nsw','canada'].includes(provider))throw new Error(kind==='trails'&&trailRequest.roadExclusion?'Mapped roads are unavailable for this basemap. Turn off Strava road exclusion to route.':`Mapped ${kind} is unavailable for this basemap.`);
+    const onProgress=(done,total)=>{if(data[kind+'Key']!==key)return;data[kind+'Progress']=`${done}/${total} tiles`;if(state.data===primary&&state.ready)renderAttempts();};
+    const load=kind!=='heatmap'?routingEvidenceProvider(c,primary,fetchImpl).then(provider=>{
+      if(kind==='intermittentWater')return loadOptionalIntermittentWater(c.bounds,provider,{onProgress,fetchImpl});
+      if(kind==='vegetation'&&!supportsVegetationRouting(provider))return null;
+      if(!['qld','nsw','canada','vic','world'].includes(provider))throw new Error(kind==='trails'&&trailRequest.roadExclusion?'Mapped roads are unavailable for this basemap. Turn off Strava road exclusion to route.':`Mapped ${kind} is unavailable for this basemap.`);
       return (kind==='vegetation'?fetchVegetation:kind==='streams'?fetchStreams:fetchTrails)(kind==='trails'&&trailRequest.roadExclusion?heatmapRoadBounds(c.bounds,HEATMAP_ZOOM):c.bounds,provider,{onProgress,includeRoads:trailRequest.includeRoads,roadExclusion:trailRequest.roadExclusion,fetchImpl});
     }):processedHeatmap?.heatmapFor(caseDataKey(c),settings.heatmapActivity,settings.heatmapSource,settings.heatmapRevision)
       ||fetchHeatmap(c.bounds,{onProgress,activity:settings.heatmapActivity,source:settings.heatmapSource,revision:settings.heatmapRevision,fetchImpl});
     data[kind+'Promise']=load;
-    load.then(value=>{if(data[kind+'Key']!==key)return;data[kind]=value;data[kind+'Status']='ready';data.preferenceRevision++;if(['vegetation','intermittentWater'].includes(kind)){data.cacheBytes=(data.cacheBytes||0)+(value.cacheBytes||0);if(state.c)trimDataCache();}}).catch(error=>{if(data[kind+'Key']!==key)return;data[kind+'Status']='error';data[kind+'Error']=error.message;})
-      .finally(()=>{if(state.data===data&&state.ready){renderWeightControls();updateAttempts();renderAttempts();if(kind==='trails'||kind==='heatmap')void applyMapOverlays();}});
+    load.then(value=>{if(data[kind+'Key']!==key)return;data[kind]=value;data[kind+'Status']=value===null&&['intermittentWater','vegetation'].includes(kind)?'unsupported':'ready';delete data[kind+'Error'];data.preferenceRevision++;if(value&&['vegetation','intermittentWater'].includes(kind)){data.cacheBytes=(data.cacheBytes||0)+(value.cacheBytes||0);if(state.c)trimDataCache();}}).catch(error=>{if(data[kind+'Key']!==key)return;data[kind+'Status']='error';data[kind+'Error']=error.message;})
+      .finally(()=>{if(state.data===primary&&state.ready){renderWeightControls();updateAttempts();renderAttempts();if(data===primary&&(kind==='trails'||kind==='heatmap'))void applyMapOverlays();}});
   }
   loadCopernicusInput(data,{bounds:c.bounds,settings,selection:copernicusInputSettings(overlayControls?.value),fetchImpl,
     source:overlayCatalog?.satelliteSources?.find(source=>source.id==='copernicus'),
     pending:(!overlayCatalog&&!overlayCatalogFailed)||overlayCatalog?.satelliteSources?.some(source=>source.id==='copernicus'&&source.pending),
-    onChange:complete=>{if(complete&&state.c)trimDataCache();if(state.data===data&&state.ready){if(complete)updateAttempts();renderAttempts();}}});
-  const waiting=preferenceMessage();
-  if(waiting){renderAttempts();return false;}
+    onChange:complete=>{if(complete&&state.c)trimDataCache();if(state.data===primary&&state.ready){if(complete)updateAttempts();renderAttempts();}}});
+  const waiting=preferenceMessage(settings,data);
+  if(waiting){if(data===primary)renderAttempts();return false;}
   return true;
 }
-function preferenceMessage() {
-  const data=state.data;if(!data)return '';
-  if(state.review.routing.useGlaciers&&!data.glaciers)return 'Glacier data is unavailable. Prepare this study again or turn off the glacier consideration.';
-  const requested=[['vegetation',state.review.routing.useVegetation,'Mapped vegetation'],['trails',routingTrailRequest(state.review.routing).enabled,state.review.routing.heatmapExcludeRoads?'Mapped trails and roads':'Mapped trails'],['streams',state.review.routing.useStreamCrossings,'Mapped streams'],['intermittentWater',state.review.routing.useIntermittentWater,'Tidal areas'],['heatmap',state.review.routing.useHeatmap,'Strava heatmap'],['copernicus',satelliteRoutingEnabled(state.review.routing),'Copernicus routing data']].filter(([,enabled])=>enabled);
-  return requested.filter(([key])=>['loading','error'].includes(data[key+'Status'])).map(([key,,label])=>data[key+'Status']==='error'?data[key+'Error']:`Loading ${label.toLowerCase()} · ${data[key+'Progress']||'starting…'}`).join(' · ');
+function preferenceMessage(settings=state.review?.routing,data=state.data) {
+  if(!data||!settings)return '';
+  if(settings.useGlaciers&&!state.data.glaciers&&state.data.glaciersStatus==='unsupported')return 'Glacier data is unavailable. Prepare this study again or turn off the glacier consideration.';
+  return requestedRoutingSources(settings).map(([key,,label])=>{
+    const input=sourceData(data,key);
+    return input[key+'Status']==='error'?input[key+'Error']:input[key+'Status']==='loading'?`Loading ${label.toLowerCase()} · ${input[key+'Progress']||'starting…'}`:'';
+  }).filter(Boolean).join(' · ');
 }
 function renderWaterDetails() {
   const c=state.c;if(!c)return;
   const enabled=state.review.routing.useWater!==false;
-  $('water-source').textContent=c.water?`${c.water.title}. ${c.water.licence}. ${enabled?'Mapped polygons are excluded.':'Exclusion is turned off.'} Satellite water is a separate, optional routing consideration.`:'';
+  const dynamic=state.data?.waterKey&&(state.data.routingProvider==='vic'?'Vicmap, CC BY 4.0':'Esri World Topographic');
+  $('water-source').textContent=c.water||dynamic?`${c.water?`${c.water.title}. ${c.water.licence}`:dynamic}. ${enabled?'Mapped water avoidance is on.':'Mapped water avoidance is off.'} Satellite water is separate.`:'';
   $('water-source-link').hidden=!c.water;
   if(c.water)$('water-source-link').href=c.water.metadataUrl;
 }
@@ -622,7 +883,7 @@ function syncRoutingEvidence() {
 function renderEvidenceKey({entries=[],message=''}) {
   const key=$('routing-evidence-key');key.hidden=!entries.length;
   key.replaceChildren(...entries.map(entry=>{const item=document.createElement('span'),swatch=document.createElement('i');
-    swatch.style.background=entry.color;swatch.setAttribute('aria-hidden','true');item.append(swatch,entry.label);if(entry.detail){const detail=document.createElement('small');detail.textContent=entry.detail;item.append(detail);item.className='evidence-key-detail';}return item;}));
+    swatch.style.background=entry.color;if(entry.pattern==='estimated-vegetation')swatch.className='estimated-vegetation-key';swatch.setAttribute('aria-hidden','true');item.append(swatch,entry.label);if(entry.detail){const detail=document.createElement('small');detail.textContent=entry.detail;item.append(detail);item.className='evidence-key-detail';}return item;}));
   if(message&&entries.length){const note=document.createElement('small');note.textContent=message;key.append(note);}
 }
 function renderRoutingEnvironmentStatus() {
@@ -780,7 +1041,7 @@ async function applyMapOverlays() {
   const processed=settings.heatmapView==='processed',routing=state.review?.routing;
   const roadFilter=state.ready&&state.c&&routing?.useHeatmap&&routing.heatmapExcludeRoads?{bufferMetres:routing.heatmapRoadBufferMetres,roads:state.data?.trailsStatus==='ready'&&state.data.trailsKey===routingTrailRequest(routing).key?state.data.trails:null}:null;
   const heat=state.data&&state.data.heatmapKey===heatmapInputKey(settings)?(state.data.heatmapStatus==='ready'?state.data.heatmap:state.data.heatmapStatus==='loading'?state.data.heatmapPromise:null):null;
-  processedHeatmap?.update(settings,state.ready&&state.c?{key:caseDataKey(state.c),bounds:state.c.bounds,heat,roadFilter}:{});
+  processedHeatmap?.update(settings,state.ready&&state.c?{key:caseDataKey(state.c),bounds:state.c.bounds,heat,roadFilter,strengthCurve:routing?.heatmapStrengthCurve??'linear'}:{});
   // Keep the saved Study DEM choice while its image is preparing. A global
   // hillshade supplies context until refreshDisplay installs the local image.
   try{await overlays.update({...settings,provider:routingBasemapProvider().id,profiles:overlayCatalog?.profiles,heatmapSources:overlayCatalog?.heatmapSources,satelliteSources:overlayCatalog?.satelliteSources,heatmap:settings.heatmap&&!processed&&!roadFilter,hillshade:local?(map.getLayer('relief')?'off':'light'):settings.hillshade,heatmapBeforeId:map.getLayer('boundary')?'boundary':undefined});}
@@ -863,7 +1124,7 @@ function renderRoutingMapSources(catalog) {
   const control=$('routing-map-source');let source=control.value;
   try{source=new URLSearchParams(globalThis.location?.search).get('provider')||localStorage.getItem('qtopo-review-map-source')||source;}catch{/* Optional display preference. */}
   const available=catalog.providers.filter(provider=>state.applicationMode!=='map'||state.mapView==='raster'||provider.type!=='raster');
-  control.replaceChildren(new Option('Automatic regional maps','auto'),...available.map(provider=>new Option(provider.name,provider.id)));
+  control.replaceChildren(new Option('Automatic regional maps','auto'),...available.map(provider=>new Option(basemapSourceLabel(provider),provider.id)));
   control.value=available.some(provider=>provider.id===source)?source:'auto';
   control.disabled=false;
 }
@@ -972,9 +1233,18 @@ function renderCaseDetails(c,data) {
   for (const control of ['new-route','fit','fit-recording','add-section','route-notes']) $(control).disabled = false;
 }
 
+function syncStudyLoadingMap() {
+  const busy=!!state.studyLoading&&state.applicationMode!=='map';
+  const surface=$('map');
+  surface.inert=busy;surface.setAttribute('aria-busy',String(busy));
+  for(const id of ['map-search-shell','map-fullscreen-toggle','elevation-panel-toggle'])$(id).inert=busy;
+}
 function renderStudyLoading(message='',failed=false) {
   const box=$('study-loading');box.hidden=!message;
-  $('study-loading-title').textContent=state.c?.title||'Loading study';
+  state.studyLoading=!!message&&!failed;
+  box.classList.toggle('loading',state.studyLoading);
+  syncStudyLoadingMap();
+  $('study-loading-title').textContent=failed?(state.c?.title||'Study could not load'):'Loading study…';
   $('study-loading-detail').textContent=message;
   $('study-loading-spinner').hidden=failed;
   $('study-loading-retry').hidden=!failed;
@@ -997,13 +1267,30 @@ async function selectCase(id,{preserveCamera=false}={}) {
   $('section-list').replaceChildren();$('section-controls').hidden=true;
   const c = state.manifest.cases.find(item => item.id === id);
   if(!c)return showEmptyStudy();
-  state.c=c;state.data=null;renderContourIntervals(c);contourDetail();
+  state.c=c;state.data=null;renderCaseOptions();
+  notice('');renderStudyPreparation(null);
+  renderStudyLoading(c.title);
+  // Give the browser a chance to show the scrim before decoding terrain or
+  // validating account state. Starting another study invalidates this wait.
+  await waitForStudyLoadingPaint();
+  if(generation!==state.generation)return;
+  const saved=accountStudies.get(id);
+  if(saved&&openedAccountStudy?.caseId!==id&&!accountAutosave.has(id)){
+    try{
+      const response=await fetch('/api/account/studies/'+encodeURIComponent(saved.id),{cache:'no-store',signal:abort.signal});
+      if(!response.ok)throw new Error('Could not open the saved study. Try again.');
+      const {item}=await response.json();
+      if(generation!==state.generation)return;
+      state.review=validateReview({...state.review,routing:item.snapshot.routing,cases:{...state.review.cases,[id]:item.snapshot.entry}},state.manifest);
+      openedAccountStudy=item;accountStudies.set(id,item);
+    }catch(error){if(error.name!=='AbortError'&&generation===state.generation)renderStudyLoading(error.message,true);return;}
+  }
+  renderContourIntervals(c);contourDetail();
   studyMap?.setOutside(c.bounds,$('grey-outside').checked);
   document.title=`${c.title} · Bushbash review`;
   $('case-detail').textContent='Loading elevation data…';
   $('readout').textContent='Route points shown · loading elevation data…';
   for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;
-  notice('');renderStudyPreparation(null);renderStudyLoading('Loading elevation data…');
   const context=studyContextView.start(c,currentEntry(),cache.get(caseDataKey(c))?.recording);
   if(!preserveCamera)fitBounds(isEndpointCase(c)?c.bounds:c.fullBounds);
   // Base tiles and route anchors are independent of the large native DEM.
@@ -1015,15 +1302,25 @@ async function selectCase(id,{preserveCamera=false}={}) {
     if (generation !== state.generation) return;
     if(state.manifest.cases.find(item=>item.id===id)?.assetRevision!==c.assetRevision)return selectCase(id,{preserveCamera});
     state.c = c; state.data = data; state.selected=defaultSelection();
+    if(openedAccountStudy?.caseId===c.id&&openedAccountStudy.snapshot?.view?.selected){
+      const choice=openedAccountStudy.snapshot.view.selected;
+      if(choice==='recorded'||currentEntry().routes.some(r=>r.id===choice)||currentEntry().segments.some(s=>'section:'+s.id===choice)
+        ||currentEntry().comparison?.routes.some(r=>r.id===choice))state.selected=choice;
+    }
     const endpoint=isEndpointCase(c);renderContourIntervals(c);
-    syncSummits();save();
+    syncSummits();syncComparison();
+    const initialSettings=currentEntry().comparison?.routes.find(r=>r.id===selectedComparisonId())?.settings;
+    if(initialSettings)state.review.routing=structuredClone(initialSettings);
+    save();
     await setCurrentStudyStyle(c,data,abort.signal);
     if (generation !== state.generation) return;
     state.ready = true;
     trimDataCache();
     notice('');renderCaseDetails(c,data);
+    const initial=currentStudySnapshot();if(initial)studyBaselines.set(c.id,studyFingerprint(initial.snapshot));
     applyLayers(); updateAttempts(); renderRoutes();void refreshDisplay(c);context.end();renderStudyLoading();
-    try { localStorage.setItem('qtopo-review-last-case', c.id); } catch { /* Optional preference. */ }
+    if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=accountStudies.has(c.id)?'Saved to your account':'Edits save automatically';$('save-state').classList.remove('error');}
+    try { localStorage.setItem('qtopo-review-last-case'+(accountUser?':'+accountUser:''), c.id); } catch { /* Optional preference. */ }
   } catch (error) {
     if (error.name !== 'AbortError' && generation === state.generation) renderStudyLoading(error.message,true);
   }
@@ -1031,8 +1328,9 @@ async function selectCase(id,{preserveCamera=false}={}) {
 
 function renderGeometry() {
   if (!state.ready) return;
-  map.getSource('alternatives').setData({ type:'FeatureCollection', features:currentEntry().routes.filter(r => r.points.length >= 2).map(r => line(r.points, { id:r.id, selected:r.id === state.selected })) });
-  map.getSource('sections').setData({type:'FeatureCollection',features:state.data.recording?currentEntry().segments.map(s=>feature({type:'MultiLineString',coordinates:recordingParts(state.data.recording.points,state.data.recording.gaps,s.start,s.end)},{id:s.id,selected:`section:${s.id}`===state.selected})):[]});
+  map.getSource('alternatives').setData({ type:'FeatureCollection', features:[...currentEntry().routes.filter(r=>r.points.length>=2&&routeShown(r.id)).map(r=>line(r.points,{id:r.id,selected:r.id===state.selected})),
+    ...(comparisonModel()?.routes||[]).filter(r=>r.kind==='imported'&&r.visible).flatMap(r=>r.geometry.filter(p=>p.length>=2).map(p=>line(p,{id:r.id,selected:r.id===state.selected})))] });
+  map.getSource('sections').setData({type:'FeatureCollection',features:state.data.recording?currentEntry().segments.filter(s=>routeShown(s.id)).map(s=>feature({type:'MultiLineString',coordinates:recordingParts(state.data.recording.points,state.data.recording.gaps,s.start,s.end)},{id:s.id,selected:`section:${s.id}`===state.selected})):[]});
   const route = alternative();
   map.getSource('vertices').setData({ type:'FeatureCollection', features:route ? route.points.map((p,i) => feature({ type:'Point', coordinates:p }, { index:i })) : [] });
   const points = section()?Object.values(sectionEndpoints(state.c,section(),state.data.recording)):selectedPoints();
@@ -1050,7 +1348,7 @@ function renderAttemptGeometry() {
     for(const id of ['attempts','overrides','attempts-pending','attempts-provisional'])map?.getSource(id)?.setData({type:'FeatureCollection',features:[]});
     attemptGeometrySnapshot=undefined;syncRouteLegend();return;
   }
-  const entries=currentEntry().segments.map(s=>{
+  const entries=currentEntry().segments.filter(s=>routeShown(s.id)).map(s=>{
     const endpoints=sectionEndpoints(state.c,s,state.data.recording);
     return {s,result:attempts.result(s.id),edited:!!attemptBeingEdited(s.id),anchors:[endpoints.start,...s.waypoints.map(w=>w.point),endpoints.end]};
   });
@@ -1088,12 +1386,12 @@ function attemptBeingEdited(id) { return drag&&(drag.boundary||drag.waypointId)&
 function renderRouteStatus(result,preparing) {
   const box=$('route-status'),pending=preferenceMessage(),failed=!!result&&!['ok','queued','running'].includes(result.status);
   box.hidden=!state.ready||studyEditor.previewing||!!preparing;
-  const prefError=[['trails',routingTrailRequest(state.review.routing).enabled],['streams',state.review.routing.useStreamCrossings],['intermittentWater',state.review.routing.useIntermittentWater],['vegetation',state.review.routing.useVegetation],['heatmap',state.review.routing.useHeatmap],['copernicus',satelliteRoutingEnabled(state.review.routing)]].some(([k,enabled])=>enabled&&state.data[k+'Status']==='error')||(state.review.routing.useGlaciers&&!state.data.glaciers);
+  const prefError=requestedRoutingSources(state.review.routing).some(([k])=>state.data[k+'Status']==='error')||(state.review.routing.useGlaciers&&state.data.glaciersStatus==='unsupported');
   box.classList.toggle('error',failed||prefError);
   const selectedMode=routingMode(state.review.routing).label;
   const completedMode=result?.assumptions?routingMode({useTrails:result.assumptions.trails?.enabled===true,useHeatmap:result.assumptions.heatmap?.enabled===true}).label:selectedMode;
   const used=result?.assumptions?.environment;
-  const evidence=[used?.copernicus?.waterEnabled?'satellite water':null,result?.assumptions?.intermittentWater?.enabled&&result.assumptions.intermittentWater.available?'tidal areas':null,used?.copernicus?.vegetationEnabled?'vegetation':null,used?.glaciers?.enabled?'glaciers':null,used?.vegetation?.enabled?'mapped vegetation':null,used?.copernicus?.snowEnabled?'snow/ice':null,result?.assumptions?.streamCrossings?.enabled?'stream crossings':null].filter(Boolean);
+  const evidence=[used?.copernicus?.waterEnabled?'satellite water':null,result?.assumptions?.intermittentWater?.enabled&&result.assumptions.intermittentWater.available?'wetlands / tidal areas':null,used?.copernicus?.vegetationEnabled?'vegetation':null,used?.glaciers?.enabled?'glaciers':null,used?.vegetation?.enabled?'mapped vegetation':null,used?.copernicus?.snowEnabled?'snow/ice':null,result?.assumptions?.streamCrossings?.enabled?'stream crossings':null].filter(Boolean);
   const modeWithEvidence=evidence.length?`${completedMode==='Terrain only'?'Terrain':completedMode} + ${evidence.join(' + ')}`:completedMode;
   const costPerKm=Number.isFinite(result?.metrics?.cost)&&result.metrics.length>0?Math.round(result.metrics.cost*1000/result.metrics.length).toLocaleString():'—';
   $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?routeAnchorMessage(result,section()?.waypoints.length??0):result?.status==='ok'?`Route ready · ${modeWithEvidence} · ${(result.metrics.length/1000).toFixed(2)} km`:result?.status==='running'?`Calculating route · ${selectedMode}…`:result?.status==='queued'&&result.message?result.message:section()?`Queued for routing · ${selectedMode}…`:'Select a section to route.');
@@ -1118,7 +1416,7 @@ function renderRouteStatus(result,preparing) {
   }
 }
 $('route-status-retry').onclick=()=>{
-  for(const key of ['trails','streams','intermittentWater','vegetation','heatmap','copernicus'])if(state.data?.[key+'Status']==='error')state.data[key+'Status']=undefined;
+  for(const key of ['water','glaciers','trails','streams','intermittentWater','vegetation','heatmap','copernicus'])if(state.data?.[key+'Status']==='error')state.data[key+'Status']=undefined;
   updateAttempts(true);renderAttempts();
 };
 function renderCostBreakdown(id,metrics) {
@@ -1163,7 +1461,7 @@ function renderRouteComparison(s,result,waiting) {
 }
 function renderAttempts() {
   if (!state.ready) return;
-  renderProfile();renderRoutingEnvironmentStatus();renderWaterDetails();
+  renderStudyComparison();renderProfile();renderRoutingEnvironmentStatus();renderWaterDetails();
   const s=section(),result=s&&attempts.result(s.id),preparing=preparationStatus();
   if(!studyEditor.previewing)renderStudyPreparation(preparing);
   renderRouteStatus(result,preparing);
@@ -1171,7 +1469,7 @@ function renderAttempts() {
   renderRouteComparison(s,result,waiting);
   const lattice=result?.assumptions?.lattice?.approximateGroundMetres;
   const spacing=lattice?.length===2?`The search grid is approximately ${lattice.map(n=>n.toFixed(1)).join(' × ')} m on the ground.`:'The search grid is no finer than the supplied elevation pixels.';
-  const mappedWaterNote=!state.c.water?'No water polygons are available for this case.':state.review.routing.useWater===false?'Mapped water avoidance is turned off.':state.review.routing.weights.water===100?'Mapped water and its margin block crossing at 100%.':'Mapped water cost = metres inside water or its margin × 100 × p / (100 − p), where p is the avoidance percentage; crossing remains possible.';
+  const mappedWaterNote=!state.c.water&&!state.data?.water?'No water polygons are available for this case.':state.review.routing.useWater===false?'Mapped water avoidance is turned off.':state.review.routing.weights.water===100?'Mapped water and its margin block crossing at 100%.':'Mapped water cost = metres inside water or its margin × 100 × p / (100 − p), where p is the avoidance percentage; crossing remains possible.';
   $('attempt-terrain-assumptions').textContent=`Uses the ${sourceResolution(state.c)}. ${spacing} Maximum ground slope is ${state.review.routing.maxSlopeDegrees}°; route slope is ${state.review.routing.maxRouteSlopeDegrees}°. Mapped trail${state.review.routing.includeRoads?' and road':''} edges and strong enabled heat can override slope limits. Every touched DEM cell is checked, including waypoint connections and smoothing. ${mappedWaterNote} Blocked anchors use marked local exit connectors; normal restrictions resume outside the exclusion. Explicit straight-line overrides bypass checks only between selected stops. Interpolating or sampling more closely does not add finer terrain detail.`;
   const labels={ok:'Ready',queued:'Queued',running:'Calculating…','outside-coverage':'Needs terrain','blocked-water':'Anchor in water','blocked-slope':'Anchor too steep','no-route':'No route','budget-exceeded':'Search limit',error:'Failed'};
   for (const tag of document.querySelectorAll('.attempt-status')) tag.textContent=attemptBeingEdited(tag.dataset.section)?'Editing…':preparing?(preparing.state==='error'?'Preparation failed':'Preparing terrain…'):labels[attempts.result(tag.dataset.section)?.status]||'Queued';
@@ -1218,17 +1516,20 @@ function renderAttempts() {
 }
 function routingConsiderationAvailability() {
   const c=state.c,data=state.data,satellite=overlayCatalog?.satelliteSources?.find(source=>source.id==='copernicus');
-  const supported=data?.routingProviderKnown?['qld','nsw','canada'].includes(data.routingProvider):state.manifest?.application?.qtopo===false?false:undefined;
+  const supported=data?.routingProviderKnown?['qld','nsw','canada','vic','world'].includes(data.routingProvider):state.manifest?.application?.qtopo===false?false:undefined;
+  const polygonsAvailable=kind=>c?.[kind]?true:!c?undefined:
+    data?.routingProviderKnown?supportsMappedPolygons(data.routingProvider,kind):state.manifest?.application?.qtopo===false?false:undefined;
   // A configured service whose discovery is pending or failed is not an
   // absent layer. Preserve its selections so a retry can recover them.
   const satellitePending=!overlayCatalog||satellite?.pending||satellite?.refreshFailed||satellite?.available===false&&!!satellite.acquisitionUrl;
   return {
-    water:{available:c?!!c.water:undefined,hint:'Mapped water data is not available for this study.'},
-    intermittentWater:{available:data?.routingProviderKnown?data.routingProvider==='canada':state.manifest?.application?.qtopo===false?false:undefined,hint:'Tidal areas are only available for the Canadian basemap.'},
-    vegetation:{available:supported,hint:'Mapped vegetation is not supported by this study’s basemap.'},
+    water:{available:polygonsAvailable('water'),hint:'Mapped water data is not available for this study.'},
+    intermittentWater:{available:data?.routingProviderKnown?supportsTidalRouting(data.routingProvider)
+      :state.manifest?.application?.qtopo===false?false:undefined,hint:'Mapped wetlands and tidal areas are unavailable for this study.'},
+    vegetation:{available:data?.routingProviderKnown?supportsVegetationRouting(data.routingProvider):state.manifest?.application?.qtopo===false?false:undefined,hint:'Mapped vegetation is not supported by this study’s basemap.'},
     trails:{available:supported,hint:'Mapped trails are not supported by this study’s basemap.'},
     streams:{available:supported,hint:'Mapped streams are not supported by this study’s basemap.'},
-    glaciers:{available:c?!!c.glaciers:undefined,hint:c?'Mapped glacier outlines are not available for this study.':'Choose a prepared study to use glacier data.'},
+    glaciers:{available:polygonsAvailable('glaciers'),hint:c?'Mapped glacier outlines are not available for this study.':'Choose a prepared study to use glacier data.'},
     heatmap:{available:overlayCatalog?(overlayCatalog.heatmapSources||[{id:'global'}]).some(source=>source.id===state.review.routing.heatmapSource):undefined,hint:'The selected Strava routing source is not configured.'},
     satellite:{available:satellitePending?undefined:!!(satellite?.available&&satellite?.routingEnvironment?.available),hint:satellite?.setupHint||'Configure Copernicus imagery to use satellite routing data.'},
   };
@@ -1507,7 +1808,7 @@ $('delete-study').onclick=async()=>{
   $('delete-study').disabled=true;
   try{const result=await studyEditor.deleteCase(id);notice(result.pending?'Study removed. File cleanup will finish after current preparation.':'Study deleted.',false,true);}
   catch(error){notice(error.message,true);}
-  finally{$('delete-study').disabled=!visibleCases().length;}
+  finally{$('delete-study').disabled=!state.c||!!state.preparingStudy;}
 };
 $('fit').onclick = ()=>{if(mapShell.isPhone)routingLayout.beginMapInteraction();fit();};
 $('fit-recording').onclick=()=>{if(isEndpointCase(state.c))return;if(mapShell.isPhone)routingLayout.beginMapInteraction();selectRoute('recorded');fitBounds(state.c.fullBounds);};
@@ -1541,7 +1842,7 @@ for(const boundary of ['start','end']) {
     checkpoint();s[boundary]=index;if(s.endpoints)s.endpoints[boundary]=state.data.recording.points[index].slice(0,2);changed();
   };
 }
-$('section-name').oninput=e=>{const s=section();if(!s)return;s.name=e.target.value;save();const row=$('section-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=s.name||'Untitled section';};
+$('section-name').oninput=e=>{const s=section();if(!s)return;s.name=e.target.value;const model=comparisonModel()?.routes.find(r=>r.id===s.id);if(model)model.name=s.name;save();renderStudyComparison();const row=$('section-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=s.name||'Untitled section';};
 function waypointPlacementNotice() {
   notice(state.picking?.positionMode==='gpx'?'Click near the GPX to place a waypoint. Esc cancels.':'Click the map to place a waypoint. Esc cancels.');
 }
@@ -1588,13 +1889,54 @@ $('search-grid').onchange=event=>{
 };
 $('search-grid-auto').onclick=()=>{ $('search-grid').setCustomValidity('');applyRoutingSettings({...state.review.routing,latticeSpacingMetres:null}); };
 $('reset-weights').onclick=()=>applyRoutingSettings();
-$('export-attempt').onclick=()=>{
-  const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return;
-  try {
+function proposedRouteSnapshot(){
+  const s=section(),result=s&&attempts.result(s.id);if(result?.status!=='ok')return null;
+
     const route={name:`${s.name} — Proposed Route`,notes:[s.notes,`Required stops: ${s.waypoints.map(w=>w.name).join(' → ')||'none'}. Provisional terrain routing with optional mapped trails and heatmap preferences; optional satellite vegetation and water indications are not passability validation.`,...routeWarningMessages(result,s.waypoints.length),`Routing settings: ${JSON.stringify(state.review.routing)}`,satelliteRoutingEnabled(state.review.routing)&&state.data.copernicus?`Satellite inputs: ${JSON.stringify(state.data.copernicus.provenance)}`:''].filter(Boolean).join('\n'),points:result.points};
-    showExport(`${state.c.id}-proposed-route.gpx`,routeGpx(route,state.data.sample,`Proposed route from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[],anchorEscapes:result.anchorEscapes||[]}),'application/gpx+xml');
-  } catch(error){notice(error.message,true,true);}
+  return {name:route.name,gpx:routeGpx(route,state.data.sample,`Proposed route from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[],anchorEscapes:result.anchorEscapes||[],routeStops:s.waypoints})};
+}
+$('export-attempt').onclick=()=>{
+  try { const snapshot=proposedRouteSnapshot();if(snapshot)showExport(`${state.c.id}-proposed-route.gpx`,snapshot.gpx,'application/gpx+xml'); }
+  catch(error){notice(error.message,true,true);}
 };
+let openedAccountStudy=null,accountUser=null,profileRevision=null;
+const accountStudies=new Map(),studyBaselines=new Map();
+const studyFingerprint=snapshot=>JSON.stringify([snapshot.entry,snapshot.routing]);
+async function accountWrite(path,value){
+  const response=await fetch('/api/account/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-QTopo-Account':accountUser},body:JSON.stringify(value)});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok)throw Object.assign(new Error(result.error||'Server unavailable.'),{status:response.status});
+  return result;
+}
+const accountAutosave=createAccountAutosave({async write(key,value){
+  if(key==='profiles'){
+    if(profileRevision===null)throw new Error('Could not load account profiles. Reload to try again.');
+    const result=await accountWrite('routing-profiles',{revision:profileRevision,profiles:value});profileRevision=result.revision;return;
+  }
+  const previous=accountStudies.get(key);
+  const {item}=await accountWrite('studies/save',{id:previous?.id,caseId:previous?.caseId||key,expectedUpdated:previous?.updated,name:previous?.name||value.name,snapshot:value.snapshot});
+  accountStudies.set(key,item);accountStudies.set(item.caseId,item);
+  studyBaselines.set(key,studyFingerprint(value.snapshot));
+},status(key,message,error){
+  if(key==='profiles')profileNotice(message,error);
+  else if(state.c?.id===key){$('save-state').textContent=message;$('save-state').classList.toggle('error',error);}
+}});
+function queueStudySave(force=false){
+  if(!accountUser)return false;
+  const value=currentStudySnapshot();
+  if(value&&(force||accountAutosave.has(value.caseId)||studyBaselines.get(value.caseId)!==studyFingerprint(value.snapshot)))accountAutosave.schedule(value.caseId,JSON.stringify(value));
+  return !!value;
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')accountAutosave.flush();});
+window.addEventListener('online',()=>accountAutosave.flush());
+window.addEventListener('beforeunload',event=>{if(accountAutosave.pending()){event.preventDefault();event.returnValue='';}});
+function currentStudySnapshot(){
+  if(!state.ready||state.applicationMode!=='routing'||studyEditor.previewing||state.assetRefresh)return null;
+  const center=map.getCenter(),saved=openedAccountStudy?.caseId===state.c.id?openedAccountStudy:null;
+  return {id:saved?.id,updated:saved?.updated,caseId:state.c.id,name:saved?.name||state.c.title,
+    snapshot:{entry:structuredClone(currentEntry()),routing:structuredClone(state.review.routing),
+      view:{selected:state.selected,camera:[center.lng,center.lat,map.getZoom(),map.getBearing(),map.getPitch()]}}};
+}
 $('remove-section').onclick=()=>{const s=section();if(!s||(isEndpointCase(state.c)&&currentEntry().segments.length===1))return;checkpoint();currentEntry().segments=currentEntry().segments.filter(item=>item.id!==s.id);state.selected=defaultSelection();state.picking=null;changed();};
 $('export-sections').onclick=()=>{try{showExport(`${state.c.id}-selected-sections.gpx`,selectedGpx(currentEntry(),state.data.recording),'application/gpx+xml');}catch(error){notice(error.message,true,true);}};
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.picking){state.picking=null;notice('');renderGeometry();}});
@@ -1621,6 +1963,9 @@ $('routing-basemap').onchange=async()=>{
 };
 $('routing-map-source').onchange=()=>{
   try{localStorage.setItem('qtopo-review-map-source',$('routing-map-source').value);}catch{/* Optional display preference. */}
+  const provider=routingBasemapProvider();
+  state.mapProvider=provider.id;
+  if(state.applicationMode==='map')applyBasemapRegionView(map,provider,{recenter:true});
   return $('routing-basemap').onchange();
 };
 function renderBasemapCopyButtons() {
@@ -1682,15 +2027,26 @@ function restoreRouteEdit(redo=false) {
 $('undo').onclick = $('undo-all').onclick = ()=>restoreRouteEdit();
 $('redo-all').onclick=()=>restoreRouteEdit(true);
 document.addEventListener('keydown',event=>{
-  if(!(event.ctrlKey||event.metaKey)||event.altKey||event.key.toLowerCase()!=='z'||event.target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])')||studyEditor.previewing)return;
+  if(!(event.ctrlKey||event.metaKey)||event.altKey||document.querySelector('dialog[open]')||event.key.toLowerCase()!=='z'||event.target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])')||studyEditor.previewing)return;
   if(restoreRouteEdit(event.shiftKey))event.preventDefault();
 });
 $('reverse').onclick = () => { const route=alternative(); if(!route)return;checkpoint();route.points.reverse();changed(); };
 $('delete').onclick = () => { const route=alternative();if(!route)return;checkpoint();currentEntry().routes=currentEntry().routes.filter(r=>r.id!==route.id);state.selected=defaultSelection();state.drawing=false;changed(); };
-$('route-name').oninput = e => { const route=alternative();if(!route)return;route.name=e.target.value;save();const row=$('route-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=route.name||'Untitled alternative'; };
-$('route-notes').oninput = e => { if(!state.ready)return;const route=alternative()||section();if(route)route.notes=e.target.value;else currentEntry().recordedNotes=e.target.value;save(); };
+$('route-name').oninput = e => { const route=alternative();if(!route)return;route.name=e.target.value;const model=comparisonModel()?.routes.find(r=>r.id===route.id);if(model)model.name=route.name;save();renderStudyComparison();const row=$('route-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=route.name||'Untitled alternative'; };
+$('route-notes').oninput = e => { if(!state.ready)return;const route=alternative()||section();if(route){route.notes=e.target.value;const model=comparisonModel()?.routes.find(r=>r.id===route.id);if(model)model.notes=route.notes;}else currentEntry().recordedNotes=e.target.value;save(); };
 $('export-review').onclick = () => showExport('terrain-route-review.json',JSON.stringify(state.review,null,2),'application/json');
 $('export-gpx').onclick = () => { try { showExport(`${state.c.id}-alternative.gpx`,routeGpx(alternative(),state.data.sample,`Drawn alternative; elevations sampled from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`),'application/gpx+xml'); } catch(error){notice(error.message,true,true);} };
+const routingHelpDialog=$('routing-help');
+const routingHelp=attachRoutingHelp({dialog:routingHelpDialog,button:$('routing-help-open'),hasOtherDialog:()=>!!document.querySelector('dialog[open]:not(#routing-help)')});
+const routingLayerGuide=$('routing-layer-guide');
+$('routing-layer-guide-open').onclick=event=>{
+  event.preventDefault(); // The info button must not toggle its enclosing summary.
+  if(!routingLayerGuide.open)routingLayerGuide.showModal();
+};
+routingLayerGuide.addEventListener('keydown',event=>{
+  // Preserve the native dialog cancel action without dismissing map editing UI.
+  if(event.key==='Escape')event.stopPropagation();
+});
 $('close-export').onclick = () => $('export-dialog').close();
 $('copy-export').onclick = async () => {
   try { await navigator.clipboard.writeText($('export-content').value); $('export-status').textContent='Copied. Paste into a file or share it for review.'; }
@@ -1723,11 +2079,11 @@ $('merge-import').onclick = () => {
   } catch(error){$('import-status').textContent=`Import failed: ${error.message}`;}
 };
 
-function readout(coordinate,layer='') {
+function readout(coordinate,layer='',overlay='') {
   if(!state.ready&&!studyEditor.active&&state.applicationMode!=='map')return;
   const z=state.data?.sample([coordinate.lng,coordinate.lat])??null;
   setCoordinateReadout($('readout'),coordinate,[z===null?(state.applicationMode==='map'?'':'outside terrain'):`${z.toFixed(1)} m`,
-    `z${map.getZoom().toFixed(1)}`,layer].filter(Boolean).join(' · '));
+    `z${map.getZoom().toFixed(1)}`,layer].filter(Boolean).join(' · '),overlay);
 }
 
 function nearestRecordingIndex(coordinate, pixel) {
@@ -1751,13 +2107,13 @@ function removeWaypoint(id) {
   else s.waypoints=s.waypoints.filter(w=>w.id!==id);
   changed();notice(`Waypoint ${index+1} removed`,false,2200);
 }
-function addSmartWaypoint(point,positionMode='free') {
+function addSmartWaypoint(point,positionMode='free',savedName=null) {
     const s=section();if(!s||s.waypoints.length>=20)return;
     const base={id:reviewId(),name:`Stop ${s.waypoints.length+1}`,point};
     const waypoint=positionMode==='gpx'?snapWaypointToGpx(base,point,state.data.recording,s):freeWaypoint(base,point);
     if(!waypoint)return notice('This section has no continuous GPX segment to snap to. Choose Free or another section.',true);
     const index=smartWaypointIndex(waypoint.point,sectionEndpoints(state.c,s,state.data.recording),s.waypoints);
-    waypoint.name=`Stop ${index+1}`;
+    waypoint.name=savedName||`Stop ${index+1}`;
     checkpoint();s.waypoints.splice(index,0,waypoint);
     lastWaypointPlacement=performance.now();
     state.picking=null;changed();notice(`Waypoint ${index+1} added`,false,2200);
@@ -1794,6 +2150,11 @@ function checkStudyEndpoint(s,boundary,point) {
   if(Math.hypot(point[0]-other[0],point[1]-other[1])<1e-7)throw new Error('Choose different start and end points');
 }
 
+function preferredRoutingStudyId() {
+  if(!state.manifest.application?.qtopo)try{return localStorage.getItem('qtopo-review-last-case'+(accountUser?':'+accountUser:''));}catch{}
+  return undefined;
+}
+
 async function start() {
   const initialParams=new URLSearchParams(location.search);
   state.applicationMode=location.pathname==='/'&&document.body.dataset.sharedMap==='true'?'map':'routing';
@@ -1801,7 +2162,7 @@ async function start() {
   state.newStudyFromMap=initialParams.get('new')==='1';
   for(const button of $('map-view-modes').children) {
     button.setAttribute('aria-pressed',String(button.dataset.value===new URLSearchParams(location.search).get('mode')||(button.dataset.value==='vector'&&new URLSearchParams(location.search).get('mode')!=='raster')));
-    button.onclick=()=>{state.mapView=button.dataset.value;renderRoutingMapSources(overlayCatalog);for(const other of $('map-view-modes').children)other.setAttribute('aria-pressed',String(other===button));void $('routing-basemap').onchange();};
+    button.onclick=()=>{state.mapView=button.dataset.value;renderRoutingMapSources(overlayCatalog);if(state.applicationMode==='map')applyBasemapRegionView(map,routingBasemapProvider());for(const other of $('map-view-modes').children)other.setAttribute('aria-pressed',String(other===button));void $('routing-basemap').onchange();};
   }
 
   for(const id of ['align-profile','scale-profile'])$(id).checked=true;
@@ -1814,7 +2175,7 @@ async function start() {
   try{savedOverlays=JSON.parse(localStorage.getItem('qtopo-review-overlays'));}catch{}
   try{savedContours=JSON.parse(localStorage.getItem('qtopo-review-contours'));}catch{}
   const displaySettings=routingDisplaySettings({overlays:savedOverlays,contours:savedContours});
-  savedOverlays=state.applicationMode==='map'?overlaysFromParams(initialParams):displaySettings.overlays;contourPreferences=displaySettings.contours;
+  savedOverlays=state.applicationMode==='map'?basemapOverlaySettings(null,overlaysFromParams(initialParams),{initial:true,params:initialParams}):displaySettings.overlays;contourPreferences=displaySettings.contours;
   $('show-contours').checked=contourPreferences.source==='dem';
   $('contour-controls').hidden=contourPreferences.source!=='dem';
   for(const button of $('contour-source').children)button.setAttribute('aria-pressed',String(button.dataset.value===contourPreferences.source));
@@ -1831,7 +2192,7 @@ async function start() {
   for(const button of $('contour-source').children)button.onclick=()=>{for(const other of $('contour-source').children)other.setAttribute('aria-pressed',String(button===other));contourPreferences.source=button.dataset.value;saveContourPreferences();$('show-contours').checked=button.dataset.value==='dem';applyLayers();};
   $('routing-basemap').disabled=!state.manifest.application?.qtopo;
   const catalogReady=state.manifest.application?.qtopo?fetch('/api/providers',{signal:AbortSignal.timeout(10000)}).then(r=>r.json()).then(catalog=>{
-    overlayCatalog=catalog;const previous=liveBasemapId(initialParams.get('profile')||(state.applicationMode==='map'?catalog.defaultProfile:null)||$('routing-basemap').value);
+    overlayCatalog=catalog;backroads?.setEnabled(catalog.backroadStatus?.enabled);const previous=liveBasemapId(initialParams.get('profile')||(state.applicationMode==='map'?catalog.defaultProfile:null)||$('routing-basemap').value);
     overlayControls.setHeatmapSources(catalog.heatmapSources);
     setRoutingSatelliteSources(catalog.satelliteSources);
     const heatmapKey=state.review&&heatmapInputKey(state.review.routing);
@@ -1846,11 +2207,26 @@ async function start() {
     if($('routing-map-source').value!=='auto'&&map)void $('routing-basemap').onchange();
   }).catch(()=>{overlayCatalogFailed=true;if(state.ready){updateAttempts();renderAttempts();}}):Promise.resolve();
   if(state.manifest.version!==2)throw new Error('Prepare a version 2 terrain review pack.');
-  storageKey=`qtopo-route-review-v1:${state.manifest.datasetId}`;
+  const initialCamera=navigationCamera();
+  // Start preparing the selected Map basemap while account and study data load.
+  // Routing (including direct saved study links) still installs its own style.
+  const defaultMapCenter=[153,-27.4];
+  const initialMapStyle=state.applicationMode==='map'?catalogReady.then(async()=>{
+    try{return {style:composeDraftStyle(await loadBasemap(initialCamera?.center||defaultMapCenter))};}
+    catch(error){return {style:composeDraftStyle(null),error:error.message};}
+  }):null;
+  const studySession=await fetch('/api/account/session',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null);
+  accountUser=studySession?.username||null;
+  if(accountUser){
+    const catalog=await fetch('/api/account/studies',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null);
+    for(const item of catalog?.items||[])accountStudies.set(item.caseId,item);
+  }
+  const legacyStorageKey=`qtopo-route-review-v1:${state.manifest.datasetId}`;
+  storageKey=legacyStorageKey+(studySession?.username?':'+studySession.username:'');
   let saved;
   try {
     saved=localStorage.getItem(storageKey);
-    if(!saved)for(const previous of state.manifest.compatibleDatasetIds||[]) {
+    if(!saved&&!accountUser)for(const previous of state.manifest.compatibleDatasetIds||[]) {
       saved=localStorage.getItem(`qtopo-route-review-v1:${previous}`);if(saved)break;
     }
   } catch { /* Storage error is shown by save(). */ }
@@ -1860,9 +2236,25 @@ async function start() {
     $('export-review').onclick=()=>showExport('terrain-review-unreadable-backup.json',saved,'application/json');
     throw new Error('Saved review could not be read. Export a backup before clearing this site’s browser storage. Nothing has been overwritten.');
   }
+  const savedStudyId=initialParams.get('savedStudy');
+  if(savedStudyId&&state.applicationMode==='routing'){
+    const response=await fetch('/api/account/studies/'+encodeURIComponent(savedStudyId),{cache:'no-store'});
+    const result=await response.json();
+    const item=result.item,c=state.manifest.cases.find(c=>c.id===item?.caseId);
+    if(!response.ok||!c)throw new Error(result.error||'Saved study could not be opened.');
+    const candidate={...state.review,routing:item.snapshot.routing,cases:{...state.review.cases,[c.id]:item.snapshot.entry}};
+    state.review=validateReview(candidate,state.manifest);openedAccountStudy=item;accountStudies.set(c.id,item);state.newStudyFromMap=false;
+  }
   $('export-review').disabled=false;
   $('open-import').disabled=false;
-  try {
+  if(accountUser){
+    state.review.routingProfiles=[];
+    try{
+      const response=await fetch('/api/account/routing-profiles',{cache:'no-store'});
+      if(!response.ok)throw new Error('Could not load account profiles. Reload to try again.');
+      const result=await response.json();state.review.routingProfiles=validateRoutingProfiles(result.profiles);profileRevision=result.revision;
+    }catch(error){profileNotice(error.message,true);}
+  }else try {
     // The shared browser library is authoritative: an older terrain pack must
     // not resurrect a profile that was deleted while viewing another pack.
     const profiles=localStorage.getItem(PROFILE_STORAGE_KEY);
@@ -1873,13 +2265,20 @@ async function start() {
   renderWeightControls();
   showRoutingHeatmap();
   renderCaseOptions();
-  if(state.applicationMode==='map')await catalogReady;
-  const [west,south,east,north]=(state.applicationMode==='map'?null:state.manifest.cases[0]?.bounds)||[152.8,-27.6,153.2,-27.2];
-  state.initialCamera=navigationCamera();
+  const initialMap=await initialMapStyle;
+  const initialStudy=initialRoutingStudy(visibleCases(),{
+    mode:state.applicationMode,newStudy:state.newStudyFromMap,integrated:!!state.manifest.application?.qtopo,savedCaseId:openedAccountStudy?.caseId,
+    preferredId:preferredRoutingStudyId(),
+  });
+  const center=initialStudy?[(initialStudy.bounds[0]+initialStudy.bounds[2])/2,(initialStudy.bounds[1]+initialStudy.bounds[3])/2]:defaultMapCenter;
+  state.initialCamera=initialCamera;
+  const savedCamera=openedAccountStudy?.snapshot?.view?.camera;
+  if(savedCamera)state.initialCamera={center:savedCamera.slice(0,2),zoom:savedCamera[2],bearing:savedCamera[3],pitch:savedCamera[4]};
   const activeCacheStudy=()=>state.applicationMode==='routing'&&!studyEditor.previewing?state.c?.id:null;
   studyCacheTracker=createStudyCacheTracker({getStudy:()=>activeCacheStudy()?{id:activeCacheStudy(),bounds:state.c.bounds}:null});
-  map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center:[(west+east)/2,(south+north)/2],zoom:state.applicationMode==='map'?10:state.manifest.cases.length?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
+  map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:initialMap?.style||{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center,zoom:initialStudy?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
   map.on('remove',()=>studyCacheTracker.dispose());
+  backroads=attachBackroadStatus(map,{container:$('backroad-status'),Popup:maplibregl.Popup,enabled:overlayCatalog?.backroadStatus?.enabled,beforeLayer:()=>['boundary','study-draft'].find(id=>map.getLayer(id))});
   const mapReady=new Promise(resolve=>map.once('load',resolve));
   applicationNavigation=attachMapNavigation(map,{onNavigate:({mode,newStudy})=>setApplicationMode(mode,{newStudy}),onError:error=>notice(error.message,true)});
   attachRegionalTileRefresh(map);
@@ -1887,34 +2286,36 @@ async function start() {
   let heatmapNotice='';
   overlays=createMapOverlays(map,{onSatelliteAcquisition:info=>overlayControls.setSatelliteAcquisition(info),onHeatmapStatus:message=>{
     if(message)notice(message,true);
-    else if($('notice').textContent===heatmapNotice)notice('');
+    else if($('notice-message').textContent===heatmapNotice)notice('');
     heatmapNotice=message;
   }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{fetchImpl:(url,options)=>studyCacheFetch(activeCacheStudy())(url,options),loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);routingHeatmapControls?.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
   routingEvidence=createRoutingEvidenceDisplay(map,{onStatus:renderEvidenceKey});
+  map.on('style.load',()=>{originalOpacities.clear();void applyMapOverlays();if(state.ready&&state.c)void refreshDisplay(state.c);});
   if(state.manifest.application?.qtopo){const {createSharedMapExtras}=await import('/shared-map-extras.mjs');
-  sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),getView:()=>{
+  sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),canadaOverlays:$('backroad-status'),getView:()=>{
     const value=overlayControls.value,profile=overlayCatalog?.profiles.find(item=>item.id===$('routing-basemap').value),provider=routingBasemapProvider();
     return {mode:provider.type==='raster'?'raster':state.mapView,zoom:map.getZoom(),provider:provider.id,profile:hillshadeProfile(value.hillshade)||profile?.id,overlay:value.hillshade!=='off',liveURL:profile?.rasterReady};
   },onProfiles:adoptMapProfiles});}
   syncApplicationControls();
   map.on('styledata',syncApplicationLayers);
   const noticeLayout=new ResizeObserver(positionNotice);
-  for(const id of ['route-hud','study-loading','study-preparation'])noticeLayout.observe($(id));
+  for(const id of ['route-hud','study-loading-card','study-preparation'])noticeLayout.observe($(id));
   window.addEventListener('resize',positionNotice);
   map.on('remove',()=>{noticeLayout.disconnect();window.removeEventListener('resize',positionNotice);});
   map.on('remove',()=>{processedHeatmap.dispose();routingEvidence.dispose();});
   map.on('remove',()=>{routingLayout.destroy();mapToolbar.destroy();mapShell.destroy();});
-  map.on('style.load',()=>{originalOpacities.clear();void applyMapOverlays();if(state.ready&&state.c)void refreshDisplay(state.c);});
   state.mapProvider=routingBasemapProvider().id;
   map.on('moveend',()=>{
     const provider=routingBasemapProvider().id;
     if(state.applicationMode==='map'&&provider!==state.mapProvider){state.mapProvider=provider;void $('routing-basemap').onchange();}
     else if(overlayControls.value.hillshade!=='off')void applyMapOverlays();
   });
-  new ResizeObserver(()=>map.resize()).observe($('map'));
+  if(state.applicationMode==='map')applyBasemapRegionView(map,routingBasemapProvider());
+  new ResizeObserver(()=>{map.resize();if(state.applicationMode==='map')applyBasemapRegionView(map,routingBasemapProvider());}).observe($('map'));
   // Bottom controls are prepended: add the scale first to keep it underneath.
   map.addControl(new maplibregl.ScaleControl({maxWidth:110,unit:'metric'}),'bottom-right');
   attachMapTerrain(map,{position:'bottom-right'});
+  map.addControl(createGlobeControl(),'bottom-right');
   map.addControl(new maplibregl.NavigationControl({visualizePitch:true}),'bottom-right');
   map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true},trackUserLocation:true}),'bottom-right');
   map.addControl(collapsedAttributionControl(maplibregl.AttributionControl),'bottom-left');
@@ -1934,19 +2335,34 @@ async function start() {
     // Drafts expose an explicit “Add search result” action in the editor.
     if(!studyEditor.active)routingLayout.beginMapInteraction();
   }});
-  map.on('error',e=>{if(e.sourceId!=='strava-heatmap')notice(`Map error: ${e.error?.message||'Could not render terrain'}`,true);});
+  map.on('error',e=>{if(e.sourceId!=='strava-heatmap'&&e.sourceId!==BACKROAD_SOURCE)notice(`Map error: ${e.error?.message||'Could not render terrain'}`,true);});
+  comparisonImporter=attachComparisonImport({map,getStudy:()=>state.ready&&state.applicationMode==='routing'?{
+    id:state.c.id,title:state.c.title,bounds:state.c.bounds,sourceName:state.c.source?.title,marginMetres:1,
+  }:null,prepareBounds:prepareComparisonBounds,addImported:addImportedComparison,onNotice:notice});
+  savedPlaces=attachSavedPlaces({map,Popup:maplibregl.Popup,onNotice:notice,parseCoordinate:parseStudyCoordinate,saveStudyNow:()=>{const queued=queueStudySave(true);accountAutosave.flush();return queued;},initialUsername:studySession?.username,
+    canPick:()=>!studyEditor.active&&!state.picking&&!state.drawing&&!drag&&!suppressClick,
+    canInsert:()=>state.applicationMode==='routing'&&state.ready&&!!section()&&!studyEditor.active&&!state.picking&&!state.drawing,
+    insert:(point,name)=>{
+      if(!section()||section().waypoints.length>=20)throw new Error('This route already has the maximum number of required stops.');
+      if(state.data.sample(point)===null)throw new Error('This waypoint is outside the prepared terrain. Open or extend a study that covers it.');
+      addSmartWaypoint(point,'free',name);
+    },
+  });
   map.on('click',e=>{
-    if(state.applicationMode==='map')return;
+    if(savedPlaces?.pick(e)||savedPlaces?.editAt(e))return;
+    if(state.applicationMode==='map'){if(!backroads.click(e))savedPlaces?.openAt(e);return;}
     // The second click belongs to the double-click gesture, not another edit.
     if(e.originalEvent?.detail>1){e.preventDefault();return;}
     if(studyEditor.active||state.picking||state.drawing||drag||suppressClick)e.preventDefault();
     if(studyEditor.active){if(suppressClick){suppressClick=false;return;}studyEditor.pick([e.lngLat.lng,e.lngLat.lat]);return;}
-    if(!state.ready||drag)return;
+    if(drag)return;
+    if(!state.ready){backroads.click(e);return;}
     if(suppressClick){suppressClick=false;return;}
     if(state.picking)return pickSectionPoint(e);
     if(!state.drawing) {
       const hits=map.queryRenderedFeatures(e.point,{layers:['alternatives','sections','attempts']});
       if(hits[0])selectRoute(hits[0].layer.id==='alternatives'?hits[0].properties.id:`section:${hits[0].properties.id}`);
+      else backroads.click(e);
       return;
     }
     const route=alternative(),point=[e.lngLat.lng,e.lngLat.lat];if(!route)return;
@@ -1959,7 +2375,7 @@ async function start() {
     checkpoint();route.points.push(point);changed();
   });
   map.on('dblclick',e=>{
-    if(state.applicationMode!=='routing')return;
+    if(state.applicationMode!=='routing'||savedPlaces?.justPicked())return;
     e.preventDefault();
     if(!state.ready||studyEditor.active||state.picking||state.drawing||drag||suppressClick||performance.now()-lastWaypointPlacement<600)return;
     const point=[e.lngLat.lng,e.lngLat.lat];
@@ -2019,18 +2435,26 @@ async function start() {
     const stop=()=>{if(!drag)return;drag=null;map.off('mousemove',move);map.off('mouseup',stop);window.removeEventListener('mouseup',stop);map.dragPan.enable();changed();setTimeout(()=>{suppressClick=false;},0);};
     map.on('mousemove',move);map.once('mouseup',stop);window.addEventListener('mouseup',stop,{once:true});
   });
-  const stopCoordinates=attachMapCoordinates({map,element:$('readout'),render:readout,canCopy:()=>!studyEditor.active&&!state.picking&&!state.drawing&&!drag&&!suppressClick});
-  map.on('remove',stopCoordinates);
+  const satelliteCursor=createSatelliteCursor(map,()=>({settings:overlayControls?.value,source:overlayCatalog?.satelliteSources?.find(s=>s.id==='copernicus')}));
+  const stopCoordinates=attachMapCoordinates({map,element:$('readout'),render:readout,
+    overlayReadout:position=>[satelliteCursor.read(position),position&&state.applicationMode!=='map'&&routingEvidence?.hover(position)].filter(Boolean).join(' · '),
+    canCopy:()=>!studyEditor.active&&!state.picking&&!state.drawing&&!drag&&!suppressClick});
+  map.on('remove',()=>{stopCoordinates();satelliteCursor.dispose();});
   map.on('remove',attachRoutingFooter({map:$('map'),panel:$('map-panel'),readout:$('readout'),profile:$('elevation-panel'),toolbar:$('map-toolbar')}));
   map.on('zoom',contourDetail);
+  // The Map constructor already has its final style. Set up the empty study
+  // UI without tearing that style down or waiting for its tiles to load.
+  const startupNotice=$('notice-message').textContent;
+  if(initialMap)showEmptyStudy({initialMap});
   await mapReady;
-  let preferred;try{preferred=localStorage.getItem('qtopo-review-last-case');}catch{}
-  const cases=visibleCases(),first=state.applicationMode==='map'||state.newStudyFromMap?null:cases.find(c=>c.id===preferred)||cases[0];
+  if(initialMap&&!initialMap.error&&$('notice-message').textContent===startupNotice)notice('');
+  const first=initialStudy;
   save();if(first)$('case-select').value=first.id;
   // Study creation is independent of the previous study's large DEM download.
-  await Promise.all([first?selectCase(first.id,{preserveCamera:!!state.initialCamera}):showEmptyStudy(),studyEditor.start()]);
+  await Promise.all([first?selectCase(first.id,{preserveCamera:!!state.initialCamera}):initialMap?null:showEmptyStudy(),studyEditor.start()]);
   if(state.applicationMode!=='map'&&(state.newStudyFromMap||!state.manifest.cases.length))await studyEditor.open();
   syncApplicationControls();
+  routingHelp.enter(state.applicationMode);
   if(state.newStudyFromMap&&studyEditor.active){const url=new URL(location.href);url.searchParams.delete('new');history.replaceState(null,'',url.pathname+url.search+url.hash);}
 }
 start().catch(error=>notice(error.message,true));

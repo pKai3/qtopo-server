@@ -312,7 +312,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
         // Reserve the bounded cache's possible growth while workers run, not
         // just the legs retained before this generation started.
         heatmapBytes:routingPreferenceData(plan, plan.settings).heatmap?.data?.byteLength || 0,
-        copernicusBytes:copernicusInputBytes(routingPreferenceData(plan,plan.settings).copernicus,{waterBufferMeters:plan.settings?.useCopernicusWater?plan.settings.satelliteWaterBufferMeters:0}),reservedBytes, retainedBytes:LEG_CACHE_BYTES+streamInputBytes(routingPreferenceData(plan,plan.settings).streams), sharedMemory, maxWorkers, memoryBudgetBytes});
+        copernicusBytes:copernicusInputBytes(routingPreferenceData(plan,plan.settings).copernicus,{estimateVegetation:plan.settings?.useCopernicusVegetation,waterBufferMeters:plan.settings?.useCopernicusWater?plan.settings.satelliteWaterBufferMeters:0}),reservedBytes, retainedBytes:LEG_CACHE_BYTES+streamInputBytes(routingPreferenceData(plan,plan.settings).streams), sharedMemory, maxWorkers, memoryBudgetBytes});
       if(admission.waitingForMemory) {
         for(const job of jobs)if(!cache.has(job.key))pending.set(job.key,{status:'queued',message:'Scoring the recording before route calculation…'});
         onUpdate();

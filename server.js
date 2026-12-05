@@ -13,6 +13,9 @@ const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./l
 const { createCache } = require('./lib/cache');
 const { createMapterhornTiles, TTL:MAPTERHORN_TTL, MAX_ZOOM:MAPTERHORN_MAX_ZOOM } = require('./lib/mapterhorn');
 const { createSatelliteTiles } = require('./lib/satellite');
+const { createBackroadFire } = require('./lib/backroad-fire');
+const { createAccountHttp } = require('./lib/account-http');
+const { createAccountMailer } = require('./lib/account-mail');
 const { createLightHillshade, TTL:LIGHT_HILLSHADE_TTL } = require('./lib/light-hillshade');
 const { createComputedHillshade, computedDatasets, validateComputedRequest, COMPUTED_ALPHA_SCALE, COMPUTED_PRESET_OPACITY } = require('./lib/computed-hillshade');
 const {createComputedFallback,fallbackDataset,fallbackReferences}=require('./lib/computed-fallback');
@@ -23,7 +26,7 @@ const { rasterLayers } = require('./lib/raster-layers');
 const { contourExclusion } = require('./lib/vector-clip');
 const { regionCoverage,regionRasterMask,regionRevision } = require('./lib/vector-regions');
 const { createVectorTransformPool } = require('./lib/vector-transform');
-const { combinedGlyphRequest } = require('./lib/combined-style');
+const { combinedGlyphRequest, REGIONAL_MIN_ZOOM } = require('./lib/combined-style');
 const { composedGlyphResource } = require('./lib/glyphs');
 const { createRenderer } = require('./lib/render');
 const { createCacheFiles } = require('./lib/cache-files');
@@ -51,6 +54,8 @@ const { createReliefAuto, createReliefPool } = require('./lib/relief-auto');
 
 async function createApp(config = loadConfig(), dependencies = {}) {
   const {isHeatmapActivity,isHeatmapColor}=await import('./public/heatmap-options.mjs');
+  const {BACKROAD_MIN_ZOOM,BACKROAD_MAX_ZOOM,backroadTileIntersects}=await import('./public/backroad-status.mjs');
+  const {BACKROAD_CONTEXT}=await import('./public/backroad-context.mjs');
   const stravaSources = config.heatmapSources || heatmapSources();
   const admin = createAdminAccess(config);
   process.umask(0o002);
@@ -110,6 +115,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const lightHillshade = createLightHillshade(config, cache, files, dependencies.lightHillshadeTransform);
   const mapterhorn = createMapterhornTiles(config, cache);
   const satellite = createSatelliteTiles(config, cache, dependencies.satelliteOptions);
+  const backroadFire=dependencies.backroadFire||createBackroadFire();
   const computedFallback=createComputedFallback({regionRevision,rasterMask:regionRasterMask,
     ...(dependencies.computedFallbackTransform?{transform:dependencies.computedFallbackTransform}:{}),
     readPrepared:async(provider,reference,tile,context)=>{
@@ -126,11 +132,20 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
   const nativeZoom = dependencies.nativeZoom || createTileIndex(config, cache, files);
   const app = express();
+  const accountHttp=config.accountsEnabled?createAccountHttp(config,{mailer:dependencies.accountMailer??createAccountMailer(process.env,{publicUrl:config.publicUrl}),logger:L,studies:()=>routeReview}):null;
+  if(accountHttp){
+    app.use('/api/account',accountHttp.router);
+    app.get('/account',(_req,res)=>res.set({
+      'Cache-Control':'no-store',
+      'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+      'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+    }).sendFile(path.join(config.root,'public','account-page.html')));
+  }else app.get('/api/account/session',(_req,res)=>res.set('Cache-Control','no-store').json({enabled:false,username:null}));
   const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
     dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,
-    studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,
+    studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,studyIdentity:req=>accountHttp?.studyIdentity(req),
     maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,
-    onStudyDeleted: id => {cachePins?.release(id);storageChanged();}, onStorageChanged: storageChanged,
+    onStudyDeleted: id => {accountHttp?.removeStudy(id);cachePins?.release(id);storageChanged();}, onStorageChanged: storageChanged,
   }):null;
   if (routeReview) cachePins = await createCachePins({ studiesDir: config.routeStudiesDir,
     roots: { vector: path.join(config.vectorDir, 'v2'), raster: path.join(config.rasterDir, 'v2'), resources: path.join(config.resourceDir, 'v2') },
@@ -148,7 +163,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   let stopping = false, healthSignature;
   function requestStudy(req) {
     const id=req.headers['x-qtopo-study'];
-    if(typeof id!=='string'||!routeReview?.isLiveStudy(id))return null;
+    if(typeof id!=='string'||!routeReview?.isLiveStudy(id)||!routeReview.canReadStudy(id,accountHttp?.studyIdentity(req)))return null;
     if(['z','x','y'].every(key=>req.params[key]!==undefined)&&!studyTileIntersects(routeReview.cacheStudyBounds(id),req.params))return null;
     return id;
   }
@@ -279,9 +294,14 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const p = providerFor(req, 'vector');
     const { z, x, y } = coordinates(req, p);
     const exclusion=contourExclusion(req.query.excludeContours);
-    const region=req.query.region;
+    const requestedRegion=req.query.region;
     const detail=regionDetail(req);
-    if(region!==undefined&&!['qld','nsw','world'].includes(region))throw httpError('Invalid vector region',400);
+    const overview=req.query.worldOverview;
+    if (overview !== undefined && (overview !== '1' || requestedRegion !== 'world' || !['world','world-contours'].includes(p.id))) {
+      throw httpError('Invalid World overview tile',400);
+    }
+    const region=overview==='1' && z<REGIONAL_MIN_ZOOM ? undefined : requestedRegion;
+    if(region!==undefined&&!['qld','nsw','vic','world','canada'].includes(region))throw httpError('Invalid vector region',400);
     if(region&&!regionCoverage({z,x,y},{buffer:1}).regions.includes(region)){
       headers(res,3600);return res.status(204).end();
     }
@@ -319,16 +339,18 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     // must use the same regional source selection.
     const logicalTileSize = 512, buffer = config.renderBufferPx / logicalTileSize;
     const regions = [...new Set(layout.tiles.flatMap(t => regionCoverage(t, { buffer }).regions))];
-    const n = 2 ** tile.z, sourceTiles = [];
+    const n = 2 ** tile.z, nswTiles = [], vicTiles = [];
     const left = Math.max(0, Math.floor(layout.x - layout.left / logicalTileSize));
     const top = Math.max(0, Math.floor(layout.y - layout.top / logicalTileSize));
     const right = Math.min(n - 1, Math.ceil(layout.x + (layout.width - layout.left) / logicalTileSize) - 1);
     const bottom = Math.min(n - 1, Math.ceil(layout.y + (layout.height - layout.top) / logicalTileSize) - 1);
-    if (regions.includes('nsw')) for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) {
+    if (regions.includes('nsw') || regions.includes('vic')) for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) {
       const candidate = { z: tile.z, x, y };
-      if (regionCoverage(candidate).regions.includes('nsw')) sourceTiles.push(candidate);
+      const overlap=regionCoverage(candidate).regions;
+      if (overlap.includes('nsw')) nswTiles.push(candidate);
+      if (overlap.includes('vic')) vicTiles.push(candidate);
     }
-    const footprint = { region: regions.length === 1 ? regions[0] : 'border', regions, nswTiles: sourceTiles };
+    const footprint = { region: regions.length === 1 ? regions[0] : 'border', regions, nswTiles, vicTiles };
     rasterFootprints.set(key, footprint);
     if (rasterFootprints.size > 128) rasterFootprints.delete(rasterFootprints.keys().next().value);
     return footprint;
@@ -336,9 +358,13 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   async function styleForRaster(p, tile, profile) {
     if(p.id==='auto') {
       const footprint = rasterFootprint(tile);
-      const available = (await Promise.all(footprint.nswTiles.map(t => nativeZoom(providers.nsw, t)))).filter(z => z !== null);
-      const nswZoom = available.length ? Math.min(...available) : null;
-      const variant = await styles.getAuto(providers,profile,{nswZoom,regionDetail:tile.z});
+      const availableZoom = async (provider,tiles)=> {
+        const available=(await Promise.all(tiles.map(t=>nativeZoom(provider,t)))).filter(z=>z!==null);
+        return available.length?Math.min(...available):null;
+      };
+      const [nswZoom,vicZoom]=await Promise.all([availableZoom(providers.nsw,footprint.nswTiles),
+        tile.z>=REGIONAL_MIN_ZOOM?availableZoom(providers.vic,footprint.vicTiles):null]);
+      const variant = await styles.getAuto(providers,profile,{nswZoom,vicZoom,regionDetail:tile.z});
       if (variant.reliefSnapshots) {
         const keys = Object.fromEntries(Object.entries(variant.reliefSnapshots).map(([id,snapshot]) =>
           [id,automaticRelief.renderKey?.(id,snapshot,metatileLayout(tile,config)) || snapshot]));
@@ -346,7 +372,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       }
       return variant;
     }
-    const prepared = await styles.get(p, profile);
+    const prepared = await styles.get(p, p.id==='canada'?{...profile,renderedPng:true}:profile);
     const variant=p.tileMap && !isReliefOverlay(profile.id) ? prepared.atZoom(await nativeZoom(p, tile)) : prepared;
     if(variant.reliefSnapshot) {
       const key=automaticRelief.renderKey?.(p.id,variant.reliefSnapshot,metatileLayout(tile,config));
@@ -494,6 +520,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     const available = profileCatalog.list().map(p => currentProfile(p.id)).filter(Boolean);
     const hidden = new Set(['classic', 'size-2x', 'size-3x', 'mobile-2x', 'mobile-light', 'readable-light', 'nsw-2m']);
     res.set('Cache-Control', 'no-cache').json({
+      backroadStatus: { enabled: config.backroadStatusEnabled === true },
       heatmapSources: heatmapCatalog(stravaSources),
       satelliteSources: await satellite.catalog(origin(req),{refresh:req.query.refreshSatellite==='1'}),
       routing: routeReview?{href:'/routing/'}:null,
@@ -648,6 +675,46 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if (result.empty) return res.status(404).end();
     await sendFile(res,result.path,result.contentType);
   }));
+  app.get('/overlays/backroad-status/:z/:x/:y.mvt', fileRequest(async (req,res,signal)=>{
+    if(!config.backroadStatusEnabled)throw httpError('Backroad Status is disabled',404);
+    const tile=parseTile(req.params,BACKROAD_MAX_ZOOM);
+    if(!tile||tile.z<BACKROAD_MIN_ZOOM||Object.keys(req.query).length)throw httpError('Invalid Backroad Status tile request',400);
+    if(!backroadTileIntersects(tile)){headers(res,300);return res.status(204).end();}
+    const {z,x,y}=tile;
+    // The documented .mvt URL redirects to this canonical path on the same host.
+    const url='https://tiles.backroadstatus.com/roads/'+z+'/'+x+'/'+y;
+    const file=path.join(config.resourceDir,'v2','backroad-status',String(z),String(x),y+'.pbf');
+    await holdFile(file);
+    const result=await cache.get({file,url,ttl:3600000,kind:'pbf',maxBytes:2*1024**2,emptyStatuses:[204,404],logTag:'BACKROAD'});
+    signal.throwIfAborted();
+    headers(res,300);
+    if(result.empty)return res.status(204).end();
+    await sendFile(res,result.path,'application/vnd.mapbox-vector-tile');
+  }));
+  app.get('/overlays/backroad-status/:layer/:z/:x/:y.mvt',fileRequest(async(req,res,signal)=>{
+    if(!config.backroadStatusEnabled)throw httpError('Backroad Status is disabled',404);
+    const {layer}=req.params,entry=Object.hasOwn(BACKROAD_CONTEXT,layer)?BACKROAD_CONTEXT[layer]:null;
+    if(!entry||layer==='fire')throw httpError('Unknown vector context layer',404);
+    const tile=parseTile(req.params,entry.maxzoom);
+    if(!tile||tile.z<entry.minzoom||Object.keys(req.query).length)throw httpError('Invalid Backroad context tile',400);
+    if(!backroadTileIntersects(tile,entry.bounds)){headers(res,300);return res.status(204).end();}
+    const {z,x,y}=tile;
+    const url=layer==='closures'?'https://backroadstatus.com/api/zones/tiles/'+z+'/'+x+'/'+y+'.mvt':'https://tiles.backroadstatus.com/cutblocks/'+z+'/'+x+'/'+y;
+    const file=path.join(config.resourceDir,'v2','backroad-status',layer,String(z),String(x),y+'.pbf');
+    await holdFile(file);
+    const result=await cache.get({file,url,ttl:layer==='closures'?300000:3600000,kind:'pbf',maxBytes:4*1024**2,emptyStatuses:[204,404],logTag:'BACKROAD'});
+    signal.throwIfAborted();
+    headers(res,layer==='closures'?60:300);
+    if(result.empty)return res.status(204).end();
+    await sendFile(res,result.path,'application/vnd.mapbox-vector-tile');
+  }));
+  app.get('/overlays/backroad-status/fire/:z/:x/:y.geojson',fileRequest(async(req,res,signal)=>{
+    if(!config.backroadStatusEnabled)throw httpError('Backroad Status is disabled',404);
+    const tile=parseTile(req.params,14);
+    if(!tile||tile.z<8||Object.keys(req.query).length)throw httpError('Invalid wildfire tile request',400);
+    const result=backroadTileIntersects(tile,BACKROAD_CONTEXT.fire.bounds)?await backroadFire.readTile(tile):{type:'FeatureCollection',features:[]};
+    signal.throwIfAborted();headers(res,60);res.type('application/geo+json').send(JSON.stringify(result));
+  }));
   app.get('/terrain/mapterhorn/:z/:x/:y.webp', fileRequest(async (req, res, signal) => {
     const tile = parseTile(req.params, MAPTERHORN_MAX_ZOOM);
     if (!tile) throw httpError('Invalid Mapterhorn tile coordinates', 400);
@@ -694,43 +761,88 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   app.get('/overlays/strava/:z/:x/:y.png',stravaTile);
   if(routeReview)app.get('/api/routing/trails/:provider/plan',fileRequest(async(req,res,signal)=>{
     const p=providerFor(req,'vector');
-    if(!['qld','nsw','canada'].includes(p.id))throw httpError('Unknown routing trail provider',404);
+    if(!require('./lib/routing-trails').supportsMappedLines(p.id))throw httpError('Unknown routing trail provider',404);
     if(typeof req.query.bounds!=='string'||req.query.bounds.length>160||!req.query.bounds.split(',').every(value=>value.trim()!==''))throw httpError('Invalid trail bounds',400);
-    const plan=await require('./lib/routing-trails').planTrailTiles(req.query.bounds.split(',').map(Number),p,nativeZoom,{signal});
+    const plan=await require('./lib/routing-trails').planMappedLineTiles(req.query.bounds.split(',').map(Number),p,nativeZoom,{signal});
     signal.throwIfAborted();headers(res,3600);res.json(plan);
   }));
   if(routeReview)app.get('/api/routing/trails/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
     if(Object.keys(req.query).some(key=>key!=='roads')||(req.query.roads!==undefined&&!['0','1'].includes(req.query.roads)))throw httpError('Invalid roads option',400);
     const p=providerFor(req,'vector');let tile=coordinates(req,p);
-    if(tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid routing trail zoom',400);
+    const {routingVectorZoom,supportsMappedLines,strictMappedLines}=require('./lib/routing-trails');
+    if(!supportsMappedLines(p.id))throw httpError('Unknown routing trail provider',404);
+    const routingZoom=routingVectorZoom(p);
+    if(tile.z>routingZoom||(p.id==='vic'&&tile.z<13)||(!p.tileMap&&tile.z!==routingZoom))throw httpError('Invalid routing trail zoom',400);
     if(p.tileMap) {
       const z=await nativeZoom(p,tile);signal.throwIfAborted();
+      if(p.id==='vic'&&(z===null||z<13))throw httpError('Detailed Vicmap trail coverage is unavailable for this tile',422);
       if(z===null)return res.json({type:'FeatureCollection',features:[]});
       if(z<tile.z)tile={z,x:Math.floor(tile.x/2**(tile.z-z)),y:Math.floor(tile.y/2**(tile.z-z))};
     }
     const result=await vectorTile(p,tile);signal.throwIfAborted();
+    if(result.empty&&strictMappedLines(p.id))throw httpError('Mapped trail source tile is unavailable',422);
     const data=result.empty?{type:'FeatureCollection',features:[]}:await require('./lib/routing-trails').decodeTrails(await fs.readFile(result.path),p.id,tile,{includeRoads:req.query.roads==='1'});
     signal.throwIfAborted();headers(res,result.empty?Math.floor(config.emptyTTL/1000):3600);res.json(data);
   }));
   if(routeReview)app.get('/api/routing/streams/:provider/plan',fileRequest(async(req,res,signal)=>{
     const p=providerFor(req,'vector');
-    if(!['qld','nsw','canada'].includes(p.id))throw httpError('Unknown routing stream provider',404);
+    if(!require('./lib/routing-trails').supportsMappedLines(p.id))throw httpError('Unknown routing stream provider',404);
     if(typeof req.query.bounds!=='string'||req.query.bounds.length>160||!req.query.bounds.split(',').every(value=>value.trim()!==''))throw httpError('Invalid stream bounds',400);
-    const plan=await require('./lib/routing-trails').planTrailTiles(req.query.bounds.split(',').map(Number),p,nativeZoom,{signal});
+    const plan=await require('./lib/routing-streams').planStreamTiles(req.query.bounds.split(',').map(Number),p,nativeZoom,{signal});
     signal.throwIfAborted();headers(res,3600);res.json(plan);
   }));
   if(routeReview)app.get('/api/routing/streams/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
     if(Object.keys(req.query).length)throw httpError('Invalid stream tile options',400);
-    const p=providerFor(req,'vector');if(!['qld','nsw','canada'].includes(p.id))throw httpError('Unknown routing stream provider',404);let tile=coordinates(req,p);
-    if(tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid routing stream zoom',400);
+    const p=providerFor(req,'vector');if(!require('./lib/routing-trails').supportsMappedLines(p.id))throw httpError('Unknown routing stream provider',404);let tile=coordinates(req,p);
+    const maxZoom=require('./lib/routing-streams').streamZoom(p);
+    if(tile.z>maxZoom||(p.id==='vic'&&tile.z<12)||(p.id==='canada'&&tile.z!==maxZoom)||(!p.tileMap&&tile.z!==maxZoom))throw httpError('Invalid routing stream zoom',400);
     if(p.tileMap) {
       const z=await nativeZoom(p,tile);signal.throwIfAborted();
+      if(p.id==='canada'&&z!==maxZoom)throw httpError('Canadian stream coverage changed; reload and retry',409);
+      if(p.id==='vic'&&(z===null||z<12))throw httpError('Detailed Vicmap stream coverage is unavailable for this tile',422);
       if(z===null)return res.json({type:'FeatureCollection',features:[]});
       if(z<tile.z)tile={z,x:Math.floor(tile.x/2**(tile.z-z)),y:Math.floor(tile.y/2**(tile.z-z))};
     }
     const result=await vectorTile(p,tile);signal.throwIfAborted();
+    if(result.empty&&['canada','vic','world'].includes(p.id))throw httpError('Mapped stream source tile is unavailable',422);
     const data=result.empty?{type:'FeatureCollection',features:[]}:await require('./lib/routing-streams').decodeStreams(await fs.readFile(result.path),p.id,tile);
     signal.throwIfAborted();headers(res,result.empty?Math.floor(config.emptyTTL/1000):3600);res.json(data);
+  }));
+  if(routeReview)app.get('/api/routing/region',fileRequest(async(req,res)=>{
+    const [w,s,e,n]=require('./lib/routing-polygons').mappedPolygonBounds(req.query.bounds);
+    const lng=(w+e)/2,lat=(s+n)/2,z=22,dim=2**z;
+    const x=Math.floor((lng+180)/360*dim),y=Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*dim);
+    const {region,regions}=regionCoverage({z,x,y});
+    // A boundary pixel can meet two sources; prefer the mapped side over
+    // World for routing evidence. Study display keeps its own source policy.
+    res.json({provider:region==='border'?regions.find(id=>id!=='world')||'world':region});
+  }));
+  if(routeReview)app.get('/api/routing/polygons/:provider/plan',fileRequest(async(req,res,signal)=>{
+    if(Object.keys(req.query).some(key=>!['bounds','kind'].includes(key)))throw httpError('Invalid mapped polygon options',400);
+    const p=providerFor(req,'vector'),{kind='water'}=req.query;
+    const {planMappedPolygonTiles}=require('./lib/routing-polygons');
+    const plan=await planMappedPolygonTiles(req.query.bounds,p,nativeZoom,{kind,signal});
+    signal.throwIfAborted();headers(res,3600);res.json(plan);
+  }));
+  if(routeReview)app.get('/api/routing/polygons/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
+    if(Object.keys(req.query).some(key=>!['bounds','kind'].includes(key)))throw httpError('Invalid mapped polygon options',400);
+    const p=providerFor(req,'vector'),tile=coordinates(req,p),{kind='water'}=req.query;
+    const {mappedPolygonSource,mappedPolygonBounds,decodeMappedPolygons,MAX_ZOOM}=require('./lib/routing-polygons');
+    const source=mappedPolygonSource(p.id,kind);
+    if(!source)throw httpError('Mapped polygon source is unavailable',404);
+    if(tile.z>MAX_ZOOM||tile.z<source.minZoom)throw httpError('Invalid mapped polygon zoom',400);
+    const bounds=mappedPolygonBounds(req.query.bounds);
+    if(p.tileMap&&await nativeZoom(p,tile)!==tile.z)throw httpError('Mapped polygon coverage changed; reload and retry',409);
+    const result=await vectorTile(p,tile);signal.throwIfAborted();
+    if(result.empty)throw httpError('Mapped polygon source tile is unavailable',422);
+    const data=await decodeMappedPolygons(await fs.readFile(result.path),p.id,tile,bounds,kind);
+    signal.throwIfAborted();headers(res,3600);res.json(data);
+  }));
+  if(routeReview)app.get('/api/routing/intermittent-water/region',fileRequest(async(req,res)=>{
+    const [w,s,e,n]=require('./lib/routing-intermittent-water').intermittentWaterBounds(req.query.bounds);
+    const lng=(w+e)/2,lat=(s+n)/2,z=22,dim=2**z;
+    const x=Math.floor((lng+180)/360*dim),y=Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*dim);
+    res.json({provider:regionCoverage({z,x,y}).region==='vic'?'vic':null});
   }));
   if(routeReview)app.get('/api/routing/intermittent-water/:provider/plan',fileRequest(async(req,res,signal)=>{
     const p=providerFor(req,'vector'),{intermittentWaterBounds,planIntermittentWaterTiles}=require('./lib/routing-intermittent-water');
@@ -738,14 +850,15 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     signal.throwIfAborted();headers(res,3600);res.json(plan);
   }));
   if(routeReview)app.get('/api/routing/intermittent-water/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
-    const p=providerFor(req,'vector'),tile=coordinates(req,p),{intermittentWaterBounds,decodeIntermittentWater}=require('./lib/routing-intermittent-water');
-    if(p.id!=='canada')throw httpError('Mapped intermittent water is unavailable for this basemap',404);
+    const p=providerFor(req,'vector'),tile=coordinates(req,p),{intermittentWaterBounds,decodeIntermittentWater,TIDAL_SOURCES}=require('./lib/routing-intermittent-water');
+    const source=TIDAL_SOURCES[p.id];
+    if(!source)throw httpError('Mapped intermittent water is unavailable for this basemap',404);
     const bounds=intermittentWaterBounds(req.query.bounds);
-    if(tile.z>16)throw httpError('Invalid intermittent-water zoom',400);
-    if(await nativeZoom(p,tile)!==tile.z)throw httpError('Intermittent-water coverage changed; reload and retry',409);
+    if(tile.z>source.zoom||tile.z<(source.minZoom??source.zoom))throw httpError('Invalid intermittent-water zoom',400);
+    if(p.tileMap&&await nativeZoom(p,tile)!==tile.z)throw httpError('Intermittent-water coverage changed; reload and retry',409);
     const result=await vectorTile(p,tile);signal.throwIfAborted();
     if(result.empty)throw httpError('Mapped intermittent-water tile is unavailable',422);
-    const data=await decodeIntermittentWater(await fs.readFile(result.path),tile,bounds);
+    const data=await decodeIntermittentWater(await fs.readFile(result.path),tile,bounds,p.id);
     signal.throwIfAborted();headers(res,3600);res.json(data);
   }));
   if(routeReview)app.get('/api/routing/vegetation/:provider/plan',fileRequest(async(req,res,signal)=>{
@@ -756,7 +869,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   if(routeReview)app.get('/api/routing/vegetation/:provider/:z/:x/:y.json',fileRequest(async(req,res,signal)=>{
     const p=providerFor(req,'vector'),tile=coordinates(req,p),{vegetationBounds,decodeVegetation,LAYERS}=require('./lib/routing-vegetation');
     const bounds=vegetationBounds(req.query.bounds);
-    if(!LAYERS[p.id]||tile.z>16||(!p.tileMap&&tile.z!==16))throw httpError('Invalid vegetation source or zoom',400);
+    const routingZoom=require('./lib/routing-trails').routingVectorZoom(p);
+    if(!LAYERS[p.id]||tile.z>routingZoom||(!p.tileMap&&tile.z!==routingZoom))throw httpError('Invalid vegetation source or zoom',400);
     if(p.tileMap&&await nativeZoom(p,tile)!==tile.z)throw httpError('Vegetation coverage changed; reload and retry',409);
     const result=await vectorTile(p,tile);signal.throwIfAborted();
     if(result.empty)throw httpError('Mapped vegetation tile is unavailable',422);
@@ -909,7 +1023,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     automaticRelief.start(() => activeRasterRequests > 0 || renderer.stats?.queuedByPriority?.requested > 0 || renderer.stats?.activeByPriority?.requested > 0);
     return contours.start();
   }, async close() {
-    stopping = true; storageClosing=true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); heatmapTiles.close(); cache.close?.();routeReview?.close();
+    stopping = true; storageClosing=true; clearInterval(healthTimer); actions.close(); prefetch.close(); renderer.close(); heatmapTiles.close(); cache.close?.();routeReview?.close();accountHttp?.close();
     await dataStorage.close();
     await storage.close(); // Finish structured-cache eviction before closing its index.
     cachePins?.close();

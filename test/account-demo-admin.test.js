@@ -1,0 +1,85 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+const express=require('express');
+const {createAccounts}=require('../lib/accounts');
+const {createAccountHttp}=require('../lib/account-http');
+
+const track='<?xml version="1.0"?><gpx creator="private-account"><metadata><desc>PRIVATE META</desc></metadata><wpt lat="0" lon="0"><name>PRIVATE PIN</name></wpt><trk><name>SECRET TITLE</name><trkseg><trkpt lon="151.5" lat="-28.1"><ele>123.25</ele><time>private time</time></trkpt><trkpt lat="-28.2" lon="151.6"/></trkseg><trkseg><trkpt lat="-28.7" lon="152.1"/><trkpt lat="-28.8" lon="152.2"><ele>99</ele></trkpt></trkseg></trk></gpx>';
+test('owners may explicitly edit or copy originals; only redacted independent demos are public',async t=>{
+  const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-account-demo-'));
+  t.after(()=>fs.rm(dataDir,{recursive:true,force:true}));
+  const origin='http://127.0.0.1:8797';
+  const store=createAccounts(dataDir);
+  const password='strong sample password';
+  const owner=await store.accept(store.ownerInvite('demo-owner'),password);
+  const member=await store.accept(store.invite('demo-member'),password);
+  const other=await store.accept(store.invite('demo-other'),password);
+  const pin=store.library.save(member.username,{kind:'waypoint',name:'My pin',notes:'PRIVATE PIN NOTE',point:[151.5,-28.1]}).item;
+  const route=store.library.save(member.username,{kind:'route',name:'My secret route',notes:'PRIVATE ROUTE NOTE',gpx:track}).item;
+  store.close();
+  const service=createAccountHttp({publicUrl:origin,dataDir});
+  const app=express();
+  app.use('/api/account',service.router);
+  const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));service.close();});
+  const base='http://127.0.0.1:'+server.address().port+'/api/account';
+  const get=(url,user)=>fetch(base+url,{headers:user?{Cookie:'qtopo_local_session='+user.token}:{}});
+  const post=(url,user,body,source=origin)=>fetch(base+url,{
+    method:'POST',headers:{Origin:source,'Content-Type':'application/json',...(user?{Cookie:'qtopo_local_session='+user.token}:{})},body:JSON.stringify(body)
+  });
+  const original={id:route.id,username:member.username,expectedUpdated:route.updated};
+  const originalPin={id:pin.id,username:member.username,expectedUpdated:pin.updated};
+  for(const user of [undefined,member,other]){
+    assert.equal((await get('/admin/library/'+member.username,user)).status,user?403:401);
+    assert.equal((await post('/admin/demo-copy',user,{...original,name:'Public',confirmPublic:true})).status,user?403:401);
+  }
+  const collection=await get('/admin/library/'+member.username,owner).then(r=>r.json());
+  assert.equal(collection.items.length,2);
+  assert.equal(collection.items.find(item=>item.id===pin.id).notes,'PRIVATE PIN NOTE');
+  assert.equal((await get('/admin/library/'+member.username+'/'+route.id,owner).then(r=>r.json())).item.gpx,track);
+  assert.deepEqual(await get('/demos').then(r=>r.json()),{items:[]});
+  assert.equal((await post('/admin/demo-copy',owner,{...original,name:'Example',confirmPublic:true},'https://other.example.test')).status,403);
+  assert.equal((await post('/admin/demo-copy',owner,{...original,name:'Example'})).status,400);
+  assert.equal((await post('/admin/demo-copy',owner,{...originalPin,name:'Example',confirmPublic:true})).status,404);
+  const firstPub=await post('/admin/demo-copy',owner,{...original,name:'Synthetic demo',confirmPublic:true});
+  assert.equal(firstPub.status,200);
+  const demo=(await firstPub.json()).item;
+  assert.notEqual(demo.id,route.id);
+  assert.deepEqual(await get('/demos').then(r=>r.json()),{items:[demo]});
+  const publicResponse=await get('/demos/'+demo.id);
+  assert.equal(publicResponse.headers.get('cache-control'),'no-store');
+  const publicDemo=(await publicResponse.json()).item;
+  assert.deepEqual(Object.keys(publicDemo).sort(),['gpx','id','kind','name','updated']);
+  assert.equal([...publicDemo.gpx.matchAll(/<trkseg>/g)].length,2);
+  assert.equal([...publicDemo.gpx.matchAll(/<trkpt /g)].length,4);
+  assert.match(publicDemo.gpx,/<ele>123\.25<\/ele>/);
+  assert.doesNotMatch(publicDemo.gpx,/secret|private|demo-member|<time>|<wpt/i);
+  assert.equal((await get('/demos/'+route.id)).status,404);
+  assert.equal((await get('/library/'+route.id,other)).status,404);
+  assert.equal((await get('/library/'+route.id,owner)).status,404,'normal library is not an admin endpoint');
+
+  const copied=(await post('/admin/library-copy',owner,{...original,name:'My private copy'}).then(r=>r.json())).item;
+  assert.notEqual(copied.id,route.id);
+  assert.equal((await get('/library/'+copied.id,owner).then(r=>r.json())).item.gpx,track);
+  assert.equal((await get('/library/'+copied.id,member)).status,404);
+  const copiedPin=(await post('/admin/library-copy',owner,{...originalPin,name:'My pin copy'}).then(r=>r.json())).item;
+  assert.deepEqual(copiedPin.point,pin.point);
+  assert.equal((await post('/admin/library-edit',owner,{username:member.username,kind:'waypoint',name:'No original',point:[151.5,-28.1],confirmOriginal:true})).status,400);
+  assert.equal((await post('/admin/library-edit',owner,{...originalPin,kind:'waypoint',name:'Updated',point:[151.9,-28.5]})).status,400);
+  assert.equal((await post('/admin/library-edit',owner,{...originalPin,kind:'waypoint',name:'Updated',point:[151.9,-28.5],confirmOriginal:true})).status,200);
+  assert.equal((await post('/admin/library-edit',owner,{...originalPin,kind:'waypoint',name:'Stale',point:[151.9,-28.5],confirmOriginal:true})).status,409);
+  assert.deepEqual((await get('/library/'+pin.id,member).then(r=>r.json())).item.point,[151.9,-28.5]);
+  const replacement=track.replace('151.5','151.7');
+  assert.equal((await post('/admin/library-track',owner,{...original,gpx:replacement,confirmOriginal:true})).status,400);
+  assert.equal((await post('/admin/library-track',owner,{...original,gpx:replacement,confirmOriginal:true,confirmGeometry:true})).status,200);
+  assert.equal((await get('/library/'+route.id,member).then(r=>r.json())).item.gpx,replacement);
+  assert.equal((await get('/demos/'+demo.id).then(r=>r.json())).item.gpx,publicDemo.gpx);
+  const actions=(await get('/admin/library-log',owner).then(r=>r.json())).items;
+  assert.deepEqual(actions.map(x=>x.action),['original track replaced','original edited','copied to owner library','copied to owner library','public demo copy']);
+  assert.ok(actions.every(x=>x.actor===owner.username&&x.username===member.username));
+  assert.equal((await get('/admin/library-log',member)).status,403);
+  assert.equal((await post('/admin/demo-remove',owner,{id:demo.id,confirmRemove:true})).status,200);
+  assert.equal((await get('/demos/'+demo.id)).status,404);
+  assert.equal((await get('/library/'+route.id,member)).status,200);
+});

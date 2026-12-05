@@ -466,3 +466,29 @@ test('pan refreshes preserve computed satellite images and water margins above i
     assert.ok(before.indexOf(id)>imagery&&before.indexOf(id)<boundary,`${id} remains above imagery and below route geometry`);
   }
 });
+
+test('prefixed raster labels stay above hillshade when injected late and after satellite restores the basemap',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const {rasterPreviewStyle}=await import('../public/raster-preview.mjs');
+  const {composeReviewStyle}=await import('../tools/route-review/study-map.mjs');
+  const base=rasterPreviewStyle({url:'/base/{z}/{x}/{y}.png',splitLabels:true});
+  const local={sources:{relief:{type:'image',url:'/shade.png',coordinates:[[0,1],[1,1],[1,0],[0,0]]}},
+    layers:[{id:'relief',type:'raster',source:'relief'}]};
+  const map=fakeMap(),controller=createMapOverlays(map);
+  Object.assign(map.style,composeReviewStyle(base,local));
+  const label='study-base-topographic-labels',ids=()=>map.style.layers.map(l=>l.id);
+  assert.ok(ids().indexOf('relief')<ids().indexOf(label),'study shade is beneath raster labels');
+  const satelliteSources=[{id:'world-imagery',available:true,tiles:['/imagery/{z}/{x}/{y}.jpg']}];
+  for(const [hillshade,id] of [['light','world-hillshade'],['global-vector','global-vector-hillshade'],['mapterhorn','mapterhorn-hillshade']]){
+    await controller.update({hillshade,heatmap:false});
+    assert.ok(ids().indexOf(id)<ids().indexOf(label));
+    map.moveLayer(label,id);
+    await controller.update();
+    assert.ok(ids().indexOf(id)<ids().indexOf(label),'late labels are restored above existing shade');
+    await controller.update({satellite:'world-imagery',satelliteSources});
+    assert.ok(ids().indexOf(id)<ids().indexOf('satellite-imagery'));
+    assert.ok(ids().indexOf('satellite-imagery')<ids().indexOf(label));
+    await controller.update({satellite:'off'});
+    assert.ok(ids().indexOf(id)<ids().indexOf(label));
+  }
+});

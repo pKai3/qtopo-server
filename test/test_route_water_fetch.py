@@ -199,7 +199,7 @@ class CanadianReuseTests(TemporaryTest):
 class ParallelTests(TemporaryTest):
     def test_large_verified_tile_plan_budgets_every_cached_or_downloaded_source(self):
         tiles=[{'id':str(i),'file':f'tile-{i}.pbf','url':f'https://tiles.test/{i}.pbf','clipBounds':BOUNDS} for i in range(400)]
-        plan={'tiles':tiles,'bounds':BOUNDS}
+        plan={'tiles':tiles,'bounds':BOUNDS,'requestedZoom':12}
         empty={'type':'FeatureCollection','features':[]}
         def command(*args):
             if args[0]=='plan':return plan
@@ -326,7 +326,9 @@ class CanadianTileIntegrationTests(TemporaryTest):
             self.assertTrue(all(file.stat().st_nlink>1 for file in objects))
 
     def source(self,dry_only=False,missing=False,glacier=False):
-        native=[(13,1297,2780)] if glacier else [(13,1449,2725)] if dry_only else [(13,1449,2725),(13,1450,2725)]
+        # Reuse recorded protobuf bodies as synthetic z12 HTTP responses.
+        # Their actual z13 positions/resolution are tested in the JS fixture suite.
+        native=[(12,648,1390)] if glacier else [(12,724,1362)] if dry_only else [(12,724,1362),(12,725,1362)]
         index=[0,0,0,0]
         for z,x,y in native:
             branch=index
@@ -336,16 +338,16 @@ class CanadianTileIntegrationTests(TemporaryTest):
                 else:
                     if not isinstance(branch[quadrant],list):branch[quadrant]=[0,0,0,0]
                     branch=branch[quadrant]
-        lat=lambda row:math.atan(math.sinh(math.pi*(1-2*row/2**13)))*180/math.pi
-        bounds=[min(x for _,x,_ in native)/2**13*360-180,lat(max(y for _,_,y in native)+1),
-                (max(x for _,x,_ in native)+1)/2**13*360-180,lat(min(y for _,_,y in native))]
+        lat=lambda row:math.atan(math.sinh(math.pi*(1-2*row/2**12)))*180/math.pi
+        bounds=[min(x for _,x,_ in native)/2**12*360-180,lat(max(y for _,_,y in native)+1),
+                (max(x for _,x,_ in native)+1)/2**12*360-180,lat(min(y for _,_,y in native))]
         bounds=[bounds[0]+1e-9,bounds[1]+1e-9,bounds[2]-1e-9,bounds[3]-1e-9]
         calls=[]
         def serve(request,**kwargs):
             url=urllib.parse.urlparse(request.full_url);calls.append(url.path)
             if url.path.endswith('/tilemap'):return Response({'index':index})
-            if missing and url.path.endswith('/1450.pbf'):raise OSError('missing boundary tile')
-            suffix='garibaldi-islands' if glacier else 'divide-dry' if url.path.endswith('/1449.pbf') else 'divide'
+            if missing and url.path.endswith('/725.pbf'):raise OSError('missing boundary tile')
+            suffix='garibaldi-islands' if glacier else 'divide-dry' if url.path.endswith('/724.pbf') else 'divide'
             raw=(Path(__file__).parent/'fixtures'/f'canada-{suffix}-z13.pbf').read_bytes()
             response=Response(raw)
             if raw[:2]==b'\x1f\x8b':response.headers['Content-Encoding']='gzip'
@@ -376,6 +378,72 @@ class CanadianTileIntegrationTests(TemporaryTest):
         tile=directory/proof['plan']['tiles'][0]['file'];tile.write_bytes(b'changed')
         with self.assertRaisesRegex(water.WaterError,'checksum'):
             water.cache_metadata(directory,bounds,water.CBMT_PROVIDER)
+
+    def legacy_command(self, *args):
+        if args[0]!='plan':return self.default_command(*args)
+        index=Path(args[args.index('--index')+1])
+        bounds=args[args.index('--bounds')+1]
+        return json.loads(water.common.run('node','-e',
+            "const fs=require('node:fs'); const {planTiles}=require(process.argv[1]); process.stdout.write(JSON.stringify(planTiles(JSON.parse(process.argv[2]),JSON.parse(fs.readFileSync(process.argv[3])).index,process.argv[4],16)))",
+            water.CBMT_TOOL,bounds,index,water.common.sha(index)))
+
+    def test_expansion_reuses_old_study_pins_but_only_downloads_new_tiles(self):
+        full,serve,calls=self.source();west,south,east,north=full
+        original=[west,south,(west+east)/2-1e-8,north]
+        self.case['bounds']=original
+        expanded_cache=self.root/'expanded-cache';expanded_cache.mkdir()
+        self.default_command=water.cbmt_command
+        with patch.dict(os.environ,{'QTOPO_STUDY_CACHE_DIR':'','VECTOR_TTL_HOURS':'1'}),\
+                patch.object(water.urllib.request,'urlopen',side_effect=serve):
+            with patch.object(water,'cbmt_command',side_effect=self.legacy_command):
+                active=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+            self.assertEqual(active['water']['tileCoverage']['plan']['recipe'],'cbmt-inland-z16-v1')
+            self.assertEqual(len(calls),2)
+            original_query=next(self.cache.glob('query-*/metadata.json')).parent
+            tile=next(original_query.glob('tile-*.pbf'))
+            os.utime(tile,(0,0))
+            pinned=water.study_pinned_water(active,self.cache)
+            self.assertEqual(len(pinned),1)
+            self.assertEqual(next(iter(pinned.values()))[1],tile)
+            calls.clear()
+            expanded=water.ensure_water({**active,'bounds':full},self.output,expanded_cache,
+                guard=lambda n=0:None,pinned=pinned)
+        self.assertEqual(len(calls),2,'the index and only the new tile are fetched')
+        self.assertFalse(any(call.endswith('/724.pbf') for call in calls))
+        self.assertEqual(expanded['water']['tileCoverage']['plan']['recipe'],'cbmt-inland-z12-v1')
+        self.assertEqual(len(expanded['water']['tileCoverage']['tiles']),2)
+        query=next(expanded_cache.glob('query-*/metadata.json')).parent
+        ledger=json.loads((query/'requests.json').read_text())
+        self.assertEqual(sum(x.get('cache')=='pinned-study-source' for x in ledger['requests']),1)
+        self.assertTrue(all(x.get('elapsedMs',-1)>=0 for x in ledger['requests'] if not x.get('cache')))
+        self.assertGreaterEqual(ledger['previousLedgerWriteMs'],0)
+        bad={**active,'water':{**active['water'],'tileCoverage':{}}}
+        self.assertEqual(water.study_pinned_water(bad,self.cache),{})
+
+    def test_manual_refresh_bypasses_pins_and_both_local_map_and_query_cache(self):
+        bounds,serve,calls=self.source(glacier=True);self.case['bounds']=bounds
+        self.default_command=water.cbmt_command
+        with patch.object(water.urllib.request,'urlopen',side_effect=serve):
+            with patch.object(water,'cbmt_command',side_effect=self.legacy_command):
+                active=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+                active=water.ensure_glaciers(active,self.output,self.cache,guard=lambda n=0:None)
+            self.assertEqual(active['glaciers']['recipe'],'cbmt-glaciers-z16-v1')
+            self.assertTrue(water.checked_glacier_coverage(active['glaciers'],bounds))
+            query=next(self.cache.glob('query-*/metadata.json')).parent
+            index,_=water.map_cache_paths()
+            index.parent.mkdir(parents=True);shutil.copyfile(query/'index.json',index)
+            tile=active['water']['tileCoverage']['plan']['tiles'][0]
+            raw_path,_=water.map_cache_paths(tile)
+            raw_path.parent.mkdir(parents=True);shutil.copyfile(query/tile['file'],raw_path)
+            calls.clear()
+            refreshed=water.ensure_water(active,self.output,self.cache,guard=lambda n=0:None,
+                pinned=water.study_pinned_water(active,self.cache),refresh=True)
+            self.assertEqual(len(calls),2,'refresh fetches the index and tile, even with every local cache present')
+            refreshed=water.ensure_glaciers(refreshed,self.output,self.cache,guard=lambda n=0:None,refresh=True)
+            self.assertEqual(len(calls),2,'glaciers use precisely the checked refresh tiles without another fetch')
+        self.assertEqual(refreshed['glaciers']['tileCoverage'],refreshed['water']['tileCoverage'])
+        self.assertEqual(refreshed['glaciers']['recipe'],'cbmt-glaciers-z12-v1')
+        self.assertFalse(water.checked_glacier_coverage({**refreshed['glaciers'],'recipe':'cbmt-glaciers-z16-v1'},bounds))
 
     def test_missing_boundary_tile_never_publishes_partial_or_empty_water(self):
         bounds,serve,_=self.source(missing=True);self.case['bounds']=bounds;events=[]

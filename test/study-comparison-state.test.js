@@ -1,0 +1,95 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const helper=import('../tools/route-review/study-comparison-state.mjs');
+const model=import('../tools/route-review/multi-route.mjs');
+const p=(lon,lat=-28)=>[lon,lat];
+const recording={points:[p(151),p(151.2),p(151.4),p(151.6),p(152)]};
+const c={kind:'recording'};
+const section={id:'base',name:'Base route',start:0,end:4,notes:'Existing notes',ignoredSummits:[1],
+  waypoints:[{id:'camp',name:'Camp',point:p(151.4),positionMode:'gpx',gpxAnchor:{afterIndex:2,fraction:0}}],
+  straightLegs:[{from:'start',to:'waypoint:camp'}]};
+const drawing={id:'original-drawing',name:'Drawn alternate',notes:'Untouched drawing',draft:false,points:[p(151),p(151.2,-28.02)]};
+const link=(routeId,refId)=>({mode:'link',routeId,refId});
+const copy=(routeId,refId)=>({mode:'copy',routeId,refId});
+const fresh=()=>structuredClone({recordedNotes:'Keep original recording notes',segments:[section],routes:[drawing]});
+
+test('legacy state migrates, restores from local JSON, and keeps route settings, import gaps and shared identities',async()=>{
+  const {synchronizeComparison,materializeComputedSection}=await helper;
+  const {addRoute,resolveRoute}=await model;
+  const entry=fresh();
+  const first=synchronizeComparison(entry,c,recording);
+  assert.deepEqual(entry.segments,[section]);
+  assert.deepEqual(entry.routes,[drawing]);
+  entry.comparison=addRoute(first,{id:'second',name:'Second route',start:link('base','start'),end:copy('base','end'),visible:false,
+    stops:[{...link('base','camp'),id:'second-camp'}],settings:{...first.routes[0].settings,maxSlopeDegrees:31}});
+  entry.comparison=addRoute(entry.comparison,{id:'external',name:'External GPX',kind:'imported',geometry:[[p(151),p(151.1)],[p(151.2),p(151.3)]]});
+  const second=materializeComputedSection(entry,c,recording,'second',entry.segments[0]);
+  assert.equal(second.start,0);assert.equal(second.end,4);
+  assert.deepEqual(second.endpoints,{start:p(151),end:p(152)});
+  assert.equal(second.waypoints[0].name,'Camp');
+  const restored=JSON.parse(JSON.stringify(entry));
+  synchronizeComparison(restored,c,recording,{...first.routes[0].settings,maxSlopeDegrees:67});
+  assert.deepEqual(restored,entry);
+  assert.equal(resolveRoute(restored.comparison,'second').settings.maxSlopeDegrees,31);
+  assert.equal(resolveRoute(restored.comparison,'second').visible,false);
+  assert.equal(resolveRoute(restored.comparison,'external').geometry.length,2);
+  assert.equal(resolveRoute(restored.comparison,'base').start.pointId,resolveRoute(restored.comparison,'second').start.pointId);
+});
+test('cancel restores the source editor and preserves siblings; accepting moves only the linked routes',async()=>{
+  const {synchronizeComparison,materializeComputedSection}=await helper;
+  const {addRoute,resolveRoute}=await model;
+  const entry=fresh();
+  synchronizeComparison(entry,c,recording);
+  entry.comparison=addRoute(entry.comparison,{id:'linked',name:'Linked route',start:link('base','start'),end:copy('base','end'),stops:[{...link('base','camp'),id:'other-camp'}]});
+  entry.comparison=addRoute(entry.comparison,{id:'independent',name:'Independent',start:copy('base','start'),end:copy('base','end'),stops:[{...copy('base','camp'),id:'separate-camp'}]});
+  materializeComputedSection(entry,c,recording,'linked',entry.segments[0]);
+  materializeComputedSection(entry,c,recording,'independent',entry.segments[0]);
+  const reasons=[];
+  entry.segments[0].waypoints[0].point=p(151.48);
+  entry.segments[0].waypoints[0].positionMode='free';
+  delete entry.segments[0].waypoints[0].gpxAnchor;
+  synchronizeComparison(entry,c,recording,undefined,{selectedId:'section:base',confirmShared:change=>{reasons.push(change);return false;}});
+  assert.deepEqual(reasons[0].affectedRouteNames,['Base route','Linked route']);
+  assert.deepEqual(entry.segments[0].waypoints[0],section.waypoints[0]);
+  assert.deepEqual(entry.segments[1].waypoints[0].point,p(151.4));
+  assert.equal(resolveRoute(entry.comparison,'base').revision,0);
+  entry.segments[0].waypoints[0].point=p(151.48);
+  entry.segments[0].waypoints[0].positionMode='free';
+  delete entry.segments[0].waypoints[0].gpxAnchor;
+  synchronizeComparison(entry,c,recording,undefined,{selectedId:'section:base',confirmShared:()=>true});
+  assert.deepEqual(entry.segments.map(s=>s.waypoints[0].point),[p(151.48),p(151.48),p(151.4)]);
+  assert.deepEqual(entry.segments[0].straightLegs,section.straightLegs);
+  assert.equal(entry.segments[0].notes,section.notes);
+  assert.equal(entry.segments[1].start,0);
+  assert.deepEqual(['base','linked','independent'].map(id=>resolveRoute(entry.comparison,id).revision),[1,1,0]);
+});
+test('adding, removing, reordering and editing renamed stops only changes the selected route',async()=>{
+  const {synchronizeComparison,materializeComputedSection}=await helper;
+  const {addRoute,resolveRoute}=await model;
+  const entry=fresh();
+  synchronizeComparison(entry,c,recording);
+  entry.comparison=addRoute(entry.comparison,{id:'linked',start:link('base','start'),end:copy('base','end'),stops:[{...link('base','camp'),id:'other-camp'}]});
+  materializeComputedSection(entry,c,recording,'linked',entry.segments[0]);
+  const old=entry.segments[0].waypoints[0];
+  entry.segments[0].waypoints=[{id:'ridge',name:'Ridge',point:p(151.2),positionMode:'free'},{...old,name:'New camp label'}];
+  synchronizeComparison(entry,c,recording,undefined,{selectedId:'base'});
+  assert.deepEqual(resolveRoute(entry.comparison,'base').stops.map(w=>w.id),['ridge','camp']);
+  assert.equal(resolveRoute(entry.comparison,'linked').stops[0].name,'Camp');
+  assert.equal(resolveRoute(entry.comparison,'base').straightLegs.length,0);
+  entry.segments[0].waypoints.shift();
+  synchronizeComparison(entry,c,recording,undefined,{selectedId:'base'});
+  assert.deepEqual(entry.segments[0].waypoints,[{...old,name:'New camp label'}]);
+  assert.equal(resolveRoute(entry.comparison,'linked').revision,0);
+});
+test('explicit deletion removes legacy-owned alternatives but never imports; new legacy routes are recognised',async()=>{
+  const {synchronizeComparison}=await helper;
+  const {addRoute}=await model;
+  const entry=fresh();
+  synchronizeComparison(entry,c,recording);
+  entry.comparison=addRoute(entry.comparison,{id:'external',kind:'imported',geometry:[[p(151),p(151.2)]]});
+  entry.routes=[];entry.segments.push({...structuredClone(section),id:'added'});
+  synchronizeComparison(entry,c,recording);
+  assert.deepEqual(entry.comparison.routes.map(r=>r.id),['base','original-drawing','external','added']);
+  synchronizeComparison(entry,c,recording,undefined,{removeMissingLegacy:true});
+  assert.deepEqual(entry.comparison.routes.map(r=>r.id),['base','external','added']);
+});

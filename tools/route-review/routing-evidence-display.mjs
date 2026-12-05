@@ -1,10 +1,28 @@
 import {EVIDENCE_COLORS} from './routing-evidence-raster.mjs';
+const radius=6378137;
+export function routingEvidenceCursor(result,{lng,lat},keys) {
+  if(!result?.grid||!Number.isFinite(lng)||!Number.isFinite(lat)||Math.abs(lat)>=85.051129)return '';
+  const {left,top,step}=result.grid;
+  const lon=((lng+180)%360+360)%360-180;
+  const x=Math.floor((radius*lon*Math.PI/180-left)/step);
+  const y=Math.floor((top-radius*Math.asinh(Math.tan(lat*Math.PI/180)))/step);
+  if(x<0||x>=result.width||y<0||y>=result.height)return '';
+  const index=y*result.width+x;
+  return keys.map(key=>{
+    const number=result.probe?.[key]?.[index];
+    if(number===undefined)return '';
+    const label={vegetation:'Routing veg',water:'Routing water',snow:'Routing snow/ice'}[key];
+    if(number===255)return label+': unknown';
+    if(key==='snow')return label+': '+(number?'present':'not detected');
+    return label+' '+(number>=101?number-101:number)+'%'+(number>=101?' (estimated)':'');
+  }).filter(Boolean).join(' · ');
+}
 export const evidenceDisplaySettings=(value={})=>Object.fromEntries(['all','water','intermittentWater','glaciers','vegetation','trails','streams','satelliteWater','satelliteVegetation','satelliteSnow'].map(key=>[key,value?.[key]!==false]));
 const empty={type:'FeatureCollection',features:[]},prefix='routing-evidence-';
-const flag={waterMargin:'useWater',intermittentWaterMargin:'useIntermittentWater',satelliteWater:'useCopernicusWater',satelliteVegetation:'useCopernicusVegetation',satelliteSnow:'useCopernicusSnow'};
-const displayKey={waterMargin:'water',intermittentWaterMargin:'intermittentWater',satelliteWater:'satelliteWater',satelliteVegetation:'satelliteVegetation',satelliteSnow:'satelliteSnow'};
+const flag={waterMargin:'useWater',intermittentWaterMargin:'useIntermittentWater',satelliteWater:'useCopernicusWater',satelliteVegetation:'useCopernicusVegetation',satelliteVegetationEstimated:'useCopernicusVegetation',satelliteSnow:'useCopernicusSnow'};
+const displayKey={waterMargin:'water',intermittentWaterMargin:'intermittentWater',satelliteWater:'satelliteWater',satelliteVegetation:'satelliteVegetation',satelliteVegetationEstimated:'satelliteVegetation',satelliteSnow:'satelliteSnow'};
 const marginKey={waterMargin:'waterBufferMeters',intermittentWaterMargin:'intermittentWaterBufferMeters'};
-const rasterOrder=['satelliteVegetation','satelliteSnow','waterMargin','intermittentWaterMargin','satelliteWater'];
+const rasterOrder=['satelliteVegetation','satelliteVegetationEstimated','satelliteSnow','waterMargin','intermittentWaterMargin','satelliteWater'];
 
 export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new URL('./routing-evidence-worker.mjs',import.meta.url),{type:'module'}),urls=URL,onStatus=()=>{}}={}) {
   let context=null,worker=null,result=null,disposed=false,generation=0,buildKey='',input=null,intermittentInput=null,waiting=false,error='';
@@ -22,22 +40,30 @@ export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new 
   function visible(key){return context?.display.all!==false&&!!context?.settings[flag[key]]&&context.display[displayKey[key]]!==false;}
   function status() {
     const entries=[],s=context?.settings,d=context?.display;
-    if(!s||d.all===false){onStatus({entries});return;}
+    if(!s||d.all===false){onStatus({entries});map.fire?.('overlayreadout');return;}
     if(s.useWater&&d.water&&context.water?.features.length)entries.push({label:`Mapped water · ${(s.weights?.water??100)===100?'excluded':'avoidance'}${s.waterBufferMeters?` + ${s.waterBufferMeters} m`:''}`,color:EVIDENCE_COLORS.water});
-    if(s.useIntermittentWater&&d.intermittentWater&&context.intermittentWater?.features.length)entries.push({label:`Tidal areas · ${(s.weights?.intermittentWater??100)===100?'excluded':'avoidance'}${s.intermittentWaterBufferMeters?` + ${s.intermittentWaterBufferMeters} m`:''}`,color:EVIDENCE_COLORS.intermittentWater});
+    if(s.useIntermittentWater&&d.intermittentWater) {
+      const features=context.intermittentWater?.features||[];
+      if(features.some(f=>f.properties?.kind!=='wetland'))entries.push({label:`Tidal areas · ${(s.weights?.intermittentWater??100)===100?'excluded':'avoidance'}${s.intermittentWaterBufferMeters?` + ${s.intermittentWaterBufferMeters} m`:''}`,color:EVIDENCE_COLORS.intermittentWater});
+      if(features.some(f=>f.properties?.kind==='wetland'))entries.push({label:'Wetlands & bogs · soft penalty',color:EVIDENCE_COLORS.intermittentWater});
+    }
     if(s.useCopernicusWater&&d.satelliteWater&&images.has('satelliteWater')&&result?.nonempty?.satelliteWater!==false)entries.push({label:`Satellite water · ${(s.weights?.copernicusWater??100)===100?'excluded':'avoidance'}${s.satelliteWaterBufferMeters?` + ${s.satelliteWaterBufferMeters} m`:''}`,color:EVIDENCE_COLORS.satelliteWater});
     if(s.useStreamCrossings&&d.streams&&context.streams?.features.length)entries.push({label:'Stream crossings · penalty',color:EVIDENCE_COLORS.streams});
     if(s.useGlaciers&&d.glaciers&&context.glaciers?.features.length)entries.push({label:'Mapped glaciers · penalty',color:EVIDENCE_COLORS.glaciers});
     if(s.useCopernicusSnow&&d.satelliteSnow&&images.has('satelliteSnow')&&result?.nonempty?.satelliteSnow!==false)entries.push({label:'Satellite snow / ice · penalty',color:EVIDENCE_COLORS.satelliteSnow});
     if(s.useVegetation&&d.vegetation&&context.vegetation?.features.length)entries.push({label:'Mapped vegetation · penalty',color:EVIDENCE_COLORS.vegetation});
     if(s.useCopernicusVegetation&&d.satelliteVegetation&&images.has('satelliteVegetation')&&result?.nonempty?.satelliteVegetation!==false)entries.push({label:'Satellite vegetation · penalty',color:EVIDENCE_COLORS.satelliteVegetation,detail:'Green strength: NDVI 0.2 → 0.8. Vegetation signal, not percentage cover.'});
+    const showsEstimate=visible('satelliteVegetationEstimated')&&images.has('satelliteVegetationEstimated')&&result?.nonempty?.satelliteVegetationEstimated!==false;
+    if(showsEstimate)entries.push({label:'Satellite vegetation · estimated',color:EVIDENCE_COLORS.satelliteVegetationEstimated,pattern:'estimated-vegetation',
+      detail:'Diagonal green hatching: estimated from average NDVI across surrounding clear land where cloud or shadow hid the ground. Darker green indicates a stronger estimate. Low NDVI stays uncoloured; water and snow do not contribute.'});
     if(s.useTrails&&d.trails&&context.trails?.features.some(f=>f.properties?.kind!=='road'))entries.push({label:'Mapped trails · routing input',color:EVIDENCE_COLORS.trails});
     if(s.useTrails&&s.includeRoads&&d.trails&&context.trails?.features.some(f=>f.properties?.kind==='road'))entries.push({label:'Mapped roads · routing input',color:EVIDENCE_COLORS.roads});
     const needsSatellite=(s.useCopernicusWater&&d.satelliteWater)||(s.useCopernicusVegetation&&d.satelliteVegetation)||(s.useCopernicusSnow&&d.satelliteSnow);
     const hasRaster=Object.keys(flag).some(key=>visible(key)&&(!marginKey[key]||s[marginKey[key]]>0));
     const margins=(s.useWater&&d.water&&s.waterBufferMeters>0)||(s.useIntermittentWater&&d.intermittentWater&&s.intermittentWaterBufferMeters>0)||(s.useCopernicusWater&&d.satelliteWater&&s.satelliteWaterBufferMeters>0);
-    const message=error&&hasRaster?`Evidence overlay unavailable: ${error}`:needsSatellite&&!context.copernicus?'Satellite routing inputs are loading or unavailable.':waiting&&hasRaster?'Routing inputs ready · drawing overlays…':hasRaster&&result?`Routing evidence${margins?' · lighter blue shows margins':''}${result.downsampled?` · display sampled at ${Math.round(result.sampleSpacingMeters)} m`:''}. Uncoloured: low signal, cloud/shadow, missing data or masked snow/ice.`:'';
+    const message=error&&hasRaster?`Evidence overlay unavailable: ${error}`:needsSatellite&&!context.copernicus?'Satellite routing inputs are loading or unavailable.':waiting&&hasRaster?'Routing inputs ready · drawing overlays…':hasRaster&&result?`Routing evidence${margins?' · lighter blue shows margins':''}${result.downsampled?` · display sampled at ${Math.round(result.sampleSpacingMeters)} m`:''}. Uncoloured: low signal, ${showsEstimate?'remaining ':''}cloud or shadow, missing data or masked snow/ice.`:'';
     onStatus({entries,message});
+    map.fire?.('overlayreadout');
   }
   function sync() {
     if(disposed)return;
@@ -116,6 +142,11 @@ export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new 
       sync();
     },
     sync,
+    hover(position){
+      const keys=[['vegetation','satelliteVegetation'],['water','satelliteWater'],['snow','satelliteSnow']]
+        .filter(([,layer])=>visible(layer)&&map.getLayer(prefix+layer)).map(([key])=>key);
+      return routingEvidenceCursor(result,position,keys);
+    },
     dispose(){disposed=true;cancel();removeRaster();for(const name of ['roads','roads-halo','trails-halo','trails','streams','intermittentWater-edge','intermittentWater','glaciers','vegetation']){const id=prefix+name;if(map.getLayer(id))map.removeLayer(id);if(map.getSource(id))map.removeSource(id);}},
   };
 }

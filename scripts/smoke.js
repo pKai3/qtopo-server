@@ -121,10 +121,19 @@ async function main() {
   assert.equal(combined.metadata['qtopo:combined'],true);
   assert.equal(combined.layers.filter(layer=>layer.type==='background').length,1);
   assert.ok(!combined.layers.some(layer=>layer.id==='qtopo-default-global-hillshade'),'interactive vectors keep shading independent');
+  const detailed=new Set();
   for(const [id,source]of Object.entries(combined.sources))if(source.type==='vector') {
-    assert.ok(['qld','nsw','world'].includes(id.split(':')[0]),'state previews do not replace automatic regional coverage');
-    for(const url of source.tiles)assert.equal(new URL(url).searchParams.get('region'),id.split(':')[0]);
+    if(id.startsWith('overview:world:')) {
+      for(const url of source.tiles)assert.equal(new URL(url).searchParams.get('region'),null,'the globe’s World overview must not have regional holes');
+    } else {
+      const owner=id.split(':')[0];
+      detailed.add(owner);
+      for(const url of source.tiles)assert.equal(new URL(url).searchParams.get('region'),owner,`detailed ${owner} geometry is clipped to its region`);
+    }
   }
+  assert.deepEqual([...detailed].sort(),['canada','nsw','qld','vic','world']);
+  assert.ok(combined.sources['overview:world:esri']);
+  assert.ok(!Object.keys(combined.sources).some(id=>/^(?:tas|sa)-topo:/.test(id)),'raster-only previews stay out of Automatic');
   const status = await (await fetch(origin + '/readyz')).json();
   assert.ok(status.renderer.spawned-before.renderer.spawned < samples.length, 'workers must be reused across this set of native renders');
   console.log('All live map smoke checks passed');

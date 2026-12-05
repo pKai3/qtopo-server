@@ -16,13 +16,22 @@ export function withRoutingMode(settings,id) {
   return routingSettings({...settings,useTrails:mode.useTrails,useHeatmap:mode.useHeatmap});
 }
 export function routingOverlaySettings(overlays,settings) {
-  return {...overlays,heatmap:settings.useHeatmap===true,heatmapSource:settings.heatmapSource,heatmapRevision:settings.heatmapRevision,heatmapActivity:settings.heatmapActivity,heatmapView:heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing??'processed')};
+  const heatmapView=settings.heatmapSource==='global-v20'?(overlays.heatmapView==='processed'?'processed':'original'):heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing??'processed');
+  return {...overlays,heatmap:settings.useHeatmap===true,heatmapSource:settings.heatmapSource,heatmapRevision:settings.heatmapRevision,heatmapActivity:settings.heatmapActivity,heatmapView};
 }
 export function routingTrailRequest(settings={}) {
   const roadExclusion=settings.useHeatmap===true&&settings.heatmapExcludeRoads===true;
   const includeRoads=settings.includeRoads===true||roadExclusion;
   return {enabled:settings.useTrails!==false||roadExclusion,includeRoads,roadExclusion,
     key:`trails:${includeRoads}${roadExclusion?':heatmap-roads':''}`};
+}
+export function routingEvidenceRequests(settings,includeSatellite) {
+  return [['vegetation',settings.useVegetation,'Mapped vegetation'],
+    ['trails',routingTrailRequest(settings).enabled,settings.heatmapExcludeRoads?'Mapped trails and roads':'Mapped trails'],
+    ['streams',settings.useStreamCrossings,'Mapped streams'],
+    ['intermittentWater',settings.useIntermittentWater,'Wetlands & tidal areas'],
+    ['heatmap',settings.useHeatmap,'Strava heatmap'],['copernicus',includeSatellite,'Copernicus routing data']]
+    .filter(([,enabled])=>enabled);
 }
 // Road evidence is also needed by the heat filter when trail routing is off.
 export function routingPreferenceData(data,settings={}) {

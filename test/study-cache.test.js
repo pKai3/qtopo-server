@@ -6,7 +6,7 @@ const moduleReady = import('../public/study-cache.mjs');
 test('study request tags stay on same-origin cache routes and preserve tile identity', async () => {
   const { studyCacheRequest } = await moduleReady, origin = 'https://map.example';
   for (const url of ['/vector/qld/1/2/3.pbf?values=2', '/satellite/copernicus/1/2/3.png', '/terrain/mapterhorn/1/2/3.webp',
-    '/overlays/strava/all/1/2/3.png', '/api/routing/streams/qld/1/2/3.json', '/resources/qld/fonts/a/0.pbf']) {
+    '/overlays/strava/all/1/2/3.png', '/api/routing/streams/qld/1/2/3.json', '/api/routing/polygons/vic/14/1/2.json?kind=water', '/resources/qld/fonts/a/0.pbf']) {
     const result = studyCacheRequest(url, 'one', { origin });
     assert.equal(result.url, url); assert.equal(result.headers['X-QTopo-Study'], 'one');
   }

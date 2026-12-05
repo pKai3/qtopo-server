@@ -17,7 +17,8 @@ test('numeric satellite evalscript computes NDWI and NDVI from reflectance and m
   assert.equal(setup().output.sampleType,'UINT8');assert.deepEqual(Array.from(setup().input),['B03','B04','B08','SCL','dataMask']);
   const scene={B03:.3,B04:.1,B08:.5,SCL:4,dataMask:1},value=Array.from(evaluatePixel(scene));
   assert.deepEqual(value,[96,213,4,255]);
-  for(const SCL of [0,1,2,3,7,8,9,10])assert.equal(evaluatePixel({...scene,SCL})[3],0);
+  for(const SCL of [0,1,7])assert.equal(evaluatePixel({...scene,SCL})[3],0);
+  for(const SCL of [2,3,8,9,10])assert.deepEqual(Array.from(evaluatePixel({...scene,SCL})),[0,0,SCL,255]);
   assert.deepEqual(Array.from(evaluatePixel({...scene,SCL:11})),[0,0,11,255]);
   for(const SCL of [4,5,6])assert.equal(evaluatePixel({...scene,SCL})[3],255);
   assert.equal(evaluatePixel({...scene,dataMask:0})[3],0);
@@ -25,7 +26,8 @@ test('numeric satellite evalscript computes NDWI and NDVI from reflectance and m
   assert.equal(evaluatePixel({...scene,B04:0,B08:0})[3],0);
   const pixels=new Uint8Array(256*256*4);pixels.set(value);
   assert.deepEqual(environmentPixelCounts(pixels),{validPixels:1,snowPixels:0,observedPixels:1,totalPixels:65536});
-  pixels[2]=9;assert.throws(()=>environmentPixelCounts(pixels),/L2A/);
+  pixels.set([0,0,9,255]);assert.equal(environmentPixelCounts(pixels).validPixels,0);
+  pixels[0]=96;assert.throws(()=>environmentPixelCounts(pixels),/L2A/);
   pixels[2]=4;pixels[3]=128;assert.throws(()=>environmentPixelCounts(pixels),/incompatible/);
 });
 

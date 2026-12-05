@@ -85,3 +85,16 @@ test('exiting or destroying the map shell preserves fullscreen entered by anothe
     if(!destroy)shell.destroy();
   }
 });
+
+test('an open native popover gets Escape before the drawer',async()=>{
+  const {attachMapShell}=await import('../public/map-shell.mjs');
+  const f=fixture(),shell=attachMapShell(f);shell.open();
+  let popoverOpen=true;
+  f.document.querySelector=selector=>popoverOpen&&selector.includes(':popover-open')?{}:null;
+  assert.equal(f.escape(),false,'native Escape can close the popover');
+  assert.equal(shell.isOpen,true);
+  popoverOpen=false;
+  assert.equal(f.escape(),true);
+  assert.equal(shell.isOpen,false);
+  shell.destroy();
+});

@@ -19,7 +19,7 @@ export function hasWaterCoverage(c) {
   // while refusing a missing or partial set of published tile records.
   const proof=water?.tileCoverage,plan=proof?.plan;
   const completeTiles=water?.completeQuery===true&&proof?.complete===true&&plan?.provider==='canada-cbmt-water'
-    &&plan.recipe==='cbmt-inland-z16-v1'&&contains(plan.bounds,water.coverageBounds)
+    &&((plan.requestedZoom===12&&plan.recipe==='cbmt-inland-z12-v1')||(plan.requestedZoom===16&&plan.recipe==='cbmt-inland-z16-v1'))&&contains(plan.bounds,water.coverageBounds)
     &&proof.index?.sha256===plan.indexSha256&&/^[a-f0-9]{64}$/.test(plan.indexSha256||'')
     &&Array.isArray(plan.tiles)&&plan.tiles.length>0&&Array.isArray(proof.tiles)&&plan.tiles.length===proof.tiles.length
     &&new Set(proof.tiles.map(tile=>tile.id)).size===plan.tiles.length
@@ -63,7 +63,7 @@ export function coveragePlan(c,sections,data,{outsideAttempt=false}={}) {
 
 export function coverageMessage(status) {
   if(!status)return '';
-  let message=status.message||'Preparing terrain and mapped water…';
+  let message=status.message||'Preparing terrain and basemap data…';
   if(status.total>0&&Number.isFinite(status.completed))message+=` ${status.completed}/${status.total}.`;
   if(status.downloadedBytes>0)message+=` ${(status.downloadedBytes/1024**2).toFixed(1)} MiB downloaded.`;
   return message;
@@ -95,7 +95,7 @@ export function createCoverageCoordinator({prepare,retry,onReady,onChange=()=>{}
     const matched=job.requestMatched??(entry.requestedFingerprint===job.requestFingerprint);
     Object.assign(entry,job,{matched,requestedFingerprint:job.requestedFingerprint||entry.requestedFingerprint});
     if(job.state==='ready'||job.routingReady) {
-      entry.state='refreshing';entry.message='Loading prepared terrain and mapped water…';notify();
+      entry.state='refreshing';entry.message='Loading prepared terrain and basemap data…';notify();
       try {
         await publish(job);
         entry.state='settled';entry.finished=true;entry.message='Terrain preparation completed';
@@ -116,7 +116,7 @@ export function createCoverageCoordinator({prepare,retry,onReady,onChange=()=>{}
     }catch(error){entry.state='error';entry.message=error.message;notify();}
   }
   function schedule(plan,previous,immediate=false) {
-    const entry={key:plan.key,caseId:plan.caseId,request:plan.request,sourceRevision:plan.revision,state:'debouncing',message:'Preparing terrain and mapped water for this selection…'};
+    const entry={key:plan.key,caseId:plan.caseId,request:plan.request,sourceRevision:plan.revision,state:'debouncing',message:'Preparing terrain and basemap data for this selection…'};
     entries.set(plan.key,entry);
     const retryJob=!!previous?.id&&previous.state==='error'&&!previous.refreshFailed&&previous.matched!==false;
     if(retryJob){entry.id=previous.id;entry.requestedFingerprint=previous.requestedFingerprint;}

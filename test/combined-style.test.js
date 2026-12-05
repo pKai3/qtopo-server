@@ -48,9 +48,12 @@ test('catalogue and live saved profiles without a factor preserve finite world s
     const { style } = await cache.getAuto(providers, profile, { browser: true });
     assert.deepEqual(validateStyleMin(JSON.parse(JSON.stringify(style))), []);
     for (const original of originalWorld.layers) {
-      const combined = style.layers.find(layer => layer.id === `world:${original.id}`);
-      if (original.layout?.['text-size'] !== undefined) assert.deepEqual(combined.layout['text-size'], original.layout['text-size']);
-      if (original.paint?.['line-width'] !== undefined) assert.deepEqual(combined.paint['line-width'], original.paint['line-width']);
+      const variants = style.layers.filter(layer => layer.id === `world:${original.id}` || layer.id === `overview:world:${original.id}`);
+      if (original.type !== 'background') assert.ok(variants.length, original.id);
+      for (const combined of variants) {
+        if (original.layout?.['text-size'] !== undefined) assert.deepEqual(combined.layout['text-size'], original.layout['text-size']);
+        if (original.paint?.['line-width'] !== undefined) assert.deepEqual(combined.paint['line-width'], original.paint['line-width']);
+      }
     }
     return style;
   };
@@ -61,20 +64,20 @@ test('catalogue and live saved profiles without a factor preserve finite world s
   await check(catalog.get('readable'));
 });
 
-test('combined browser style namespaces resources, clips every vector source and keeps every symbol above geometry', async t => {
+test('combined browser style namespaces resources, clips detailed vector sources and keeps every symbol above geometry', async t => {
   const { providers, cache } = await setup(t), profile = { ...getProfile('readable'), contourDataset };
   const { style } = await cache.getAuto(providers, profile, { browser: true });
   assert.deepEqual(validateStyleMin(style), []);
-  assert.deepEqual(style.sprite.map(s => s.id), ['world', 'qld', 'nsw']);
+  assert.deepEqual(style.sprite.map(s => s.id), ['world', 'qld', 'nsw', 'vic', 'canada']);
   assert.equal(new Set(style.layers.map(l => l.id)).size, style.layers.length);
   const firstLabel = style.layers.findIndex(l => l.type === 'symbol');
   assert.ok(style.layers.slice(firstLabel).every(l => l.type === 'symbol'));
   assert.equal(style.layers.filter(l => l.type === 'background').length, 1);
   for (const [id, source] of Object.entries(style.sources)) if (source.type === 'vector') {
     const url = new URL(source.tiles[0], 'http://localhost'), region = id.split(':')[0];
-    assert.equal(url.searchParams.get('region'), region);
-    assert.equal(url.searchParams.get('mask'), require('../lib/vector-regions').regionRevision, 'boundary changes invalidate browser tile caches');
-    assert.equal(source.sparse === true, url.pathname.startsWith('/vector/nsw/'));
+    assert.equal(url.searchParams.get('region'), region === 'overview' ? null : region);
+    assert.equal(url.searchParams.get('mask'), region === 'overview' ? null : require('../lib/vector-regions').regionRevision, 'only clipped tiles depend on regional boundaries');
+    assert.equal(source.sparse === true, /^\/vector\/(?:nsw|vic)\//.test(url.pathname));
     if (id === 'qld:qld') assert.equal(url.searchParams.get('values'), '2');
   }
   const prepared = style.sources[`nsw:${NSW_CONTOUR_SOURCE}`];
@@ -82,11 +85,13 @@ test('combined browser style namespaces resources, clips every vector source and
   assert.ok(!style.layers.some(l => l.type === 'raster' || l.type === 'hillshade'));
   for (const layer of style.layers) {
     if (layer.layout?.['text-font']) {
-      const font = combinedGlyphRequest(layer.layout['text-font'].join(','));
+      const spec = layer.layout['text-font'];
+      const stacks = spec[0]==='step' ? [spec[2][1],spec.at(-1)[1]] : [spec];
       const qldFont = layer['source-layer'] === 'Populated Place' ? 'nsw' : 'local';
-      assert.equal(font.provider, layer.id.startsWith('qld:') ? qldFont : layer.id.split(':')[0]);
+      const vicSettlement = layer.id.startsWith('vic:') && ['Towns','AD_LOCALITY_AREA_POLYGON/label'].includes(layer['source-layer']);
+      for(const stack of stacks) assert.equal(combinedGlyphRequest(stack.join(',')).provider, layer.id.startsWith('qld:') ? qldFont : layer.source==='vic:world-contours' ? 'world' : vicSettlement ? 'nsw' : layer.id.replace(/^overview:/, '').split(':')[0],layer.id);
     }
-    if (typeof layer.layout?.['icon-image'] === 'string') assert.ok(layer.layout['icon-image'].startsWith(layer.id.split(':')[0] + ':'));
+    if (typeof layer.layout?.['icon-image'] === 'string') assert.ok(layer.layout['icon-image'].startsWith(layer.id.replace(/^overview:/, '').split(':')[0] + ':'));
   }
   const absolute = absoluteStyle(style, 'https://map.example');
   assert.ok(absolute.sprite.every(s => s.url.startsWith('https://map.example/')));
@@ -122,7 +127,7 @@ test('native combined styles use the display zoom for every region even when NSW
   const overview = await cache.getAuto(providers, profile, { nswZoom: 2, regionDetail: 2 });
   for (const [id, source] of Object.entries(overview.style.sources)) for (const url of source.tiles || []) {
     const query = new URLSearchParams(url.split('?')[1]);
-    if (id.startsWith('world:')) assert.equal(query.has('region'), false, 'World context remains visible below display zoom3');
+    if (id.startsWith('overview:world:')) assert.equal(query.has('region'), false, 'World overview is unmasked');
   }
   assert.equal(new URLSearchParams(overview.style.sources['qld:qld'].tiles[0].split('?')[1]).get('regionDetail'), '2');
   await assert.rejects(cache.getAuto(providers, profile, { regionDetail: 3.5 }), /display zoom/);
@@ -200,4 +205,65 @@ test('native renderer loads distinct namespaced sprite sheets and renders all th
     assert.deepEqual(requested, new Set(['qld', 'nsw', 'world']));
     for (const rgb of Object.values(colors)) { let count = 0; for (let i = 0; i < pixels.length; i += 4) if (rgb.every((n, j) => pixels[i + j] === n) && pixels[i + 3] === 255) count++; assert.ok(count >= 16, `native sprite ${rgb} was not painted`); }
   } finally { map.release(); }
+});
+
+test('Automatic and explicit Victoria share independently overzoomed, VIC-clipped World contours', async t=>{
+  const {providers,cache}=await setup(t);
+  const explicit=(await cache.get(providers.vic,'readable')).style;
+  const auto=(await cache.getAuto(providers,'readable',{browser:true})).style;
+  const native=(await cache.getAuto(providers,'readable',{vicZoom:8,regionDetail:12})).style;
+  for(const [style,base,contour] of [
+    [explicit,'esri','world-contours'],
+    [auto,'vic:esri','vic:world-contours'],
+    [native,'vic:esri','vic:world-contours'],
+  ]) {
+    assert.deepEqual(validateStyleMin(style),[]);
+    assert.ok(style.sources[base]);
+    assert.equal(style.sources[contour].maxzoom,16);
+    assert.match(style.sources[contour].tiles[0], /^\/vector\/world-contours\/.*[?&]region=vic(?:&|$)/);
+    assert.equal(style.sources[contour].sparse,undefined);
+    const layers=style.layers.filter(l=>l.source===contour);
+    assert.ok(layers.some(l=>l.type==='line'));
+    assert.ok(layers.some(l=>l.type==='symbol'&&l.layout['text-field']));
+    assert.ok(layers.every(l=>l.type==='line'||(l.type==='symbol'&&l.layout['text-font'][0].startsWith('world__'))));
+  }
+  for (const [style,prefix] of [[explicit,''],[auto,'vic:'],[native,'vic:']]) {
+    for (const id of ['Towns/label/Major City','Towns/label/Class 1']) {
+      const city=style.layers.find(l=>l.id===prefix+id);
+      assert.deepEqual(city?.layout['text-font'],['nsw__Public Sans Bold']);
+      assert.equal(combinedGlyphRequest(city.layout['text-font'][0]).provider,'nsw');
+    }
+    const ordinary=style.layers.filter(l=>l['source-layer']==='Towns'&&l.layout?.['text-field']!==undefined
+      && ![prefix+'Towns/label/Major City',prefix+'Towns/label/Class 1'].includes(l.id));
+    assert.ok(ordinary.length>=6);
+    for(const layer of ordinary) assert.deepEqual(layer.layout['text-font'],
+      ['step',['zoom'],['literal',['nsw__Public Sans Bold']],15,['literal',['nsw__Public Sans Regular']]]);
+    assert.deepEqual(style.layers.find(l=>l.id===prefix+'AD_LOCALITY_AREA_POLYGON/label/Class 1')?.layout['text-font'],['nsw__Public Sans Bold']);
+    const mountain=style.layers.find(l=>l.id===prefix+'Natural Features/Mountains/label/mountain');
+    assert.ok(mountain?.layout['text-font'].every(font=>font.startsWith('vic__')));
+  }
+  assert.equal(native.sources['vic:esri'].maxzoom,8);
+  assert.equal(auto.sources['vic:esri'].sparse,true);
+  assert.ok(auto.layers.filter(l=>l.id.startsWith('vic:')).every(l=>l.minzoom>=6));
+  assert.ok(auto.layers.some(l=>l.id.startsWith('overview:world:')&&l.maxzoom>6&&l.maxzoom<6.05));
+  assert.ok(!auto.sources['overview:world:esri'].tiles[0].includes('region='));
+  assert.ok(auto.sources['world:esri'].tiles[0].includes('region=world'));
+  const outside=(await cache.getAuto(providers,'readable',{vicZoom:null,regionDetail:12})).style;
+  assert.ok(!outside.sources['vic:esri']);
+  assert.ok(outside.sources['world:contours']);
+});
+
+test('Automatic draws one World international border over CBMT and preserves standalone provinces', async t => {
+  const {providers,cache} = await setup(t);
+  for (const browser of [true, false]) {
+    const {style} = await cache.getAuto(providers,'readable',{browser,regionDetail:12});
+    const world = style.layers.filter(l => /^world:Boundary line\/Admin0\//.test(l.id));
+    const canadianFills = style.layers.filter(l => l.type === 'fill' && l.id.startsWith('canada:'));
+    assert.ok(world.length && canadianFills.length);
+    assert.ok(world.every(l => style.layers.indexOf(l) > style.layers.indexOf(canadianFills.at(-1))));
+    assert.ok(!style.layers.some(l => l.id.startsWith('canada:') && l.id.includes('International Boundary or Exclusive Economic Zone')));
+    assert.ok(style.layers.some(l => l.id.startsWith('canada:') && l.type === 'line' && l.id.includes('Provincial or Territorial Boundary')));
+  }
+  const {style:explicit} = await cache.get(providers.canada,'readable');
+  assert.ok(explicit.layers.some(l => l.type === 'line' && l.id.includes('International Boundary or Exclusive Economic Zone')));
 });

@@ -151,7 +151,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     const activityGroup=settings.heatmap?HEATMAP_ACTIVITIES.find(a=>a.id===settings.heatmapActivity)?.group:'off';
     for(const [group,value]of [[shade,settings.hillshade],[groups,activityGroup]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
     palette.set(settings.heatmapColor);
-    for(const button of heatView.children){button.setAttribute('aria-pressed',String(button.dataset.value===settings.heatmapView));button.disabled=settings.heatmapSource==='global-v20'&&button.dataset.value==='processed';button.title=button.disabled?'v20 uses original intensity':'';}
+    for(const button of heatView.children){button.setAttribute('aria-pressed',String(button.dataset.value===settings.heatmapView));button.disabled=false;button.title=button.dataset.value==='processed'?'Effective heat with the selected strength curve applied.':'Original heatmap tiles.';}
     heatStatus.hidden=!study||!heatStatus.textContent;
     heatOptions.hidden=!settings.heatmap;activity.value=settings.heatmapActivity;
     shade.hidden=hillshadeIncluded;
