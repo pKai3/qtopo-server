@@ -44,7 +44,9 @@ test('defaults to certificate-verified implicit TLS and emails only the configur
   assert.equal(options.debug, false);
 
   await mailer.sendRequest({ username: 'new_hiker', email: 'hiker@example.org', to: 'attacker@example.org' });
-  assert.deepEqual(sent, [{
+  const [{html,...plain}]=sent;
+  assert.match(html,/<h1[^>]*>New signup request<\/h1>/);
+  assert.deepEqual([plain], [{
     from: configured.ACCOUNT_SMTP_FROM,
     to: configured.ACCOUNT_NOTIFICATION_EMAIL,
     envelope: { from: configured.ACCOUNT_SMTP_FROM, to: [configured.ACCOUNT_NOTIFICATION_EMAIL] },
@@ -109,4 +111,15 @@ test('does not expose underlying errors, rejections or credentials', async () =>
   assert.throws(() => createAccountMailer(configured, {
     createTransport: () => { throw new Error('do not log'); },
   }), { message: 'Could not configure signup notification transport' });
+});
+
+test('signup HTML escapes the applicant and links only to the configured HTTPS account page',()=>{
+  const {signupMessage}=require('../lib/account-mail');
+  const opts={username:'<b>A & B</b>',email:'owner@example.com'};
+  const msg=signupMessage({...opts,publicUrl:'https://maps.example'});
+  assert.match(msg.html,/href="https:\/\/maps\.example\/account\/"/);
+  assert.match(msg.html,/&lt;b&gt;A &amp; B&lt;\/b&gt;/);
+  assert.ok(!msg.html.includes('<b>A'));
+  assert.match(msg.text,/https:\/\/maps\.example\/account\//);
+  assert.ok(!signupMessage({...opts,publicUrl:'http://127.0.0.1:8797'}).html.includes('href='));
 });
