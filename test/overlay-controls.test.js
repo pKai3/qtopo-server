@@ -254,13 +254,13 @@ test('fresh and reset overlay controls keep Strava off while a saved on choice i
 
 test('routing and Map layers use the same linked heatmap controls and source version labels',async()=>{
   const {attachOverlayControls,attachHeatmapControls}=await import('../public/overlay-controls.mjs');
-  const sources=[{id:'global',name:'Strava Global Heatmap'},{id:'global-v20',name:'Strava Global Heatmap (v20)'},{id:'combined',name:'Global + personal heatmaps'}];
+  const sources=[{id:'global',name:'Strava Global Heatmap'},{id:'global-v20',name:'Strava Global heatmap (v20)'},{id:'combined',name:'Global + personal heatmaps'}];
   const map=documentFixture(),route=documentFixture();let mapControl,routeControl,changes=0;
   const share=value=>{changes++;mapControl.set(value);routeControl.set(value);};
   const options={study:true,heatmapSources:sources,value:{heatmap:true,heatmapView:'processed'},onChange:share};
   mapControl=attachOverlayControls(map.root,options);routeControl=attachHeatmapControls(route.root,options);
   const group=(f,label)=>f.find(node=>node.attributes['aria-label']===label);
-  assert.deepEqual(group(route,'Map Strava source').children.map(option=>option.textContent),['Strava Global Heatmap (v19)','Strava Global Heatmap (v20)','Global + personal heatmaps (v19)']);
+  assert.deepEqual(group(route,'Map Strava source').children.map(option=>option.textContent),['Global heatmap (v19)','Global heatmap (v20)','Global + personal heatmaps (v19)']);
   group(route,'Strava display').children[0].onclick();assert.equal(mapControl.value.heatmapView,'original');
   const source=group(map,'Map Strava source');source.value='global-v20';source.onchange();
   assert.equal(routeControl.value.heatmapSource,'global-v20');assert.equal(group(route,'Strava display').children[1].disabled,false);

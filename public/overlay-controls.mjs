@@ -150,7 +150,12 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     const selected=sources.find(s=>s.id===settings.heatmapSource);
     if(selected)settings.heatmapRevision=selected.revision||'';
     const choices=selected?sources:[...sources,{id:settings.heatmapSource,name:`Unavailable source (${settings.heatmapSource})`}];
-    source.replaceChildren(...choices.map(s=>{const name=s.name||s.id,label=['global','combined'].includes(s.id)&&!(/\bv19\b/i.test(name))?`${name} (v19)`:name,option=node('option','',label);option.value=s.id;return option;}));
+    source.replaceChildren(...choices.map(s=>{
+      const name=s.name||s.id;
+      const label=s.id==='global'?'Global heatmap (v19)':s.id==='global-v20'?'Global heatmap (v20)':
+        s.id==='combined'&&!(/\bv19\b/i.test(name))?`${name} (v19)`:name;
+      const option=node('option','',label);option.value=s.id;return option;
+    }));
     source.value=settings.heatmapSource;sourceLabel.hidden=sources.length<=1&&!!selected;
     const activityGroup=settings.heatmap?HEATMAP_ACTIVITIES.find(a=>a.id===settings.heatmapActivity)?.group:'off';
     for(const [group,value]of [[shade,settings.hillshade],[groups,activityGroup]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
