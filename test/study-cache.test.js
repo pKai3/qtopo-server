@@ -28,11 +28,12 @@ test('optional-input fetch wrappers capture their owner and preserve cancellatio
 test('shared map only tags a selected routing study, never Map mode or a new-study draft', async () => {
   const source = await fs.readFile(path.join(__dirname, '../tools/route-review/review.mjs'), 'utf8');
   const expression = /const activeCacheStudy=\(\)=>([^;]+);/.exec(source)[1];
-  const evaluate = new Function('state', 'studyEditor', `return (${expression});`);
+  const evaluate = new Function('state', 'studyEditor', 'foreignStudyCaseId', `return (${expression});`);
   assert.equal(evaluate({ applicationMode: 'routing', c: { id: 'one' } }, { previewing: false }), 'one');
   assert.equal(evaluate({ applicationMode: 'map', c: { id: 'one' } }, { previewing: false }), null);
   assert.equal(evaluate({ applicationMode: 'routing', c: { id: 'one' } }, { previewing: true }), null);
-  assert.equal(evaluate({ applicationMode: 'routing', c: null }, { previewing: false }), undefined);
+  assert.equal(evaluate({ applicationMode: 'routing', c: { id: 'one' } }, { previewing: false }, 'one'), null, 'admin previews do not pin another account’s cache');
+  assert.equal(evaluate({ applicationMode: 'routing', c: null }, { previewing: false }, null), undefined);
 });
 
 test('resident tile registration uses bounded HEAD requests only inside the selected study',async()=>{
