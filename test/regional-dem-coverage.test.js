@@ -63,3 +63,25 @@ test('Queensland routing preflight checks eligible ground rasters in the downloa
   const other=[square(151,-28,152,-26).coordinates];
   assert.match(regionalRoutingCoverage([...footprints,other],[[150,-27],[151.5,-27]],{singleSurvey:true}).message,/No single Queensland/);
 });
+
+test('statewide coverage pages through catalogues and reuses one overview across the region',async()=>{
+  for(const provider of ['qld','nsw']){
+    const offsets=[];
+    const coverage=createRegionalDemCoverage({fetchImpl:async url=>{
+      const params=new URL(url).searchParams;
+      const offset=Number(params.get('resultOffset'));offsets.push(offset);
+      assert.equal(Number(params.get('maxAllowableOffset')),0.008);
+      assert.equal(params.get('orderByFields'),provider==='qld'?'OBJECTID ASC':null);
+      const x=offset?151:149;
+      const feature=provider==='qld'?{properties:{title:'QLD LiDAR',res_value:1},geometry:square(x,-30,x+1,-29)}:
+        {attributes:{Name:'NSW 5 m'},geometry:{rings:[[[x,-30],[x,-29],[x+1,-29],[x+1,-30],[x,-30]]]}};
+      return Response.json({features:[feature],exceededTransferLimit:!offset});
+    }});
+    const a=await coverage(provider,[148,-31,151,-29],{overview:true});
+    const b=await coverage(provider,[151,-31,153,-29],{overview:true});
+    assert.equal(a,b);
+    assert.equal(a.overview,true);
+    assert.equal(a.map.features[0].geometry.coordinates.length,2);
+    assert.deepEqual(offsets,[0,160]);
+  }
+});

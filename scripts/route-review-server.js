@@ -261,7 +261,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         }finally{res.off('close',close);}
       }
       if(url.pathname==='/api/terrain/regional-coverage'&&readOnly) {
-        try {return json(200,await regionalDemCoverage(url.searchParams.get('provider'),url.searchParams.get('bounds')));}
+        try {return json(200,await regionalDemCoverage(url.searchParams.get('provider'),url.searchParams.get('bounds'),{overview:url.searchParams.get('overview')==='1'}));}
         catch(error){return error instanceof RangeError?json(400,{error:error.message}):json(502,{error:'Regional coverage could not be checked. Try again or open the provider map.'});}
       }
       if(url.pathname==='/api/terrain/mapterhorn-coverage'&&readOnly) {

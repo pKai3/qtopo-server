@@ -47,6 +47,17 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   suspended=true;mounted.sync();assert.equal(source.data.features.length,0);assert.equal(status.hidden,true);
   suspended=false;mounted.sync();await settled();assert.equal(calls.length,3);
   source=null;events['style.load']();assert.deepEqual(source.data.features,[feature]);
+  for(const provider of ['qld','nsw']){
+    viewport=[145,-34,154,-26];providerSelect.value=provider;providerSelect.events.change();await settled();
+    const lookup=()=>new URL(calls.at(-1),'http://localhost').searchParams;
+    assert.equal(lookup().get('provider'),provider);
+    assert.equal(lookup().get('overview'),'1');
+    const count=calls.length;
+    viewport=[146,-34,155,-26];events.moveend();await settled();
+    assert.equal(calls.length,count,'panning reuses statewide overview');
+    viewport=provider==='qld'?[151,-28,152,-27]:[151,-34,152,-33];events.moveend();await settled();
+    assert.equal(lookup().get('overview'),null,'zooming in requests detailed footprints');
+  }
   providerSelect.value='';providerSelect.events.change();assert.deepEqual(source.data.features,[]);
   events.remove();assert.deepEqual(events,{});
 });

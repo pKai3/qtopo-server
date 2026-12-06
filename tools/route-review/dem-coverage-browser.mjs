@@ -71,9 +71,13 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     container.classList.toggle('showing-dem-coverage',enabled);
     if(!enabled){controller?.abort();clearTimeout(timer);retry.hidden=true;return;}
     const b=map.getBounds(),viewport=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];
-    const windows=coverageViewportWindows(viewport,provider);
+    const visibleWindows=coverageViewportWindows(viewport,provider);
+    const overview=['qld','nsw'].includes(next)&&visibleWindows.some(b=>b[2]-b[0]>4||b[3]-b[1]>4);
+    // Draw one cached, generalized statewide layer instead of issuing many
+    // detailed footprint requests for the visible tiles at statewide zooms.
+    const windows=overview?[provider.bounds]:visibleWindows;
     sourceLink.href=next==='mapterhorn'?mapterhornCoverageURL(windows[0]):provider.url;
-    const key=JSON.stringify([next,windows]);
+    const key=JSON.stringify([next,overview,windows]);
     if(!force&&key===lastKey)return;
     lastKey=key;
     controller?.abort();clearTimeout(timer);
@@ -90,7 +94,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       try{
         const results=await Promise.all(windows.map(async bounds=>{
           const isMapterhorn=next==='mapterhorn';
-          const query=new URLSearchParams({bounds:bounds.join(','),...(isMapterhorn?{map:'1'}:{provider:next})});
+          const query=new URLSearchParams({bounds:bounds.join(','),...(isMapterhorn?{map:'1'}:{provider:next,...(overview?{overview:'1'}:{})})});
           const path=isMapterhorn?'mapterhorn-coverage':'regional-coverage';
           const response=await fetchImpl(reviewPath('/api/terrain/'+path)+'?'+query,{signal});
           if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.error||'Coverage lookup failed.');}
@@ -99,7 +103,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
         if(signal.aborted)return;
         data={type:'FeatureCollection',features:results.flatMap(result=>result.map?.features||[])};
         updateDisplay();setLegend(coverageLegendRows(results));
-        status.textContent=!data.features.length?'No published footprints in this view.':results.some(result=>result.coarseFootprint)?'Approximate catalogue extent.':'Published source footprints.';
+        status.textContent=!data.features.length?'No published footprints in this view.':overview?'Statewide survey footprints. Zoom in for detail.':results.some(result=>result.coarseFootprint)?'Approximate catalogue extent.':'Published source footprints.';
       }catch(error){
         if(signal.aborted)return;
         data=empty();updateDisplay();setLegend([]);
