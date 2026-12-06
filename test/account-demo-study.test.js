@@ -119,6 +119,10 @@ test('admin publishes a complete independent public study, without the source id
   assert.notEqual(privateCopy,copy);
   const privateData=await api('/account/studies/'+saveResult.item.id,visitor).then(r=>r.json());
   assert.equal(privateData.item.snapshot.routing.weights.ascent,37);
+  const ownCatalog=await api('/account/studies',visitor).then(r=>r.json());
+  assert.equal(ownCatalog.items.find(item=>item.caseId===privateCopy).sourceCaseId,copy);
+  const otherCatalog=await api('/account/studies',member).then(r=>r.json());
+  assert.ok(!otherCatalog.items.some(item=>item.caseId===privateCopy));
   assert.deepEqual(await api(data+'/demo-study.json').then(r=>r.json()),output);
   assert.equal((await api('/routing/data/'+privateCopy+'/elevation.f32')).status,404);
   assert.equal((await api('/routing/data/'+privateCopy+'/elevation.f32',visitor)).status,200);

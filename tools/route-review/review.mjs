@@ -313,7 +313,10 @@ function forgetStudy(id) {
   }
 }
 function applyStudyDeletions(manifest) {
-  for(const id of manifest.deletedCaseIds||[])if(!deletedStudyIds.has(id)){deletedStudyIds.add(id);forgetStudy(id);}
+  for(const id of manifest.deletedCaseIds||[])if(!deletedStudyIds.has(id)){
+    deletedStudyIds.add(id);forgetStudy(id);
+    for(const [demo,item] of demoCopies)if(item.caseId===id)demoCopies.delete(demo);
+  }
   const previousUnavailable=new Set(state.manifest?.unavailableCaseIds||[]);
   for(const id of manifest.unavailableCaseIds||[])if(!previousUnavailable.has(id)&&!deletedStudyIds.has(id))forgetStudy(id);
   return {...manifest,cases:manifest.cases.filter(c=>!deletedStudyIds.has(c.id)),deletedCaseIds:[...deletedStudyIds]};
@@ -1537,7 +1540,7 @@ async function selectCase(id,{preserveCamera=false}={}) {
     notice('');renderCaseDetails(c,data);
     const initial=currentStudySnapshot();if(initial)studyBaselines.set(c.id,studyFingerprint(initial.snapshot));
     applyLayers(); updateAttempts(); renderRoutes();void refreshDisplay(c);context.end();renderStudyLoading();
-    if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=c.id===foreignStudyCaseId?'Viewing another account’s saved study. Edits are not saved.':accountStudies.has(c.id)?'Saved to your account':c.publicDemo?'Public demo · edits save to your own copy':'Edits save automatically';$('save-state').classList.remove('error');}
+    if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=c.id===foreignStudyCaseId?'Viewing another account’s saved study. Edits are not saved.':accountStudies.has(c.id)?'Saved to your account':isPublicDemoStudy(c.id)?'Public demo · save your own copy to keep edits':'Edits save automatically';$('save-state').classList.remove('error');}
     if(!isGuestRouting())try { localStorage.setItem('qtopo-review-last-case'+(accountUser?':'+accountUser:''), c.id); } catch { /* Optional preference. */ }
   } catch (error) {
     if (error.name !== 'AbortError' && generation === state.generation) renderStudyLoading(error.message,true);
@@ -2051,7 +2054,32 @@ function studyDisplayName(c){
   return accountStudies.get(c.id)?.name||guestStudyState.get(c.id)?.name||c.title;
 }
 let renamingStudyId=null;
+function isPublicDemoStudy(id){
+  return !!id&&(state.manifest?.studyPicker?.demoCaseIds?.includes(id)||state.manifest?.cases.find(c=>c.id===id)?.publicDemo===true);
+}
+function syncDemoCopy(){
+  const id=state.c?.id, show=!!state.manifest?.application?.qtopo&&state.applicationMode==='routing'&&isPublicDemoStudy(id)&&!studyEditor.previewing;
+  $('demo-study-actions').hidden=!show;
+  const button=$('save-demo-copy');
+  button.disabled=!state.ready||accountAutosave.pending(id);
+  const error=demoCopyErrors.get(id);
+  button.textContent=!accountUser?'Sign in to save a copy':demoCopies.has(id)?'Open my copy':error?'Copy not saved':button.disabled&&state.ready?'Saving private copy…':'Save private copy';
+  $('demo-copy-note').textContent=error||'Public demo · your edits don’t change the original.';
+}
+$('save-demo-copy').onclick=async()=>{
+  if(!state.ready||!isPublicDemoStudy(state.c?.id)||studyEditor.previewing)return;
+  if(!accountUser){document.querySelector('[data-account-trigger]')?.click();return;}
+  const id=state.c.id,existing=demoCopies.get(id);
+  if(existing){
+    try{await refreshManifest();if(state.c?.id===id)await switchStudy(existing.caseId);}
+    catch(error){notice(error.message,true,true);}
+    return;
+  }
+  if(queueStudySave(true))accountAutosave.flush();
+  syncDemoCopy();
+};
 function syncStudyRename(){
+  syncDemoCopy();
   const enabled=canRenameStudy();
   $('rename-study').disabled=!enabled;
   if(!enabled||renamingStudyId!==state.c?.id){$('rename-study-form').hidden=true;renamingStudyId=null;}
@@ -2192,6 +2220,7 @@ $('export-attempt').onclick=()=>{
   catch(error){notice(error.message,true,true);}
 };
 let openedAccountStudy=null,foreignStudyCaseId=null,accountUser=null,profileRevision=null;
+const demoCopies=new Map(),demoCopyErrors=new Map();
 const accountStudies=new Map(),studyBaselines=new Map(),pendingStudyExports=new Map(),pendingStudyNames=new Map(),seenStudyExports=new WeakMap();
 function captureStudyExport(allowNew=false){
   const id=state.c?.id;
@@ -2256,6 +2285,10 @@ const accountAutosave=createAccountAutosave({async write(key,value){
   if(rename&&pendingStudyNames.get(key)===rename)pendingStudyNames.delete(key);
   if(value.gpx&&pendingStudyExports.get(key)===value.gpx)pendingStudyExports.delete(key);
   accountStudies.set(key,item);accountStudies.set(item.caseId,item);
+  if(item.caseId!==key&&isPublicDemoStudy(key)){
+    demoCopies.set(key,item);
+    if(state.c?.id===key){window.setTimeout(syncDemoCopy,0);notice('Private copy saved. Open my copy to keep editing it.',false,true);}
+  }
   studyBaselines.set(key,studyFingerprint(value.snapshot));
   if(rename){
     renderCaseOptions();
@@ -2263,10 +2296,20 @@ const accountAutosave=createAccountAutosave({async write(key,value){
   }
 },status(key,message,error){
   if(key==='profiles'){profileNotice(message,error);if(!error)queueMicrotask(()=>void accountProfileRefresh.resume());}
-  else if(state.c?.id===key){$('save-state').textContent=message;$('save-state').classList.toggle('error',error);}
+  else if(state.c?.id===key){
+    $('save-state').textContent=message;$('save-state').classList.toggle('error',error);
+    if(isPublicDemoStudy(key)){
+      if(error)demoCopyErrors.set(key,message);else demoCopyErrors.delete(key);
+      window.setTimeout(syncDemoCopy,0);
+    }
+  }
 }});
 function queueStudySave(force=false){
   if(!accountUser)return false;
+  // Demo edits are a sandbox until explicitly saved. Never overwrite an
+  // existing private copy from a separate visit to the public seed.
+  const demo=isPublicDemoStudy(state.c?.id);
+  if(demo&&(!force||demoCopies.has(state.c.id)||accountAutosave.pending(state.c.id)))return false;
   const value=currentStudySnapshot();
   if(value&&force)captureStudyExport(true);
   const gpx=value&&pendingStudyExports.get(value.caseId);
@@ -2583,7 +2626,10 @@ async function start() {
   accountUser=studySession?.username||null;
   if(accountUser){
     const catalog=await fetch('/api/account/studies',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null);
-    for(const item of catalog?.items||[])accountStudies.set(item.caseId,item);
+    for(const item of catalog?.items||[]){
+      accountStudies.set(item.caseId,item);
+      if(isPublicDemoStudy(item.sourceCaseId))demoCopies.set(item.sourceCaseId,item);
+    }
   }
   const legacyStorageKey=`qtopo-route-review-v1:${state.manifest.datasetId}`;
   storageKey=legacyStorageKey+(studySession?.username?':'+studySession.username:'');

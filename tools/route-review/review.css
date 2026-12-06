@@ -10,6 +10,8 @@
 .study-case-actions { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-top:9px; }
 .study-case-actions>button { min-width:0;min-height:32px;padding:5px 2px;line-height:1.2;font-size:11px;white-space:normal; }
 .study-case-actions>button.danger { color:#9c4e39; }
+#demo-study-actions:not([hidden]) { display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;margin-top:6px; }
+#demo-study-actions small { font-size:10px;color:var(--muted); }
 .study-bounds-handle { width:15px;height:15px;min-width:15px;padding:0!important;border:2px solid #007f84!important;border-radius:3px!important;background:white!important;box-shadow:0 1px 4px #0005;z-index:3; }
 .study-bounds-handle:focus-visible { outline:3px solid #553b8f;outline-offset:3px; }
 .study-bounds-handle.handle-n,.study-bounds-handle.handle-s { cursor:ns-resize; }
