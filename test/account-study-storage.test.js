@@ -22,6 +22,7 @@ test('an account can view, release, rebuild and delete only its own study, while
   let state='ready',calls=[];
   const viewer={
     ownerOfStudy:caseId=>caseId===id&&state!=='deleted'?'member':null,
+    accountStudy:(caseId,user)=>caseId===id&&user.username==='member'&&state==='ready'?{case:c,datasetId}:null,
     ownedStudies:user=>user==='member'&&state!=='deleted'?[{id,title:'Study',state,routingReady:state==='ready'}]:[],
     releaseOwnedStudy(caseId,user){assert.deepEqual([caseId,user],[id,'member']);state='released';calls.push('release');return {state};},
     rebuildOwnedStudy(caseId,user){assert.deepEqual([caseId,user],[id,'member']);state='ready';calls.push('rebuild');return {state};},
@@ -55,6 +56,9 @@ test('an account can view, release, rebuild and delete only its own study, while
   assert.equal((await admin('/study-storage/member',other)).status,403);
   assert.equal((await admin('/study-storage/member',null)).status,401);
   assert.equal((await admin('/study-storage/member',owner).then(r=>r.json())).items[0].name,'Private study');
+  assert.equal((await admin('/studies/member/'+saved.id,other)).status,403);
+  assert.equal((await admin('/studies/another/'+saved.id,owner)).status,404);
+  assert.equal((await admin('/studies/member/'+saved.id,owner).then(r=>r.json())).item.name,'Private study');
   for(const action of ['release','rebuild','delete']){
     assert.equal((await admin('/study-'+action,other,{username:'member',caseId:id,confirm:true})).status,403);
     assert.equal((await admin('/study-'+action,owner,{username:'another',caseId:id,confirm:true})).status,404);
@@ -63,6 +67,13 @@ test('an account can view, release, rebuild and delete only its own study, while
   assert.equal((await admin('/study-release',owner,{username:'member',caseId:id,confirm:false})).status,400);
   assert.equal((await admin('/study-release',owner,{username:'member',caseId:id,confirm:true})).status,200);
   assert.equal(await api(exportPath,member).then(r=>r.text()),gpx);
+  assert.equal((await admin('/study-route/member/'+saved.id,other)).status,403);
+  assert.equal((await admin('/study-route/another/'+saved.id,owner)).status,404);
+  assert.equal((await admin('/study-route/member/'+saved.id,owner).then(r=>r.json())).item.gpx,gpx);
+  const ownRoute='http://127.0.0.1:'+server.address().port+'/study-route/'+saved.id;
+  assert.equal((await fetch(ownRoute,{headers:{Cookie:'qtopo_local_session='+other.token}})).status,404);
+  assert.equal((await fetch(ownRoute,{headers:{Cookie:'qtopo_local_session='+member.token}}).then(r=>r.json())).item.gpx,gpx);
+  assert.equal((await admin('/studies/member/'+saved.id,owner)).status,404,'released terrain stays released when viewing GPX');
   assert.equal((await admin('/study-rebuild',owner,{username:'member',caseId:id})).status,202);
   assert.equal((await admin('/study-delete',owner,{username:'member',caseId:id,confirm:false})).status,400);
   assert.equal((await admin('/study-delete',owner,{username:'member',caseId:id,confirm:true})).status,200);

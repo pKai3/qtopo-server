@@ -32,7 +32,7 @@ test('the new-study picker groups prepared demos and this account’s studies wi
   const accountStudies=new Map([['mine',{name:'My custom title'}]]);
   const state={c:cases[1],manifest:{studyPicker:{demoCaseIds:['demo','no-longer-present'],ownCaseIds:['mine'],
     releasedStudies:[{id:'released',title:'Saved traverse'}]}}};
-  const {renderCaseOptions}=views(['renderCaseOptions'],{state,$,visibleCases:()=>cases,document:{createElement:option},draftRoutingStudyGroups,accountStudies});
+  const {renderCaseOptions}=views(['renderCaseOptions'],{state,$,visibleCases:()=>cases,document:{createElement:option},draftRoutingStudyGroups,accountStudies,foreignStudyCaseId:null});
   renderCaseOptions();
   const [placeholder,demos,mine]=$('draft-case-select').children;
   assert.equal(placeholder.textContent,'Choose an existing study');

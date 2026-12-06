@@ -92,7 +92,7 @@ const mapToolbar=attachMapToolbar($('map-toolbar'));
 routingLayout=attachRoutingLayout({shell:mapShell,panel:$('map-panel'),
   profile:$('elevation-panel'),profileToggle:$('elevation-panel-toggle'),media:matchMedia(COMPACT_MAP_QUERY),onResize:()=>map?.resize()});
 const coverage=createCoverageCoordinator({
-  prepare:request=>studyEditor.prepareCoverage(request),retry:id=>studyEditor.retryCoverage(id),
+  prepare:request=>{if(state.c?.id===foreignStudyCaseId)throw new Error('This is a preview. Prepare terrain from Administration.');return studyEditor.prepareCoverage(request);},retry:id=>studyEditor.retryCoverage(id),
   onReady:job=>refreshManifest(job),
   onChange:()=>{if(state.ready){updateAttempts();renderAttemptGeometry();renderAttempts();}},
 });
@@ -269,7 +269,7 @@ function renderCaseOptions() {
     group.label=label;group.append(...studies.map(c=>option(c.id,c.title)));return group;
   })]:options()));
   draft.value='';$('draft-study-picker').hidden=!(groups?groups.length:cases.length);
-  picker.disabled=!cases.length;$('delete-study').disabled=!current||!!preparing;$('edit-study-area').disabled=!current||!!preparing;
+  picker.disabled=!cases.length;$('delete-study').disabled=!current||!!preparing||current===foreignStudyCaseId;$('edit-study-area').disabled=!current||!!preparing||current===foreignStudyCaseId;
 }
 async function switchStudy(id) {
   accountAutosave.flush();
@@ -288,6 +288,7 @@ async function switchStudy(id) {
   await selectCase(id);
 }
 async function editStudyArea(id=$('case-select').value) {
+  if(id===foreignStudyCaseId)return notice('This is a preview. Manage terrain from Administration.',true);
   if(studyEditor.active)return notice('Finish or cancel the current draft before editing another terrain area.',true);
   if(studyEditor.previewing)await studyEditor.close();
   if(!state.ready||state.c?.id!==id)await selectCase(id);
@@ -406,6 +407,7 @@ function positionNotice() {
   else element.style.removeProperty('top');
 }
 function save() {
+  if(foreignStudyCaseId)return; // A preview never persists another account’s private snapshot locally.
   try {
     localStorage.setItem(storageKey, JSON.stringify(state.review));
     if(!accountUser){$('save-state').textContent = 'Saved in this browser';$('save-state').classList.remove('error');}
@@ -617,6 +619,7 @@ function addImportedComparison(parsed,snapshot){
 }
 async function prepareComparisonBounds(bounds,snapshot){
   if(!state.ready||state.c.id!==snapshot.id)throw new Error('The active study changed.');
+  if(state.c.id===foreignStudyCaseId)throw new Error('This is a preview. Prepare terrain from Administration.');
   const draft=studyAreaDraft(state.c,currentEntry().segments,state.data.recording);
   const requested=await studyEditor.prepareCoverage({...draft.request,bounds,demSource:state.c.demSource||draft.request.demSource||'auto'});
   const started=Date.now();
@@ -1337,7 +1340,7 @@ async function selectCase(id,{preserveCamera=false}={}) {
     notice('');renderCaseDetails(c,data);
     const initial=currentStudySnapshot();if(initial)studyBaselines.set(c.id,studyFingerprint(initial.snapshot));
     applyLayers(); updateAttempts(); renderRoutes();void refreshDisplay(c);context.end();renderStudyLoading();
-    if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=accountStudies.has(c.id)?'Saved to your account':'Edits save automatically';$('save-state').classList.remove('error');}
+    if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=c.id===foreignStudyCaseId?'Viewing another account’s saved study. Edits are not saved.':accountStudies.has(c.id)?'Saved to your account':'Edits save automatically';$('save-state').classList.remove('error');}
     try { localStorage.setItem('qtopo-review-last-case'+(accountUser?':'+accountUser:''), c.id); } catch { /* Optional preference. */ }
   } catch (error) {
     if (error.name !== 'AbortError' && generation === state.generation) renderStudyLoading(error.message,true);
@@ -1815,6 +1818,7 @@ function renderRoutes() {
   $('undo').disabled = !(state.histories.get(state.c.id)?.length);
   $('reverse').disabled = !route || route.points.length < 2;
   $('export-gpx').disabled = !route || route.points.length < 2;
+  $('save-drawn-gpx').hidden=!accountUser||!route||route.points.length<2||state.c?.id===foreignStudyCaseId;
   $('draw-help').textContent = route ? (state.drawing ? 'Click to add points inside the terrain boundary. Drag points to adjust. Finish when ready.' : 'Drag a point to adjust the route. Add more points to extend it; reverse to compare the other direction.') : selectedSection ? `Reviewing “${selectedSection.name}”. Notes below belong to this section.` : 'The whole recording is visible. Select a section above to review it, or add a new section.';
   renderWaypoints(); renderGeometry(); renderStats(); renderAttempts();
 }
@@ -1822,7 +1826,7 @@ function renderRoutes() {
 $('case-select').onchange = $('draft-case-select').onchange = e => switchStudy(e.target.value).catch(error=>notice(error.message,true));
 $('edit-study-area').onclick=()=>editStudyArea().catch(error=>notice(error.message,true));
 $('delete-study').onclick=async()=>{
-  const id=$('case-select').value;if(!id)return;
+  const id=$('case-select').value;if(!id||id===foreignStudyCaseId)return;
   $('delete-study').disabled=true;
   try{const result=await studyEditor.deleteCase(id);notice(result.pending?'Study removed. File cleanup will finish after current preparation.':'Study deleted.',false,true);}
   catch(error){notice(error.message,true);}
@@ -1921,11 +1925,11 @@ $('export-attempt').onclick=()=>{
   try { const snapshot=proposedRouteSnapshot();if(snapshot)showExport(`${state.c.id}-proposed-route.gpx`,snapshot.gpx,'application/gpx+xml'); }
   catch(error){notice(error.message,true,true);}
 };
-let openedAccountStudy=null,accountUser=null,profileRevision=null;
+let openedAccountStudy=null,foreignStudyCaseId=null,accountUser=null,profileRevision=null;
 const accountStudies=new Map(),studyBaselines=new Map(),pendingStudyExports=new Map(),seenStudyExports=new WeakMap();
 function captureStudyExport(allowNew=false){
   const id=state.c?.id;
-  if(!accountUser||!id||!state.ready||state.applicationMode!=='routing'||studyEditor.previewing||
+  if(!accountUser||!id||id===foreignStudyCaseId||!state.ready||state.applicationMode!=='routing'||studyEditor.previewing||
     state.assetRefresh||drag||preparationStatus()||preferenceMessage()||
     (!allowNew&&!accountStudies.has(id)&&!accountAutosave.has(id)))return false;
   const current=section(),segments=currentEntry().segments;
@@ -1983,7 +1987,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 window.addEventListener('online',()=>accountAutosave.flush());
 window.addEventListener('beforeunload',event=>{if(accountAutosave.pending()){event.preventDefault();event.returnValue='';}});
 function currentStudySnapshot(){
-  if(!state.ready||state.applicationMode!=='routing'||studyEditor.previewing||state.assetRefresh)return null;
+  if(!state.ready||state.c?.id===foreignStudyCaseId||state.applicationMode!=='routing'||studyEditor.previewing||state.assetRefresh)return null;
   const center=map.getCenter(),saved=openedAccountStudy?.caseId===state.c.id?openedAccountStudy:null;
   return {id:saved?.id,updated:saved?.updated,caseId:state.c.id,name:saved?.name||state.c.title,
     snapshot:{entry:structuredClone(currentEntry()),routing:structuredClone(state.review.routing),
@@ -2087,6 +2091,17 @@ $('delete').onclick = () => { const route=alternative();if(!route)return;checkpo
 $('route-name').oninput = e => { const route=alternative();if(!route)return;route.name=e.target.value;const model=comparisonModel()?.routes.find(r=>r.id===route.id);if(model)model.name=route.name;save();renderStudyComparison();const row=$('route-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=route.name||'Untitled alternative'; };
 $('route-notes').oninput = e => { if(!state.ready)return;const route=alternative()||section();if(route){route.notes=e.target.value;const model=comparisonModel()?.routes.find(r=>r.id===route.id);if(model)model.notes=route.notes;}else currentEntry().recordedNotes=e.target.value;save(); };
 $('export-review').onclick = () => showExport('terrain-route-review.json',JSON.stringify(state.review,null,2),'application/json');
+$('save-drawn-gpx').onclick=async()=>{
+  const button=$('save-drawn-gpx'),route=alternative();
+  if(button.disabled||!accountUser||!route||route.points.length<2||state.c?.id===foreignStudyCaseId)return;
+  button.disabled=true;
+  try{
+    const gpx=routeGpx(route,state.data.sample,'Drawn in QTopo; not a validated walking track.');
+    await accountWrite('library/save',{kind:'route',name:route.name||'Drawn route',notes:route.notes||'',gpx});
+    notice('Drawing saved as a GPX snapshot. Find it in Account → Projects.',false,true);
+  }catch(error){notice(error.message,true,true);}
+  finally{button.disabled=false;}
+};
 $('export-gpx').onclick = () => { try { showExport(`${state.c.id}-alternative.gpx`,routeGpx(alternative(),state.data.sample,`Drawn alternative; elevations sampled from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`),'application/gpx+xml'); } catch(error){notice(error.message,true,true);} };
 const routingHelpDialog=$('routing-help');
 const routingHelp=attachRoutingHelp({dialog:routingHelpDialog,button:$('routing-help-open'),hasOtherDialog:()=>!!document.querySelector('dialog[open]:not(#routing-help)')});
@@ -2290,12 +2305,16 @@ async function start() {
   }
   const savedStudyId=initialParams.get('savedStudy');
   if(savedStudyId&&state.applicationMode==='routing'){
-    const response=await fetch('/api/account/studies/'+encodeURIComponent(savedStudyId),{cache:'no-store'});
+    const owner=initialParams.get('studyOwner'), foreign=owner&&owner!==accountUser;
+    const endpoint=foreign?'/api/account/admin/studies/'+encodeURIComponent(owner):'/api/account/studies';
+    const response=await fetch(endpoint+'/'+encodeURIComponent(savedStudyId),{cache:'no-store'});
     const result=await response.json();
     const item=result.item,c=state.manifest.cases.find(c=>c.id===item?.caseId);
-    if(!response.ok||!c)throw new Error(result.error||'Saved study could not be opened.');
+    if(!response.ok||!c)throw new Error(result.error||'Saved study could not be opened. Prepare its terrain from Account first.');
     const candidate={...state.review,routing:item.snapshot.routing,cases:{...state.review.cases,[c.id]:item.snapshot.entry}};
-    state.review=validateReview(candidate,state.manifest);openedAccountStudy=item;accountStudies.set(c.id,item);state.newStudyFromMap=false;
+    state.review=validateReview(candidate,state.manifest);openedAccountStudy=item;state.newStudyFromMap=false;
+    if(foreign)foreignStudyCaseId=c.id;
+    else accountStudies.set(c.id,item);
   }
   $('export-review').disabled=false;
   $('open-import').disabled=false;
@@ -2318,7 +2337,9 @@ async function start() {
   showRoutingHeatmap();
   renderCaseOptions();
   const initialMap=await initialMapStyle;
-  const initialStudy=initialRoutingStudy(visibleCases(),{
+  const linkedCase=initialParams.get('openCase');
+  if(linkedCase&&studySession?.admin&&state.manifest.studyPicker&&!state.manifest.studyPicker.ownCaseIds.includes(linkedCase)&&!state.manifest.studyPicker.demoCaseIds.includes(linkedCase))foreignStudyCaseId=linkedCase;
+  const initialStudy=(state.applicationMode==='routing'&&linkedCase?visibleCases().find(c=>c.id===linkedCase):null)||initialRoutingStudy(visibleCases(),{
     mode:state.applicationMode,newStudy:state.newStudyFromMap,integrated:!!state.manifest.application?.qtopo,savedCaseId:openedAccountStudy?.caseId,
     preferredId:preferredRoutingStudyId(),
   });
@@ -2326,7 +2347,7 @@ async function start() {
   state.initialCamera=initialCamera;
   const savedCamera=openedAccountStudy?.snapshot?.view?.camera;
   if(savedCamera)state.initialCamera={center:savedCamera.slice(0,2),zoom:savedCamera[2],bearing:savedCamera[3],pitch:savedCamera[4]};
-  const activeCacheStudy=()=>state.applicationMode==='routing'&&!studyEditor.previewing?state.c?.id:null;
+  const activeCacheStudy=()=>state.applicationMode==='routing'&&!studyEditor.previewing&&state.c?.id!==foreignStudyCaseId?state.c?.id:null;
   studyCacheTracker=createStudyCacheTracker({getStudy:()=>activeCacheStudy()?{id:activeCacheStudy(),bounds:state.c.bounds}:null});
   map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:initialMap?.style||{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center,zoom:initialStudy?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
   map.on('remove',()=>studyCacheTracker.dispose());
@@ -2504,7 +2525,11 @@ async function start() {
   save();if(first)$('case-select').value=first.id;
   // Study creation is independent of the previous study's large DEM download.
   await Promise.all([first?selectCase(first.id,{preserveCamera:!!state.initialCamera}):initialMap?null:showEmptyStudy(),studyEditor.start()]);
-  if(state.applicationMode!=='map'&&(state.newStudyFromMap||!state.manifest.cases.length))await studyEditor.open();
+  if(state.applicationMode!=='map'&&(state.newStudyFromMap||!state.manifest.cases.length)&&!first)await studyEditor.open();
+  if(state.applicationMode==='map'&&initialParams.has('viewRoute')){
+    try{await savedPlaces.openRouteLink(initialParams.get('viewRoute'),initialParams.get('route'),initialParams.get('owner'));}
+    catch(error){notice(error.message,true);}
+  }
   syncApplicationControls();
   routingHelp.enter(state.applicationMode);
   if(state.newStudyFromMap&&studyEditor.active){const url=new URL(location.href);url.searchParams.delete('new');history.replaceState(null,'',url.pathname+url.search+url.hash);}

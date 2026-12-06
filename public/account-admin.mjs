@@ -38,10 +38,12 @@ async function request(action = '', body) {
   if (!resp.ok) throw new Error(data.error || 'Could not update accounts.');
   return data;
 }
-function row(primary, description, actions) {
+function row(primary, description, actions, href) {
   const item = element('li', '', 'account-row');
   const label = element('div', '', 'account-person');
-  label.append(element('strong', primary), element('small', description));
+  const title=element(href?'a':'strong',primary);
+  if(href)title.href=href;
+  label.append(title,element('small',description));
   const controls = element('div', '', 'account-actions');
   for (const [name, fn, style] of actions) {
     const button = element('button', name, style);
@@ -76,7 +78,7 @@ async function refreshDemoStorage(valid){
     const data=await request('demo-storage');
     if(!valid())return;
     summary.textContent=storageSize(data.usedBytes)+' protected cache across demos. Shared files count once in this total.';
-    render('demo-storage',data.items.map(demo=>row(demo.title,storageSize(demo.bytes)+' protected cache · '+storageSize(demo.preparedBytes)+' current prepared data',[])),'No prepared demo routes.');
+    render('demo-storage',data.items.map(demo=>row(demo.title,storageSize(demo.bytes)+' protected cache · '+storageSize(demo.preparedBytes)+' current prepared data',[],'/routing/?openCase='+encodeURIComponent(demo.id))),'No prepared demo routes.');
   }catch{
     if(!valid())return;
     summary.textContent='Could not load demo route storage.';
@@ -243,6 +245,14 @@ function deleteRouteSnapshot(username,item){
   if(!window.confirm('Permanently delete the GPX snapshot “'+item.name+'” from '+username+'’s account? Any routing study or published demo copy stays.'))return;
   change('library-delete-route',{username,id:item.id,expectedUpdated:item.updated,confirm:true},'GPX snapshot deleted.');
 }
+function adminStudyLink(username,study){
+  const owner=encodeURIComponent(username);
+  const id=encodeURIComponent(study.id||'');
+  if(study.id&&(study.routingReady||study.state===undefined))return '/routing/?savedStudy='+id+'&studyOwner='+owner;
+  if(study.id&&study.hasGpx)return '/?viewRoute=study&route='+id+'&owner='+owner;
+  if(study.routingReady)return '/routing/?openCase='+encodeURIComponent(study.caseId);
+  return null;
+}
 function renderAdminStudies(username,storage){
   clearTimeout(studyPoll);
   document.querySelector('#admin-user-study-summary').textContent=username
@@ -252,7 +262,7 @@ function renderAdminStudies(username,storage){
       ...((study.state==='released'||(study.state==='error'&&!study.routingReady))?[['Prepare terrain',()=>changeStudy(username,study,'rebuild')]]:
         study.id&&(study.routingReady||study.state===undefined)&&study.state!=='running'?[['Release cache',()=>changeStudy(username,study,'release'),'secondary']]:[]),
       ['Delete study',()=>changeStudy(username,study,'delete'),'danger'],
-    ])),username?'No routing studies.':'Choose an account to see its routing studies.');
+    ],adminStudyLink(username,study))),username?'No routing studies.':'Choose an account to see its routing studies.');
   if(username&&storage.items.some(s=>s.state==='queued'||s.state==='running')){
     const current=generation;
     studyPoll=setTimeout(async()=>{
@@ -291,8 +301,8 @@ async function refreshLibrary(valid){
       if(p)location.assign('/?view='+[p[0],p[1],15,0,0].join(','));
     },'secondary']]),
     ['Copy to my Saved',()=>copyItem(username,item,false),'secondary'],
-  ])),username?'No standalone waypoints or GPX snapshots. Routing studies are listed separately.':'Choose an account to inspect its routes and waypoints.');
-  render('library-demos',demos.items.map(item=>row(item.name,'Public demo copy · '+time(item.updated),[['Unpublish',()=>removeDemo(item),'danger']])), 'No newly published demo copies.');
+  ],item.kind==='route'?'/?viewRoute=member&route='+encodeURIComponent(item.id)+'&owner='+encodeURIComponent(username):null)),username?'No standalone waypoints or GPX snapshots. Routing studies are listed separately.':'Choose an account to inspect its routes and waypoints.');
+  render('library-demos',demos.items.map(item=>row(item.name,'Public demo copy · '+time(item.updated),[['Unpublish',()=>removeDemo(item),'danger']],'/?viewRoute=demo&route='+encodeURIComponent(item.id))), 'No newly published demo copies.');
   render('library-log',log.items.map(entry=>row(entry.action,entry.actor+' → '+entry.username+' · '+time(entry.updated),[])),'No administrator changes recorded.');
 }
 libraryTools.addEventListener('toggle',()=>{if(libraryTools.open)run(refreshLibrary);else clearTimeout(studyPoll);});

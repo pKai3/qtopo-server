@@ -33,9 +33,11 @@ function row(study,user){
   const li=node('li','','account-row');
   const detail=node('div','','account-person');
   const prepared=study.routingReady===true||study.state===undefined;
-  if(study.id&&prepared){
-    const link=node('a',study.name);link.href='/routing/?savedStudy='+encodeURIComponent(study.id);detail.append(link);
-  }else detail.append(node('strong',study.name));
+  const href=study.id&&prepared?'/routing/?savedStudy='+encodeURIComponent(study.id)
+    :study.id&&study.hasGpx?'/?viewRoute=study&route='+encodeURIComponent(study.id)
+    :study.caseId&&study.routingReady?'/routing/?openCase='+encodeURIComponent(study.caseId):null;
+  if(href){const link=node('a',study.name);link.href=href;detail.append(link);}
+  else detail.append(node('strong',study.name));
   const state=study.state==='released'?'Terrain released':study.state==='queued'||study.state==='running'?'Preparing terrain':study.state==='error'?(study.message||'Terrain preparation failed'):'';
   detail.append(node('small',[size(study.bytes)+' protected cache',state].filter(Boolean).join(' · ')));
   const controls=node('div','','account-actions');

@@ -13,10 +13,10 @@ async function json(path='',body,base=endpoint,account=null){
 export function savedTrack(gpx){
   const xml=new DOMParser().parseFromString(gpx,'application/xml');
   if(xml.documentElement.localName!=='gpx'||xml.querySelector('parsererror'))throw new Error('This route could not be read.');
-  const segments=[...xml.getElementsByTagNameNS('*','trkseg')].map(segment=>
-    [...segment.getElementsByTagNameNS('*','trkpt')].map(pt=>{
+  const segments=[...xml.getElementsByTagNameNS('*','trkseg'),...xml.getElementsByTagNameNS('*','rte')].map(segment=>
+    [...segment.getElementsByTagNameNS('*',segment.localName==='rte'?'rtept':'trkpt')].map(pt=>{
       const lat=pt.getAttribute('lat'),lon=pt.getAttribute('lon');
-      return [lon==null?NaN:Number(lon),lat==null?NaN:Number(lat)];
+      return [lon?.trim()?Number(lon):NaN,lat?.trim()?Number(lat):NaN];
     })).filter(points=>points.length>=2);
   if(!segments.length||segments.some(points=>points.some(p=>!p.every(Number.isFinite)||Math.abs(p[0])>180||Math.abs(p[1])>=85.051129)))
     throw new Error('This route has invalid or missing coordinates.');
@@ -115,6 +115,20 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
       }
       map.fitBounds(bounds,{padding:60,maxZoom:16});
     }
+  }
+  async function openRouteLink(mode,id,owner){
+    if(!/^[0-9a-f-]{36}$/i.test(id||''))throw new Error('This route link is invalid.');
+    const segment='/'+encodeURIComponent(id), adminOwner=owner?'/'+encodeURIComponent(owner):'';
+    const record=mode==='demo'?await json(segment,undefined,'/api/account/demos')
+      :mode==='member'&&owner?await json(adminOwner+segment,undefined,'/api/account/admin/library')
+      :mode==='saved'?await json(segment)
+      :mode==='study'?await json(adminOwner+segment,undefined,owner?'/api/account/admin/study-route':'/api/account/study-route')
+      :null;
+    if(!record?.item?.gpx)throw new Error('This route has no saved GPX yet.');
+    route={id,...savedTrack(record.item.gpx)};
+    paint();$('saved-clear-route').hidden=false;
+    zoom(route.segments.flat());
+    onNotice('Showing '+record.item.name,false,4000);
   }
   function hideRoute(){route=null;paint();$('saved-clear-route').hidden=true;}
   async function act(fn){
@@ -256,7 +270,7 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
     const a=e.originalEvent;
     return !e.defaultPrevented&&canPick()&&!(a?.detail>1||(a?.button??0)!==0||a?.altKey||a?.metaKey||a?.ctrlKey||a?.shiftKey);
   }
-  return {justPicked:()=>performance.now()-pickedAt<600,editAt:e=>{
+  return {openRouteLink,justPicked:()=>performance.now()-pickedAt<600,editAt:e=>{
     if(!identity||!plainClick(e))return false;
     const layers=[sourceId+'-pins',sourceId+'-labels'].filter(id=>map.getLayer(id));
     if(!layers.length)return false;

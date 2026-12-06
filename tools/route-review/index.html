@@ -201,7 +201,7 @@
         <p id="stats-note" class="fine">Elevations sampled from the DEM every 5 m along the route. Ascent and descent are estimates.</p>
         <label class="eyebrow" for="route-notes">WHY THIS ROUTE?</label>
         <textarea id="route-notes" rows="4" maxlength="10000" disabled placeholder="Explain the spur, gully, climb or traverse that influenced your choice…"></textarea>
-        <div class="note-footer"><span id="save-state" role="status">Loading…</span><button id="export-gpx" class="text-button" disabled>Export GPX ↓</button></div>
+        <div class="note-footer"><span id="save-state" role="status">Loading…</span><button id="save-drawn-gpx" type="button" class="text-button" hidden>Save GPX</button><button id="export-gpx" class="text-button" disabled>Export GPX ↓</button></div>
       </details>
       <p class="storage-note">Sections, waypoints, notes and drawings stay in this browser. Export a review to keep a backup or share your choices. Proposed routes are recalculated from your selections.</p>
         </div>
@@ -373,6 +373,7 @@
     <p id="saved-status" class="fine" role="status"></p>
     <div class="dialog-actions"><span id="saved-private-controls" hidden><button type="button" id="saved-pick">Pick waypoint on map</button><button type="button" id="saved-current-route">Save study now</button></span><button type="button" id="saved-clear-route" hidden>Hide saved route</button></div>
     <div id="saved-private-lists" hidden><p class="fine">Other users cannot see your saved items. The site administrator can view and edit them.</p>
+    <p><a href="/account/#account-projects">Open project folders</a></p>
     <label class="compact-check"><input type="checkbox" id="saved-show-pins" checked> Show standalone waypoints on map</label>
     <form id="saved-edit" hidden>
       <h3 id="saved-edit-title"></h3>
