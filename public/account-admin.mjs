@@ -1,4 +1,5 @@
 import { refreshActiveStudyStorage } from './account-study-storage.mjs';
+import { MAX_PROJECT_IMPORT_BYTES } from './project-import.mjs';
 const panel = document.querySelector('#admin');
 const badge = document.querySelector('#admin-role-badge');
 const notice = document.querySelector('#admin-notice');
@@ -406,7 +407,7 @@ trackEdit.addEventListener('submit',event=>{
   event.preventDefault();
   if(!originalTrack)return;
   const {username,item}=originalTrack,file=trackEdit.elements.track.files[0];
-  if(!file||file.size>2*1024*1024){announce('Choose a GPX file below 2 MiB.',true);return;}
+  if(!file||file.size>MAX_PROJECT_IMPORT_BYTES){announce('Choose a GPX file up to 25 MB.',true);return;}
   if(!window.confirm('Replace the original saved track geometry for '+username+'? This does not change their route name or notes.'))return;
   run(async valid=>{
     const gpx=await file.text();

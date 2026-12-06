@@ -151,6 +151,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,
     studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,studyIdentity:req=>accountHttp?.studyIdentity(req),studyFolders:username=>accountHttp?.studyFolders(username),
     requireStudyAccount:!!accountHttp,setStudySources:(id,files,options)=>cachePins?.setStudySources(id,files,options)??true,
+    admitRawStudyBytes:(username,bytes)=>accountHttp?.admitRawStudyBytes(username,bytes)??true,
     maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,
     onStudyDeleted: id => {accountHttp?.removeStudy(id);cachePins?.release(id);storageChanged();},
     onStudyReleased: id => {cachePins?.clearStudy(id);storageChanged();}, onStorageChanged: storageChanged,

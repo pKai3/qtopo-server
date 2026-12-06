@@ -20,7 +20,7 @@ function hashFile(file) {
 }
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, studyIdentity=()=>null, studyFolders=()=>null, requireStudyAccount=false, onStudyDeleted = () => {}, onStudyReleased = () => {}, onStorageChanged = () => {}, setStudySources=()=>true }) {
+  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, studyIdentity=()=>null, studyFolders=()=>null, requireStudyAccount=false, onStudyDeleted = () => {}, onStudyReleased = () => {}, onStorageChanged = () => {}, setStudySources=()=>true, admitRawStudyBytes=()=>true }) {
   if(initializeEmpty) {
     fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
     const target=path.join(dataDir,'manifest.json');
@@ -74,6 +74,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   add('/startup-map-location.mjs',path.join(ROOT,'public'),'startup-map-location.mjs');
   add('/map-globe.mjs', path.join(ROOT, 'public'), 'map-globe.mjs');
   add('/study-cache.mjs', path.join(ROOT, 'public'), 'study-cache.mjs');
+  add('/project-import.mjs', path.join(ROOT, 'public'), 'project-import.mjs');
   for (const name of ['sha2.js', '_md.js', '_u64.js', 'utils.js']) add(`/vendor/hashes/${name}`, path.join(ROOT, 'node_modules/@noble/hashes'), name);
   for(const ext of ['json','png'])add('/backroadstatus-sprites@2x.'+ext,path.join(ROOT,'public'),'backroadstatus-sprites@2x.'+ext);
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
@@ -176,7 +177,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     for(const [key,value]of tileDatabases)if(key===id||key.startsWith(`${id}@`)){removed.add(value);tileDatabases.delete(key);}
     for(const value of removed)if(![...tileDatabases.values()].includes(value))value.db.close();
   }
-  const studies=studiesDir?createStudyJobs({studiesDir,studyCacheDir,onStorageChanged,basePack:dataRoot,workerScript,fetcherDir,maxRetainedBytes,minFreeBytes,runner:studyRunner,statfs:studyStatfs,initialCaseCount:manifest.cases.length,
+  const studies=studiesDir?createStudyJobs({studiesDir,studyCacheDir,onStorageChanged,admitRawStudyBytes,basePack:dataRoot,workerScript,fetcherDir,maxRetainedBytes,minFreeBytes,runner:studyRunner,statfs:studyStatfs,initialCaseCount:manifest.cases.length,
     initialCaseIds,
     getCaseSnapshot(id){const c=manifest.cases.find(c=>c.id===id);return c?{case:structuredClone(c),directory:caseDirectories.get(id)}:null;},
     onDelete(id) {unregisterStudy(id);onStudyDeleted(id);},
@@ -220,10 +221,11 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           if(match&&match[2]==='/draft'&&['GET','HEAD'].includes(req.method))return json(200,studies.draft(match[1]));
           if(req.method!=='POST')return json(405,{error:'Method not allowed'});
           if(req.headers.origin!==origin.origin)return json(403,{error:'Study changes require the same origin'});
-          const body=await readStudyBody(req);
-          if(body?.caseId&&!mayRead(body.caseId))return json(404,{error:'Study not found'});
           if(requireStudyAccount&&url.pathname==='/api/studies'&&!identity?.username)
             return json(401,{error:'Sign in to prepare a saved study. You can browse the map without an account.'});
+          const maxBytes=url.pathname==='/api/studies'?undefined:match?.[2]==='/revise'?25*1024**2:64*1024;
+          const body=await readStudyBody(req,{maxBytes});
+          if(body?.caseId&&!mayRead(body.caseId))return json(404,{error:'Study not found'});
           const target=match?.[1]||body?.caseId;
           if(target&&manifest.cases.some(c=>c.id===target&&c.publicDemo))return json(403,{error:'Public demo studies are read-only. Save a private copy before editing terrain.'});
           if(requireStudyAccount&&url.pathname!=='/api/studies'&&!identity?.admin){
@@ -350,6 +352,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       return studies.remove({caseId:id});
     },
     ownedStudies:username=>studies?.ownedStudies(username)??[],
+    rawStudyUsage:username=>studies?.rawStudyUsage(username)??{usedBytes:0,studies:[]},
     restoreStudySources:()=>studies?.restoreStudySources(),
     deleteOwnedStudy(id,username){return studies.ownerOf(id)===username?studies.remove({caseId:id}):Promise.reject(Object.assign(new Error('Saved study not found.'),{statusCode:404}));},
     releaseOwnedStudy(id,username){return studies.releaseCache(id,username);},

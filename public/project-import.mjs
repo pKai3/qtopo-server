@@ -1,7 +1,9 @@
 // Keep imports private and bounded. All supported inputs specify WGS84
 // coordinates; don't guess units or swap latitude and longitude.
-export const MAX_PROJECT_IMPORT_BYTES=2*1024*1024;
+export const MAX_PROJECT_IMPORT_BYTES=25_000_000;
+export const PROJECT_IMPORT_SIZE_ERROR='Choose a GPX, GeoJSON or CSV file up to 25 MB.';
 const MAX_POINTS=250, LAT_LIMIT=85.051129;
+const MAX_TRACK_POINTS=200_000;
 const clean=(value,limit)=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,limit):'';
 const num=value=>typeof value==='number'?value:typeof value==='string'&&/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(value.trim())?Number(value):NaN;
 const escapeXml=value=>String(value).replace(/[<>&"']/g,ch=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[ch]));
@@ -75,13 +77,16 @@ function parseGpx(text,name,parseXml){
     waypoint(output,[node.getAttribute('lon'),node.getAttribute('lat')],value(node,'name'),value(node,'desc')||value(node,'cmt'),'GPX waypoint '+(i+1));
   const segments=get(root,'trk').flatMap(track=>get(track,'trkseg').map(segment=>get(segment,'trkpt')));
   segments.push(...get(root,'rte').map(route=>get(route,'rtept')));
+  let trackPoints=0;
   const track=segments.flatMap((nodes,index)=>{
     // A standalone point is never treated as a route.
     if(nodes.length<2)return [];
+    trackPoints+=nodes.length;
+    if(trackPoints>MAX_TRACK_POINTS)throw new Error('Import up to 200,000 GPX track points. Split this file and try again.');
     return ['<trkseg>'+nodes.map(node=>{
       const [lon,lat]=point(node.getAttribute('lon'),node.getAttribute('lat'),'GPX track segment '+(index+1));
       const ele=num(value(node,'ele'));
-      return '<trkpt lat="'+lat+'" lon="'+lon+'">'+(Number.isFinite(ele)?'<ele>'+ele+'</ele>':'')+'</trkpt>';
+      return '<trkpt lat="'+lat+'" lon="'+lon+'"'+(Number.isFinite(ele)?'><ele>'+ele+'</ele></trkpt>':'/>');
     }).join('')+'</trkseg>'];
   });
   if(track.length){
@@ -93,7 +98,7 @@ function parseGpx(text,name,parseXml){
   return output;
 }
 export function parseProjectImport(input,filename='',parseXml=text=>new DOMParser().parseFromString(text,'application/xml')){
-  if(typeof input!=='string'||new TextEncoder().encode(input).byteLength>MAX_PROJECT_IMPORT_BYTES)throw new Error('Choose a GPX, GeoJSON, or CSV file up to 2 MiB.');
+  if(typeof input!=='string'||input.length>MAX_PROJECT_IMPORT_BYTES||new TextEncoder().encode(input).byteLength>MAX_PROJECT_IMPORT_BYTES)throw new Error(PROJECT_IMPORT_SIZE_ERROR);
   const text=input.replace(/^\ufeff/,'').trim(),name=clean(filename.replace(/\.(gpx|geojson|json|csv)$/i,''),120)||'Imported route';
   const format=filename.toLowerCase().split('.').pop(),first=text[0];
   const items=format==='gpx'||first==='<'?parseGpx(text,name,parseXml)

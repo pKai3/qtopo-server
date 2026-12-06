@@ -1,6 +1,6 @@
 import {notifyProjectNavigation,PROJECT_CHANGED} from './account-nav.mjs';
 import { refreshActiveStudyStorage } from './account-study-storage.mjs';
-import { MAX_PROJECT_IMPORT_BYTES, parseProjectImport, saveProjectImport } from './project-import.mjs';
+import { MAX_PROJECT_IMPORT_BYTES, PROJECT_IMPORT_SIZE_ERROR, parseProjectImport, saveProjectImport } from './project-import.mjs';
 
 const root=globalThis.document?.querySelector('#account-projects');
 const api='/api/account/projects';
@@ -370,11 +370,11 @@ function setup(){
   const importHint=el('p',null,'project-hint');
   const importForm=formRow(),file=el('input');
   file.type='file';file.accept='.gpx,.geojson,.json,.csv,application/gpx+xml,application/geo+json,text/csv';file.required=true;
-  importForm.append(label('GPX, GeoJSON or CSV (up to 2 MiB)',file),button('Import',{type:'submit',className:'secondary'}));
+  importForm.append(label('GPX, GeoJSON or CSV (up to 25 MB)',file),button('Import',{type:'submit',className:'secondary'}));
   importForm.onsubmit=event=>{
     event.preventDefault();
     const picked=file.files[0],target=selected()?.id;
-    if(!picked||!picked.size||picked.size>MAX_PROJECT_IMPORT_BYTES)return say('Choose a GPX, GeoJSON or CSV file up to 2 MiB.',true);
+    if(!picked||!picked.size||picked.size>MAX_PROJECT_IMPORT_BYTES)return say(PROJECT_IMPORT_SIZE_ERROR,true);
     action(async(account,valid)=>{
       const text=await picked.text();
       if(!valid())return;

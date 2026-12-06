@@ -3,6 +3,7 @@ import { editDraft, draftLabel, draftRequest } from './study-draft.mjs';
 import { recordingParts } from './core.mjs';
 import { automaticStudyBounds, includeRouteInBounds, validateStudyBounds, studyBoundsSize } from './study-bounds.mjs';
 import { studyElevationPlan } from './study-elevation.mjs';
+import {MAX_GPX_IMPORT_BYTES,GPX_IMPORT_SIZE_ERROR} from './study-gpx.mjs';
 
 // A direct account-study link is intentional. Last-used or first-study
 // fallback is limited to the standalone terrain review.
@@ -468,7 +469,7 @@ export function createStudyEditor({onReady,confirmDelete=message=>window.confirm
     if(file&&!$('study-title').value)$('study-title').value=file.name.replace(/\.gpx$/i,'').replaceAll('_',' ');
     try{
       if(file){
-        if(file.size>24*1024**2)throw new Error('GPX files can be up to 24 MiB');
+        if(file.size>MAX_GPX_IMPORT_BYTES)throw new Error(GPX_IMPORT_SIZE_ERROR);
         const text=await file.text();if(revision!==gpxRevision||!active)return;
         const xml=new DOMParser().parseFromString(text,'application/xml');
         if(xml.querySelector('parsererror')||xml.documentElement.localName!=='gpx'||/<!DOCTYPE|<!ENTITY/i.test(text))throw new Error('Invalid GPX file');
@@ -559,7 +560,7 @@ export function createStudyEditor({onReady,confirmDelete=message=>window.confirm
         await close({job:created.job||created});$('study-jobs').open=true;await refresh();return;
       } else if(isRecording()) {
         const file=$('study-gpx').files[0];if(!file)throw new Error('Choose a GPX file');
-        if(file.size>24*1024**2)throw new Error('GPX files can be up to 24 MiB');
+        if(file.size>MAX_GPX_IMPORT_BYTES)throw new Error(GPX_IMPORT_SIZE_ERROR);
         report('Reading GPX recording…');body.gpx=await file.text();if(!current())return;
         report('Sending recording and checking available storage…');
       } else Object.assign(body,draftRequest(points));

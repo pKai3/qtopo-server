@@ -1,4 +1,5 @@
 import {COMPARISON_GPX_MAX_BYTES, comparisonImportFeatures, parseComparisonGpx, planComparisonImport} from './comparison-gpx.mjs';
+import {GPX_IMPORT_SIZE_ERROR} from './study-gpx.mjs';
 
 const sourceId = 'qtopo-comparison-import-preview';
 const layers = [
@@ -169,7 +170,7 @@ export function attachComparisonImport({map,getStudy,prepareBounds,addImported,o
     forgetPreview();
     if (!file) {message('');return;}
     try {
-      if (file.size > COMPARISON_GPX_MAX_BYTES) throw new Error('GPX files can be up to 24 MiB.');
+      if (file.size > COMPARISON_GPX_MAX_BYTES) throw new Error(GPX_IMPORT_SIZE_ERROR);
       message('Reading GPX…');
       const parsed = parseComparisonGpx(await file.text());
       if (!dialog.open || revision !== readRevision) return;

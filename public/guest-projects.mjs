@@ -1,3 +1,5 @@
+import {MAX_PROJECT_IMPORT_BYTES} from './project-import.mjs';
+
 export const GUEST_CACHE_BYTES=1024**3;
 export const GUEST_TERRAIN_CACHE_BYTES=256*1024**2;
 // The processed routing overlay owns a separate cache of up to 32 MiB.
@@ -101,10 +103,10 @@ export function createGuestProjectsStore({
       data={point:[...body.point]};
     }else{
       const gpx=body.gpx??existing?.gpx;
-      if(typeof gpx!=='string'||!gpx||gpx.length>2*1024**2||/<!\s*(?:DOCTYPE|ENTITY)/i.test(gpx))
-        throw new Error('Choose a valid GPX track no larger than 2 MiB.');
+      if(typeof gpx!=='string'||!gpx||gpx.length>MAX_PROJECT_IMPORT_BYTES||/<!\s*(?:DOCTYPE|ENTITY)/i.test(gpx))
+        throw new Error('Choose a valid GPX track no larger than 25 MB.');
       bytes=encoder.encode(gpx).byteLength;
-      if(bytes>2*1024**2)throw new Error('Choose a valid GPX track no larger than 2 MiB.');
+      if(bytes>MAX_PROJECT_IMPORT_BYTES)throw new Error('Choose a valid GPX track no larger than 25 MB.');
       if(gpx!==existing?.gpx)validateTrack(gpx);
       bytes*=2; // JavaScript can store two bytes per UTF-16 code unit.
       data={gpx};

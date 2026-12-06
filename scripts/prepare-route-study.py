@@ -50,6 +50,8 @@ MIB = 1024**2
 MAX_DOWNLOAD = terrain.LIMITS['maxDownloadBytes']
 MIN_FREE = 5 * 1024**3
 MAX_RETAINED = 20 * 1024**3
+# The upload API limits new files to decimal 25 MB. Keep the historical
+# reader bound for rebuilding and resizing previously stored recordings.
 MAX_GPX_BYTES = 25 * MIB
 CHUNK_SIDE = 512
 CHUNK_ATTEMPTS = 20
