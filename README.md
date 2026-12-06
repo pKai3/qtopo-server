@@ -961,5 +961,6 @@ The **Map source** selector adds a Victoria vector preview. Tasmania and South A
 server reads the necessary portions of the source GeoTIFFs and caches the
 rendered tiles. It displays from zoom 8 and overzooms the z12 shade at higher
 zooms. Areas outside the public product are transparent, not filled from
-another DEM. The copy menu can export this shade with a vector basemap.
+another DEM. It is not offered in the Hillshade selector; existing map URLs
+and the vector basemap copy option still work.
 The layer does not change the DEM used by routing or 3D terrain.
