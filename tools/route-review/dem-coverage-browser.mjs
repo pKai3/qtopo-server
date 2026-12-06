@@ -4,9 +4,8 @@ import {reviewPath} from './urls.mjs';
 const OVERLAY='dem-coverage-browser';
 const MAX_LATITUDE=85.051128;
 const VIEW_PROVIDERS=studyCoverageLayers([-180,-85,180,85],'mapterhorn');
-const MAX_CACHED_VIEWS=12;
+const MAX_CACHED_VIEWS=32;
 const REQUEST_VIEW_SCALE=1.5;
-const covers=(a,b)=>a[0]<=b[0]&&a[1]<=b[1]&&a[2]>=b[2]&&a[3]>=b[3];
 const empty=()=>({type:'FeatureCollection',features:[]});
 const roundOut=(value,fn)=>fn(value*1e5)/1e5;
 const intersects=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
@@ -23,6 +22,17 @@ export function coverageViewportWindows(bounds,provider,scale=1) {
   return ranges.map(([left,right])=>[Math.max(-180,roundOut(left,Math.floor)),south,Math.min(180,roundOut(right,Math.ceil)),north])
     .filter(b=>b[0]<b[2]&&intersects(b,provider.bounds))
     .map(b=>b.map((value,index)=>provider.id==='mapterhorn'?value:index<2?Math.max(value,provider.bounds[index]):Math.min(value,provider.bounds[index])));
+}
+
+export function uncoveredCoverageWindows(windows,cached){
+  // Subtract known rectangles, not their terrain polygons: a successful
+  // empty footprint response also tells us about the entire requested area.
+  return cached.reduce((remaining,clip)=>remaining.flatMap(box=>{
+    if(!intersects(box,clip))return [box];
+    const [w,s,e,n]=box,lo=Math.max(w,clip[0]),hi=Math.min(e,clip[2]);
+    return [[w,s,lo,n],[hi,s,e,n],[lo,s,hi,Math.max(s,clip[1])],[lo,Math.min(n,clip[3]),hi,n]]
+      .filter(b=>b[0]<b[2]&&b[1]<b[3]);
+  }),windows);
 }
 
 export function coverageLegendRows(results) {
@@ -65,18 +75,27 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     }));
   }
   function applyView(view){
-    data=view.data;
-    updateDisplay();
+    if(data.features.length!==view.data.features.length||data.features.some((feature,index)=>feature!==view.data.features[index])){
+      data=view.data;
+      updateDisplay();
+    }
     setLegend(view.rows);
     status.textContent=view.label;
   }
-  function cachedCandidate(provider,windows,overview){
-    const candidates=[...cachedViews.values()].reverse().filter(view=>view.provider===provider);
-    // A previously fetched window can serve a more closely zoomed view.
-    // Do not substitute detailed coverage for a requested overview or vice versa.
-    const complete=candidates.find(view=>view.overview===overview&&windows.every(w=>view.windows.some(c=>covers(c,w)))&&view.expires>Date.now());
-    const fallback=candidates.find(view=>view.data.features.length&&view.windows.some(c=>windows.some(w=>intersects(c,w))));
-    return {complete,fallback};
+  function overlappingViews(provider,windows,overview){
+    return [...cachedViews.values()].filter(view=>view.provider===provider&&view.overview===overview
+      &&view.windows.some(c=>windows.some(w=>intersects(c,w))));
+  }
+  function composite(views){
+    const features=views.flatMap(view=>view.data.features);
+    const {label}=views.at(-1);
+    return {data:{type:'FeatureCollection',features},rows:coverageLegendRows(views.map(view=>({sources:view.rows}))),
+      label:features.length&&label==='No published footprints in this view.'?'Published source footprints.':label};
+  }
+  function saveView(view){
+    cachedViews.delete(view.key);
+    if(cachedViews.size>=MAX_CACHED_VIEWS)cachedViews.delete(cachedViews.keys().next().value);
+    cachedViews.set(view.key,view);
   }
   function sync({force=false}={}) {
     if(disposed)return;
@@ -108,44 +127,59 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       status.textContent='This provider does not cover the area in view.';
       return;
     }
-    const exact=cachedViews.get(key);
-    const {complete,fallback}=cachedCandidate(next,overview?windows:visibleWindows,overview);
-    const hit=exact?.expires>Date.now()?exact:complete;
-    if(hit&&!force){
-      cachedViews.delete(hit.key);cachedViews.set(hit.key,hit);
-      applyView(hit);
+    const views=overlappingViews(next,windows,overview);
+    let usable=views.filter(view=>view.expires>Date.now());
+    const known=()=>usable.flatMap(view=>view.windows);
+    const complete=uncoveredCoverageWindows(overview?windows:visibleWindows,known()).length===0;
+    if(usable.length)applyView(composite(usable));
+    else {
+      const previous=views.at(-1)||overlappingViews(next,windows,!overview).at(-1);
+      if(previous)applyView(previous);
+    }
+    if(complete&&!force){
+      for(const view of usable)saveView(view);
       return;
     }
-    if(exact||fallback)applyView(exact||fallback);
-    status.textContent=data.features.length?'Updating coverage…':'Checking coverage…';
+    let requests=uncoveredCoverageWindows(windows,known());
+    // If a user forces a refresh, or a heavily fragmented view would
+    // require many tiny requests, replace those pieces with one query.
+    const replace=force||requests.length>6;
+    if(replace)requests=windows;
+    status.textContent=data.features.length?'Loading new coverage…':'Checking coverage…';
     controller=new AbortController();
     const {signal}=controller;
     timer=setTimeout(async()=>{
-      try{
-        const results=await Promise.all(windows.map(async bounds=>{
-          const isMapterhorn=next==='mapterhorn';
-          const query=new URLSearchParams({bounds:bounds.join(','),...(isMapterhorn?{map:'1'}:{provider:next,...(overview?{overview:'1'}:{})})});
-          const path=isMapterhorn?'mapterhorn-coverage':'regional-coverage';
-          return fetchCoverageJSON(reviewPath('/api/terrain/'+path)+'?'+query,{signal,fetchImpl,onRetry:()=>{
-            if(!signal.aborted)status.textContent=data.features.length?'Retrying coverage… Showing the previous view.':'Retrying coverage…';
+      let failed;
+      const load=async bounds=>{
+        const isMapterhorn=next==='mapterhorn';
+        const query=new URLSearchParams({bounds:bounds.join(','),...(isMapterhorn?{map:'1'}:{provider:next,...(overview?{overview:'1'}:{})})});
+        const path=isMapterhorn?'mapterhorn-coverage':'regional-coverage';
+        try{
+          const result=await fetchCoverageJSON(reviewPath('/api/terrain/'+path)+'?'+query,{signal,fetchImpl,onRetry:()=>{
+            if(!signal.aborted)status.textContent=data.features.length?'Retrying coverage… Showing loaded areas.':'Retrying coverage…';
           }});
-        }));
-        if(signal.aborted)return;
-        const features=results.flatMap(result=>result.map?.features||[]);
-        const stale=results.some(result=>result.stale);
-        const label=!features.length?'No published footprints in this view.':overview?(stale?'Showing cached survey footprints.':'Survey footprint overview. Zoom in for detail.'):results.some(result=>result.coarseFootprint)?'Approximate catalogue extent.':'Published source footprints.';
-        const view={key,provider:next,overview,windows,label,rows:coverageLegendRows(results),
-          data:{type:'FeatureCollection',features},
-          expires:Date.now()+(stale?0:overview?6*60:30)*60*1000};
-        cachedViews.delete(key);
-        if(cachedViews.size>=MAX_CACHED_VIEWS)cachedViews.delete(cachedViews.keys().next().value);
-        cachedViews.set(key,view);
-        applyView(view);
-      }catch(error){
-        if(signal.aborted)return;
-        // A failed detail request should not erase the last successful view.
-        status.textContent=data.features.length?'Coverage refresh failed. Showing the previous view.':
-          /zoom in|reduce the study area/i.test(error.message)?'Zoom in to see coverage.':'Coverage unavailable. Try again or open the provider map.';
+          if(signal.aborted)return;
+          const features=result.map?.features||[];
+          const label=!features.length?'No published footprints in this view.':overview?(result.stale?'Showing cached survey footprints.':'Survey footprint overview. Zoom in for detail.'):result.coarseFootprint?'Approximate catalogue extent.':'Published source footprints.';
+          const view={key:JSON.stringify([next,overview,bounds]),provider:next,overview,windows:[bounds],label,rows:coverageLegendRows([result]),
+            data:{type:'FeatureCollection',features},expires:Date.now()+(result.stale?0:overview?6*60:30)*60*1000};
+          if(replace){
+            const replaced=overlappingViews(next,[bounds],overview);
+            for(const old of replaced)cachedViews.delete(old.key);
+            usable=usable.filter(old=>!replaced.includes(old));
+          }
+          saveView(view);
+          usable.push(view);
+          applyView(composite(usable));
+        }catch(error){if(!signal.aborted)failed=error;}
+      };
+      // Stream successful pieces as they arrive, without flooding a provider
+      // with concurrent requests after a fast drag across the map.
+      for(let start=0;start<requests.length&&!signal.aborted;start+=2)await Promise.all(requests.slice(start,start+2).map(load));
+      if(signal.aborted)return;
+      if(failed){
+        status.textContent=data.features.length?'Some coverage could not be refreshed. Showing loaded areas.':
+          /zoom in|reduce the study area/i.test(failed.message)?'Zoom in to see coverage.':'Coverage unavailable. Try again or open the provider map.';
         retry.hidden=false;
       }
     },200);
