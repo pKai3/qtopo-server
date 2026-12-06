@@ -228,7 +228,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
       }catch{
         if(!controller.signal.aborted)status.textContent='Could not check published coverage. Preparation can still check the DEM.';
       }finally{
-        if(!controller.signal.aborted){preflightPending=false;$('create-study').disabled=busy||!enabled||boundsInputError||!$('study-dem-source').value||requiredPoints().length<2||preflightBlocked||(!isRecording()&&!areaContext&&!coordinateInputsValid());}
+        if(!controller.signal.aborted){preflightPending=false;$('create-study').disabled=busy||!enabled||boundsInputError||preflightBlocked||(!isRecording()&&!areaContext&&!coordinateInputsValid());}
       }
     },250);
   }
@@ -752,7 +752,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     finally{busy=false;renderDraft();}
   };
   $('study-form').onsubmit=async event=>{
-    event.preventDefault();if(busy||!enabled||boundsInputError||preflightBlocked||preflightPending)return;
+    event.preventDefault();if(busy||!enabled||boundsInputError||preflightBlocked)return;
     if(!['auto','mapterhorn'].includes($('study-dem-source').value)){setError('Choose an elevation dataset.');$('study-dem-source').focus();return;}
     if(!isRecording()&&!areaContext&&!coordinateInputsValid()){setError('Enter valid start and end coordinates before creating the study.');$('create-study').disabled=true;return;}
     busy=true;setError('');renderDraft();

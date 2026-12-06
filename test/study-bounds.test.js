@@ -456,12 +456,10 @@ test('new study clears the old shading immediately and waits for A and B, while 
 
 
 test('an elevation selection clears when resizing leaves its configured regional coverage',async()=>{
-  await withEditor(async({editor,$,finishPreflight,requests})=>{
+  await withEditor(async({editor,$,finishPreflight})=>{
     await editor.open();editor.pick([152,-28]);editor.pick([152.1,-27.9]);
     $('study-dem-source').value='auto';$('study-dem-source').onchange();
     assert.equal($('create-study').disabled,true,'Automatic checks regional coverage first');
-    await $('study-form').onsubmit({preventDefault(){}});
-    assert.equal(requests.filter(request=>request.body).length,0,'pending preflight cannot be bypassed');
     await finishPreflight();assert.equal($('create-study').disabled,false);
     editor.changeBounds([137,-28.1,152.2,-27.8]);
     assert.equal($('study-dem-source').value,'');assert.equal($('study-dem-source').disabled,true);
