@@ -406,18 +406,19 @@ test('deleting a case ends its differently named pending coverage job and report
   });
 });
 
-test('confirmed deletion does not wait for a slow library refresh',async()=>{
-  let refreshed=0,finishLibrary,hasBlocked;
+test('confirmed deletion completes while the library refresh is still blocked',async()=>{
+  let refreshed=0,finishLibrary,announceRefresh;
+  const started=new Promise(resolve=>announceRefresh=resolve);
   await deletionEditor(async({editor,deleted})=>{
     const notified=editor.deleteCase('case-a','Selected');
     try{
+      await started;
       assert.equal(await Promise.race([notified.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]),true);
       assert.deepEqual(deleted,['case-a']);
-      assert.equal(hasBlocked,true);
     }finally{finishLibrary?.();}
     await editor.start();
   },{onLibraryChange:async()=>{
-    if(++refreshed>1&&!hasBlocked){hasBlocked=true;await new Promise(resolve=>finishLibrary=resolve);}
+    if(++refreshed===2)await new Promise(resolve=>{finishLibrary=resolve;announceRefresh();});
   }});
 });
 
