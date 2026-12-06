@@ -23,7 +23,7 @@ export function draftRequest(points) {
 }
 import { isEndpointCase, sectionEndpoints, recordingParts } from './core.mjs';
 import {previewWaypointMove,waypointPositionChanged} from './waypoints.mjs';
-import {routeEnvelope} from './study-bounds.mjs';
+import {displayedStudyBounds,routeEnvelope} from './study-bounds.mjs';
 
 
 // An area edit carries the existing route selections to the coverage API.
@@ -45,7 +45,7 @@ export function studyAreaDraft(c,sections,recording) {
       segments.push({start:section.start,end:section.end,waypoints,...(section.endpoints?{endpoints:structuredClone(section.endpoints)}:{})});
     }
   }
-  return {caseId:c.id,title:c.title,points:parts.flat(),parts,requiredPoints,bounds:[...(c.requestedBounds||c.bounds)],
+  return {caseId:c.id,title:c.title,points:parts.flat(),parts,requiredPoints,bounds:[...displayedStudyBounds(c)],
     demSource:c.demSource||(c.source?.id==='mapterhorn'?'mapterhorn':'auto'),
     sourceId:c.source?.id,nativeSpacingMetres:c.source?.nativeSpacingMetres||null,request:{caseId:c.id,segments,marginMetres:500}};
 }
@@ -56,18 +56,21 @@ export function studyAreaDraft(c,sections,recording) {
 export function editableStudyArea(c,sections,recording,activeSectionId,apply) {
   const index=sections.findIndex(s=>s.id===activeSectionId),active=sections[index],edited=new Map();
   const base=studyAreaDraft(c,sections,recording);
-  if(!active?.waypoints.length)return base;
+  if(!active)return base;
+  let endpoints=null;
   const savedSegments=base.request.segments;
   const recorded=!isEndpointCase(c);
   // Long GPX recordings can have hundreds of thousands of positions. Keep
   // their linework stable and use the equivalent fixed envelope for live bounds.
-  const fixed=recorded?routeEnvelope(studyAreaDraft(c,sections.map(s=>s===active?{...s,waypoints:[]}:s),recording).requiredPoints):null;
+  const fixed=recorded?routeEnvelope(studyAreaDraft(c,sections.map(s=>s===active?{...s,waypoints:[],endpoints:undefined}:s),recording).requiredPoints):null;
+  const originalEnds=sectionEndpoints(c,active,recording);
   const describe=()=>{
     const waypoints=active.waypoints.map(w=>edited.get(w.id)||w);
-    const draft=recorded?{...base,requiredPoints:[fixed.slice(0,2),fixed.slice(2,4),...waypoints.map(w=>w.point)],
-      request:{...base.request,segments:savedSegments.map((s,i)=>i===index?{...s,waypoints:waypoints.map(w=>w.point.slice(0,2))}:s)}}
-      :studyAreaDraft(c,sections.map(s=>s===active?{...s,waypoints}:s),recording);
-    return {...draft,waypoints,savedSegments,moveWaypoint,applyWaypoints};
+    const shownEnds=endpoints||originalEnds;
+    const draft=recorded?{...base,requiredPoints:[fixed.slice(0,2),fixed.slice(2,4),...Object.values(shownEnds),...waypoints.map(w=>w.point)],
+      request:{...base.request,segments:savedSegments.map((s,i)=>i===index?{...s,...(endpoints?{endpoints}:{}),waypoints:waypoints.map(w=>w.point.slice(0,2))}:s)}}
+      :studyAreaDraft(c,sections.map(s=>s===active?{...s,waypoints,...(endpoints?{endpoints}:{})}:s),recording);
+    return {...draft,waypoints,endpoints:shownEnds,savedSegments,moveWaypoint,moveEndpoint,applyWaypoints};
   };
   function moveWaypoint(id,point) {
     const original=active?.waypoints.find(w=>w.id===id);
@@ -78,6 +81,14 @@ export function editableStudyArea(c,sections,recording,activeSectionId,apply) {
     else edited.delete(id);
     return describe();
   }
-  function applyWaypoints() {if(edited.size)apply(activeSectionId,new Map(edited));}
+  function moveEndpoint(which,point) {
+    if(!['start','end'].includes(which)||!validPoint(point))return null;
+    const shown=endpoints||originalEnds,other=shown[which==='start'?'end':'start'];
+    if(Math.hypot(point[0]-other[0],point[1]-other[1])<1e-7)return null;
+    const next={...shown,[which]:[...point]};
+    endpoints=['start','end'].some(k=>next[k][0]!==originalEnds[k][0]||next[k][1]!==originalEnds[k][1])?next:null;
+    return describe();
+  }
+  function applyWaypoints() {if(edited.size||endpoints)apply(activeSectionId,new Map(edited),endpoints);}
   return describe();
 }

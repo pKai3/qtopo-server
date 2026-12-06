@@ -1,4 +1,5 @@
 import { isEndpointCase, sectionEndpoints } from './core.mjs';
+import {automaticStudyBounds,boundsContainPoint,displayedStudyBounds,validStudyBounds} from './study-bounds.mjs';
 
 export function caseAssetBase(c) {
   return `/data/${encodeURIComponent(c.id)}/revisions/${encodeURIComponent(c.assetRevision)}`;
@@ -44,7 +45,18 @@ export function coverageRequest(c,sections) {
   })),marginMetres:500};
 }
 export function coveragePlan(c,sections,data,{outsideAttempt=false}={}) {
-  const request=coverageRequest(c,sections),key=JSON.stringify(request);
+  const request=coverageRequest(c,sections);
+  const boundary=displayedStudyBounds(c);
+  const anchors=request.segments.flatMap(s=>[...s.waypoints,...Object.values(s.endpoints||{})]);
+  const outside=validStudyBounds(c.requestedBounds)?anchors.filter(p=>!boundsContainPoint(boundary,p)):[];
+  // A confirmed point move can be outside the visible area but still inside
+  // a retained DEM crop. Update the visible area even when no download is needed.
+  if(outside.length) {
+    const padded=automaticStudyBounds(outside,request.marginMetres);
+    request.bounds=boundary.map((v,i)=>i<2?Math.min(v,padded[i]):Math.max(v,padded[i]));
+    if(c.demSource)request.demSource=c.demSource;
+  }
+  const key=JSON.stringify(request);
   let missingTerrain=false;
   const missing=p=>!p||!Number.isFinite(data.sample(p));
   for(const s of request.segments) {
@@ -58,7 +70,7 @@ export function coveragePlan(c,sections,data,{outsideAttempt=false}={}) {
   // A validated no-provider result cannot be repaired by downloading again.
   // Keep hasWaterCoverage false so the UI still reports absent water barriers.
   const missingWater=!hasWaterCoverage(c)&&!waterProviderUnavailable(c);
-  return {caseId:c.id,revision:c.assetRevision,key,request,needs:!!sections.length&&(missingTerrain||missingWater||outsideAttempt),missingTerrain,missingWater,outsideAttempt};
+  return {caseId:c.id,revision:c.assetRevision,key,request,needs:!!sections.length&&(missingTerrain||missingWater||outsideAttempt||!!request.bounds),missingTerrain,missingWater,outsideAttempt};
 }
 
 export function coverageMessage(status) {

@@ -1,5 +1,5 @@
 import {distance,recordingDistances} from './core.mjs';
-import {validStudyBounds} from './study-bounds.mjs';
+import {boundsContainPoint,validStudyBounds} from './study-bounds.mjs';
 
 const MATCH_METRES=0.01;
 const validPoint=p=>Array.isArray(p)&&p.length>=2&&Number.isFinite(p[0])&&Number.isFinite(p[1])&&Math.abs(p[0])<=180&&Math.abs(p[1])<85.051129;
@@ -83,8 +83,7 @@ export function waypointPositionChanged(before,after) {
 
 export function acceptWaypointDrop(before,after,bounds,confirmExpansion) {
   if(!waypointPositionChanged(before,after))return false;
-  const [x,y]=after.point;
-  const outside=validStudyBounds(bounds)&&(x<bounds[0]||x>bounds[2]||y<bounds[1]||y>bounds[3]);
+  const outside=validStudyBounds(bounds)&&!boundsContainPoint(bounds,after.point);
   return !outside||confirmExpansion();
 }
 

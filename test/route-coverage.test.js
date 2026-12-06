@@ -172,3 +172,14 @@ test('moved GPX anchors retain coverage for the original recording as well as th
   const sparse={recording:{points:[[151,-28],[155,-28],[153,-28]]},sample:data.sample};
   assert.equal(coveragePlan(c,[{...moved,end:2}],sparse).missingTerrain,true,'moving anchors must not hide missing elevation on the GPX comparison');
 });
+
+test('a point outside the displayed area expands it even inside the retained DEM',async()=>{
+  const {coveragePlan}=await helpers;
+  const endpoint={...c,kind:'endpoints',requestedBounds:[150.9,-28.2,152.2,-27.8],endpoints:{start:[151,-28],end:[152,-28]}};
+  const moved={id:'route',endpoints:{start:[151,-28],end:[153,-28]},waypoints:[]};
+  const plan=coveragePlan(endpoint,[moved],data);
+  assert.equal(plan.missingTerrain,false);assert.equal(plan.needs,true);
+  assert.ok(plan.request.bounds[2]>153);
+  assert.deepEqual(plan.request.bounds.slice(0,2),endpoint.requestedBounds.slice(0,2));
+  assert.equal(coveragePlan({...endpoint,requestedBounds:plan.request.bounds},[moved],data).needs,false);
+});
