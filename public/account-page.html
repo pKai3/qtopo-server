@@ -18,7 +18,12 @@
 <header><div><a class="brand" href="/">QTopo <span>↗ Open map</span></a><h1>Your account</h1></div></header>
 <div class="account-content">
 <p id="account-notice" role="status" aria-live="polite">Checking sign-in…</p>
-<section class="panel" id="signed-in" hidden><h2 id="signed-in-title"></h2><p id="admin-role-badge" class="account-role" hidden>Administrator</p><p>You’re signed in on this device. Your saved routes and waypoints are not visible to other members. The site administrator can view and edit them, and can publish a separate map-only demo copy of a route.</p><a href="/">Open the map</a> <a id="admin-link" href="#admin" hidden>Manage accounts</a> <button id="sign-out" type="button">Sign out</button>
+<section class="panel" id="signed-in" hidden><h2 id="signed-in-title"></h2><p id="admin-role-badge" class="account-role" hidden>Administrator</p><p>You’re signed in on this device. Your saved routes and waypoints are not visible to other members. The site administrator can view and edit them, and can publish a separate map-only demo copy of a route.</p>
+<div class="account-toolbar" role="group" aria-label="Account actions">
+<a class="account-toolbar-link" href="/">Open map</a>
+<a class="account-toolbar-link" id="admin-link" href="#admin" hidden>Manage accounts</a>
+<button id="sign-out" class="account-toolbar-exit" type="button">Sign out</button>
+</div>
 <div class="study-storage-heading"><h3>Saved studies</h3><button type="button" id="account-refresh-studies" class="secondary">Refresh</button></div>
 <p id="account-storage-summary" aria-live="polite"></p><progress id="account-storage-meter" hidden aria-label="Saved-study cache usage"></progress>
 <p class="study-cache-explanation">This allowance covers cache protected by your studies, not ordinary browsing. Files shared between your studies count only once toward the total.</p>

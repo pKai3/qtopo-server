@@ -10,6 +10,14 @@ button:disabled{opacity:.6;cursor:wait}main a{color:#285840}a:focus-visible,butt
 #verify-registration{grid-column:1/-1;max-width:38rem}#verify-registration small{font-weight:400;color:#466454}
 .signup-privacy{margin:1rem 0 0;color:#466454;font-size:.9rem;line-height:1.5}
 
+
+.account-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem .65rem;margin-top:1rem}
+.account-toolbar-link:not([hidden]),.account-toolbar-exit{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:.4rem .8rem;border:1px solid #c0d0c5;border-radius:.4rem;font-weight:650;line-height:1.3;text-decoration:none}
+.account-toolbar-link:not([hidden]){background:#e7eee8;color:#244b38}
+.account-toolbar-exit{background:transparent;color:#33483e}
+.account-toolbar-link:hover,.account-toolbar-exit:hover{background:#dbe8df;border-color:#91ab9a}
+@media(min-width:581px){.account-toolbar-exit{margin-inline-start:auto}}
+
 #change-password{margin-top:1rem}#admin{margin-top:1rem}.admin-heading,.account-row,.account-actions{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
 .admin-heading,.account-row{justify-content:space-between}.admin-heading h2{margin:0}
 .admin-status:empty{display:none}.admin-status[data-error=true]{color:#9a3228}
