@@ -189,7 +189,7 @@ function syncApplicationLayers() {
 function syncApplicationControls() {
   const mapMode=state.applicationMode==='map';
   document.body.classList.toggle('map-view',mapMode);
-  if(mapMode)document.body.classList.remove('creating-study','empty-study','preparing-study');
+  if(mapMode){state.emptyStudyShown=false;document.body.classList.remove('creating-study','empty-study','preparing-study');}
   $('map-panel').setAttribute('aria-label',mapMode?'Map controls':'Terrain and route controls');
   if(mapMode){sidebarTabs.select('layers',{persist:false});document.title='QTopo · Maps';map?.doubleClickZoom.enable();}
   else {document.title=state.ready&&state.c?`${state.c.title} · Bushbash review`:'QTopo · Routing';map?.doubleClickZoom.disable();}
@@ -255,6 +255,7 @@ async function openPreparedStudy(id) {
     if(state.ready&&state.c?.id===id)queueStudySave(true);
 }
 async function beginStudyDraft({replacing=false}={}) {
+    state.emptyStudyShown=false;
     if(!replacing){draftReturnReady=state.ready;draftReturnId=$('case-select').value;draftReturnTab=sidebarTabs.active;}
     routingLayout.openControls();
     studyContextView?.clear();renderStudyLoading();
@@ -333,9 +334,21 @@ function removeStudyFromBrowser(id) {
   state.manifest=applyStudyDeletions({...state.manifest,deletedCaseIds:[...(state.manifest.deletedCaseIds||[]),id]});
   if(selected&&state.applicationMode==='routing'&&!studyEditor.previewing){
     // Show the cleared study immediately, retaining the already visible basemap.
-    showEmptyStudy({initialMap:{}});syncApplicationLayers();
+    showEmptyStudy({retainBasemap:true,alreadyCleared:true});
   }else renderCaseOptions();
-  save();
+  saveDeletedReviewWhenIdle();
+}
+function saveDeletedReviewWhenIdle() {
+  const key=storageKey;
+  if(state.deletedReviewSave&&state.deletedReviewSave.key===key)return;
+  const pending={key};state.deletedReviewSave=pending;
+  const persist=()=>{
+    if(state.deletedReviewSave!==pending)return;
+    delete state.deletedReviewSave;
+    if(storageKey===key)save();
+  };
+  if(typeof globalThis.requestIdleCallback==='function')globalThis.requestIdleCallback(persist,{timeout:350});
+  else globalThis.setTimeout(persist,0);
 }
 function visibleCases() {return state.manifest.cases;}
 function renderCaseOptions() {
@@ -415,6 +428,26 @@ async function finishWaypointDrag(movement) {
   current.waypoints=current.waypoints.map(w=>w.id===original.id?{...movement.next,name:w.name}:w);
   changed();
 }
+function showEmptyStudy({initialMap,retainBasemap=false,alreadyCleared=false}={}) {
+  if(!alreadyCleared){
+    studyContextView?.clear();
+    state.generation++;abort?.abort();coverage.deactivate();attempts.reset();recordedScores.reset();
+    state.ready=false;state.c=null;state.data=null;state.drawing=false;state.picking=null;
+    for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;
+  }
+  renderStudyLoading();$('route-status').hidden=true;
+  studyMap?.setOutside(null,false);
+  state.emptyStudyShown=state.applicationMode!=='map';
+  document.body.classList.toggle('empty-study',state.emptyStudyShown);$('empty-studies').hidden=false;
+  renderCaseOptions();renderEmptyStudyMessage();
+  $('case-detail').textContent='';
+  if(retainBasemap){syncApplicationLayers();return;}
+  if(initialMap){readout(map.getCenter());if(initialMap.error)notice(initialMap.error,true);return;}
+  const generation=state.generation,selection=overlayGeneration;
+  map.setStyle(composeDraftStyle(null,map.getStyle()),{diff:true});notice('');
+  const center=map.getCenter();
+  return loadBasemap([center.lng,center.lat]).then(base=>{if(generation===state.generation&&selection===overlayGeneration&&!studyEditor.previewing)map.setStyle(composeDraftStyle(base,map.getStyle()),{diff:true});}).catch(error=>{if(generation===state.generation&&selection===overlayGeneration)notice(error.message,true);});
+}
 async function refreshLibrary({preferredId}={}) {
   try{await refreshManifest();}
   finally {
@@ -424,27 +457,16 @@ async function refreshLibrary({preferredId}={}) {
       else if(!cases.some(c=>c.id===state.c?.id)){
         // The integrated map never opens a study without an explicit choice.
         if(cases.length&&!state.manifest?.application?.qtopo){$('case-select').value=cases[0].id;await selectCase(cases[0].id);}
-        else await showEmptyStudy();
+        else if(state.emptyStudyShown&&!state.c)renderEmptyStudyMessage();
+        else await showEmptyStudy({retainBasemap:!!state.manifest?.application?.qtopo});
       }
     }
   }
 }
-function showEmptyStudy({initialMap}={}) {
-  studyContextView?.clear();renderStudyLoading();
-  $('route-status').hidden=true;
-  state.generation++;abort?.abort();coverage.deactivate();attempts.reset();recordedScores.reset();state.ready=false;state.c=null;state.data=null;
-  studyMap?.setOutside(null,false);
-  state.drawing=false;state.picking=null;document.body.classList.toggle('empty-study',state.applicationMode!=='map');$('empty-studies').hidden=false;
-  renderCaseOptions();
+function renderEmptyStudyMessage() {
   const hasStudies=visibleCases().length>0;
   $('empty-studies').textContent=hasStudies?'Choose a study or create a new route.':'No studies yet. Create a new route to begin.';
-  $('case-detail').textContent='';$('readout').textContent=hasStudies?'Choose an existing study, or create a route.':'Find a place, then create a route.';
-  for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;
-  if(initialMap){readout(map.getCenter());if(initialMap.error)notice(initialMap.error,true);return;}
-  const generation=state.generation,selection=overlayGeneration;
-  map.setStyle(composeDraftStyle(null,map.getStyle()),{diff:true});notice('');
-  const center=map.getCenter();
-  return loadBasemap([center.lng,center.lat]).then(base=>{if(generation===state.generation&&selection===overlayGeneration&&!studyEditor.previewing)map.setStyle(composeDraftStyle(base,map.getStyle()),{diff:true});}).catch(error=>{if(generation===state.generation&&selection===overlayGeneration)notice(error.message,true);});
+  $('readout').textContent=hasStudies?'Choose an existing study, or create a route.':'Find a place, then create a route.';
 }
 const attemptStats = new WeakMap();
 const profileMarkers=[];
@@ -900,7 +922,13 @@ function refreshManifest(job) {
       manifest=await response.json();
       if(manifest.datasetId!==state.manifest.datasetId)throw new Error('The base terrain pack changed. Reload the viewer to continue.');
       manifest=applyStudyDeletions(manifest);
-      state.review=preserveValidatedEntries(state.review,validateReview(state.review,manifest));state.manifest=manifest;renderCaseOptions();save();
+      // The server's acknowledgement often repeats the exact case list
+      // already updated by deletion. Don't walk and save every route again.
+      const sameCases=JSON.stringify(manifest.cases)===JSON.stringify(state.manifest.cases);
+      if(!sameCases)state.review=preserveValidatedEntries(state.review,validateReview(state.review,manifest));
+      state.manifest=manifest;renderCaseOptions();
+      if(!sameCases)save();
+      else if(state.emptyStudyShown&&!state.c)return;
     }
     const c=manifest.cases.find(c=>c.id===state.c?.id);
     if(c&&state.ready){
@@ -1517,6 +1545,7 @@ function activateOpenedStudyProject(id,item=accountStudies.get(id)) {
   });
 }
 async function selectCase(id,{preserveCamera=false}={}) {
+  state.emptyStudyShown=false;
   $('route-status').hidden=true;
   document.body.classList.remove('empty-study');$('empty-studies').hidden=true;
   if(isGuestRouting()&&state.c?.id!==id&&!guestStudyState.has(state.c?.id))guestBaselines.delete(state.c?.id);
