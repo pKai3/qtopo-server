@@ -8,7 +8,7 @@ test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={...routeInputHelpers,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},foreignStudyCaseId:null,studyDisplayName:c=>c.title,syncStudyRename(){},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},blockedRouteAnimation:undefined,backroads:undefined,renderBackroadRoutingNote(){},loadBackroadStudyRoads(){},...deps};
+  deps={...routeInputHelpers,isGuestRouting:()=>false,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},foreignStudyCaseId:null,studyDisplayName:c=>c.title,syncStudyRename(){},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},blockedRouteAnimation:undefined,backroads:undefined,renderBackroadRoutingNote(){},loadBackroadStudyRoads(){},...deps};
   const realDependencies={loadRoutePreferences:['routingEvidenceProvider','loadMappedPolygon'],preferenceMessage:['requestedRoutingSources','sourceData'],renderRouteStatus:['requestedRoutingSources']};
   const needed=[...new Set([...names,...names.flatMap(name=>realDependencies[name]||[])])];
   const bodies=needed.map(name=>{
@@ -172,7 +172,7 @@ test('routing copy actions use the selected provider and suppress baked-raster h
   const profile={id:'default',raster:'https://map.test/default/{z}/{x}/{y}.png',rasterNoHillshade:'https://map.test/default-no-hillshade/{z}/{x}/{y}.png',rasterNoHillshadeProvider:'https://map.test/raster/default-no-hillshade/{provider}/{z}/{x}/{y}.png',rasterComputeHillshadeProvider:'https://map.test/ready/default-computed-hillshade/{provider}/{z}/{x}/{y}.png'};
   const raster={id:'nsw-topo',type:'raster',raster:'https://map.test/raster/nsw-topo/{z}/{x}/{y}.png'},copied=[],controls=new Map();
   const $=id=>{if(!controls.has(id))controls.set(id,{value:id==='routing-map-source'?'world':id==='routing-basemap'?'default':'',closest:()=>({open:true})});return controls.get(id);};
-  const deps={...preview,$,state:{manifest:{application:{qtopo:true}}},overlayCatalog:{profiles:[profile],providers:[{id:'world',type:'vector'},{id:'canada',type:'vector'},raster]},studyBasemapProvider,
+  const deps={...preview,overlayControls:undefined,$,state:{manifest:{application:{qtopo:true}}},overlayCatalog:{profiles:[profile],providers:[{id:'world',type:'vector'},{id:'canada',type:'vector'},raster]},studyBasemapProvider,
     map:{getCenter:()=>({lng:-123,lat:50})},location:{origin:'https://map.test'},navigator:{clipboard:{writeText:async value=>copied.push(value)}},notice(){},copyIcon(){}};
   const {routingBasemapProvider}=functions(['routingBasemapProvider'],deps);deps.routingBasemapProvider=routingBasemapProvider;
   const copySource=source.slice(source.indexOf('function renderBasemapCopyButtons('),source.indexOf("$('retry-context').onclick="));
@@ -793,7 +793,8 @@ test('cancelling a cached numeric load rejects a late basemap without changing t
 });
 
 async function basemapSelectionHarness({deferStyles=false,profiles=[]}={}) {
-  const {basemapOverlaySettings}=await import('../public/preview.mjs');
+  const {basemapOverlaySettings,basemapDisplayOverlays,applyBasemapRegionView}=await import('../public/preview.mjs');
+  const {withRasterHillshade}=await import('../public/map-overlays.mjs');
   const {composeReviewStyle}=await import('../tools/route-review/study-map.mjs');
   const start=source.indexOf("$('routing-basemap').onchange=async()=>{"),end=source.indexOf('\nfunction renderBasemapCopyButtons(',start);
   assert.ok(start>=0&&end>start);
@@ -803,7 +804,7 @@ async function basemapSelectionHarness({deferStyles=false,profiles=[]}={}) {
   const map={getCenter:()=>({lng:152,lat:-28}),getStyle:()=>({version:8,sources:{'study-context':{type:'geojson',data:{type:'FeatureCollection',features:[]}}},layers:[{id:'study-context-line',type:'line',source:'study-context'}]}),once(_event,callback){nextStyleLoaded=callback;},
     setStyle(style){styles.push(style);styleLoads.push(nextStyleLoaded);if(!deferStyles)nextStyleLoaded?.();}};
   const deps={$:id=>id==='routing-map-source'?sourceSelect:id==='contour-detail'?detail:select,renderBasemapCopyButtons(){},state,map,studyEditor:{previewing:false},overlayGeneration:0,
-    overlayCatalog:{profiles},overlayControls,basemapOverlaySettings,composeReviewStyle,routingBasemapProvider:()=>({id:sourceSelect.value}),localStorage:{setItem:(key,value)=>saved.push([key,key==='qtopo-review-overlays'?JSON.parse(value):value])},
+    overlayCatalog:{profiles},overlayControls,basemapOverlaySettings,basemapDisplayOverlays,withRasterHillshade,applyBasemapRegionView,composeReviewStyle,routingBasemapProvider:()=>({id:sourceSelect.value}),localStorage:{setItem:(key,value)=>saved.push([key,key==='qtopo-review-overlays'?JSON.parse(value):value])},
     loadBasemap:()=>new Promise((resolve,reject)=>loads.set(sourceSelect.value==='auto'?select.value:sourceSelect.value,{resolve,reject})),
     caseStyle:(_case,data)=>data.basemap,applyLayers(){applied++;},contourDetail(){detailRefreshes++;},notice:message=>notices.push(message)};
   new Function(...Object.keys(deps),source.slice(start,end))(...Object.values(deps));

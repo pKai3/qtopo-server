@@ -83,3 +83,9 @@
 
 .qtopo-globe-control.maplibregl-ctrl-group button{display:grid;place-items:center;color:#285b45}
 .qtopo-globe-control.maplibregl-ctrl-group button[aria-pressed=true]{background:#285b45;color:#fff}
+
+.map-status-access{position:relative}
+.map-status-link{position:absolute;top:8px;right:0;display:grid;place-items:center;width:22px;height:22px;border:1px solid #c4d0c0;border-radius:5px;background:#fffefb;color:#285b45;font:600 14px/1 system-ui,sans-serif;text-decoration:none}
+.map-status-link:hover{background:#e7efe3}
+.map-status-link:focus-visible{outline:2px solid #248860;outline-offset:2px}
+.viewer-page .map-status-link{right:31px}

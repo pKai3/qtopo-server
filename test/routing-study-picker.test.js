@@ -68,7 +68,7 @@ test('a released study is rebuilt only by an affirmative selection and uses the 
 
 test('released terrain never records a permanent deletion and a rebuilt revision can reappear',()=>{
   const state={manifest:{}},forgotten=[],deletedStudyIds=new Set();
-  const {applyStudyDeletions}=views(['applyStudyDeletions'],{state,deletedStudyIds,forgetStudy:id=>forgotten.push(id)});
+  const {applyStudyDeletions}=views(['applyStudyDeletions'],{state,deletedStudyIds,demoCopies:new Map(),forgetStudy:id=>forgotten.push(id)});
   state.manifest=applyStudyDeletions({cases:[],unavailableCaseIds:['released']});
   assert.deepEqual(forgotten,['released']);assert.equal(deletedStudyIds.has('released'),false);
   assert.deepEqual(applyStudyDeletions({cases:[{id:'released'}]}).cases,[{id:'released'}]);

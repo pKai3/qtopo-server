@@ -38,7 +38,10 @@ export function createSharedMapExtras({map,container,getView=()=>({mode:'vector'
   for(const [tier,label]of [['requested','Requested'],['neighbours','Nearby'],['zoom','Zoom']]){const item=node('li'),key=node('i',tier);key.setAttribute('aria-hidden','true');item.append(key,label);legend.append(item);}
   const reliefStatus=node('div','fine shared-map-relief');
   const message=node('p','fine','Connecting…');message.setAttribute('role','status');activity.append(legend,message,reliefStatus);
-  container.append(advanced,activity);
+  const activityHeader=node('div','map-status-access'),statusLink=node('a','map-status-link','↗');
+  statusLink.href='/status';statusLink.target='_blank';statusLink.rel='noopener';
+  statusLink.title='Open server status';statusLink.setAttribute('aria-label','Open server status (new tab)');
+  activityHeader.append(activity,statusLink);container.append(advanced,activityHeader);
 
   function restoreLayers() {
     for(const [id,saved]of previous)if(map.getLayer(id)&&map.getSource(saved.sourceId)===saved.source) {

@@ -1,6 +1,7 @@
 .shared-map-extras{margin-top:6px;font-variant-numeric:tabular-nums}
-.shared-map-extras>details{margin-top:6px;border-top:1px solid var(--line,#dce4d4);padding-top:6px}
+.shared-map-extras>details,.shared-map-extras>.map-status-access{margin-top:6px;border-top:1px solid var(--line,#dce4d4);padding-top:6px}
 .shared-map-extras summary{font-weight:650;cursor:pointer;padding:4px 0}
+.shared-map-activity>summary{padding-right:28px}
 .shared-map-groups{display:flex;flex-wrap:wrap;gap:8px 16px;border:0;padding:4px 0;margin:0}
 .shared-map-groups label,.shared-map-regions{display:flex;align-items:center;gap:6px;font-size:13px}
 .shared-map-groups:disabled{opacity:.5}.shared-map-regions{margin:8px 0}

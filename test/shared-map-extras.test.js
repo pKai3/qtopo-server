@@ -115,3 +115,16 @@ test('activity polling cancels hidden work and cannot spawn duplicate timers aft
   f.doc.hidden=false;f.events.get('visibilitychange')();assert.equal(requests.length,3);
   panel.dispose();assert.equal(requests[2].signal.aborted,true);requests[2].resolve(response());await tick();assert.equal(timers.size,0);
 });
+
+
+test('Server activity has a separate icon link that preserves the map tab',async()=>{
+  const {createSharedMapExtras}=await import('../public/shared-map-extras.mjs'),f=fixture(),w=watches();
+  const panel=createSharedMapExtras({...f,storage:{getItem:()=> '0'},watchRelief:w.watch,watchContours:w.watch});
+  const wrapper=f.find(el=>el.className==='map-status-access');
+  const [activity,link]=wrapper.children;
+  assert.equal(activity.children[0].textContent,'Server activity');
+  assert.equal(activity.open,false);assert.equal(link.tagName,'a');
+  assert.equal(link.href,'/status');assert.equal(link.target,'_blank');assert.equal(link.rel,'noopener');
+  assert.match(link.attributes['aria-label'],/server status/);
+  panel.dispose();
+});

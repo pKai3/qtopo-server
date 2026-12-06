@@ -28,7 +28,7 @@ function imageryHillshade(mode,opacity) {
 // Otherwise the imagery request queue can already be full of PNG renders.
 export function withRasterHillshade(style,value) {
   const shade=imageryHillshade(value.hillshade,value.hillshadeOpacity);
-  if(!shade||!style?.layers.some(layer=>layer.type==='raster'&&
+  if(!shade||!style?.layers?.some(layer=>layer.type==='raster'&&
     ['topographic-map','study-base-topographic-map'].includes(layer.id))||style.sources[shade.layer.id])return style;
   const sources={};
   for(const [id,source]of Object.entries(style.sources)) {
