@@ -1,3 +1,4 @@
+import './account-nav.mjs';
 import {attachNavigationShortcuts} from './map-navigation.mjs';
 
 export function updateNavigation(catalog) {

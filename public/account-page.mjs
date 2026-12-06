@@ -1,12 +1,13 @@
 import { showAccountAdmin } from './account-admin.mjs';
 import { showStudyStorage } from './account-study-storage.mjs';
 import * as projectModule from './account-projects.mjs';
-import { accountMessage } from './account-nav.mjs';
+import { accountMessage,notifyProjectNavigation,PROJECT_CHANGED } from './account-nav.mjs';
 import { createGuestProjectsClient } from './guest-projects.mjs';
 const embedded=location.pathname.replace(/\/$/,'')==='/account/embed'&&window.parent!==window;
 let guestClient=null;
 const notifyParent=(type,details)=>{if(embedded)window.parent.postMessage(accountMessage(type,details),location.origin);};
 if(embedded){
+  window.addEventListener(PROJECT_CHANGED,()=>notifyParent('projects'));
   document.body.classList.add('account-embedded');
   const item=(action,id)=>notifyParent('item',{action,id});
   const params=new URLSearchParams(location.search);
@@ -73,6 +74,7 @@ const update=(username,admin=false)=>{
   void showStudyStorage(username);
   projectModule.showProjects(username,{guestClient:verifying?null:guestClient});
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
+  if(!embedded)notifyProjectNavigation();
 };
 for(const form of document.querySelectorAll('[data-action]')){
   form.addEventListener('submit',async event=>{

@@ -3,7 +3,7 @@ export const accountMessage=(type,details={})=>({bridge,type,...details});
 export function accountFrameMessage(event,origin,source){
   if(event.origin!==origin||event.source!==source||event.data?.bridge!==bridge)return null;
   const data=event.data;
-  if(['close','session','changed','guest-activity'].includes(data.type))return {type:data.type};
+  if(['close','session','changed','projects','guest-activity'].includes(data.type))return {type:data.type};
   if(data.type==='map-tool'){
     if(['add-waypoint','save-study'].includes(data.action))return {type:data.type,action:data.action};
     if(data.action==='show-waypoints'&&typeof data.checked==='boolean')return {type:data.type,action:data.action,checked:data.checked};
@@ -49,6 +49,7 @@ export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onS
     if(message?.type==='close')dialog.close();
     else if(message?.type==='session')onSession();
     else if(message?.type==='changed')onChanged();
+    else if(message?.type==='projects')notifyProjectNavigation();
     else if(message?.type==='item')void onItem?.(message.action,message.id);
     else if(message?.type==='map-tool')onMapTool(message.action,message.checked);
     else if(message?.type==='guest-activity')onGuestActivity();
@@ -63,6 +64,101 @@ export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onS
   };
   return {open,show,refreshFrame,reopenAfterReload(){try{sessionStorage.setItem(resumeKey,'1');}catch{}}};
 }
+
+export const PROJECT_CHANGED='qtopo-project-changed';
+export function notifyProjectNavigation(target=globalThis.window){
+  target?.dispatchEvent?.(new Event(PROJECT_CHANGED));
+}
+
+export function attachProjectNavigation({doc=globalThis.document,target=globalThis.window,
+  request=globalThis.fetch,loc=globalThis.location}={}){
+  const select=doc?.querySelector('[data-project-selector]');
+  if(!select)return null;
+  const wrapper=select.parentElement,status=wrapper.querySelector('[role="status"]');
+  const manage='manage-projects',temporary='temporary-default',api='/api/account/projects';
+  let generation=0,username=null,projects=[],activeId='',available=false,changing=false,refreshPending=false;
+  const option=(value,label)=>Object.assign(doc.createElement('option'),{value,textContent:label});
+  const statusText=text=>{if(status.textContent!==text)status.textContent=text;};
+  function render(){
+    wrapper.hidden=!available;
+    const selected=projects.find(project=>project.id===activeId);
+    select.replaceChildren(...(selected?projects.map(project=>option(project.id,project.name)):[option('',username?'Projects unavailable':'Projects')]),
+      option(manage,'Manage projects…'));
+    select.value=selected?activeId:'';
+    select.title=selected?(username?'Active project: '+selected.name:'Temporary Default project for this map tab'):'Active project unavailable';
+    select.disabled=changing;
+  }
+  async function json(url,account,body){
+    const headers=account?{'X-QTopo-Account':account}:{};
+    const response=await request(url,body?{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)}
+      :{headers,cache:'no-store'});
+    const data=await response.json();
+    if(!response.ok)throw Object.assign(new Error(data.error||'Could not load projects.'),{status:response.status});
+    return data;
+  }
+  async function refresh(){
+    if(changing){refreshPending=true;return;}
+    const turn=++generation,current=()=>turn===generation;
+    try{
+      const session=await json('/api/account/session');
+      if(!current())return;
+      available=session.enabled===true;
+      const account=session.username||null;
+      if(account!==username){username=account;projects=[];activeId='';}
+      if(!available){projects=[];activeId='';render();return;}
+      if(!account){projects=[{id:temporary,name:'Default'}];activeId=temporary;render();return;}
+      const data=await json(api,account);
+      if(!current())return;
+      projects=Array.isArray(data.projects)?data.projects.filter(p=>p&&typeof p.id==='string'&&p.id!==manage&&p.id!==temporary&&typeof p.name==='string'):[];
+      activeId=data.activeId;
+      render();
+    }catch{
+      if(current()){projects=[];activeId='';render();}
+    }
+  }
+  async function selectProject(){
+    if(changing)return;
+    const id=select.value;
+    if(id===manage){
+      render();
+      const trigger=doc.querySelector('[data-account-trigger]:not([hidden])');
+      if(trigger){trigger.click();return;}
+      if(loc.pathname.replace(/\/$/,'')==='/account'){
+        (doc.getElementById(username?'account-projects':'guest'))?.scrollIntoView({block:'start'});
+      }else loc.assign('/account/#account-projects');
+      return;
+    }
+    const project=projects.find(item=>item.id===id),account=username;
+    // The signed-out Default is only an indicator. Never write guest state.
+    if(!account||!project||id===activeId){render();return;}
+    const hadFocus=doc.activeElement===select;
+    generation++;changing=true;render();
+    try{
+      const result=await json(api+'/activate',account,{id});
+      if(result.activeId!==id)throw new Error('Could not switch projects.');
+      activeId=id;
+      statusText('Active project: '+project.name);
+      notifyProjectNavigation(target);
+    }catch(error){
+      statusText(error.message||'Could not switch projects.');
+      // The old choice remains on transient failures; don't display a private
+      // project list after the server rejected the signed-in account.
+      if(error.status===401||error.status===409){projects=[];activeId='';refreshPending=true;}
+    }finally{
+      changing=false;render();
+      if(hadFocus&&(!doc.activeElement||doc.activeElement===select||doc.activeElement===doc.body))select.focus({preventScroll:true});
+      if(refreshPending){refreshPending=false;void refresh();}
+    }
+  }
+  select.addEventListener('change',()=>void selectProject());
+  target.addEventListener(PROJECT_CHANGED,()=>void refresh());
+  target.addEventListener('focus',()=>void refresh());
+  target.addEventListener('pageshow',event=>{if(event.persisted)void refresh();});
+  void refresh();
+  return {refresh,selectProject};
+}
+
+if(globalThis.document?.querySelector('[data-project-selector]'))attachProjectNavigation();
 
 if(globalThis.document?.querySelector('[data-account-trigger="standalone"]')){
   const nav=attachAccountNavigation();

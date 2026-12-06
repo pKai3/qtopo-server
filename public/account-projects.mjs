@@ -1,3 +1,4 @@
+import {notifyProjectNavigation,PROJECT_CHANGED} from './account-nav.mjs';
 import { refreshActiveStudyStorage } from './account-study-storage.mjs';
 import { MAX_PROJECT_IMPORT_BYTES, parseProjectImport, saveProjectImport } from './project-import.mjs';
 
@@ -249,7 +250,7 @@ function selectProject(id){
   action(async(account,valid)=>{
     await projectAction('activate',{id},account);
     await reload(account,valid);
-    if(valid()){say('');focusFolder();}
+    if(valid()){say('');focusFolder();notifyProjectNavigation();}
   });
 }
 function formRow(){return el('form',null,'project-form-row');}
@@ -277,7 +278,7 @@ function setup(){
       if(!valid())return;
       name.value='';create.hidden=true;showCreate.hidden=false;
       await reload(account,valid);
-      if(valid()){say('Created '+project.name+'.');focusFolder();}
+      if(valid()){say('Created '+project.name+'.');focusFolder();notifyProjectNavigation();}
     });
   };
   const rail=el('nav',null,'project-sidebar');rail.setAttribute('aria-label','Project folders');
@@ -302,7 +303,7 @@ function setup(){
     action(async(account,valid)=>{
       const {project}=await projectAction('rename',{id,name},account);
       await reload(account,valid);
-      if(valid()){say('Renamed to '+project.name+'.');focusFolder();}
+      if(valid()){say('Renamed to '+project.name+'.');focusFolder();notifyProjectNavigation();}
     });
   };
   foldersBar.append(startRename,button('Delete folder',{className:'danger',click:()=>{
@@ -327,6 +328,7 @@ function setup(){
       }
       if(!valid())return;
       mapActions?.onChanged?.();
+      notifyProjectNavigation();
       const message=result.reset?'Default folder reset and active.':'Folder and its items deleted.';
       const cleanup=result.cleanup==='pending'?' Study file cleanup is still running.':
         result.cleanup==='failed'?' Some study files still need cleanup.':'';
@@ -431,3 +433,7 @@ export function showProjects(account,{guestClient:client=null}={}){
   controls.panel.open=true;
   if(location.hash==='#account-projects')root.scrollIntoView({block:'start'});
 }
+
+if(root)window.addEventListener(PROJECT_CHANGED,()=>{
+  if(username&&controls?.panel.open)action(async(account,valid)=>reload(account,valid));
+});
