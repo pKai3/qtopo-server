@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const {randomUUID,createHash} = require('node:crypto');
+const {randomUUID,createHash,timingSafeEqual} = require('node:crypto');
 const {spawn,spawnSync,execFile} = require('node:child_process');
 const runFile = require('node:util').promisify(execFile);
 const {checkedCoverage:checkedCanadianTileCoverage}=require('./canada-water-tiles');
@@ -512,7 +512,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       if(!closed&&!deletedCase(job)&&!job.published&&jobs.get(logicalStudy(job))?.owner){
         try{discardCache(job);setStudySources(logicalStudy(job),sourceDescriptors(logicalStudy(job)));}catch{/* The existing disk guard still applies. */}
       }
-      if(!closed&&!deletedCase(job))set(job,{state:'error',phase:'error',message:clean(e.message)});
+      if(!closed&&!deletedCase(job)&&job.state!=='cancelled')set(job,{state:'error',phase:'error',message:clean(e.message)});
     } finally {
       clearTimeout(timeout);clearInterval(publicationTimer);active=null;settled();
       onStorageChanged();
@@ -576,7 +576,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const request=readJson(path.join(jobDir(entry.name),'request.json'));
       const status=readJson(path.join(jobDir(entry.name),'status.json'));
       if(request.id!==entry.name||status.id!==entry.name||!['recording','endpoints'].includes(request.kind))throw new Error('Invalid persisted study');
-      const job={id:entry.name,title:request.title,kind:request.kind,owner:status.owner||null,importProjectId:status.importProjectId||null,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,...(typeof status.assetRevision==='string'&&ID.test(status.assetRevision)?{assetRevision:status.assetRevision}:{}),
+      const job={id:entry.name,title:request.title,kind:request.kind,owner:status.owner||null,guestProof:status.guestProof,importProjectId:status.importProjectId||null,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,...(typeof status.assetRevision==='string'&&ID.test(status.assetRevision)?{assetRevision:status.assetRevision}:{}),
         ...(request.mode==='coverage'?{mode:'coverage',targetCaseId:request.targetCaseId,sourceIdentity:request.sourceIdentity,fingerprint:status.fingerprint,...(request.refreshSources===true?{refreshSources:true}:{})}:{})};
       if(job.owner&&!job.targetCaseId)job.rawGpxBytes=retainedRawBytes(job.id);
       jobs.set(job.id,job);
@@ -597,7 +597,8 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     if(deletedCase(job)||releasedStudy(job))continue;
     if(job.state==='ready') {
       try{publish(job,{restoring:true});}catch(e){set(job,{state:'error',phase:'error',message:`Prepared study could not be loaded: ${clean(e.message)}`});}
-    }else if(fs.existsSync(path.join(jobDir(job.id),'output','case.json'))&&!deletedCase(job)) {
+    }else if(job.state==='cancelled')continue;
+    else if(fs.existsSync(path.join(jobDir(job.id),'output','case.json'))&&!deletedCase(job)) {
       try{publish(job,{restoring:true,requireInputProof:true});if(job.state!=='error'){set(job,{state:'queued',phase:'display',message:'Resuming background display preparation'});queue.push(job.id);setImmediate(drain);}}
       catch{set(job,{state:'error',phase:'error',message:'Preparation was interrupted. Retry to continue.'});}
     }else if(job.state!=='error')set(job,{state:'error',phase:'error',message:'Preparation was interrupted. Retry to continue.'});
@@ -722,10 +723,25 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       if(active&&item.jobs.includes(active.id))active.controller.abort(Object.assign(new Error('Study permanently deleted'),{studyDeleted:true}));
       return scheduleRemoval(item);
     },
+    mayManageGuest(id,token){
+      const job=jobs.get(id),ownerJob=job&&jobs.get(logicalStudy(job));
+      if(!job||deletedCase(job)||!ownerJob||ownerJob.owner||!/^[a-f0-9]{64}$/.test(ownerJob.guestProof||'')||typeof token!=='string'||!/^[a-f0-9-]{36}$/.test(token))return false;
+      return timingSafeEqual(Buffer.from(ownerJob.guestProof,'hex'),Buffer.from(digest(token),'hex'));
+    },
+    cancel(id) {
+      const job=jobs.get(id);
+      if(!job||deletedCase(job))throw error('Study not found',404);
+      if(job.state==='cancelled')return summary(job);
+      if(!['queued','running'].includes(job.state)||job.routingReady||job.published)throw error('Terrain preparation has already finished.',409);
+      set(job,{state:'cancelled',phase:'cancelled',message:'Terrain preparation cancelled'});
+      const index=queue.indexOf(id);if(index>=0)queue.splice(index,1);
+      if(active?.id===id)active.controller.abort();
+      return summary(job);
+    },
     get(id){const job=jobs.get(id);if(!job||deletedCase(job))throw error('Study not found',404);return summary(job);},
     draft(id) {
       const job=jobs.get(id);if(!job||deletedCase(job))throw error('Study not found',404);
-      if(deletedCase(job)||job.unreadable||job.mode==='coverage'||job.state!=='error'||job.routingReady)throw error('Only failed unprepared studies can be edited here; use Edit area for prepared terrain',409);
+      if(deletedCase(job)||job.unreadable||job.mode==='coverage'||!['error','cancelled'].includes(job.state)||job.routingReady)throw error('Only failed unprepared studies can be edited here; use Edit area for prepared terrain',409);
       const request=readJson(path.join(jobDir(id),'request.json'));
       if(job.kind==='recording') {
         const result=spawnSync('python3',[workerScript,'--job-dir',jobDir(id),'--describe'],{encoding:'utf8',timeout:10000,maxBuffer:25*1024**2,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}});
@@ -776,7 +792,8 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const id=`study-${randomUUID()}`,directory=jobDir(id),now=nextCreatedAt();
       fs.mkdirSync(directory,{mode:0o700});
       const {gpx,portableReview,...request}=input;
-      const job={id,title:input.title,kind:input.kind,owner,...(portableReview&&importProjectId?{importProjectId}:{}),rawGpxBytes,waterRequired:true,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
+      const preparationToken=owner?null:randomUUID();
+      const job={id,title:input.title,kind:input.kind,owner,...(preparationToken?{guestProof:digest(preparationToken)}:{}),...(portableReview&&importProjectId?{importProjectId}:{}),rawGpxBytes,waterRequired:true,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
       try{
         if(gpx!==undefined)fs.writeFileSync(path.join(directory,'original.gpx'),gpx,{mode:0o600,flag:'wx'});
         if(portableReview)atomicJson(path.join(directory,'portable-review.json'),portableReview);
@@ -784,7 +801,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
         atomicJson(path.join(directory,'status.json'),job);
       }catch(error){fs.rmSync(directory,{recursive:true,force:true});throw error;}
       jobs.set(id,job);queue.push(id);setImmediate(drain);
-      return summary(job);
+      return {...summary(job),...(preparationToken?{preparationToken}:{})};
     },
     coverage(value) {
       if(closed)throw error('Study preparation is stopping',503);
@@ -816,7 +833,8 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       if(closed)throw error('Study preparation is stopping',503);
       const job=jobs.get(id);if(!job||deletedCase(job))throw error('Study not found',404);
       if(job.unreadable)throw error('This study needs its saved metadata repaired before retrying',409);
-      if(job.state!=='error'&&!Object.values(safeProgress(job).display||{}).some(v=>v?.state==='error'))throw error('Only failed preparations can be retried',409);
+      if(active?.id===id&&job.state==='cancelled')throw error('Cancellation is still finishing. Try again in a moment.',409);
+      if(!['error','cancelled'].includes(job.state)&&!Object.values(safeProgress(job).display||{}).some(v=>v?.state==='error'))throw error('Only failed preparations can be retried',409);
       guard();
       const progress=path.join(jobDir(id),'progress.json');
       if(fs.existsSync(progress))fs.unlinkSync(progress);

@@ -294,13 +294,29 @@ function renderStudyPreparation(job) {
     const overlay=$('study-preparation');overlay.hidden=!job;
     if(!job){studyMap?.progress({chunks:[]});return;}
     studyMap?.progress(job);
-    const progress=studyProgress(job),failed=job.state==='error';
-    $('preparation-title').textContent=job.title||'Preparing study';
+    const progress=studyProgress(job),failed=job.state==='error',ended=failed||job.state==='cancelled';
+    const cancel=$('preparation-cancel'),edit=$('preparation-edit'),dismiss=$('preparation-dismiss'),message=$('preparation-action-error');
+    cancel.hidden=!['queued','running'].includes(job.state)||['request','loading','display'].includes(job.phase)||job.routingReady===true;
+    edit.hidden=!ended||job.routingReady===true||!state.preparingStudy;
+    dismiss.hidden=!ended;
+    $('preparation-chunk-key').hidden=ended||!job.chunks?.length;
+    if(previous?.id!==job.id){message.hidden=true;message.textContent='';}
+    const action=(button,run)=>{button.onclick=async()=>{
+      button.disabled=true;message.hidden=true;
+      try{await run();}
+      catch(error){if(state.preparingStudy?.id===job.id){message.textContent=error.message;message.hidden=false;}}
+      finally{button.disabled=false;}
+    };};
+    action(cancel,()=>studyEditor.cancelPreparation(job.id));
+    action(edit,()=>studyEditor.editPreparation(job.id));
+    action(dismiss,()=>studyEditor.close());
+    if(ended)$('readout').textContent=failed?'Terrain preparation failed.':'Terrain preparation cancelled.';
+    $('preparation-title').textContent=(job.title||'Study')+(failed?' · Preparation failed':'');
     $('preparation-stage').textContent=progress.label;
     $('preparation-detail').textContent=progress.detail;
     overlay.classList.toggle('failed',failed);
-    $('preparation-spinner').hidden=failed;
-    const bar=$('preparation-progress');bar.hidden=failed;
+    $('preparation-spinner').hidden=ended;
+    const bar=$('preparation-progress');bar.hidden=ended;
     if(progress.percent===null)bar.removeAttribute('value');else bar.value=progress.percent;
 }
 function forgetStudy(id) {

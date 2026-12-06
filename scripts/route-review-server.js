@@ -217,7 +217,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       const url = new URL(req.url, origin),identity=studyIdentity(req);
       const mayRead=id=>canReadStudy(id,identity);
       const mayReadPreparation=job=>!embedded||identity?.admin===true||!!studies.ownerOf(job.caseId||job.id)
-        ||(job.state!=='error'&&!Object.values(job.display||{}).some(layer=>layer?.state==='error'));
+        ||(!['error','cancelled'].includes(job.state)&&!Object.values(job.display||{}).some(layer=>layer?.state==='error'));
       const dataCase=/^\/data\/([a-z0-9-]+)\//.exec(decodeURIComponent(url.pathname));
       if(dataCase&&!mayRead(dataCase[1]))return fail(404,'Not found');
       if(url.pathname==='/api/terrain/corridor') {
@@ -278,9 +278,10 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
             const result=studies.list(mayRead);
             return json(200,{...result,jobs:result.jobs.filter(mayReadPreparation)});
           }
-          const match=/^\/api\/studies\/(study-[a-f0-9-]{36})(\/(?:retry|draft|revise|portable-review))?$/.exec(url.pathname);
+          const match=/^\/api\/studies\/(study-[a-f0-9-]{36})(\/(?:retry|draft|revise|portable-review|cancel))?$/.exec(url.pathname);
+          const guestAccess=match&&studies.mayManageGuest(match[1],req.headers['x-qtopo-preparation']);
           if(match&&!mayRead(match[1]))return json(404,{error:'Study not found'});
-          if(match&&embedded&&!identity?.admin&&!studies.ownerOf(match[1])&&!mayReadPreparation(studies.get(match[1])))return json(404,{error:'Study not found'});
+          if(match&&embedded&&!identity?.admin&&!studies.ownerOf(match[1])&&!guestAccess&&!mayReadPreparation(studies.get(match[1])))return json(404,{error:'Study not found'});
           if(match&&readOnly&&(!match[2]||match[2]==='/draft'))return json(200,match[2]?studies.draft(match[1]):studies.get(match[1]));
           if(match&&match[2]==='/portable-review'&&readOnly){
             if(requireStudyAccount&&studies.ownerOf(match[1])!==identity?.username)return json(404,{error:'Study not found'});
@@ -320,6 +321,11 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
             return json(202,studies.create(body,owner));
           }
           if(url.pathname==='/api/studies/coverage'){const job=studies.coverage(body);return json(job.state==='ready'?200:202,job);}
+          if(match&&match[2]==='/cancel'){
+            if(embedded&&!identity?.admin&&!guestAccess&&!studies.ownerOf(match[1]))return json(404,{error:'Study not found'});
+            if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length)return json(400,{error:'Cancel expects an empty JSON object'});
+            return json(200,studies.cancel(match[1]));
+          }
           if(match&&match[2]==='/revise')return json(202,studies.revise(match[1],body));
           if(match&&match[2]==='/retry') {
             if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length)return json(400,{error:'Retry expects an empty JSON object'});

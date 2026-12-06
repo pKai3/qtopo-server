@@ -66,6 +66,7 @@ const studyStageLabels=new Map([
   ['preparation','Preparing the routing grid…'],
   ['display','Routing ready · Preparing map display…'],
   ['ready','Terrain ready'],
+  ['cancelled','Terrain preparation cancelled'],
   ['released','Terrain cache released'],
 ]);
 function preparationError(message) {
@@ -148,10 +149,16 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
   let points=[],gpxPoints=[],gpxParts=[],history=[],pickIndex=null,searchResult=null,librarySignature,gpxRevision=0;
   let elevationChoice='',elevationOptionsKey='',boundsMode='auto',customBounds=null,areaOffsets=null,areaContext=null,failedRecording=false,nativeSpacing=null,nativeSource=null,pendingArea=null,boundsInputError=false,studyKind='endpoints';
   const deletedIds=new Set(),removing=new Map();let pollRevision=0,selectionRevision=0,latestJobs=[],retryingCleanup=false,supportedFetchProviders=[];
+  const preparationTokens=new Map();
   async function api(url,body) {
-    const response=await fetch(reviewPath(url),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const id=/^\/api\/studies\/(study-[a-f0-9-]{36})(?:\/|$)/.exec(url)?.[1];
+    const token=preparationTokens.get(id);
+    const headers={...(token?{'X-QTopo-Preparation':token}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})};
+    const response=await fetch(reviewPath(url),{cache:'no-store',headers,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});
     const result=await response.json();
     if(!response.ok)throw new Error(result.message||result.error||`Study request failed (${response.status})`);
+    const issued=result?.preparationToken||preparationTokens.get(result?.caseId);
+    if(issued&&result.id){preparationTokens.set(result.id,issued);delete result.preparationToken;}
     return result;
   }
   const setError=message=>{$('study-error').textContent=message;$('study-error').hidden=!message;};
@@ -461,7 +468,14 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
       }
       for(const id of result.deletedCaseIds||[])await forgetCase(id);
       if(revision!==pollRevision)return;
-      const jobs=(result.jobs||[]).filter(job=>!deletedIds.has(job.caseId||job.id));latestJobs=jobs;
+      const jobs=(result.jobs||[]).filter(job=>!deletedIds.has(job.caseId||job.id));
+      const watched=pending;
+      if(preparing&&watched&&preparationTokens.has(watched)&&!jobs.some(job=>job.id===watched)){
+        const ownJob=await api('/api/studies/'+watched);
+        if(revision!==pollRevision||pending!==watched)return;
+        jobs.push(ownJob);
+      }
+      latestJobs=jobs;
       // Publish progress before manifest/coverage work, and keep the last stage
       // if an older in-flight list response does not contain a newly created job.
       const preparingJob=preparing&&jobs.find(job=>job.id===pending);
@@ -527,6 +541,17 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     if(refreshing){refreshAgain=true;return refreshing;}
     refreshing=refreshNow();
     try{await refreshing;}finally{refreshing=null;if(refreshAgain){refreshAgain=false;clearTimeout(timer);timer=setTimeout(refresh,0);}}
+  }
+  async function cancelPreparation(id) {
+    if(!preparing||pending!==id)return;
+    const job=await api('/api/studies/'+id+'/cancel',{});
+    if(preparing&&pending===id){onPreparation(job);void refresh();}
+  }
+  async function editPreparation(id) {
+    if(!preparing||pending!==id)return;
+    const job=latestJobs.find(item=>item.id===id);
+    if(job?.mode==='coverage'){await close();await onEditArea(job.caseId);}
+    else {const request=await api('/api/studies/'+id+'/draft');if(preparing&&pending===id)open(request,id);}
   }
   async function coverageRequest(url,body) {
     const result=await api(url,body);
@@ -722,7 +747,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     $('new-study').disabled=enabled===false||active;
     if(enabled===null)$('study-fetch-help').textContent='You can place route points while terrain options load.';
     return refresh();
-  },open,resume,importPortable:body=>resume(()=>api('/api/studies',body),{preview:body}),openArea:area=>open(null,null,area),changeBounds,moveAreaWaypoint:(id,p)=>moveAreaPoint('moveWaypoint',id,p),moveAreaEndpoint:(id,p)=>moveAreaPoint('moveEndpoint',id,p),get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
+  },open,resume,cancelPreparation,editPreparation,importPortable:body=>resume(()=>api('/api/studies',body),{preview:body}),openArea:area=>open(null,null,area),changeBounds,moveAreaWaypoint:(id,p)=>moveAreaPoint('moveWaypoint',id,p),moveAreaEndpoint:(id,p)=>moveAreaPoint('moveEndpoint',id,p),get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,
     prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }
