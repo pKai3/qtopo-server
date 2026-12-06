@@ -1,3 +1,4 @@
+import {showCopyValue} from './action-dialog.mjs';
 import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources,withRasterHillshade} from './map-overlays.mjs';
 import {attachOverlayControls} from './overlay-controls.mjs';
 import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
@@ -254,17 +255,17 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       $('copy-url').closest('details').open=false;
       const url=basemapRasterExportURL(profile,selection?.provider||provider,location.origin);
       try { await navigator.clipboard.writeText(url); $('status').textContent = provider.type==='raster'?`${provider.name} basemap URL copied.`:profile.rasterReady?'Finished hillshade URL copied.':`${profile.name} basemap URL copied.`; }
-      catch { window.prompt('Copy basemap URL:', url); }
+      catch { void showCopyValue('Copy basemap URL',url); }
     });
     $('copy-live-url').addEventListener('click',async()=>{
       try{await navigator.clipboard.writeText(profile.raster);$('status').textContent=profile.overlay?'Live overlay URL copied. Tiles stay transparent while terrain prepares.':'Live Hillshade URL copied. Early tiles may contain the base map while terrain prepares.';}
-      catch{window.prompt('Copy this live preview URL:',profile.raster);}
+      catch{void showCopyValue('Copy this live preview URL',profile.raster);}
     });
     $('copy-unshaded-url').onclick=async()=>{
       $('copy-unshaded-url').closest('details').open=false;
       const url=basemapRasterExportURL(profile,selection?.provider||provider,location.origin,{unshaded:true});
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL without hillshade copied.';}
-      catch{window.prompt('Copy basemap URL without hillshade:',url);}
+      catch{void showCopyValue('Copy basemap URL without hillshade',url);}
     };
     $('copy-vector-shade-url').onclick=async()=>{
       $('copy-vector-shade-url').closest('details').open=false;
@@ -272,19 +273,19 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       if(!copied||provider.type==='raster')return;
       const url=basemapRasterExportURL(copied,selection?.provider||provider,location.origin);
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with vector hillshade copied.';}
-      catch{window.prompt('Copy basemap URL with vector hillshade:',url);}
+      catch{void showCopyValue('Copy basemap URL with vector hillshade',url);}
     };
     $('copy-computed-shade-url').onclick=async()=>{
       $('copy-computed-shade-url').closest('details').open=false;
       const url=computedHillshadeCopyURL(profile,selection?.provider||provider);if(!url)return;
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with computed hillshade copied. It waits for finished terrain shading.';}
-      catch{window.prompt('Copy basemap URL with computed hillshade:',url);}
+      catch{void showCopyValue('Copy basemap URL with computed hillshade',url);}
     };
     $('copy-mapterhorn-shade-url').onclick=async()=>{
       $('copy-mapterhorn-shade-url').closest('details').open=false;
       const url=mapterhornHillshadeCopyURL(profile,selection?.provider||provider,overlayControls.value.hillshadeOpacity);if(!url)return;
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with Mapterhorn hillshade copied.';}
-      catch{window.prompt('Copy basemap URL with Mapterhorn hillshade:',url);}
+      catch{void showCopyValue('Copy basemap URL with Mapterhorn hillshade',url);}
     };
     applyBasemapRegionView(map,provider);
     map.on('resize',()=>applyBasemapRegionView(map,provider));

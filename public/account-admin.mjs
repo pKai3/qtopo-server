@@ -1,3 +1,5 @@
+import { currentPreparationActive, preparationBadge, readStudyPreparations, retryStudyPreparation, studyPreparationFailure } from './account-study-preparation.mjs';
+import { askText, confirmAction } from './action-dialog.mjs';
 import { refreshActiveStudyStorage } from './account-study-storage.mjs';
 import { MAX_PROJECT_IMPORT_BYTES } from './project-import.mjs';
 const panel = document.querySelector('#admin');
@@ -44,12 +46,13 @@ async function request(action = '', body) {
   if (!resp.ok) throw new Error(data.error || 'Could not update accounts.');
   return data;
 }
-function row(primary, description, actions, href) {
+function row(primary, description, actions, href, preparationFailure) {
   const item = element('li', '', 'account-row');
   const label = element('div', '', 'account-person');
   const title=element(href?'a':'strong',primary);
   if(href)title.href=href;
   label.append(title,element('small',description));
+  if(preparationFailure)label.append(preparationBadge(preparationFailure));
   const controls = element('div', '', 'account-actions');
   for (const [name, fn, style] of actions) {
     const button = element('button', name, style);
@@ -71,6 +74,16 @@ async function run(fn) {
   try { await fn(valid); }
   catch (err) { if (valid()) announce(err.message || 'Could not reach QTopo.', true); }
   finally { if (generation === current) { busy = false; panel.removeAttribute('aria-busy'); } }
+}
+async function askAdmin(title,message,action,danger=false){
+  const turn=generation;
+  return active&&await confirmAction({title,message,action,danger})&&active&&generation===turn;
+}
+async function textAdmin(options){
+  const turn=generation;
+  if(!active)return null;
+  const result=await askText(options);
+  return active&&generation===turn?result:null;
 }
 const GiB=1024**3;
 const quotaNumber=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
@@ -112,7 +125,7 @@ async function refreshCachePurge(valid) {
   }
 }
 purgeButton.addEventListener('click',()=>run(async valid=>{
-  if(!window.confirm('Purge unused browsing tiles? Demo and saved-study caches, active files and account data will be kept. Map tiles removed from the server may need to download again.'))return;
+  if(!await askAdmin('Purge unused tiles?','Demo and saved-study caches, active files and account data stay. Removed map tiles may need to download again.','Purge tiles',true))return;
   purgeButton.disabled=true;
   try{renderCachePurge(await request('cache/purge',{confirm:'purge-browsing-cache'}),valid);}
   catch(error){
@@ -123,10 +136,10 @@ purgeButton.addEventListener('click',()=>run(async valid=>{
 async function refreshDemoStorage(valid){
   const summary=document.querySelector('#admin-demo-storage-summary');
   try{
-    const data=await request('demo-storage');
+    const [data,jobs]=await Promise.all([request('demo-storage'),readStudyPreparations()]);
     if(!valid())return;
     summary.textContent=storageSize(data.usedBytes)+' protected cache across demos. Shared files count once in this total.';
-    render('demo-storage',data.items.map(demo=>row(demo.title,storageSize(demo.bytes)+' protected cache · '+storageSize(demo.preparedBytes)+' current prepared data',demo.publishedCopy?[['Unpublish',()=>removeStudyDemo(demo),'danger']]:[],'/routing/?openCase='+encodeURIComponent(demo.id))),'No prepared demo routes.');
+    render('demo-storage',data.items.map(demo=>row(demo.title,storageSize(demo.bytes)+' protected cache · '+storageSize(demo.preparedBytes)+' current prepared data',demo.publishedCopy?[['Unpublish',()=>removeStudyDemo(demo),'danger']]:[],'/routing/?openCase='+encodeURIComponent(demo.id),studyPreparationFailure(jobs.get(demo.id)))),'No prepared demo routes.');
   }catch{
     if(!valid())return;
     summary.textContent='Could not load demo route storage.';
@@ -134,11 +147,11 @@ async function refreshDemoStorage(valid){
   }
 }
 
-function editStudyLimit(user){
+async function editStudyLimit(user){
   const storage=user.studyStorage;
   if(!storage)return;
-  const value=window.prompt('Saved storage limit for '+user.username+' (GiB). Enter 0 for no saved storage, or leave blank to restore the 5 GiB default.',
-    storage.overrideBytes===null?'':String(storage.overrideBytes/GiB));
+  const value=await textAdmin({title:'Saved storage limit',message:'Set the limit for '+user.username+'. Enter 0 for no saved storage, or leave blank for the 5 GiB default.',
+    fieldLabel:'Limit (GiB)',inputMode:'decimal',action:'Save limit',value:storage.overrideBytes===null?'':String(storage.overrideBytes/GiB)});
   if(value===null)return;
   const limitGiB=value.trim()===''?null:Number(value);
   if(limitGiB!==null&&(!Number.isFinite(limitGiB)||limitGiB<0||!Number.isSafeInteger(Math.round(limitGiB*GiB))))return announce('Enter a non-negative limit in GiB.',true);
@@ -176,8 +189,8 @@ async function refresh(valid) {
     u.admin ? [] : [
       ['Set storage limit',()=>editStudyLimit(u),'secondary'],
       [u.disabled ? 'Reinvite' : 'Reset password', () => issue(u.username), 'secondary'],
-      ...(!u.disabled ? [['Disable', () => {
-        if (window.confirm('Disable ' + u.username + ' and sign them out?'))
+      ...(!u.disabled ? [['Disable', async () => {
+        if (await askAdmin('Disable account?','This will disable '+u.username+' and sign them out.','Disable account',true))
           change('revoke', {username:u.username}, 'Account disabled.');
       }, 'danger']] : [])
     ]
@@ -208,10 +221,12 @@ function showEditor(username,item,track=false){
   document.querySelector('#admin-library-coordinate').hidden=item.kind!=='waypoint';
   libraryEdit.elements.name.focus();
 }
-function copyItem(username,item,toDemo){
-  const title=window.prompt(toDemo?'Public demo title (do not include private details)':'Name for the private copy',toDemo?'Demo route':item.name+' (copy)');
+async function copyItem(username,item,toDemo){
+  const title=await textAdmin({title:toDemo?'Publish public demo?':'Copy to my projects?',
+    message:toDemo?'Anyone can view the track coordinates. Notes, names in the file and account metadata are omitted. The original stays unchanged.':'The original stays unchanged.',
+    fieldLabel:toDemo?'Public title (no private details)':'Private copy name',value:toDemo?'Demo route':item.name+' (copy)',action:toDemo?'Publish demo':'Save copy',
+    validate:value=>value.trim()?'':'Enter a title.'});
   if(!title?.trim())return;
-  if(toDemo&&!window.confirm('Publish a PUBLIC demo copy? Anyone can view the track coordinates. Notes, names in the file and account metadata will not be copied. The original stays unchanged.'))return;
   run(async valid=>{
     await request(toDemo?'demo-copy':'library-copy',{...idPayload(username,item),name:title.trim(),...(toDemo?{confirmPublic:true}:{})});
     if(!valid())return;
@@ -264,8 +279,8 @@ function downloadTrack(username,item){
     setTimeout(()=>URL.revokeObjectURL(href),1000);
   });
 }
-function removeDemo(item){
-  if(!window.confirm('Unpublish "'+item.name+'"? The source route is not changed.'))return;
+async function removeDemo(item){
+  if(!await askAdmin('Unpublish demo?','“'+item.name+'” will no longer be public. Its source route stays unchanged.','Unpublish',true))return;
   run(async valid=>{
     await request('demo-remove',{id:item.id,confirmRemove:true});
     if(!valid())return;
@@ -273,13 +288,14 @@ function removeDemo(item){
     await refreshLibrary(valid);
   });
 }
-function changeStudy(username,study,action){
-  const prompt=action==='delete'
+async function changeStudy(username,study,action){
+  const details=action==='delete'
     ?'Permanently delete “'+study.name+'” from '+username+'’s account, including its waypoints, saved GPX and terrain? This cannot be undone.'
     :action==='release'
       ?'Release the terrain and cache for “'+study.name+'” in '+username+'’s account? Their waypoints and saved GPX will stay.'
       :'Prepare terrain for “'+study.name+'” using '+username+'’s study allowance?';
-  if(!window.confirm(prompt))return;
+  const button=action==='delete'?'Delete study':action==='release'?'Release cache':'Prepare terrain';
+  if(!await askAdmin(button+'?',details,button,action==='delete'))return;
   run(async valid=>{
     const result=await request('study-'+action,{username,caseId:study.caseId,confirm:true});
     if(!valid())return;
@@ -289,14 +305,15 @@ function changeStudy(username,study,action){
     if(valid())await refreshActiveStudyStorage(username);
   });
 }
-function deleteRouteSnapshot(username,item){
-  if(!window.confirm('Permanently delete the GPX snapshot “'+item.name+'” from '+username+'’s account? Any routing study or published demo copy stays.'))return;
+async function deleteRouteSnapshot(username,item){
+  if(!await askAdmin('Delete GPX snapshot?','“'+item.name+'” will be permanently deleted from '+username+'’s account. Any routing study or published demo copy stays.','Delete snapshot',true))return;
   change('library-delete-route',{username,id:item.id,expectedUpdated:item.updated,confirm:true},'GPX snapshot deleted.');
 }
-function copyStudyDemo(username,study){
-  const name=window.prompt('Public study title (do not include private details)','Demo study');
+async function copyStudyDemo(username,study){
+  const name=await textAdmin({title:'Publish public study?',
+    message:'Anyone can open this independent copy and see its terrain area, routes, drawings, waypoints, coordinates and routing settings. Original names, notes and GPX metadata are omitted. The original study stays unchanged.',
+    fieldLabel:'Public title (no private details)',value:'Demo study',action:'Publish study',validate:value=>value.trim()?'':'Enter a title.'});
   if(!name?.trim())return;
-  if(!window.confirm('Publish an independent public copy? Anyone can open it in Routing and see the terrain area, route geometry, drawings, waypoints and coordinates, and routing settings. Original names, notes and GPX metadata are omitted. The original study stays unchanged.'))return;
   run(async valid=>{
     await request('study-demo-copy',{username,id:study.id,name:name.trim(),expectedUpdated:study.updated,confirmPublic:true});
     if(!valid())return;
@@ -304,8 +321,8 @@ function copyStudyDemo(username,study){
     if(valid())announce('Public routing study published. The original stays unchanged.');
   });
 }
-function removeStudyDemo(demo){
-  if(!window.confirm('Unpublish “'+demo.title+'”? This removes only the public routing study copy. Existing private copies and the original stay unchanged.'))return;
+async function removeStudyDemo(demo){
+  if(!await askAdmin('Unpublish study?','Only the public copy “'+demo.title+'” will be removed. Existing private copies and the original stay unchanged.','Unpublish',true))return;
   run(async valid=>{
     await request('study-demo-remove',{id:demo.id,confirmRemove:true});
     if(!valid())return;
@@ -321,25 +338,34 @@ function adminStudyLink(username,study){
   if(study.routingReady)return '/routing/?openCase='+encodeURIComponent(study.caseId);
   return null;
 }
-function renderAdminStudies(username,storage){
+function renderAdminStudies(username,storage,jobs){
   clearTimeout(studyPoll);
   document.querySelector('#admin-user-study-summary').textContent=username
     ?storageSize(storage.usedBytes)+' saved storage · '+(storage.limitBytes===null?'Unlimited':storageSize(storage.limitBytes)+' allowance'):'';
-  render('user-studies',storage.items.map(study=>row(study.name,storageSize(study.bytes)+' saved storage'+
-    (study.state==='released'?' · terrain released':study.state==='queued'||study.state==='running'?' · preparing terrain':study.state==='error'?' · preparation failed':''),[
-      ...((study.state==='released'||(study.state==='error'&&!study.routingReady))?[['Prepare terrain',()=>changeStudy(username,study,'rebuild')]]:
-        study.id&&(study.routingReady||study.state===undefined)&&study.state!=='running'?[['Release cache',()=>changeStudy(username,study,'release'),'secondary']]:[]),
-      ...(study.id&&study.routingReady?[['Copy study to demos',()=>copyStudyDemo(username,study)]]:[]),
-      ['Delete study',()=>changeStudy(username,study,'delete'),'danger'],
-    ],adminStudyLink(username,study))),username?'No routing studies.':'Choose an account to see its routing studies.');
-  if(username&&storage.items.some(s=>s.state==='queued'||s.state==='running')){
+  render('user-studies',storage.items.map(study=>{
+    const job=jobs.get(study.caseId),failure=studyPreparationFailure(job,study);
+    const running=currentPreparationActive(job)||['queued','running'].includes(study.state);
+    return row(study.name,storageSize(study.bytes)+' saved storage'+
+      (study.state==='released'?' · terrain released':running?' · preparing terrain':''),[
+        ...(failure?.jobId?[['Retry preparation',()=>run(async valid=>{
+          if(libraryUser.value!==username)return;
+          await retryStudyPreparation(failure.jobId);
+          if(valid()&&libraryUser.value===username){announce('Terrain preparation queued.');await refreshLibrary(valid);}
+        }),'secondary']]:[]),
+        ...((study.state==='released'||(study.state==='error'&&!study.routingReady&&!failure?.jobId))?[['Prepare terrain',()=>changeStudy(username,study,'rebuild')]]:
+          study.id&&(study.routingReady||study.state===undefined)&&!running?[['Release cache',()=>changeStudy(username,study,'release'),'secondary']]:[]),
+        ...(study.id&&study.routingReady?[['Copy study to demos',()=>copyStudyDemo(username,study)]]:[]),
+        ['Delete study',()=>changeStudy(username,study,'delete'),'danger'],
+      ],adminStudyLink(username,study),failure);
+    }),username?'No routing studies.':'Choose an account to see its routing studies.');
+  if(username&&storage.items.some(s=>['queued','running'].includes(s.state)||currentPreparationActive(jobs.get(s.caseId)))){
     const current=generation;
     studyPoll=setTimeout(async()=>{
       const stillSelected=()=>active&&generation===current&&libraryTools.open&&libraryUser.value===username;
       if(!stillSelected())return;
       try{
-        const next=await request('study-storage/'+encodeURIComponent(username));
-        if(stillSelected())renderAdminStudies(username,next);
+        const [next,preparations]=await Promise.all([request('study-storage/'+encodeURIComponent(username)),readStudyPreparations()]);
+        if(stillSelected())renderAdminStudies(username,next,preparations);
       }catch{
         if(stillSelected())document.querySelector('#admin-user-study-summary').textContent='Could not refresh terrain status. Use Refresh to try again.';
       }
@@ -348,15 +374,16 @@ function renderAdminStudies(username,storage){
 }
 async function refreshLibrary(valid){
   const username=libraryUser.value;
-  const [library,log,publicResponse,storage]=await Promise.all([
+  const [library,log,publicResponse,storage,jobs]=await Promise.all([
     username?request(routePath(username)):Promise.resolve({items:[]}),
     request('library-log'),
     fetch('/api/account/demos',{cache:'no-store'}),
-    username?request('study-storage/'+encodeURIComponent(username)):Promise.resolve({items:[]})
+    username?request('study-storage/'+encodeURIComponent(username)):Promise.resolve({items:[]}),
+    username?readStudyPreparations():new Map()
   ]);
   const demos=publicResponse.ok?await publicResponse.json():{items:[]};
   if(!valid()||libraryUser.value!==username)return;
-  renderAdminStudies(username,storage);
+  renderAdminStudies(username,storage,jobs);
   render('library',library.items.map(item=>row(item.name,describe(item),[
     ['Edit original',()=>showEditor(username,item),'secondary'],
     ...(item.kind==='route'?[
@@ -383,7 +410,7 @@ libraryUser.addEventListener('change',()=>{
 });
 document.querySelector('#admin-library-cancel').addEventListener('click',()=>hideEditor(libraryEdit));
 document.querySelector('#admin-library-track-cancel').addEventListener('click',()=>hideEditor(trackEdit));
-libraryEdit.addEventListener('submit',event=>{
+libraryEdit.addEventListener('submit',async event=>{
   event.preventDefault();
   if(!original)return;
   const {username,item}=original;
@@ -394,7 +421,7 @@ libraryEdit.addEventListener('submit',event=>{
     if(raw.length!==2||!raw.every(v=>v&&Number.isFinite(Number(v)))){announce('Enter latitude, longitude in decimal degrees.',true);return;}
     payload.point=raw.map(Number).reverse();
   }
-  if(!window.confirm('Save changes to '+username+'’s original '+item.kind+'?'))return;
+  if(!await askAdmin('Save original '+item.kind+'?','This updates '+username+'’s original '+item.kind+'.','Save original')||original?.item!==item)return;
   run(async valid=>{
     await request('library-edit',payload);
     if(!valid())return;
@@ -403,12 +430,12 @@ libraryEdit.addEventListener('submit',event=>{
     await refreshLibrary(valid);
   });
 });
-trackEdit.addEventListener('submit',event=>{
+trackEdit.addEventListener('submit',async event=>{
   event.preventDefault();
   if(!originalTrack)return;
   const {username,item}=originalTrack,file=trackEdit.elements.track.files[0];
   if(!file||file.size>MAX_PROJECT_IMPORT_BYTES){announce('Choose a GPX file up to 25 MB.',true);return;}
-  if(!window.confirm('Replace the original saved track geometry for '+username+'? This does not change their route name or notes.'))return;
+  if(!await askAdmin('Replace original track?','This changes the track geometry in '+username+'’s saved route. Its name and notes stay unchanged.','Replace track',true)||originalTrack?.item!==item)return;
   run(async valid=>{
     const gpx=await file.text();
     const parsed=new DOMParser().parseFromString(gpx,'application/xml');
@@ -421,12 +448,12 @@ trackEdit.addEventListener('submit',event=>{
     await refreshLibrary(valid);
   });
 });
-function issue(username) {
+async function issue(username) {
   const normalized = username.trim().toLowerCase();
   if (users.some(u=>u.username===normalized && !u.disabled) &&
-      !window.confirm('Create a password reset invitation for ' + normalized + '? Share it only with that account holder.')) return;
+      !await askAdmin('Create password reset link?','Share this invitation only with '+normalized+'.','Create reset link')) return;
   if (invites.some(i=>i.username===normalized) &&
-      !window.confirm('Replace the outstanding invite for ' + normalized + '? The previous link will stop working.')) return;
+      !await askAdmin('Replace outstanding invite?','The previous link for '+normalized+' will stop working.','Replace invite',true)) return;
   run(async valid => {
     const data = await request('invite',{username:normalized});
     if (!valid()) return;

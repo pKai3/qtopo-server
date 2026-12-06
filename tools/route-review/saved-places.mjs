@@ -1,3 +1,4 @@
+import {confirmAction} from './action-dialog.mjs';
 const endpoint='/api/account/library',sourceId='qtopo-saved-private';
 const $=id=>document.getElementById(id);
 const make=(tag,text)=>{const node=document.createElement(tag);if(text)node.textContent=text;return node;};
@@ -295,7 +296,7 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
       onNotice('Waypoint saved: '+item.name);
     },async onDelete(){
       if(!existing||account!==identity||(!account&&!temporary))throw new Error('Sign in to delete this waypoint.');
-      if(!window.confirm('Delete "'+existing.name+'" from your saved places?'))return;
+      if(!await confirmAction({title:'Delete waypoint?',message:'“'+existing.name+'” will be removed from your saved places.',action:'Delete waypoint',danger:true})||account!==identity)return;
       if(temporary)guestRequest('remove',{id:existing.id,confirm:true,expectedUpdated:existing.updated});
       else await json('/remove',{id:existing.id},endpoint,account);
       if(account!==identity)return;

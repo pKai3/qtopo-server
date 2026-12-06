@@ -76,7 +76,7 @@ export function createStudyComparisonPanel({panel,getModel,selected,profiles,par
         const toggle=(label,checked,fn)=>{const l=make('label'),c=make('input');c.type='checkbox';c.checked=checked;c.onchange=()=>fn(c.checked);l.append(c,document.createTextNode(label));return l;};
         controls.append(toggle('Show',r.visible,value=>onShow(r.id,value)),toggle('Compare',selectedFor(r),value=>{chosen.set(r.id,value);onChange();}));
         controls.append(action(r.kind==='imported'?'Focus':'Edit',()=>onSelect(r.id)));
-        if(r.kind==='imported')controls.append(action('Remove',()=>{if(window.confirm('Remove this imported alternative?'))onRemove(r.id);}));
+        if(r.kind==='imported')controls.append(action('Remove',()=>onRemove(r.id)));
         if(r.id===route?.id&&r.kind==='computed'){
           const points=make('details'),summary=make('summary','Link or copy points');points.append(summary);
           const source=make('select'),mode=make('select');

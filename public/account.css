@@ -23,6 +23,7 @@ button:disabled{opacity:.6;cursor:wait}main a{color:#285840}a:focus-visible,butt
 #new-invite{background:#edf6ef;padding:.9rem;border-radius:.5rem;margin-top:1rem}
 .account-list{list-style:none;padding:0;margin:0}.account-list li{padding:.65rem 0;border-bottom:1px solid #e0e9e2}
 .account-person{min-width:0;overflow-wrap:anywhere}.account-person small{display:block;color:#466454}
+.account-person .study-preparation-failed{display:inline-block;width:fit-content;margin-top:.2rem;padding:.15rem .45rem;border-radius:.4rem;background:#f8e9e1;color:#8d3e2c;font-weight:600}
 button.secondary{background:#e7eee8;color:#244b38}button.danger{background:#f8e9e7;color:#892d23}
 .manual-invite:not([hidden]){grid-template-columns:minmax(0,1fr) auto;align-items:end}
 @media(max-width:480px){.manual-invite:not([hidden]){grid-template-columns:1fr}}

@@ -1,3 +1,4 @@
+import {showCopyValue} from './action-dialog.mjs';
 import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources,withRasterHillshade} from './map-overlays.mjs';
 import {sha256Hex} from './asset-checksum.mjs';
 import {attachOverlayControls,attachHeatmapControls,attachLayerOpacity} from './overlay-controls.mjs';
@@ -626,14 +627,42 @@ function syncSummits() {
     return normalizeWaypointNames(pruneStraightLegs(normalizeWaypointModes(updated,recording,state.data?.distances)));
   });
 }
-function syncComparison(removeMissingLegacy=false) {
-  try{synchronizeComparison(currentEntry(),state.c,state.data.recording,state.review.routing,{
-    selectedId:state.selected,removeMissingLegacy,
-    confirmShared:({affectedRouteNames})=>window.confirm('Move this linked point in '+affectedRouteNames.join(', ')+'?'),
-    onInvalid:error=>notice(error.message,true,true),
-  });}catch(error){notice('Route comparison: '+error.message,true,true);}
+function syncComparison(removeMissingLegacy=false,confirmShared,entry=currentEntry()) {
+  try{
+    synchronizeComparison(entry,state.c,state.data.recording,state.review.routing,{
+      selectedId:state.selected,removeMissingLegacy,confirmShared,
+      onInvalid:error=>notice(error.message,true,true),
+    });
+    return true;
+  }catch(error){notice('Route comparison: '+error.message,true,true);return false;}
 }
-function changed() { syncSummits();syncComparison(true);save(); updateAttempts(); renderRoutes(); }
+function changed() {
+  syncSummits();
+  const entry=currentEntry(),generation=state.generation,selection=state.selected;
+  let proposal;
+  const shared=[];
+  const sync=syncComparison(true,change=>{
+    proposal??=structuredClone(entry);
+    shared.push(change);
+    return false;
+  });
+  // Keep the committed geometry while confirmation is open. Background saves
+  // and recalculations must never pick up unconfirmed shared coordinates.
+  save();updateAttempts();renderRoutes();
+  if(!sync||!shared.length)return;
+  const committed=JSON.stringify(entry),key=change=>JSON.stringify([change.routeId,change.refId,change.point]);
+  const approved=new Set(shared.map(key)),names=[...new Set(shared.flatMap(item=>item.affectedRouteNames))];
+  void (async()=>{
+    const single=shared.length===1;
+    const confirmed=await askStudyAction({title:single?'Move linked point?':'Move linked points?',
+      message:'This will move '+(single?'the shared point':'the shared points')+' in '+names.join(', ')+'.',action:single?'Move point':'Move points'});
+    if(!confirmed||!state.ready||state.generation!==generation||state.selected!==selection||
+      currentEntry()!==entry||JSON.stringify(entry)!==committed)return;
+    if(!syncComparison(true,change=>approved.has(key(change)),proposal))return;
+    state.review.cases[state.c.id]=proposal;
+    save();updateAttempts();renderRoutes();
+  })();
+}
 function selectRoute(id) {
   state.selected = id;
   state.drawing = alternative()?.draft ?? false;
@@ -683,7 +712,10 @@ const comparisonPanel=createStudyComparisonPanel({
       if(points.length>1){const b=new maplibregl.LngLatBounds();for(const p of points)b.extend(p.slice(0,2));map.fitBounds(b,{padding:60,maxZoom:17});}
     }
   },
-  onRemove:id=>{
+  onRemove:async id=>{
+    const generation=state.generation,route=comparisonModel()?.routes.find(item=>item.id===id&&item.kind==='imported');
+    if(!route||!await askStudyAction({title:'Remove imported alternative?',message:'“'+route.name+'” will be removed from the study comparison.',action:'Remove',danger:true})||
+      !state.ready||state.generation!==generation||!comparisonModel()?.routes.some(item=>item.id===id&&item.kind==='imported'))return;
     const entry=currentEntry();checkpoint();entry.comparison=validateRouteSet({...entry.comparison,routes:entry.comparison.routes.filter(r=>r.id!==id)});
     if(state.selected===id)state.selected=defaultSelection();
     changed();
@@ -2255,8 +2287,14 @@ function completedRouteSnapshot(s,result){
   const blockedSegments=blockedRouteRanges(result);
   return {name:route.name,...(blockedSegments.length?{blocked:true}:{}),gpx:routeGpx(route,state.data.sample,`Proposed route from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[],anchorEscapes:result.anchorEscapes||[],blockedSegments,routeStops:s.waypoints})};
 }
-$('export-attempt').onclick=()=>{
-  try { const snapshot=proposedRouteSnapshot();if(snapshot&&(!snapshot.blocked||window.confirm('Export this fallback route? Its red sections exceed your routing limits and may not appear red in another app. This is not a verified safe crossing.')))showExport(`${state.c.id}-${snapshot.blocked?'fallback-route':'proposed-route'}.gpx`,snapshot.gpx,'application/gpx+xml'); }
+$('export-attempt').onclick=async()=>{
+  try {
+    const snapshot=proposedRouteSnapshot(),caseId=state.c?.id,generation=state.generation;
+    if(!snapshot)return;
+    if(snapshot.blocked&&!await askStudyAction({title:'Export fallback route?',message:'The red sections exceed your routing limits and may not appear red in another app.',action:'Export GPX'}))return;
+    if(state.generation!==generation)return;
+    showExport(`${caseId}-${snapshot.blocked?'fallback-route':'proposed-route'}.gpx`,snapshot.gpx,'application/gpx+xml');
+  }
   catch(error){notice(error.message,true,true);}
 };
 let openedAccountStudy=null,foreignStudyCaseId=null,accountUser=null,profileRevision=null;
@@ -2425,7 +2463,7 @@ for(const [id,variant,label]of [['routing-copy-basemap','raster','Copy basemap U
       :profile&&basemapRasterExportURL(profile,provider,location.origin,{unshaded:variant==='none'});
     if(!url)return;
     try{await navigator.clipboard.writeText(url);notice(`${label.replace(/^Copy /,'')} copied.`,false,true);}
-    catch{window.prompt(`${label}:`,url);}
+    catch{void showCopyValue(label,url);}
   };
 }
 $('retry-context').onclick=async()=>{
