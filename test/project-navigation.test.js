@@ -80,8 +80,8 @@ test('signed-out mode indicates Default without reading saved folders or writing
   await disabled.nav.refresh();
   assert.equal(disabled.wrapper.hidden,true);
 });
-test('Map and Routing give the remaining toolbar to Projects; Status remains on administrative pages',async()=>{
-  for(const [filename,showStatus] of [['../public/index.html',false],['../tools/route-review/index.html',false],['../public/account-page.html',true],['../admin/status.html',true]]){
+test('Map and Routing give the remaining toolbar to Projects; Status stays out of all navigation',async()=>{
+  for(const [filename,showStatus] of [['../public/index.html',false],['../tools/route-review/index.html',false],['../public/account-page.html',false],['../admin/status.html',false]]){
     const page=await fs.readFile(require.resolve(filename),'utf8');
     const nav=page.match(/<nav[^>]+aria-label="QTopo pages"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
     assert.ok(nav,filename);

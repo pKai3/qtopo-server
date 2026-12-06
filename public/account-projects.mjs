@@ -1,4 +1,4 @@
-import {notifyProjectNavigation,PROJECT_CHANGED} from './account-nav.mjs';
+import {announceProjectNavigation,PROJECT_CHANGED} from './account-nav.mjs';
 import { refreshActiveStudyStorage } from './account-study-storage.mjs';
 import { MAX_PROJECT_IMPORT_BYTES, PROJECT_IMPORT_SIZE_ERROR, parseProjectImport, saveProjectImport } from './project-import.mjs';
 
@@ -89,6 +89,8 @@ async function reload(account,valid){
   if(!valid())return;
   model={...projects,studyState:new Map(storage?.items?.map(item=>[item.id,item])||[])};
   render();
+  controls.content.hidden=false;
+  if(controls.status.textContent==='Loading project folders…')say('');
 }
 function safeFilename(name){return name.replace(/[^\p{L}\p{N}_. -]/gu,'_').trim().slice(0,120)||'route';}
 function downloadRoute(item){
@@ -267,7 +269,7 @@ function selectProject(id){
   action(async(account,valid)=>{
     await projectAction('activate',{id},account);
     await reload(account,valid);
-    if(valid()){say('');focusFolder();notifyProjectNavigation();}
+    if(valid()){say('');focusFolder();announceProjectNavigation();}
   });
 }
 function formRow(){return el('form',null,'project-form-row');}
@@ -295,7 +297,7 @@ function setup(){
       if(!valid())return;
       name.value='';create.hidden=true;showCreate.hidden=false;
       await reload(account,valid);
-      if(valid()){say('Created '+project.name+'.');focusFolder();notifyProjectNavigation();}
+      if(valid()){say('Created '+project.name+'.');focusFolder();announceProjectNavigation();}
     });
   };
   const rail=el('nav',null,'project-sidebar');rail.setAttribute('aria-label','Project folders');
@@ -320,7 +322,7 @@ function setup(){
     action(async(account,valid)=>{
       const {project}=await projectAction('rename',{id,name},account);
       await reload(account,valid);
-      if(valid()){say('Renamed to '+project.name+'.');focusFolder();notifyProjectNavigation();}
+      if(valid()){say('Renamed to '+project.name+'.');focusFolder();announceProjectNavigation();}
     });
   };
   foldersBar.append(startRename,button('Delete folder',{className:'danger',click:()=>{
@@ -345,7 +347,7 @@ function setup(){
       }
       if(!valid())return;
       mapActions?.onChanged?.();
-      notifyProjectNavigation();
+      announceProjectNavigation();
       const message=result.reset?'Default folder reset and active.':'Folder and its items deleted.';
       const cleanup=result.cleanup==='pending'?' Study file cleanup is still running.':
         result.cleanup==='failed'?' Some study files still need cleanup.':'';
@@ -434,11 +436,10 @@ function setup(){
     if(panel.open)action(async(account,valid)=>{
       say('Loading project folders…');
       await reload(account,valid);
-      if(valid()){content.hidden=false;say('');}
     });
   });
   root.append(panel);
-  return {panel,status,folders,foldersBar,folderName,items,importHint,rename,startRename,editor,showCreate,importPanel,restart,mapTools};
+  return {panel,content,status,folders,foldersBar,folderName,items,importHint,rename,startRename,editor,showCreate,importPanel,restart,mapTools};
 }
 
 export function refreshGuestProjects(){
@@ -452,6 +453,8 @@ export function showProjects(account,{guestClient:client=null}={}){
   if(root.hidden)return;
   controls=setup();
   controls.panel.open=true;
+  say('Loading project folders…');
+  action(reload);
   if(location.hash==='#account-projects')root.scrollIntoView({block:'start'});
 }
 

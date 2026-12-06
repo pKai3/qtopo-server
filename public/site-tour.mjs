@@ -8,6 +8,7 @@ export function attachSiteTour({dialog,button,doc=globalThis.document,secure=glo
   const panels=[...dialog.querySelectorAll('[data-tour-step]')];
   const find=name=>dialog.querySelector('[data-tour-'+name+']');
   const skip=find('skip'),next=find('next'),back=find('back'),dontShow=find('hide'),counter=find('progress');
+  const accountLink=new URLSearchParams(globalThis.location?.search).get('account')==='1';
   let shown=false,index=0;
   const optedOut=()=>{try{return tourOptedOut(doc.cookie);}catch{return false;}};
   function remember(){
@@ -42,5 +43,5 @@ export function attachSiteTour({dialog,button,doc=globalThis.document,secure=glo
   dialog.addEventListener('cancel',dismiss);
   dialog.addEventListener('keydown',event=>{if(event.key==='Escape')dismiss(event);});
   button?.addEventListener('click',open);
-  return {open,enter:()=>!shown&&!optedOut()&&open()};
+  return {open,enter:()=>!accountLink&&!shown&&!optedOut()&&open()};
 }

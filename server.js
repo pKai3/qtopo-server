@@ -136,14 +136,15 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const accountHttp=config.accountsEnabled?createAccountHttp(config,{mailer:dependencies.accountMailer??createAccountMailer(process.env,{publicUrl:config.publicUrl}),logger:L,studies:()=>routeReview,cachePins:()=>cachePins,browsingCache:()=>storage}):null;
   if(accountHttp){
     app.use('/api/account',accountHttp.router);
-    app.get(['/account','/account-page.html','/account/embed'],(req,res)=>{
-      const embedded=/^\/account\/embed\/?$/i.test(req.path);
+    const accountRedirect=(_req,res)=>res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}).redirect(302,'/?account=1');
+    app.get(['/account','/account-page.html'],accountRedirect);
+    app.get('/account/embed',(req,res)=>{
+      if(req.get('Sec-Fetch-Dest')==='document')return accountRedirect(req,res);
       res.set({
         'Cache-Control':'no-store',
-        'Content-Security-Policy':"default-src 'self'; frame-ancestors "+(embedded?"'self'":"'none'")+"; form-action 'self'; base-uri 'none'",
-        'X-Frame-Options':embedded?'SAMEORIGIN':'DENY',
-        'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
-        ...(embedded?{'Cross-Origin-Resource-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp'}:{}),
+        'Content-Security-Policy':"default-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'",
+        'X-Frame-Options':'SAMEORIGIN','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+        'Cross-Origin-Resource-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp',
       }).sendFile(path.join(config.root,'public','account-page.html'));
     });
   }else app.get('/api/account/session',(_req,res)=>res.set('Cache-Control','no-store').json({enabled:false,username:null}));

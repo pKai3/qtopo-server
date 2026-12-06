@@ -258,7 +258,9 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
   const visibility=()=>{if(!document.hidden)void checkSession();};
   const activity=event=>{if(event.isTrusted&&guest()&&!document.hidden&&(event.type!=='pointermove'||event.buttons))store.activity();};
   const activityEvents=['pointerdown','pointermove','keydown','input','wheel'];
+  const restore=event=>{if(event.persisted)void checkSession();};
   window.addEventListener('focus',checkSession);
+  window.addEventListener('pageshow',restore);
   document.addEventListener('visibilitychange',visibility);
   for(const name of activityEvents)document.addEventListener(name,activity,{capture:true,passive:true});
   // Own Escape before the map drawer's bubbling listener sees it.
@@ -272,7 +274,7 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
   };
   document.addEventListener('keydown',onWaypointKeydown,true);
   map.on('remove',()=>{
-    store.dispose();window.removeEventListener('focus',checkSession);document.removeEventListener('visibilitychange',visibility);
+    store.dispose();window.removeEventListener('focus',checkSession);window.removeEventListener('pageshow',restore);document.removeEventListener('visibilitychange',visibility);
     document.removeEventListener('keydown',onWaypointKeydown,true);
     for(const name of activityEvents)document.removeEventListener(name,activity,true);
   });

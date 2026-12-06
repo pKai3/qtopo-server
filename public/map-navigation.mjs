@@ -78,6 +78,7 @@ export function attachMapNavigation(map,{document=globalThis.document,location=g
   let stopped=false,pending=Promise.resolve();
   const target=(next,newStudy)=>{
     const url=new URL(location.href);url.pathname=next==='map'?'/':'/routing/';
+    url.searchParams.delete('account');
     if(!mayWriteCamera()){
       if(newStudy&&next==='routing')url.searchParams.set('new','1');else url.searchParams.delete('new');
       return url.pathname+url.search;

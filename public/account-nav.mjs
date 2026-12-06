@@ -22,10 +22,28 @@ export function accountFrameMessage(event,origin,source){
   return null;
 }
 
+export function accountDialogEntry(href){
+  if(!href)return null;
+  const url=new URL(href);
+  if(url.searchParams.get('account')!=='1')return null;
+  const hash=new URLSearchParams(url.hash.slice(1));
+  let fragment=url.hash==='#account-projects'?url.hash:'';
+  for(const key of ['recovery','reset','verify','invite']){
+    const token=hash.get(key);
+    if(token&&/^[A-Za-z0-9_-]{43}$/.test(token)){fragment='#'+key+'='+token;break;}
+  }
+  return {fragment};
+}
+
+// Capture a mailed fragment before map startup rewrites the camera URL.
+let pendingAccountEntry=accountDialogEntry(globalThis.location?.href);
+
 export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onSession=()=>{},onChanged=()=>{},onItem,onGuestRequest,onGuestActivity=()=>{},onStudyRenamed=()=>{},mapTools=()=>({}),onMapTool=()=>{}}={}){
   const trigger=document.querySelector('[data-account-trigger]'),dialog=document.getElementById('account-dialog');
   if(!trigger||!dialog)return null;
   const iframe=dialog.querySelector('iframe');
+  let direct=pendingAccountEntry??accountDialogEntry(globalThis.location?.href);
+  pendingAccountEntry=null;
   function open(){
     if(dialog.open||trigger.hidden)return;
     beforeOpen();
@@ -41,7 +59,15 @@ export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onS
       if(tools.showPins===false)query.set('showPins','0');
       if(tools.canSaveStudy===true)query.set('saveStudy','1');
     }
-    iframe.src='/account/embed'+(query.size?'?'+query:'');
+    const fragment=direct?.fragment||'';
+    if(direct){
+      direct=null;
+      const clean=new URL(location.href);
+      clean.searchParams.delete('account');
+      clean.hash='';
+      history.replaceState(history.state,'',clean.pathname+clean.search);
+    }
+    iframe.src='/account/embed'+(query.size?'?'+query:'')+fragment;
   }
   trigger.addEventListener('click',open);
   dialog.addEventListener('close',()=>{
@@ -68,7 +94,9 @@ export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onS
   });
   const show=enabled=>{
     trigger.hidden=!enabled;
-    if(enabled)try{if(sessionStorage.getItem(resumeKey)==='1'){sessionStorage.removeItem(resumeKey);open();}}catch{}
+    if(!enabled)return;
+    if(direct){open();return;}
+    try{if(sessionStorage.getItem(resumeKey)==='1'){sessionStorage.removeItem(resumeKey);open();}}catch{}
   };
   return {open,show,refreshFrame,reopenAfterReload(){try{sessionStorage.setItem(resumeKey,'1');}catch{}}};
 }
@@ -99,9 +127,18 @@ export const PROJECT_CHANGED='qtopo-project-changed';
 export function notifyProjectNavigation(target=globalThis.window){
   target?.dispatchEvent?.(new Event(PROJECT_CHANGED));
 }
+const projectChannel='qtopo-project-toolbar';
+export function announceProjectNavigation(target=globalThis.window){
+  notifyProjectNavigation(target);
+  if(typeof BroadcastChannel==='undefined'||!target)return;
+  try{
+    const channel=new BroadcastChannel(projectChannel);
+    channel.postMessage('refresh');channel.close();
+  }catch{/* Focus/restore refresh remains available. */}
+}
 
 let pendingProjectActivation=Promise.resolve();
-export function activateProjectForOpenedItem(item,{account,current=()=>true,request=fetch,onActivated=notifyProjectNavigation}={}){
+export function activateProjectForOpenedItem(item,{account,current=()=>true,request=fetch,onActivated=announceProjectNavigation}={}){
   if(!account)return Promise.resolve(false);
   // Serialize rapid route opens so a slow older request can't win the race.
   const next=pendingProjectActivation.catch(()=>{}).then(async()=>{
@@ -187,7 +224,7 @@ export function attachProjectNavigation({doc=globalThis.document,target=globalTh
       if(result.activeId!==id)throw new Error('Could not switch projects.');
       activeId=id;
       statusText('Active project: '+project.name);
-      notifyProjectNavigation(target);
+      announceProjectNavigation(target);
     }catch(error){
       statusText(error.message||'Could not switch projects.');
       // The old choice remains on transient failures; don't display a private
@@ -207,7 +244,14 @@ export function attachProjectNavigation({doc=globalThis.document,target=globalTh
   return {refresh,selectProject};
 }
 
-if(globalThis.document?.querySelector('[data-project-selector]'))attachProjectNavigation();
+if(globalThis.document?.querySelector('[data-project-selector]')){
+  attachProjectNavigation();
+  if(window===window.parent&&typeof BroadcastChannel!=='undefined')try{
+    const channel=new BroadcastChannel(projectChannel);
+    channel.addEventListener('message',event=>{if(event.data==='refresh')notifyProjectNavigation();});
+    window.addEventListener('pagehide',event=>{if(!event.persisted)channel.close();});
+  }catch{}
+}
 
 if(globalThis.document?.querySelector('[data-account-trigger="standalone"]')){
   const nav=attachAccountNavigation();

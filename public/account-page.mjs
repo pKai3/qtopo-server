@@ -2,9 +2,14 @@ import { showAccountAdmin } from './account-admin.mjs';
 import { attachAccountRoutingProfiles } from './account-routing-profiles.mjs';
 import { showStudyStorage } from './account-study-storage.mjs';
 import * as projectModule from './account-projects.mjs';
-import { accountMessage,notifyProjectNavigation,PROJECT_CHANGED,announceRoutingProfilesChanged } from './account-nav.mjs';
+import { accountMessage,PROJECT_CHANGED,announceRoutingProfilesChanged } from './account-nav.mjs';
 import { createGuestProjectsClient } from './guest-projects.mjs';
-const embedded=location.pathname.replace(/\/$/,'')==='/account/embed'&&window.parent!==window;
+const embedded=window.parent!==window;
+if(!embedded){
+  // The internal frame URL is not a second Account UI.
+  location.replace('/?account=1'+location.hash);
+  await new Promise(()=>{});
+}
 let guestClient=null;
 const notifyParent=(type,details)=>{if(embedded)window.parent.postMessage(accountMessage(type,details),location.origin);};
 const profileLibrary=attachAccountRoutingProfiles({onChanged:()=>{notifyParent('routing-profiles');announceRoutingProfilesChanged();}});
@@ -94,14 +99,15 @@ async function refreshOwnerRecovery(admin){
   }catch(error){if(turn===recoveryReadEpoch)ownerEmailStatus.textContent=verificationError||error.message;}
 }
 const linkToken=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{43}$/.test(value)?value:null;
-let verificationToken=linkToken(verify),resetToken=linkToken(reset),recoveryToken=linkToken(recovery),registrationEnabled=false,passwordResetEnabled=false;
+let invitationToken=linkToken(invite),verificationToken=linkToken(verify),resetToken=linkToken(reset),recoveryToken=linkToken(recovery),registrationEnabled=false,passwordResetEnabled=false;
 if(fragment.has('invite')||fragment.has('verify')||fragment.has('reset')||fragment.has('recovery'))history.replaceState(null,'',location.pathname+location.search);
 if(invite&&!verificationToken&&!resetToken){
   invitePanel.open=true;
   invitePanel.querySelector('[name=token]').value=invite.slice(0,43);
 }
 const update=(username,admin=false)=>{
-  const resetting=!!resetToken,verifying=!resetting&&!!verificationToken,recovering=resetting||verifying;
+  const resetting=!!resetToken,verifying=!resetting&&!!verificationToken,inviting=!resetting&&!verifying&&!!invitationToken;
+  const recovering=resetting||verifying||inviting;
   if(recovering){username=null;admin=false;}
   passwordForm.reset();
   passwordPanel.open=false;
@@ -111,14 +117,15 @@ const update=(username,admin=false)=>{
   verification.hidden=!verifying;
   resetPanel.hidden=!resetting;
   forgotPanel.hidden=!passwordResetEnabled;
-  signInPanel.hidden=invitePanel.hidden=recovering;
+  signInPanel.hidden=recovering;
+  invitePanel.hidden=resetting||verifying;
   showAccountAdmin(!!username && admin === true);
-  void refreshOwnerRecovery(!!username&&admin===true);
+  const recoveryCompletion=refreshOwnerRecovery(!!username&&admin===true);
   void showStudyStorage(username);
   profileLibrary.setUser(username||null);
   projectModule.showProjects(username,{guestClient:recovering?null:guestClient});
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
-  if(!embedded)notifyProjectNavigation();
+  return recoveryCompletion;
 };
 function mailRequestForm(panel){
   const form=panel.querySelector('form'),email=form.elements.email,button=form.querySelector('button'),status=form.querySelector('.signup-status');
@@ -182,10 +189,13 @@ for(const form of document.querySelectorAll('[data-action]')){
       else {
         form.reset();
         if(action==='verify-registration')verificationToken=null;
+        if(action==='invite')invitationToken=null;
         if(action==='reset-password'){resetToken=null;verificationToken=null;}
-        update(data.username,data.admin);
+        const completesRecovery=data.admin===true&&!!recoveryToken;
+        const recoveryCompletion=update(data.username,data.admin);
+        if(completesRecovery)await recoveryCompletion;
         if(action!=='password')notifyParent('session');
-        message(action==='password'?'Password changed. Other devices were signed out.':action==='verify-registration'?'Email verified. Your account is ready.':
+        if(!completesRecovery)message(action==='password'?'Password changed. Other devices were signed out.':action==='verify-registration'?'Email verified. Your account is ready.':
           action==='reset-password'?'Password reset. You can sign in to that account with the new password.':'Signed in.');
       }
     }catch(err){message(err.message||'Could not connect to QTopo.',true);}

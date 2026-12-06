@@ -53,7 +53,7 @@ test('Account dialog opens lazily, resumes once after reload, and accepts only i
   dialog.close();nav.show(true);assert.equal(dialog.open,false,'the reload flag is consumed');
 });
 
-test('only the Account embed URL accepts same-origin frames and serves the canonical account view',async t=>{
+test('Account links redirect to the map popup; only its internal frame serves Account HTML',async t=>{
   const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
   const {loadConfig}=require('../lib/config'),{createApp}=require('../server');
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-account-dialog-'));
@@ -69,26 +69,47 @@ test('only the Account embed URL accepts same-origin frames and serves the canon
   }),{renderer:{stats:{},close(){}}});
   listener=await new Promise(resolve=>{const s=app.app.listen(0,'127.0.0.1',()=>resolve(s));});
   const origin='http://127.0.0.1:'+listener.address().port;
-  const [direct,embed,staticAlias]=await Promise.all(['/account/','/account/embed?map=1','/account-page.html'].map(url=>fetch(origin+url)));
-  for(const response of [direct,embed,staticAlias]){
-    assert.equal(response.status,200);
-    assert.equal(response.headers.get('cache-control'),'no-store');
+  for(const url of ['/account/','/account-page.html','/account/embed']){
+    const entry=await fetch(origin+url,{redirect:'manual',headers:{'Sec-Fetch-Dest':'document'}});
+    assert.equal(entry.status,302);
+    assert.equal(entry.headers.get('location'),'/?account=1');
+    assert.equal(entry.headers.get('cache-control'),'no-store');
+    assert.equal(entry.headers.get('referrer-policy'),'no-referrer');
   }
-  for(const response of [direct,staticAlias]){
-    assert.match(response.headers.get('content-security-policy'),/frame-ancestors 'none'/);
-    assert.equal(response.headers.get('x-frame-options'),'DENY');
-  }
+  const embed=await fetch(origin+'/account/embed?map=1',{headers:{'Sec-Fetch-Dest':'iframe'}});
+  assert.equal(embed.status,200);
+  assert.equal(embed.headers.get('cache-control'),'no-store');
   assert.match(embed.headers.get('content-security-policy'),/frame-ancestors 'self'/);
   assert.equal(embed.headers.get('x-frame-options'),'SAMEORIGIN');
-  const [source,embedded,alias]=await Promise.all([direct.text(),embed.text(),staticAlias.text()]);
-  assert.equal(source,embedded);assert.equal(source,alias);
+  const source=await embed.text();
   assert.match(source,/id="verify-registration"/);
   assert.match(source,/id="account-projects"/);
   assert.match(source,/id="admin"/);
   const [map,status]=await Promise.all(['/','/status'].map(url=>fetch(origin+url)));
   assert.equal(status.status,200);
   assert.match(await fs.readFile(path.join(__dirname,'../tools/route-review/index.html'),'utf8'),/aria-label="QTopo pages"/);
-  const surfaces=[source,embedded,await map.text(),await status.text(),await fs.readFile(path.join(__dirname,'../tools/route-review/index.html'),'utf8')];
+  const surfaces=[source,await map.text(),await status.text(),await fs.readFile(path.join(__dirname,'../tools/route-review/index.html'),'utf8')];
   for(const html of surfaces)assert.doesNotMatch(html,/<a[^>]+href=["']\/status(?:\.html)?["']/i);
 
+});
+
+
+test('a direct Account link opens the trusted frame once and clears its private fragment from the map URL',async t=>{
+  const {attachAccountNavigation,accountDialogEntry}=await import('../public/account-nav.mjs');
+  const code='x'.repeat(43),origin='https://map.example.test',url=origin+'/?account=1&mode=vector#recovery='+code;
+  let replaced,source;
+  const iframe={set src(value){source=value;}};
+  const trigger={hidden:true,addEventListener(){}};
+  const dialog={open:false,addEventListener(){},querySelector:()=>iframe,showModal(){this.open=true;}};
+  const env={location:{origin,href:url},history:{state:{},replaceState(_state,_title,next){replaced=next;}},
+    window:new EventTarget(),document:{getElementById:()=>dialog,querySelector:()=>trigger}};
+  for(const [key,value] of Object.entries(env)){const old=globalThis[key];globalThis[key]=value;t.after(()=>{globalThis[key]=old;});}
+  const nav=attachAccountNavigation({onItem(){}});
+  nav.show(false);assert.equal(source,undefined);
+  nav.show(true);assert.equal(source,'/account/embed?map=1#recovery='+code);
+  assert.equal(replaced,'/?mode=vector');
+  nav.refreshFrame();assert.equal(source,'/account/embed?map=1');
+  assert.deepEqual(accountDialogEntry(origin+'/?account=1#account-projects'),{fragment:'#account-projects'});
+  assert.deepEqual(accountDialogEntry(origin+'/?account=1#reset=https://outside.example'),{fragment:''});
+  assert.equal(accountDialogEntry(origin+'/#invite='+code),null);
 });

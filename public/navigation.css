@@ -24,7 +24,6 @@ body{--map-panel-top:calc(var(--map-toolbar-top) + var(--map-toolbar-height,150p
 #account-dialog [hidden]{display:none!important}
 .account-dialog-tools details{margin:.4rem 0}
 .account-dialog-tools summary{cursor:pointer}
-.account-dialog-fallback{flex:none;align-self:start;color:#285b45;font-size:.83rem}
 
 /* A native, keyboard-accessible project menu; keep long names off the other tabs. */
 .app-navigation:has(.project-nav:not([hidden])){width:380px}
