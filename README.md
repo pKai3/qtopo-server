@@ -679,7 +679,7 @@ mapped water-area sources are unchanged.
 
 Map and Routing can show an optional **Backroad conditions** layer from
 [Service Road Atlas](https://backroadstatus.com/developer/docs/tiles.html).
-Set BACKROAD_STATUS_ENABLED=1 to offer this optional layer. QTopo fetches raw
+The layer is on by default in Canada and can be turned off in Map Layers or disabled server-wide with `BACKROAD_STATUS_ENABLED=0`. QTopo fetches raw
 vector tiles on demand and caches them for an hour alongside its other map
 resources. The browser draws and styles the tiles from QTopo's own URL;
 there is no browser CORS dependency, bulk download, or PNG conversion.
@@ -723,7 +723,7 @@ observations may be older. The display overlay does not change raster tiles or G
 | ADMIN_ALLOWED_NETWORKS | empty (web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; map, routing and status are public |
 | ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
 | REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
-| BACKROAD_STATUS_ENABLED | 0 | Offer the optional cached backroad conditions layer on Map and Routing (set to 1) |
+| BACKROAD_STATUS_ENABLED | 1 | Offer cached Backroad Status on Map and Routing (set to 0 to disable) |
 | STRAVA_HEATMAP_SOURCES | empty (v19/v20 global sources only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
 | COPERNICUS_INSTANCE_ID | empty (disabled) | CDSE configuration instance UUID for satellite imagery; kept server-side |
 | COPERNICUS_LAYER | TRUE-COLOR | Preferred default configured layer ID; also recognizes TRUE_COLOR, then falls back to the first available layer |

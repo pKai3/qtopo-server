@@ -121,8 +121,8 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
   routingControl=null,onSelectionChange=()=>{}}={}){
 
   const doc=container.ownerDocument,view=doc.defaultView;
-  let selected=false,published=false;
-  try{selected=view?.localStorage?.getItem(BACKROAD_SELECTION_KEY)==='1';}catch{}
+  let selected=true,published=false;
+  try{selected=view?.localStorage?.getItem(BACKROAD_SELECTION_KEY)!=='0';}catch{}
   const routingToggle=routingControl?.querySelector('input');
 
   function el(tag,content,cls){
@@ -241,7 +241,7 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
   }
   control.onchange=()=>select(control.checked,{save:true});
   if(routingToggle)routingToggle.onchange=()=>select(routingToggle.checked,{save:true});
-  const onStorage=event=>{if(event.key===BACKROAD_SELECTION_KEY||event.key===null)select(event.newValue==='1');};
+  const onStorage=event=>{if(event.key===BACKROAD_SELECTION_KEY||event.key===null)select(event.newValue!=='0');};
   view?.addEventListener?.('storage',onStorage);
   map.on('style.load',onStyle);map.on('load',onStyle);map.on('moveend',onMove);map.on('error',onError);
   map.on('remove',()=>{disposed=true;control.onchange=null;if(routingToggle)routingToggle.onchange=null;view?.removeEventListener?.('storage',onStorage);close();map.off('style.load',onStyle);map.off('load',onStyle);map.off('moveend',onMove);map.off('error',onError);});
