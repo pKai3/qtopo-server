@@ -221,6 +221,23 @@ test('only current confirmed folder contents are deleted, including studies; Def
   assert.deepEqual(state.items.map(i=>[i.id,i.projectId]),[[kept.item.id,survivor.id]]);
   assert.equal((await request('library/'+defaultItem.id,alice)).status,404);
   assert.equal((await remove(defaultId,defaultToken)).status,409,'reset invalidates old confirmation');
+
+  const edit={id:kept.item.id,kind:'route',name:'Renamed track',notes:'A private detail',expectedUpdated:kept.item.updated};
+  assert.equal((await request('library/save',bob,edit)).status,404);
+  assert.equal((await request('library/save',alice,{...edit,expectedUpdated:edit.expectedUpdated-1})).status,409);
+  const edited=await request('library/save',alice,edit);
+  assert.equal(edited.status,200);
+  const {item}=await edited.json();
+  assert.equal((await request('library/'+item.id,alice).then(r=>r.json())).item.gpx,gpx);
+  const modified=(await list(alice)).items.find(row=>row.id===item.id);
+  assert.equal(modified.notes,edit.notes);
+  assert.equal(modified.projectId,survivor.id);
+  const removeItem={id:item.id,expectedUpdated:item.updated,confirm:true};
+  assert.equal((await request('library/remove',alice,{...removeItem,confirm:false})).status,400);
+  assert.equal((await request('library/remove',alice,{...removeItem,expectedUpdated:kept.item.updated})).status,409);
+  assert.equal((await request('library/remove',bob,removeItem)).status,404);
+  assert.equal((await request('library/remove',alice,removeItem)).status,200);
+  assert.deepEqual((await list(alice)).items,[]);
 });
 
 
@@ -246,4 +263,29 @@ test('adding or editing items while confirmed study cleanup runs prevents unrela
     assert.equal(accounts.projects.finishRemoval('alice',second).status,409);
     assert.equal(accounts.library.get('alice',track.id).name,'New title');
   }finally{accounts.close();}
+});
+
+
+test('project interactive map links preserve normal and modified browser navigation',async()=>{
+  const previous=globalThis.document;
+  globalThis.document={querySelector:()=>null};
+  let module;
+  try{module=await import('../public/account-projects.mjs');}
+  finally{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;}
+  const {projectLinkAction,projectWaypointCoordinates}=module;
+  const calls=[];
+  const handle=(...args)=>calls.push(args);
+  const click={button:0,preventDefault(){this.defaultPrevented=true;}};
+  for(const flags of [{button:1},{ctrlKey:true},{metaKey:true},{shiftKey:true},{altKey:true},{defaultPrevented:true}]){
+    const event={...click,...flags};
+    assert.equal(projectLinkAction(event,handle,'test-item'),false);
+  }
+  assert.equal(projectLinkAction({...click},undefined,'test-item'),false);
+  assert.deepEqual(calls,[]);
+  assert.equal(projectLinkAction(click,handle,'test-route','saved'),true);
+  assert.equal(click.defaultPrevented,true);
+  assert.deepEqual(calls,[['test-route','saved']]);
+  assert.deepEqual(projectWaypointCoordinates('-28.451438295, +152.545342343'),[152.545342343,-28.451438295]);
+  for(const point of ['','1','-86, 152','-28, 181','Infinity, 152','-28, 0xff','-28,,152'])
+    assert.throws(()=>projectWaypointCoordinates(point));
 });

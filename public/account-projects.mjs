@@ -1,10 +1,34 @@
 import { refreshActiveStudyStorage } from './account-study-storage.mjs';
 
-const root=document.querySelector('#account-projects');
+const root=globalThis.document?.querySelector('#account-projects');
 const api='/api/account/projects';
 const typeLabel={waypoint:'Waypoint',route:'GPX route',study:'Routing study'};
 const maxGpxBytes=2*1024**2;
-let username=null,epoch=0,busy=false,model,controls;
+let username=null,epoch=0,busy=false,model,controls,mapActions,editing=null;
+
+export function setProjectMapActions(actions){
+  mapActions=actions;
+  if(model)render();
+}
+
+export function projectLinkAction(event,handler,...args){
+  if(typeof handler!=='function'||event.defaultPrevented||event.button!==0||
+     event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return false;
+  event.preventDefault();
+  handler(...args);
+  return true;
+}
+
+export function projectWaypointCoordinates(value){
+  const fields=value.split(',').map(part=>part.trim());
+  const decimal=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+  if(fields.length!==2||!fields.every(field=>decimal.test(field)))
+    throw new Error('Enter latitude, longitude, separated by a comma.');
+  const [lat,lon]=fields.map(Number);
+  if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>=85.051129||Math.abs(lon)>180)
+    throw new Error('Enter a latitude between ±85.05° and a longitude between ±180°.');
+  return [lon,lat];
+}
 const selected=()=>model?.projects.find(project=>project.id===model.activeId);
 
 function el(tag,text,className){
@@ -68,15 +92,40 @@ function downloadRoute(item){
     setTimeout(()=>URL.revokeObjectURL(href),1000);
   });
 }
+function closeItemEdit(){
+  editing=null;controls.editor.form.hidden=true;
+}
+function editItem(item){
+  const fields=controls.editor;
+  editing=item;fields.form.hidden=false;
+  fields.name.value=item.name;fields.notes.value=item.notes||'';
+  fields.coordinate.parentElement.hidden=item.kind!=='waypoint';
+  fields.coordinate.required=item.kind==='waypoint';
+  fields.coordinate.value=item.point?[item.point[1],item.point[0]].join(', '):'';
+  fields.name.focus();fields.name.select();
+}
+function removeItem(item){
+  if(!window.confirm('Permanently delete “'+item.name+'” from its project? This cannot be undone.'))return;
+  action(async(account,valid)=>{
+    try{await accountRequest('/api/account/library/remove',account,{id:item.id,expectedUpdated:item.updated,confirm:true});}
+    finally{if(valid())await reload(account,valid);}
+    if(valid()){mapActions?.onChanged?.();say('Deleted '+item.name+'.');focusFolder();}
+  });
+}
 function row(item){
   const li=el('li',null,'account-row');
   const main=el('div',null,'account-person');
   const tools=el('div',null,'account-actions');
   let href,detail=typeLabel[item.kind];
-  if(item.kind==='waypoint'&&Array.isArray(item.point))
+  let handleLink;
+  if(item.kind==='waypoint'&&Array.isArray(item.point)){
     href='/?view='+encodeURIComponent([...item.point,15,0,0].join(','));
+    if(mapActions?.showWaypoint)handleLink=[mapActions.showWaypoint,item.id];
+    if(mapActions?.onAddStop)tools.append(button('Add as stop',{className:'secondary',click:()=>mapActions?.onAddStop?.(item.id)}));
+  }
   if(item.kind==='route'){
     href='/?viewRoute=saved&route='+encodeURIComponent(item.id);
+    if(mapActions?.showRoute)handleLink=[mapActions.showRoute,item.id,'saved'];
     tools.append(button('Download GPX',{className:'secondary',click:()=>downloadRoute(item)}));
   }
   if(item.kind==='study'){
@@ -84,13 +133,22 @@ function row(item){
     const unavailable=state&&!state.routingReady&&state.state!==undefined;
     if(unavailable){
       href=state.hasGpx?'/?viewRoute=study&route='+encodeURIComponent(item.id):'#account-saved-studies';
+      if(state.hasGpx&&mapActions?.showRoute)handleLink=[mapActions.showRoute,item.id,'study'];
       detail+=state.state==='released'?' · terrain released':' · terrain not ready';
     }else href='/routing/?savedStudy='+encodeURIComponent(item.id);
   }
   const title=el('strong');
-  if(href)title.append(link(item.name,href));
-  else title.textContent=item.name;
+  if(href){
+    const anchor=link(item.name,href);
+    if(handleLink)anchor.addEventListener('click',event=>projectLinkAction(event,...handleLink));
+    title.append(anchor);
+  }else title.textContent=item.name;
   main.append(title,el('small',detail));
+  if(item.kind!=='study'){
+    if(item.notes)main.append(el('small',item.notes,'project-item-notes'));
+    tools.append(button('Edit',{className:'secondary',click:()=>editItem(item)}),
+      button('Delete',{className:'danger',click:()=>removeItem(item)}));
+  }
   if(model.projects.length>1){
     const move=el('form',null,'project-move');
     const target=el('select');
@@ -148,6 +206,7 @@ function render(){
   foldersBar.hidden=!project;
   startRename.hidden=project?.isDefault===true;
   rename.hidden=true;
+  closeItemEdit();
   const selectedItems=model.items.filter(item=>item.projectId===project?.id);
   items.replaceChildren(...(selectedItems.length?selectedItems.map(row):[
     el('li','This folder is empty. Save a waypoint, GPX route or routing study, or move an item here from another folder.','project-empty'),
@@ -238,6 +297,7 @@ function setup(){
         }
       }
       if(!valid())return;
+      mapActions?.onChanged?.();
       const message=result.reset?'Default folder reset and active.':'Folder and its items deleted.';
       const cleanup=result.cleanup==='pending'?' Study file cleanup is still running.':
         result.cleanup==='failed'?' Some study files still need cleanup.':'';
@@ -247,6 +307,31 @@ function setup(){
   }}));
   headingBar.append(foldersBar);
   const items=el('ul',null,'account-list project-items');
+  const editor={form:formRow(),name:nameField(),notes:el('textarea'),coordinate:el('input')};
+  editor.form.hidden=true;
+  editor.form.classList.add('project-edit-item');
+  editor.name.maxLength=120;
+  editor.notes.maxLength=1000;editor.notes.rows=2;
+  editor.coordinate.autocomplete='off';editor.coordinate.placeholder='-28.28, 152.69';
+  editor.form.append(label('Name',editor.name),label('Notes',editor.notes),label('Latitude, longitude',editor.coordinate),
+    button('Save changes',{type:'submit'}),button('Cancel',{className:'secondary',click:()=>{closeItemEdit();focusFolder();}}));
+  editor.form.onsubmit=event=>{
+    event.preventDefault();
+    const item=editing;
+    if(!item)return;
+    let point;
+    try{if(item.kind==='waypoint')point=projectWaypointCoordinates(editor.coordinate.value);}
+    catch(error){say(error.message,true);editor.coordinate.focus();return;}
+    action(async(account,valid)=>{
+      const {item:record}=await accountRequest('/api/account/library/save',account,{
+        id:item.id,kind:item.kind,expectedUpdated:item.updated,name:editor.name.value,notes:editor.notes.value,
+        ...(point?{point}:{})
+      });
+      if(!valid())return;
+      await reload(account,valid);
+      if(valid()){mapActions?.onChanged?.();say('Saved '+record.name+'.');focusFolder();}
+    });
+  };
   const importHint=el('p',null,'project-hint');
   const importForm=formRow(),file=el('input');
   file.type='file';file.accept='.gpx,application/gpx+xml';file.required=true;
@@ -277,7 +362,7 @@ function setup(){
         }
       }
       await reload(account,valid);
-      if(valid())say('GPX imported.');
+      if(valid()){mapActions?.onChanged?.();say('GPX imported.');}
     });
   };
   const content=el('div',null,'project-content');
@@ -287,7 +372,7 @@ function setup(){
   pane.setAttribute('aria-labelledby',folderName.id);
   const importPanel=el('details',null,'project-import');
   importPanel.append(el('summary','Import GPX'),importHint,importForm);
-  pane.append(headingBar,rename,items,importPanel);
+  pane.append(headingBar,rename,editor.form,items,importPanel);
   content.append(rail,pane);
   panel.append(heading,info,status,content);
   panel.addEventListener('toggle',()=>{
@@ -298,12 +383,12 @@ function setup(){
     });
   });
   root.append(panel);
-  return {panel,status,folders,foldersBar,folderName,items,importHint,rename,startRename};
+  return {panel,status,folders,foldersBar,folderName,items,importHint,rename,startRename,editor};
 }
 
 export function showProjects(account){
   if(!root||username===account)return;
-  epoch++;username=account;model=undefined;busy=false;controls=undefined;
+  epoch++;username=account;model=undefined;busy=false;controls=undefined;editing=null;
   root.hidden=!account;root.replaceChildren();
   if(!account)return;
   controls=setup();

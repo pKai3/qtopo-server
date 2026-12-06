@@ -33,3 +33,8 @@
   .project-sidebar{border-inline-end:0;border-bottom:1px solid #d1ddd3}
   .project-folders{grid-template-columns:repeat(auto-fit,minmax(min(11rem,100%),1fr))}
 }
+
+.project-edit-item:not([hidden]){padding:.75rem;background:#f5f8f5;border:1px solid #d1ddd3;border-radius:.4rem}
+.project-edit-item textarea{font:inherit;font-weight:400;padding:.5rem;resize:vertical;border:1px solid #a9bcb0;border-radius:.35rem;width:100%}
+.project-edit-item label:has(textarea){flex-basis:100%}
+.project-item-notes{white-space:pre-wrap}
