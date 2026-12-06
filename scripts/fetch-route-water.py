@@ -874,7 +874,7 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard,*,pinned=None,refresh=False
                 for future in futures:future.cancel()
                 raise
         raw=directory/'water-source.geojson'
-        progress('water-processing','Checking Canadian basemap water polygons…',activeDownloads=0,downloadedBytes=client.downloaded,
+        progress('water-processing','Checking Canadian basemap features…',activeDownloads=0,downloadedBytes=client.downloaded,
                  chunks=[dict(chunk) for chunk in client.chunks])
         guard(MAX_SOURCE_VERTICES*64+MAX_SOURCE_FEATURES*1024)
         decoded=cbmt_command('decode','--plan',directory/'plan.json','--tiles-dir',directory,'--output',raw)
