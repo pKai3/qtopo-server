@@ -15,6 +15,32 @@ export const isBasemap=profile=>!profile?.rasterReady&&!profile?.overlay&&!profi
 export const hillshadeProfile=mode=>mode==='compute'?'hillshade-overlay':null;
 export const LIGHT_HILLSHADE={type:'raster',tiles:[LIGHT_HILLSHADE_TILE],tileSize:256,maxzoom:15,
   attribution:'Hillshade: Esri, Vantor, Airbus DS, USGS, NGA, NASA, CGIAR, N Robinson, NCEAS, NLS, OS, NMA, Geodatastyrelsen, Rijkswaterstaat, GSA, Geoland, FEMA, Intermap and the GIS user community'};
+const QUICK_HILLSHADE_IDS={light:'world-hillshade',mapterhorn:'mapterhorn-hillshade'};
+function imageryHillshade(mode,opacity) {
+  const id=QUICK_HILLSHADE_IDS[mode];
+  if(id==='world-hillshade')return {source:structuredClone(LIGHT_HILLSHADE),layer:{id,type:'raster',source:id,
+    paint:{'raster-opacity':opacity,'raster-fade-duration':0}}};
+  if(id==='mapterhorn-hillshade')return {source:structuredClone(MAPTERHORN_DEM),
+    layer:{id,type:'hillshade',source:id,paint:mapterhornHillshadePaint(opacity)}};
+}
+
+// Start tiles with the raster style, ahead of its separate rendered labels.
+// Otherwise the imagery request queue can already be full of PNG renders.
+export function withRasterHillshade(style,value) {
+  const shade=imageryHillshade(value.hillshade,value.hillshadeOpacity);
+  if(!shade||!style?.layers.some(layer=>layer.type==='raster'&&
+    ['topographic-map','study-base-topographic-map'].includes(layer.id))||style.sources[shade.layer.id])return style;
+  const sources={};
+  for(const [id,source]of Object.entries(style.sources)) {
+    if(id==='topo-labels'||id==='study-base-topo-labels')sources[shade.layer.id]=shade.source;
+    sources[id]=source;
+  }
+  sources[shade.layer.id]=shade.source;
+  const before=hillshadeAnchor(style);
+  const layers=[...style.layers];
+  layers.splice(before?layers.findIndex(layer=>layer.id===before):layers.length,0,shade.layer);
+  return {...style,sources,layers};
+}
 // Capabilities discovery can finish after the first catalog response. Only
 // those installations poll; ordinary/unconfigured maps make no extra requests.
 export function watchSatelliteSources(sources,{onSources=()=>{},fetchCatalog=async()=>{
@@ -151,10 +177,11 @@ export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={
       }
       if(request!==revision||!map.getStyle())return;
       if(map.getLayer('qtopo-relief'))map.setPaintProperty('qtopo-relief','raster-opacity',settings.hillshadeOpacity);
-      if(settings.hillshade!=='light')remove('world-hillshade');
-      else {
-        if(!map.getSource('world-hillshade')){map.addSource('world-hillshade',structuredClone(LIGHT_HILLSHADE));map.addLayer({id:'world-hillshade',type:'raster',source:'world-hillshade',paint:{'raster-opacity':settings.hillshadeOpacity,'raster-fade-duration':0}},before);}
-        map.setPaintProperty('world-hillshade','raster-opacity',settings.hillshadeOpacity);
+      for(const [mode,id] of Object.entries(QUICK_HILLSHADE_IDS)) {
+        if(settings.hillshade!==mode){remove(id);continue;}
+        const {source,layer}=imageryHillshade(mode,settings.hillshadeOpacity);
+        if(!map.getSource(id)){map.addSource(id,source);map.addLayer(layer,before);}
+        else for(const [key,value]of Object.entries(layer.paint))map.setPaintProperty(id,key,value);
       }
       const vectorId='global-vector-hillshade';
       if(settings.hillshade!=='global-vector')remove(vectorId);
@@ -164,17 +191,6 @@ export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={
           map.addLayer(structuredClone(vectorHillshade.layers[0]),before);
         }
         map.setPaintProperty(vectorId,'fill-opacity',['*',settings.hillshadeOpacity,structuredClone(vectorHillshade.layers[0].paint['fill-opacity'])]);
-      }
-      const terrainShade='mapterhorn-hillshade';
-      if(settings.hillshade!=='mapterhorn')remove(terrainShade);
-      else {
-        const paint=mapterhornHillshadePaint(settings.hillshadeOpacity);
-        if(!map.getSource(terrainShade)) {
-          // Keep the hillshade's cached shaded tiles separate from 3D terrain.
-          // Above the DEM maxzoom MapLibre scales those tiles, adding no detail.
-          map.addSource(terrainShade,structuredClone(MAPTERHORN_DEM));
-          map.addLayer({id:terrainShade,type:'hillshade',source:terrainShade,paint},before);
-        }else for(const [key,value]of Object.entries(paint))map.setPaintProperty(terrainShade,key,value);
       }
       updateSatellite();
       // A style change or satellite restore can insert labels after shading

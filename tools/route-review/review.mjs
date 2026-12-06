@@ -1,4 +1,4 @@
-import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from './map-overlays.mjs';
+import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources,withRasterHillshade} from './map-overlays.mjs';
 import {sha256Hex} from './asset-checksum.mjs';
 import {attachOverlayControls,attachHeatmapControls,attachLayerOpacity} from './overlay-controls.mjs';
 import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
@@ -2360,8 +2360,8 @@ $('routing-basemap').onchange=async()=>{
     if(studyEditor.previewing){await studyMap.refreshBasemap();return;}
     const center=map.getCenter(),base=await loadBasemap([center.lng,center.lat]);
     if(generation!==state.generation||selection!==overlayGeneration)return;
-    if(state.ready){state.data.basemap=base;const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(caseStyle(state.c,state.data));await loaded;if(generation===state.generation&&selection===overlayGeneration)applyLayers();}
-    else map.setStyle(composeReviewStyle(base,map.getStyle()));
+    if(state.ready){state.data.basemap=base;const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(withRasterHillshade(caseStyle(state.c,state.data),basemapDisplayOverlays(routingBasemapProvider(),overlayControls.value)));await loaded;if(generation===state.generation&&selection===overlayGeneration)applyLayers();}
+    else map.setStyle(withRasterHillshade(composeReviewStyle(base,map.getStyle()),basemapDisplayOverlays(routingBasemapProvider(),overlayControls.value)));
   }catch(error){if(generation===state.generation&&selection===overlayGeneration)notice(error.message,true);}
   finally{if(selection===overlayGeneration){state.basemapLoading=false;contourDetail();}}
 };
@@ -2600,7 +2600,7 @@ async function start() {
   $('show-contours').checked=contourPreferences.source==='dem';
   $('contour-controls').hidden=contourPreferences.source!=='dem';
   for(const button of $('contour-source').children)button.setAttribute('aria-pressed',String(button.dataset.value===contourPreferences.source));
-  overlayControls=attachOverlayControls($('routing-map-overlays'),{value:savedOverlays,study:true,hillshadeModes:[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Study DEM'}],onChange:routingOverlayChanged,onRefreshSatelliteSources:refreshRoutingSatelliteSources});
+  overlayControls=attachOverlayControls($('routing-map-overlays'),{value:savedOverlays,study:state.applicationMode!=='map',onChange:routingOverlayChanged,onRefreshSatelliteSources:refreshRoutingSatelliteSources});
   try{const saved=localStorage.getItem('qtopo-review-grey-outside');if(saved!==null)$('grey-outside').checked=saved==='true';}catch{}
   $('grey-outside').onchange=()=>{try{localStorage.setItem('qtopo-review-grey-outside',String($('grey-outside').checked));}catch{}studyMap?.setOutside(state.c?.bounds,$('grey-outside').checked);};
   $('routing-mode').replaceChildren(...ROUTING_MODES.map(mode=>{
@@ -2633,7 +2633,7 @@ async function start() {
   // Routing (including direct saved study links) still installs its own style.
   const defaultMapCenter=[153,-27.4];
   const initialMapStyle=state.applicationMode==='map'?catalogReady.then(async()=>{
-    try{return {style:composeDraftStyle(await loadBasemap(initialCamera?.center||defaultMapCenter))};}
+    try{return {style:withRasterHillshade(composeDraftStyle(await loadBasemap(initialCamera?.center||defaultMapCenter)),basemapDisplayOverlays(routingBasemapProvider(),overlayControls.value))};}
     catch(error){return {style:composeDraftStyle(null),error:error.message};}
   }):null;
   const studySession=await fetch('/api/account/session',{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null);

@@ -492,3 +492,28 @@ test('prefixed raster labels stay above hillshade when injected late and after s
     assert.ok(ids().indexOf(id)<ids().indexOf(label));
   }
 });
+
+
+test('raster previews queue live hillshade before labels and reuse it when controls attach',async()=>{
+  const {rasterPreviewStyle}=await import('../public/raster-preview.mjs');
+  const {composeReviewStyle}=await import('../tools/route-review/study-map.mjs');
+  const {createMapOverlays,withRasterHillshade}=await import('../public/map-overlays.mjs');
+  const base=rasterPreviewStyle({url:'/base/{z}/{x}/{y}.png',splitLabels:true});
+  for(const style of [base,composeReviewStyle(base)])for(const [mode,id] of [['light','world-hillshade'],['mapterhorn','mapterhorn-hillshade']]){
+    const settings={hillshade:mode,hillshadeOpacity:.6};
+    const seeded=withRasterHillshade(style,settings),map=fakeMap();
+    assert.equal(style.sources[id],undefined,'do not modify the reusable basemap style');
+    const sourceIds=Object.keys(seeded.sources),label=sourceIds.find(key=>key.endsWith('topo-labels'));
+    assert.ok(sourceIds.indexOf(id)<sourceIds.indexOf(label),'queue shade before the labels require a server render');
+    assert.deepEqual(validateStyleMin(seeded),[]);
+    assert.ok(seeded.layers.findIndex(layer=>layer.id===id)>seeded.layers.findIndex(layer=>layer.id.endsWith('topographic-map')));
+    assert.ok(seeded.layers.findIndex(layer=>layer.id===id)<seeded.layers.findIndex(layer=>layer.id.endsWith('topographic-labels')));
+    Object.assign(map.style,seeded);
+    const controller=createMapOverlays(map);
+    await controller.update(settings);
+    assert.deepEqual(map.added,[],'startup does not issue duplicate requests');
+    await controller.update({hillshade:'off'});
+    assert.equal(map.getLayer(id),undefined);
+  }
+  assert.equal(withRasterHillshade(base,{hillshade:'compute'}),base,'study DEM is not baked into the initial view');
+});

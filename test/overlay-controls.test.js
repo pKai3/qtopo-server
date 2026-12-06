@@ -172,10 +172,17 @@ test('hillshade sources are available on the options while opacity retains the f
   control.set({hillshade:'global-vector',hillshadeOpacity:1});assert.equal(note.hidden,true);
   control.set({hillshade:'light',hillshadeOpacity:1});assert.equal(note.hidden,true);
   control.set({hillshade:'off'});assert.equal(note.hidden,true);
-  const main=documentFixture();attachOverlayControls(main.root,{value:{hillshade:'compute',hillshadeOpacity:1}});
-  const computedNote=main.root.children.find(node=>node.className==='overlay-subtitle');
-  assert.equal(computedNote.hidden,true);
-  assert.equal(main.find(node=>node.dataset.value==='compute').title,'Regional elevation data · raster fallback elsewhere');
+  const main=documentFixture(),mainControls=attachOverlayControls(main.root,{value:{hillshade:'compute',hillshadeOpacity:1}});
+  assert.equal(main.find(node=>node.dataset.value==='compute'),undefined);
+  assert.equal(mainControls.value.hillshade,'mapterhorn','old browsing links fall back to Mapterhorn');
+  assert.equal(main.find(node=>node.dataset.value==='mapterhorn').attributes['aria-pressed'],'true');
+  assert.equal(mainControls.value.hillshadeOpacity,1);
+  mainControls.setStudyMode(true);
+  assert.equal(main.find(node=>node.dataset.value==='compute').textContent,'Study DEM');
+  assert.equal(mainControls.value.hillshade,'compute');
+  mainControls.setStudyMode(false);
+  assert.equal(main.find(node=>node.dataset.value==='compute'),undefined);
+  assert.equal(mainControls.value.hillshade,'mapterhorn');
 });
 
 test('baked basemap shade hides additional shade controls without changing saved preference or other overlays',async()=>{

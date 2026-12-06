@@ -1,4 +1,4 @@
-import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from './map-overlays.mjs';
+import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources,withRasterHillshade} from './map-overlays.mjs';
 import {attachOverlayControls} from './overlay-controls.mjs';
 import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
 import {overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
@@ -81,9 +81,9 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       const relief = reliefKey(profile, selected.id);
       if (relief) rasterURL += `${rasterURL.includes('?') ? '&' : '?'}relief=${encodeURIComponent(relief)}`;
       const attribution = [selected.attribution, reliefAttribution(profile, selected.id)].filter(Boolean).join('; ');
-      return rasterPreviewStyle({url:rasterURL,glyphs:location.origin+'/fonts/{fontstack}/{range}.pbf',
+      return withRasterHillshade(rasterPreviewStyle({url:rasterURL,glyphs:location.origin+'/fonts/{fontstack}/{range}.pbf',
         tileSize:selected.type==='raster'?selected.tileSize:512,bounds:selected.bounds,maxzoom:selected.maxzoom,attribution,
-        splitLabels:splitRasterLabels(selected,overlayControls.value)});
+        splitLabels:splitRasterLabels(selected,overlayControls.value)}),basemapDisplayOverlays(selected,overlayControls.value));
     }
     // Resolve the actual camera after MapLibre restores the shared URL hash.
     // Start empty so automatic vector mode never briefly requests PNG tiles.
@@ -123,9 +123,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       heatmapNotice=message;
     }});
     const applyOverlays=async()=>{if(!selection)return;const selected=selection,value=basemapDisplayOverlays(selected.provider,overlayControls.value);try{
-      const providerId=selected.provider.id==='auto'&&value.hillshade!=='compute'?(await loadStateSelector())(map.getCenter()):selected.provider.id;
-      if(selection!==selected)return;
-      return await overlays.update({provider:providerId,...value,profiles:catalog.profiles,heatmapSources:catalog.heatmapSources,satelliteSources:catalog.satelliteSources});
+      return await overlays.update({provider:selected.provider.id,...value,profiles:catalog.profiles,heatmapSources:catalog.heatmapSources,satelliteSources:catalog.satelliteSources});
     }catch(error){$('status').textContent=error.message;$('status').className='error';}};
     function loadStateSelector(){return stateSelector ||= fetch('/assets/basemap-regions.geojson').then(async response=>{
       if(!response.ok)throw new Error('Could not load the state boundary.');return createStateSelector(await response.json());
