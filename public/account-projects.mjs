@@ -116,11 +116,24 @@ function editItem(item){
   fields.name.focus();fields.name.select();
 }
 function removeItem(item){
-  if(!window.confirm('Permanently delete “'+item.name+'” from its project? This cannot be undone.'))return;
+  const study=item.kind==='study';
+  if(study&&guestMode())return;
+  const details=study?' Its saved waypoints, route exports and prepared terrain will also be removed.':'';
+  if(!window.confirm('Permanently delete “'+item.name+'” from its project?'+details+' This cannot be undone.'))return;
   action(async(account,valid)=>{
-    try{await libraryRequest('remove',{id:item.id,expectedUpdated:item.updated,confirm:true},account);}
-    finally{if(valid())await reload(account,valid);}
-    if(valid()){mapActions?.onChanged?.();say('Deleted '+item.name+'.');focusFolder();}
+    let result;
+    try{
+      result=study?await accountRequest('/api/account/study-storage/delete',account,{caseId:item.caseId,confirm:true})
+        :await libraryRequest('remove',{id:item.id,expectedUpdated:item.updated,confirm:true},account);
+    }finally{if(valid())await Promise.all([reload(account,valid),account&&refreshActiveStudyStorage(account)]);}
+    if(valid()){
+      mapActions?.onChanged?.();
+      say(result?.pending?'Deleting '+item.name+'…':'Deleted '+item.name+'.');
+      focusFolder();
+      if(result?.pending)setTimeout(()=>{
+        if(valid())action((account,stillValid)=>Promise.all([reload(account,stillValid),refreshActiveStudyStorage(account)]));
+      },2500);
+    }
   });
 }
 function row(item){
@@ -161,7 +174,11 @@ function row(item){
   const edit=button('Edit',{className:'secondary',click:()=>editItem(item)});
   edit.setAttribute('aria-label','Edit '+item.name);
   tools.append(edit);
-  if(item.kind!=='study')tools.append(button('Delete',{className:'danger',click:()=>removeItem(item)}));
+  if(item.kind!=='study'||(!guestMode()&&item.caseId)){
+    const remove=button('Delete',{className:'danger',click:()=>removeItem(item)});
+    remove.setAttribute('aria-label','Delete '+item.name);
+    tools.append(remove);
+  }
   if(model.projects.length>1){
     const move=el('form',null,'project-move');
     const target=el('select');
@@ -386,7 +403,7 @@ function setup(){
       });
       if(!valid())return;
       if(result.saved)file.value='';
-      await reload(account,valid);
+      await Promise.all([reload(account,valid),result.saved&&account&&refreshActiveStudyStorage(account)]);
       if(!valid())return;
       if(result.saved)mapActions?.onChanged?.();
       const label=(n,one,many)=>n+' '+(n===1?one:many);

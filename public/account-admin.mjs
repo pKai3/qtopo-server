@@ -137,12 +137,12 @@ async function refreshDemoStorage(valid){
 function editStudyLimit(user){
   const storage=user.studyStorage;
   if(!storage)return;
-  const value=window.prompt('Saved-study cache limit for '+user.username+' (GiB). Enter 0 for no protected cache, or leave blank to restore the 5 GiB default.',
+  const value=window.prompt('Saved storage limit for '+user.username+' (GiB). Enter 0 for no saved storage, or leave blank to restore the 5 GiB default.',
     storage.overrideBytes===null?'':String(storage.overrideBytes/GiB));
   if(value===null)return;
   const limitGiB=value.trim()===''?null:Number(value);
   if(limitGiB!==null&&(!Number.isFinite(limitGiB)||limitGiB<0||!Number.isSafeInteger(Math.round(limitGiB*GiB))))return announce('Enter a non-negative limit in GiB.',true);
-  change('study-cache-limit',{username:user.username,limitGiB},'Saved-study cache limit updated.');
+  change('study-cache-limit',{username:user.username,limitGiB},'Saved storage limit updated.');
 }
 async function refresh(valid) {
   const data = await request();
@@ -172,9 +172,9 @@ async function refresh(valid) {
   render('invites', invites.map(i => row(i.username, 'Expires ' + time(i.expires), [
     ['Cancel invite', () => change('cancel', {username:i.username}, 'Invite cancelled.'), 'secondary']
   ])), 'No outstanding invites.');
-  render('users', users.map(u => row(u.username, u.admin ? 'Administrator · Unlimited study cache' : (u.disabled?'Disabled':'Active')+(u.studyStorage?' · '+quotaNumber.format(u.studyStorage.limitBytes/GiB)+' GiB study cache':''),
+  render('users', users.map(u => row(u.username, u.admin ? 'Administrator · Unlimited saved storage' : (u.disabled?'Disabled':'Active')+(u.studyStorage?' · '+quotaNumber.format(u.studyStorage.limitBytes/GiB)+' GiB saved storage':''),
     u.admin ? [] : [
-      ['Set cache limit',()=>editStudyLimit(u),'secondary'],
+      ['Set storage limit',()=>editStudyLimit(u),'secondary'],
       [u.disabled ? 'Reinvite' : 'Reset password', () => issue(u.username), 'secondary'],
       ...(!u.disabled ? [['Disable', () => {
         if (window.confirm('Disable ' + u.username + ' and sign them out?'))
@@ -324,8 +324,8 @@ function adminStudyLink(username,study){
 function renderAdminStudies(username,storage){
   clearTimeout(studyPoll);
   document.querySelector('#admin-user-study-summary').textContent=username
-    ?storageSize(storage.usedBytes)+' protected cache · '+(storage.limitBytes===null?'Unlimited':storageSize(storage.limitBytes)+' allowance'):'';
-  render('user-studies',storage.items.map(study=>row(study.name,storageSize(study.bytes)+' protected cache'+
+    ?storageSize(storage.usedBytes)+' saved storage · '+(storage.limitBytes===null?'Unlimited':storageSize(storage.limitBytes)+' allowance'):'';
+  render('user-studies',storage.items.map(study=>row(study.name,storageSize(study.bytes)+' saved storage'+
     (study.state==='released'?' · terrain released':study.state==='queued'||study.state==='running'?' · preparing terrain':study.state==='error'?' · preparation failed':''),[
       ...((study.state==='released'||(study.state==='error'&&!study.routingReady))?[['Prepare terrain',()=>changeStudy(username,study,'rebuild')]]:
         study.id&&(study.routingReady||study.state===undefined)&&study.state!=='running'?[['Release cache',()=>changeStudy(username,study,'release'),'secondary']]:[]),

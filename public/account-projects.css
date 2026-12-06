@@ -4,7 +4,7 @@
 .account-project-panel>p{margin:.65rem 0}
 .project-status:empty{display:none}
 .project-status[data-error="true"]{color:#9a3228}
-.project-content:not([hidden]){display:grid;grid-template-columns:minmax(9rem,1fr) minmax(0,2.4fr);border:1px solid #d1ddd3;border-radius:.45rem;overflow:hidden;background:white}
+.project-content:not([hidden]){display:grid;grid-template-columns:minmax(9rem,16rem) minmax(0,1fr);border:1px solid #d1ddd3;border-radius:.45rem;overflow:hidden;background:white}
 .project-sidebar,.project-item-pane{padding:.75rem;min-width:0}
 .project-sidebar{background:#f0f5f0;border-inline-end:1px solid #d1ddd3}
 .project-folders{list-style:none;padding:0;margin:.6rem 0 0;display:grid;gap:.2rem}

@@ -39,7 +39,7 @@ function row(study,user){
   if(href){const link=node('a',study.name);link.href=href;detail.append(link);}
   else detail.append(node('strong',study.name));
   const state=study.state==='released'?'Terrain released':study.state==='queued'||study.state==='running'?'Preparing terrain':study.state==='error'?(study.message||'Terrain preparation failed'):'';
-  detail.append(node('small',[size(study.bytes)+' protected cache',state].filter(Boolean).join(' · ')));
+  detail.append(node('small',[size(study.bytes)+' saved storage',state].filter(Boolean).join(' · ')));
   const controls=node('div','','account-actions');
   if(study.hasGpx){
     const link=node('a','Download GPX');link.href='/api/account/study-storage/'+encodeURIComponent(study.id)+'/route.gpx';controls.append(link);
@@ -54,15 +54,18 @@ export async function showStudyStorage(username,{quiet=false}={}){
   const current=++epoch;
   clearTimeout(pendingTimer);activeUser=username;
   if(!username){list.replaceChildren();summary.textContent='';meter.hidden=true;return;}
-  if(!quiet){summary.textContent='Loading cache usage…';list.replaceChildren();}
+  if(!quiet){summary.textContent='Loading storage usage…';list.replaceChildren();}
   try{
     const r=await fetch('/api/account/study-storage',{cache:'no-store',headers:{'X-QTopo-Account':username}});
-    if(!r.ok)throw new Error('Could not load saved studies and cache usage.');
+    if(!r.ok)throw new Error('Could not load saved studies and storage usage.');
     const data=await r.json();
     if(current!==epoch)return;
     const limit=data.limitBytes, used=data.usedBytes;
+    const files=(data.libraryBytes??0)+(data.studyDataBytes??0)+(data.rawStudyBytes??0);
+    const cache=data.cacheBytes??0;
     summary.textContent=limit===null?size(used)+' used · Unlimited':
       size(used)+' used of '+quotaSize(limit)+(used>limit?' · '+size(used-limit)+' over allowance':' · '+size(limit-used)+' available');
+    if(files||cache)summary.textContent+=' ('+size(files)+' saved files, '+size(cache)+' protected terrain)';
     meter.hidden=limit===null||limit===0;
     if(!meter.hidden){meter.max=limit;meter.value=Math.min(limit,used);}
     list.replaceChildren(...(data.items.length?data.items.map(s=>row(s,username)):[node('li','No saved studies yet.')]));
