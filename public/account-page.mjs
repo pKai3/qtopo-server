@@ -1,11 +1,13 @@
 import { showAccountAdmin } from './account-admin.mjs';
+import { attachAccountRoutingProfiles } from './account-routing-profiles.mjs';
 import { showStudyStorage } from './account-study-storage.mjs';
 import * as projectModule from './account-projects.mjs';
-import { accountMessage,notifyProjectNavigation,PROJECT_CHANGED } from './account-nav.mjs';
+import { accountMessage,notifyProjectNavigation,PROJECT_CHANGED,announceRoutingProfilesChanged } from './account-nav.mjs';
 import { createGuestProjectsClient } from './guest-projects.mjs';
 const embedded=location.pathname.replace(/\/$/,'')==='/account/embed'&&window.parent!==window;
 let guestClient=null;
 const notifyParent=(type,details)=>{if(embedded)window.parent.postMessage(accountMessage(type,details),location.origin);};
+const profileLibrary=attachAccountRoutingProfiles({onChanged:()=>{notifyParent('routing-profiles');announceRoutingProfilesChanged();}});
 if(embedded){
   window.addEventListener(PROJECT_CHANGED,()=>notifyParent('projects'));
   document.body.classList.add('account-embedded');
@@ -72,6 +74,7 @@ const update=(username,admin=false)=>{
   signInPanel.hidden=invitePanel.hidden=verifying;
   showAccountAdmin(!!username && admin === true);
   void showStudyStorage(username);
+  profileLibrary.setUser(username||null);
   projectModule.showProjects(username,{guestClient:verifying?null:guestClient});
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
   if(!embedded)notifyProjectNavigation();

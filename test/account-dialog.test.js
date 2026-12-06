@@ -10,7 +10,7 @@ test('Account dialog opens lazily, resumes once after reload, and accepts only i
   const origin='https://maps.example.test',storage=new Map();
   const env={
     document:{querySelector:()=>trigger,getElementById:()=>dialog},
-    window:{addEventListener(name,fn){events[name]=fn;}},
+    window:{addEventListener(name,fn){events[name]=fn;},dispatchEvent(event){log.push(event.type);}},
     location:{origin},
     sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)},
   };
@@ -41,11 +41,14 @@ test('Account dialog opens lazily, resumes once after reload, and accepts only i
   send({...rename,expectedUpdated:124});
   send({...message,action:'stop'});
   send(rename);
+  send(accountMessage('routing-profiles'),{source:{}});
+  send(accountMessage('routing-profiles'),{origin:'https://untrusted.example.test'});
+  send(accountMessage('routing-profiles'));
   send(accountMessage('guest-activity'));send(message);send(accountMessage('changed'));send(accountMessage('session'));send(accountMessage('close'));
-  assert.deepEqual(log,[['show-waypoints',false],['renamed','East ridge',122],'activity',['waypoint',message.id],'changed','session','closed']);
+  assert.deepEqual(log,[['show-waypoints',false],['renamed','East ridge',122],'qtopo-routing-profiles-changed','activity',['waypoint',message.id],'changed','session','closed']);
   assert.equal(dialog.open,false);assert.equal(iframe.src,undefined);
   send(message);
-  assert.equal(log.length,7,'a closed modal cannot relay a late map command');
+  assert.equal(log.length,8,'a closed modal cannot relay a late map command');
   nav.reopenAfterReload();nav.show(true);assert.equal(dialog.open,true);
   dialog.close();nav.show(true);assert.equal(dialog.open,false,'the reload flag is consumed');
 });

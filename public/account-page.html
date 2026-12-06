@@ -27,6 +27,16 @@
 <p id="account-storage-summary" aria-live="polite"></p><progress id="account-storage-meter" hidden aria-label="Saved storage usage"></progress>
 <p class="study-cache-explanation">Your allowance covers imports, saved study files and protected terrain, not ordinary browsing. Shared terrain counts once toward your total.</p>
 <ul class="account-list" id="account-saved-studies"></ul>
+<details class="panel" id="account-routing-profiles" hidden>
+<summary>Saved routing profiles</summary>
+<p>Profiles are shared across your studies. Export a backup or import it from Routing.</p>
+<div class="account-actions">
+<button type="button" id="account-routing-profiles-export" class="secondary" disabled>Export all</button>
+<button type="button" id="account-routing-profiles-refresh" class="secondary">Refresh</button>
+</div>
+<p id="account-routing-profile-status" role="status"></p>
+<ul class="account-list" id="account-routing-profile-list"></ul>
+</details>
 <details class="panel" id="change-password"><summary>Change password</summary>
 <form data-action="password">
 <input name="accountUsername" type="text" autocomplete="username" hidden>

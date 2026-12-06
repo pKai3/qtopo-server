@@ -3,7 +3,7 @@ export const accountMessage=(type,details={})=>({bridge,type,...details});
 export function accountFrameMessage(event,origin,source){
   if(event.origin!==origin||event.source!==source||event.data?.bridge!==bridge)return null;
   const data=event.data;
-  if(['close','session','changed','projects','guest-activity'].includes(data.type))return {type:data.type};
+  if(['close','session','changed','projects','guest-activity','routing-profiles'].includes(data.type))return {type:data.type};
   if(data.type==='map-tool'){
     if(['add-waypoint','save-study'].includes(data.action))return {type:data.type,action:data.action};
     if(data.action==='show-waypoints'&&typeof data.checked==='boolean')return {type:data.type,action:data.action,checked:data.checked};
@@ -56,6 +56,7 @@ export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onS
     else if(message?.type==='session')onSession();
     else if(message?.type==='changed')onChanged();
     else if(message?.type==='projects')notifyProjectNavigation();
+    else if(message?.type==='routing-profiles')notifyRoutingProfilesChanged();
     else if(message?.type==='study-renamed')onStudyRenamed(message.item,message.expectedUpdated);
     else if(message?.type==='item')void onItem?.(message.action,message.id);
     else if(message?.type==='map-tool')onMapTool(message.action,message.checked);
@@ -70,6 +71,28 @@ export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onS
     if(enabled)try{if(sessionStorage.getItem(resumeKey)==='1'){sessionStorage.removeItem(resumeKey);open();}}catch{}
   };
   return {open,show,refreshFrame,reopenAfterReload(){try{sessionStorage.setItem(resumeKey,'1');}catch{}}};
+}
+
+const profileChannel='qtopo-routing-profiles-changed';
+function notifyRoutingProfilesChanged(target=globalThis.window){
+  target?.dispatchEvent?.(new Event(profileChannel));
+}
+export function announceRoutingProfilesChanged(){
+  if(typeof BroadcastChannel==='undefined')return;
+  try{
+    const channel=new BroadcastChannel(profileChannel);
+    channel.postMessage('refresh');channel.close();
+  }catch{/* Other open tabs can refresh on focus. */}
+}
+export function listenRoutingProfilesChanged(refresh,target=globalThis.window){
+  target?.addEventListener(profileChannel,refresh);
+  target?.addEventListener('focus',refresh);
+  target?.addEventListener('pageshow',event=>{if(event.persisted)refresh();});
+  if(typeof BroadcastChannel!=='undefined')try{
+    const channel=new BroadcastChannel(profileChannel);
+    channel.addEventListener('message',event=>{if(event.data==='refresh')refresh();});
+    target?.addEventListener('pagehide',event=>{if(!event.persisted)channel.close();});
+  }catch{}
 }
 
 export const PROJECT_CHANGED='qtopo-project-changed';
