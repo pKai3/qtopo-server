@@ -3,12 +3,12 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/review.mjs'),'utf8');
 let routeInputHelpers;
-test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review/routing-mode.mjs')),...(await import('../tools/route-review/trails.mjs')),...(await import('../tools/route-review/vegetation.mjs')),...(await import('../tools/route-review/intermittent-water.mjs')),...(await import('../tools/route-review/mapped-polygons.mjs')),...(await import('../public/preview.mjs')),HEATMAP_ZOOM:15};});
+test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review/routing-mode.mjs')),...(await import('../tools/route-review/trails.mjs')),...(await import('../tools/route-review/vegetation.mjs')),...(await import('../tools/route-review/intermittent-water.mjs')),...(await import('../tools/route-review/mapped-polygons.mjs')),...(await import('../public/preview.mjs')),...(await import('../tools/route-review/waypoints.mjs')),HEATMAP_ZOOM:15};});
 
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={...routeInputHelpers,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
+  deps={...routeInputHelpers,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},foreignStudyCaseId:null,studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
   const realDependencies={loadRoutePreferences:['routingEvidenceProvider','loadMappedPolygon'],preferenceMessage:['requestedRoutingSources','sourceData'],renderRouteStatus:['requestedRoutingSources']};
   const needed=[...new Set([...names,...names.flatMap(name=>realDependencies[name]||[])])];
   const bodies=needed.map(name=>{
@@ -331,6 +331,22 @@ test('default waypoint names are real placeholders and clearing a custom name pr
   assert.equal(inputs[0].value,'');assert.equal(inputs[0].placeholder,'Stop 1');assert.equal(inputs[1].value,'Water crossing');assert.equal(inputs[1].placeholder,'Stop 2');
   inputs[0].value='Rock saddle';inputs[0].oninput();inputs[0].onchange();assert.equal(first.name,'Rock saddle');assert.equal(inputs[0].value,'Rock saddle');
   inputs[0].value='';inputs[0].oninput();inputs[0].onchange();assert.equal(first.name,'Stop 1');assert.equal(inputs[0].value,'');assert.equal(waypointName(first,0),'Stop 1');assert.equal(saves,2);
+});
+
+test('an outside waypoint drop asks before saving or rerouting; declining restores the last marker',()=>{
+  const original={id:'stop',name:'Keep this label',point:[152,-28],positionMode:'free'},target={id:'r',waypoints:[original]};
+  const state={applicationMode:'routing',ready:true,generation:2,c:{id:'c',bounds:[151,-29,153,-27]}};
+  const calls=[];let approved=false;
+  const {finishWaypointDrag}=functions(['finishWaypointDrag'],{state,section:()=>target,
+    checkpoint:()=>calls.push('undo'),changed:()=>calls.push('write and reroute'),renderGeometry:()=>calls.push('redraw old marker'),
+    window:{confirm(message){assert.match(message,/Download more terrain/);calls.push('ask');return approved;}}});
+  const edit={generation:2,caseId:'c',sectionId:'r',waypointId:'stop',next:{...original,point:[154,-28]}};
+  finishWaypointDrag(edit);assert.equal(target.waypoints[0],original);assert.deepEqual(calls,['ask','redraw old marker']);
+  calls.length=0;approved=true;finishWaypointDrag(edit);
+  assert.deepEqual(target.waypoints[0].point,[154,-28]);assert.deepEqual(calls,['ask','undo','write and reroute']);
+  calls.length=0;finishWaypointDrag({...edit,next:{...original,point:[152.5,-28]}});
+  assert.deepEqual(calls,['undo','write and reroute'],'no prompt inside the downloaded area');
+  calls.length=0;state.generation++;finishWaypointDrag(edit);assert.deepEqual(calls,[],'a stale drag cannot change a new selection');
 });
 
 test('a waypoint drop creates one undo snapshot and updates only the active section through the normal save path',async()=>{

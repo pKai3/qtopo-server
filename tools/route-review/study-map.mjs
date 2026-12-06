@@ -1,4 +1,5 @@
 import { draftLabel } from './study-draft.mjs';
+import {waypointFeatures} from './waypoints.mjs';
 import { studyBoundsFeature, studyExteriorFeature, studyBoundsHandles, resizeStudyBounds, outsideBoundsClip, validStudyBounds } from './study-bounds.mjs';
 
 const empty=()=>({type:'FeatureCollection',features:[]});
@@ -93,7 +94,7 @@ export const PICK_CURSOR=`url("data:image/svg+xml,${encodeURIComponent(cursorSvg
 
 export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,providerFor=studyMapProvider,getProfile=()=>'readable',getSource=()=>'auto',loadBasemap}) {
   let active=false,integrated=false,preserveMap=false,original,camera,provider,revision=0,selectionRevision=0,controller,points=[],markers=[],options={},chunks=[];
-  const styles=new Map();
+  const styles=new Map();let drawnDraftSource,drawnDraftParts;
   const boundMarkers=new Map();let exterior,draggingBounds=null,outside={};
   const exteriorId='study-terrain-exterior';let exteriorSource,exteriorBounds;
   function drawTerrainExterior(bounds) {
@@ -177,7 +178,12 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
   function draw() {
     if(!active)return;
     map.getSource('study-downloads')?.setData(downloadChunks(chunks));
-    map.getSource('study-draft')?.setData({type:'FeatureCollection',features:points.length>1?[{type:'Feature',properties:{},geometry:options.parts?{type:'MultiLineString',coordinates:options.parts.filter(p=>p.length>1)}:{type:'LineString',coordinates:points}}]:[]});
+    if(options.areaWaypoints)map.getSource('waypoints')?.setData(waypointFeatures(options.areaWaypoints));
+    const source=map.getSource('study-draft'),drawParts=options.parts;
+    if(!drawParts||source!==drawnDraftSource||drawParts!==drawnDraftParts) {
+      source?.setData({type:'FeatureCollection',features:points.length>1?[{type:'Feature',properties:{},geometry:drawParts?{type:'MultiLineString',coordinates:drawParts.filter(p=>p.length>1)}:{type:'LineString',coordinates:points}}]:[]});
+      drawnDraftSource=source;drawnDraftParts=drawParts;
+    }
     drawBounds();
     for(const marker of markers)marker.remove();markers=[];
     points.forEach((point,index)=>{
@@ -232,7 +238,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
       const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(composeDraftStyle(null,original),{diff:true});await loaded;
       draw();void basemap(true);
     },
-    update(value,opts){points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&(opts.bounds||points.length>1)){const box=opts.bounds||points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15,duration:600});}},
+    update(value,opts){if(!opts.parts||opts.parts!==options.parts)points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&(opts.bounds||points.length>1)){const box=opts.bounds||points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15,duration:600});}},
     progress(job){if(Array.isArray(job?.chunks)){chunks=job.chunks;map.getSource('study-downloads')?.setData(downloadChunks(chunks));}},
     freeze(){options={...options,picking:false,boundsEditing:false};draw();},
     async end({restore=true,isCurrent=()=>true}={}) {

@@ -40,9 +40,9 @@ import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } fro
 import { recordedProfile, routeAttemptProfile, createElevationChart } from './profile.mjs';
 import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
 import { createStudyEditor, draftRoutingStudyGroups, initialRoutingStudy, parseStudyCoordinate, studyProgress, waitForStudyLoadingPaint } from './studies.mjs';
-import { studyAreaDraft } from './study-draft.mjs';
+import { editableStudyArea } from './study-draft.mjs';
 import { caseAssetBase, caseDataKey, coverageRequest, coveragePlan, coverageMessage, createCoverageCoordinator } from './coverage.mjs';
-import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped, smartWaypointIndex } from './waypoints.mjs';
+import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped, smartWaypointIndex, waypointFeatures, previewWaypointMove, acceptWaypointDrop, waypointPositionChanged } from './waypoints.mjs';
 import {createStudyContext,setStudyStyle} from './study-context.mjs';
 import {attachSidebarTabs} from './sidebar.mjs';
 import {createWaypointReorder,reorderWaypoints} from './waypoint-reorder.mjs';
@@ -293,7 +293,28 @@ async function editStudyArea(id=$('case-select').value) {
   if(studyEditor.previewing)await studyEditor.close();
   if(!state.ready||state.c?.id!==id)await selectCase(id);
   if(!state.ready||state.c?.id!==id)return notice('Wait for this study to load before editing its terrain area.',true);
-  await studyEditor.openArea(studyAreaDraft(state.c,currentEntry().segments,state.data.recording));
+  await studyEditor.openArea(editableStudyArea(state.c,currentEntry().segments,state.data.recording,section()?.id,
+    (sectionId,edits)=>applyAreaWaypointEdits(id,sectionId,edits)));
+}
+function applyAreaWaypointEdits(caseId,sectionId,edits) {
+  if(!state.ready||state.c?.id!==caseId||state.applicationMode!=='routing')return;
+  const target=currentEntry().segments.find(s=>s.id===sectionId);
+  if(!target||!target.waypoints.some(w=>waypointPositionChanged(w,edits.get(w.id))))return;
+  checkpoint();
+  target.waypoints=target.waypoints.map(w=>edits.has(w.id)?{...edits.get(w.id),name:w.name}:w);
+  changed();
+}
+function finishWaypointDrag(movement) {
+  if(state.applicationMode!=='routing'||!state.ready||state.generation!==movement.generation||state.c?.id!==movement.caseId)return;
+  const target=section(),original=target?.waypoints.find(w=>w.id===movement.waypointId);
+  if(target?.id!==movement.sectionId||!original)return;
+  if(!acceptWaypointDrop(original,movement.next,state.c.bounds,()=>window.confirm('This waypoint is outside the downloaded terrain. Download more terrain and move it?'))){
+    renderGeometry();
+    return;
+  }
+  checkpoint();
+  target.waypoints=target.waypoints.map(w=>w.id===original.id?movement.next:w);
+  changed();
 }
 async function refreshLibrary({preferredId}={}) {
   try{await refreshManifest();}
@@ -1358,7 +1379,7 @@ function renderGeometry() {
   const showEnds = route || section() || $('show-recorded').checked;
   const color=ENDPOINT_COLOR;
   map.getSource('ends').setData({ type:'FeatureCollection', features:showEnds && points.length ? [feature({ type:'Point', coordinates:points[0].slice(0,2) }, { label:'A',boundary:'start',color }), ...(points.length > 1 ? [feature({type:'Point',coordinates:points.at(-1).slice(0,2)},{label:'B',boundary:'end',color})] : [])] : [] });
-  map.getSource('waypoints').setData({type:'FeatureCollection',features:(section()?.waypoints||[]).map((w,i)=>feature({type:'Point',coordinates:w.point},{id:w.id,label:String(i+1)}))});
+  map.getSource('waypoints').setData(waypointFeatures(section()?.waypoints));
   renderAttemptGeometry();
   map.getCanvas().style.cursor = state.drawing || state.picking ? PICK_CURSOR : '';
 }
@@ -2486,7 +2507,7 @@ async function start() {
     map.on('mousemove',move);map.once('mouseup',stop);window.addEventListener('mouseup',stop,{once:true});
   });
   for(const layer of ['ends','waypoints']){
-    map.on('mouseenter',layer,()=>{if(state.ready&&section()&&!drag&&!state.picking)map.getCanvas().style.cursor='grab';});
+    map.on('mouseenter',layer,()=>{if((state.ready||layer==='waypoints'&&studyEditor.active&&studyEditor.editingArea)&&section()&&!drag&&!state.picking)map.getCanvas().style.cursor='grab';});
     map.on('mouseleave',layer,()=>{if(!drag)map.getCanvas().style.cursor=state.picking?PICK_CURSOR:'';});
   }
   map.on('contextmenu','waypoints',e=>{
@@ -2495,17 +2516,28 @@ async function start() {
     removeWaypoint(e.features[0].properties.id);
   });
   map.on('mousedown','waypoints',e=>{
-    if(!state.ready||state.picking||drag||!section()||e.originalEvent.button!==0)return;
-    e.preventDefault();checkpoint();coverage.deactivate();drag={waypointId:e.features[0].properties.id};
-    map.dragPan.disable();suppressClick=true;
+    const area=studyEditor.active&&studyEditor.editingArea;
+    if(state.applicationMode!=='routing'||!area&&(!state.ready||studyEditor.previewing)||state.picking||drag||e.originalEvent.button!==0)return;
+    const selected=section(),waypointId=e.features[0].properties.id,waypoint=selected?.waypoints.find(w=>w.id===waypointId);
+    if(!waypoint)return;
+    const movement={waypointId,sectionId:selected.id,caseId:state.c.id,generation:state.generation,next:null};
+    e.preventDefault();drag=movement;
+    map.dragPan.disable();map.getCanvas().style.cursor='grabbing';suppressClick=true;
     const move=ev=>{
-      if(!drag)return;const s=section(),waypoint=s?.waypoints.find(w=>w.id===drag.waypointId);if(!waypoint)return;
+      if(drag!==movement||state.generation!==movement.generation||state.applicationMode!=='routing')return;
       const point=[ev.lngLat.lng,ev.lngLat.lat];
-      const next=waypointIsSnapped(waypoint)?snapWaypointToGpx(waypoint,point,state.data.recording,s):freeWaypoint(waypoint,point);
+      if(area){studyEditor.moveAreaWaypoint(waypointId,point);map.getCanvas().style.cursor='grabbing';return;}
+      const next=previewWaypointMove(waypoint,point,state.data.recording,selected);
       if(!next)return;
-      s.waypoints=s.waypoints.map(w=>w.id===waypoint.id?next:w);renderGeometry();renderAttempts();
+      movement.next=next;
+      map.getSource('waypoints')?.setData(waypointFeatures(selected.waypoints.map(w=>w.id===waypointId?next:w)));
     };
-    const stop=()=>{if(!drag)return;drag=null;map.off('mousemove',move);map.off('mouseup',stop);window.removeEventListener('mouseup',stop);map.dragPan.enable();changed();setTimeout(()=>{suppressClick=false;},0);};
+    const stop=()=>{
+      if(drag===movement)drag=null;
+      map.off('mousemove',move);map.off('mouseup',stop);window.removeEventListener('mouseup',stop);map.dragPan.enable();map.getCanvas().style.cursor='';
+      try{if(!area)finishWaypointDrag(movement);}
+      finally{setTimeout(()=>{suppressClick=false;},0);}
+    };
     map.on('mousemove',move);map.once('mouseup',stop);window.addEventListener('mouseup',stop,{once:true});
   });
   const satelliteCursor=createSatelliteCursor(map,()=>({settings:overlayControls?.value,source:overlayCatalog?.satelliteSources?.find(s=>s.id==='copernicus')}));

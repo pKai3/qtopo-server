@@ -310,6 +310,50 @@ test('existing area expansion submits coverage without moving points, and reset 
   });
 });
 
+test('area editing previews a waypoint beyond the old box, rolls back the draft on cancel, and applies once terrain is ready',async()=>{
+  const {editableStudyArea}=await import('../tools/route-review/study-draft.mjs');
+  const c={id:'hike',title:'Existing',kind:'endpoints',bounds:[151.99,-28.02,152.03,-27.99],endpoints:{start:route[0],end:route.at(-1)}};
+  const sections=[{id:'current',waypoints:[{id:'stop',name:'Crossing',point:route[1]}]},
+    {id:'untouched',waypoints:[{id:'other-stop',point:route[1]}]}];
+  const before=JSON.stringify(sections),applied=[];
+  const draft=()=>editableStudyArea(c,sections,null,'current',(section,edits)=>applied.push({section,edits}));
+  await withEditor(async({editor,$,requests,previews,setJob})=>{
+    await editor.openArea(draft());
+    editor.moveAreaWaypoint('stop',[152.04,-28]);
+    assert.ok(previews.at(-1).options.bounds[2]>152.04,'live proposed east edge follows the waypoint');
+    assert.deepEqual(previews.at(-1).options.areaWaypoints[0].point,[152.04,-28]);
+    assert.deepEqual(previews.at(-1).options.bounds.slice(0,2),c.bounds.slice(0,2),'unrelated edges stay in place');
+    editor.moveAreaWaypoint('stop',route[1]);
+    assert.deepEqual(previews.at(-1).options.bounds,c.bounds,'moving back removes the temporary enlargement');
+    editor.moveAreaWaypoint('stop',[152.04,-28]);await editor.close({cancelled:true});
+    assert.equal(requests.filter(r=>r.body).length,0);assert.deepEqual(applied,[]);assert.equal(JSON.stringify(sections),before);
+    await editor.openArea(draft());editor.moveAreaWaypoint('stop',[152.04,-28]);
+    await $('study-form').onsubmit({preventDefault(){}});
+    const posted=requests.find(r=>r.body).body;
+    assert.ok(posted.bounds[2]>152.04);
+    assert.deepEqual(posted.segments.map(s=>s.waypoints),[[[152.04,-28]],[route[1]]]);
+    assert.equal(JSON.stringify(sections),before);assert.deepEqual(applied,[],'not committed while terrain is queued');
+    setJob({id:'job-new',caseId:c.id,mode:'coverage',state:'ready',requestFingerprint:'current'});
+    await editor.start();
+    assert.equal(applied.length,1);
+    assert.equal(applied[0].section,'current');
+    assert.deepEqual(applied[0].edits.get('stop'),{id:'stop',name:'Crossing',point:[152.04,-28],positionMode:'free'});
+  });
+});
+
+test('editing a snapped waypoint keeps its GPX branch and does not rebuild the recorded line as it moves',async()=>{
+  const {editableStudyArea}=await import('../tools/route-review/study-draft.mjs');
+  const c={id:'c',title:'Trail',bounds:[150,-30,154,-26]};
+  const recording={points:[[152,-28],[152.1,-28],[152.3,-28],[152.4,-28]],gaps:[{afterIndex:1}]};
+  const sections=[{id:'one',start:0,end:3,waypoints:[{id:'w',point:[152.05,-28],positionMode:'gpx',gpxAnchor:{afterIndex:0,fraction:.5}}]}];
+  const draft=editableStudyArea(c,sections,recording,'one',()=>{});
+  const next=draft.moveWaypoint('w',[152.36,-28.01]);
+  assert.equal(next.parts,draft.parts);assert.equal(next.points,draft.points);
+  assert.deepEqual(next.waypoints[0].point,[152.36,-28]);
+  assert.equal(next.waypoints[0].gpxAnchor.afterIndex,2);
+  assert.equal(sections[0].waypoints[0].gpxAnchor.afterIndex,0);
+});
+
 for(const [current,next,source]of [['auto','mapterhorn','regional'],['mapterhorn','auto','mapterhorn'],[undefined,'auto','mapterhorn']])
 test(`existing study switches ${current||'legacy Mapterhorn'} to ${next} without changing its routes or area`,async()=>{
   const {studyAreaDraft}=await import('../tools/route-review/study-draft.mjs');

@@ -1,4 +1,5 @@
 import {distance,recordingDistances} from './core.mjs';
+import {validStudyBounds} from './study-bounds.mjs';
 
 const MATCH_METRES=0.01;
 const validPoint=p=>Array.isArray(p)&&p.length>=2&&Number.isFinite(p[0])&&Number.isFinite(p[1])&&Math.abs(p[0])<=180&&Math.abs(p[1])<85.051129;
@@ -67,6 +68,29 @@ export function snapWaypointToGpx(waypoint,point,recording,section) {
     if(!best||error<best.error-1e-6||(tied&&i===waypoint.gpxAnchor?.afterIndex))best={point:snapped,afterIndex:i,fraction,error};
   }
   return best?positioned(waypoint,best.point,'gpx',{afterIndex:best.afterIndex,fraction:best.fraction},true):null;
+}
+
+// Do not change the stored waypoints until a drop has been accepted.
+export function previewWaypointMove(waypoint,point,recording,section) {
+  if(!validPoint(point))return null;
+  return waypointIsSnapped(waypoint)?snapWaypointToGpx(waypoint,point,recording,section):freeWaypoint(waypoint,point);
+}
+
+export function waypointPositionChanged(before,after) {
+  return !!after&&(before.point[0]!==after.point[0]||before.point[1]!==after.point[1]
+    ||before.gpxAnchor?.afterIndex!==after.gpxAnchor?.afterIndex||before.gpxAnchor?.fraction!==after.gpxAnchor?.fraction);
+}
+
+export function acceptWaypointDrop(before,after,bounds,confirmExpansion) {
+  if(!waypointPositionChanged(before,after))return false;
+  const [x,y]=after.point;
+  const outside=validStudyBounds(bounds)&&(x<bounds[0]||x>bounds[2]||y<bounds[1]||y>bounds[3]);
+  return !outside||confirmExpansion();
+}
+
+export function waypointFeatures(waypoints=[]) {
+  return {type:'FeatureCollection',features:waypoints.map((w,i)=>({type:'Feature',
+    geometry:{type:'Point',coordinates:w.point},properties:{id:w.id,label:String(i+1)}}))};
 }
 
 export function normalizeWaypointModes(section,recording,distances) {
