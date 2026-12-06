@@ -126,7 +126,7 @@ test('preparation retains failed studies and retries until all terrain and displ
   for(const state of ['queued','running','error'])assert.equal(studyNeedsAttention({state:'ready',routingReady:true,display:{contours:{state}}}),true);
 });
 
-async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async()=>{},onCoverageRequest,onCreateRequest,onReady=async()=>{},confirmDelete=()=>true}={}) {
+async function deletionEditor(run,{onDraftStart=()=>{},onDraftChange=()=>{},onDraftEnd=async()=>{},onCoverageReady=async()=>{},onCoverageRequest,onCreateRequest,onReady=async()=>{},confirmDelete=()=>true}={}) {
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
   const elements=new Map(),requests=[],deleted=[],opened=[],ended=[],observed=[],coverageReady=[],preparations=[],scheduled=[];
@@ -148,12 +148,49 @@ async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async(
     if(getOverride){const get=getOverride;getOverride=null;return get();}
     return response(structuredClone(list));
   };
-  const editor=createStudyEditor({confirmDelete,onDelete:id=>deleted.push(id),onReady:async id=>{opened.push(id);await onReady(id);},onDraftEnd:async opts=>{ended.push(opts);await onDraftEnd(opts);},
+  const editor=createStudyEditor({confirmDelete,onDraftStart,onDraftChange,onDelete:id=>deleted.push(id),onReady:async id=>{opened.push(id);await onReady(id);},onDraftEnd:async opts=>{ended.push(opts);await onDraftEnd(opts);},
     onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>{coverageReady.push(job);await onCoverageReady(job);},onPreparation:job=>preparations.push(job)});
   try{await editor.start();await run({editor,$,elements,requests,deleted,opened,ended,observed,coverageReady,preparations,scheduled,
     setList:value=>{list={...list,...value};},setDeletion:value=>{deletion=value;},nextGet:fn=>{getOverride=fn;},response});}
   finally{for(const [key,value]of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}}
 }
+
+test('portable imports select the terrain progress view before the new case is ready',async()=>{
+  for(const inDraft of [false,true]){
+    const events=[];
+    await deletionEditor(async({editor,$,requests,opened,ended,setList,preparations})=>{
+      const backup={title:'Imported ridge',bounds:[152,-28.03,152.03,-28],
+        endpoints:{start:[152.01,-28.01],end:[152.02,-28.02]},targetProjectId:'project-2',portableReview:{}};
+      if(inDraft)editor.open();
+      await editor.importPortable(backup);
+      await new Promise(resolve=>setImmediate(resolve)); // Let the initial background poll settle.
+      assert.equal(editor.active,false);
+      assert.equal(editor.previewing,true);
+      assert.deepEqual(events[0],['start']);
+      assert.deepEqual(events.filter(e=>e[0]==='start'),[['start']],'reuse an existing draft map');
+      assert.deepEqual(events.at(-1),['preview',Object.values(backup.endpoints),backup.bounds,false]);
+      assert.deepEqual(requests.find(r=>r.body).body,backup);
+      assert.equal($('study-editor').hidden,true);
+      assert.equal($('study-jobs').open,true);
+      assert.equal(ended[0].preparing,true);
+      assert.equal(preparations.at(-1).title,backup.title);
+      assert.deepEqual(opened,[],'do not load unprepared routing assets');
+
+      const job={id:'new-study',caseId:'new-study',title:backup.title};
+      setList({jobs:[{...job,state:'running',phase:'download',completed:1,total:4}]});
+      await editor.start();
+      assert.equal(preparations.at(-1).phase,'download');
+      setList({jobs:[{...job,state:'ready',routingReady:true}]});
+      await editor.start();
+      assert.deepEqual(opened,['new-study']);
+      assert.equal(editor.previewing,false);
+      assert.equal(preparations.at(-1),null);
+    },{
+      onDraftStart:()=>events.push(['start']),
+      onDraftChange:(points,{bounds,fit,picking})=>{if(fit)events.push(['preview',points,bounds,picking]);},
+    });
+  }
+});
 
 test('leaving preparation keeps its background job without reopening it when it finishes',async()=>{
   await deletionEditor(async({editor,$,opened,ended,setList})=>{

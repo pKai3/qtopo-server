@@ -214,6 +214,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     }
     $('study-refresh-source-controls').hidden=!areaContext;
     $('study-refresh-sources').disabled=busy||!enabled;
+    $('new-study-import-actions').hidden=!!(areaContext||editingId);$('new-study-import').disabled=busy;
     $('study-geometry-fields').hidden=!!areaContext;$('study-title').disabled=!!areaContext||failedRecording;
     $('study-gpx-fields').hidden=!recording;$('study-endpoint-fields').hidden=recording;
     $('study-gpx').required=recording&&!failedRecording&&!areaContext;$('study-gpx-upload').hidden=failedRecording;
@@ -417,15 +418,27 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     clearTimeout(timer);timer=setTimeout(refresh,0);
     return result;
   }
-  async function resume(rebuild) {
+  async function resume(rebuild,{preview}={}) {
     const revision=++selectionRevision;
     const job=await rebuild();
     if(revision!==selectionRevision)return;
     if(!job?.id)throw new Error('Could not prepare saved terrain.');
+    if(preview){
+      // An import can begin in a draft or in another ready study. Enter the
+      // same map/progress state as Create study, but only after acceptance.
+      pendingArea=null;areaContext=null;
+      if(!active&&!preparing){
+        active=true;
+        Promise.resolve(onDraftStart()).catch(error=>{if(pending===job.id)jobError(error.message);});
+      }
+      onDraftChange(preview.endpoints?[preview.endpoints.start,preview.endpoints.end]:[],{
+        bounds:preview.bounds,fit:true,picking:false,boundsEditing:false,greyOutside:true,
+      });
+    }
     pending=job.id;
     await close({job});
     $('study-jobs').open=true;
-    await refresh();
+    if(preview)void refresh();else await refresh();
   }
   function open(request=null,id=null,area=null) {
     if(active||enabled===false)return;
@@ -594,7 +607,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     $('new-study').disabled=enabled===false||active;
     if(enabled===null)$('study-fetch-help').textContent='You can place route points while terrain options load.';
     return refresh();
-  },open,resume,importPortable:body=>resume(()=>api('/api/studies',body)),openArea:area=>open(null,null,area),changeBounds,moveAreaWaypoint:(id,p)=>moveAreaPoint('moveWaypoint',id,p),moveAreaEndpoint:(id,p)=>moveAreaPoint('moveEndpoint',id,p),get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
+  },open,resume,importPortable:body=>resume(()=>api('/api/studies',body),{preview:body}),openArea:area=>open(null,null,area),changeBounds,moveAreaWaypoint:(id,p)=>moveAreaPoint('moveWaypoint',id,p),moveAreaEndpoint:(id,p)=>moveAreaPoint('moveEndpoint',id,p),get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,
     prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }

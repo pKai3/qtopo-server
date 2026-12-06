@@ -24,7 +24,7 @@ import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
 import { createStateSelector, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, basemapRasterExportURL, basemapRasterPreviewURL, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL, mapterhornHillshadeCopyURL, regionalTileURL, attachRegionalTileRefresh, applyBasemapRegionView, basemapSourceLabel } from './preview.mjs';
 import { rasterPreviewStyle,splitRasterLabels } from './raster-preview.mjs';
 import { createStudyMap, composeDraftStyle, composeReviewStyle, syncStudyContours, PICK_CURSOR, studyMapProvider, studyBasemapProvider, downloadChunkLayers, studyEndpointFeatures } from './study-map.mjs';
-import { reviewId, elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, fixedComparisonGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg, waypointName, normalizeWaypointNames } from './core.mjs';
+import { reviewId, elevationSampler, routeStats, emptyReview, validateReview, routeGpx, fixedComparisonGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg, waypointName, normalizeWaypointNames } from './core.mjs';
 import { routeSearchProgress } from './attempts.mjs';
 import {createMultiAttemptQueue} from './multi-attempts.mjs';
 import {createMultiRouteScoring} from './multi-route-scoring.mjs';
@@ -2506,7 +2506,9 @@ $('copy-export').onclick = async () => {
   try { await navigator.clipboard.writeText($('export-content').value); $('export-status').textContent='Copied. Paste into a file or share it for review.'; }
   catch { $('export-content').focus(); $('export-content').select(); $('export-status').textContent='Text selected. Use your browser’s Copy command.'; }
 };
-let importFile=null,importingBackup=false,portableDestination=null;
+let importFile=null,importingBackup=false,portableDestination=null,profileImport=false;
+const backupImportDialog=$('import-dialog');
+backupImportDialog.addEventListener('cancel',event=>{if(importingBackup)event.preventDefault();});
 function resetPortableDestination(){
   portableDestination=null;$('import-study-destination').hidden=true;
 }
@@ -2536,30 +2538,36 @@ async function choosePortableDestination(body){
 }
 async function submitPortableBackup(body){
   $('import-status').textContent='Starting terrain preparation for the new study…';
+  accountAutosave.flush();
   await studyEditor.importPortable(body);
-  $('import-dialog').close();notice('New study imported. Preparing terrain…',false,true);
+  backupImportDialog.close();
 }
-function syncBackupImportAction(text='') {
-  const candidate=text?text.length<=MAX_PORTABLE_STUDY_BYTES&&/["']qtopo-route-study["']/.test(text.slice(0,400)):false;
-  $('merge-import').textContent=candidate?'Import as new study':'Load';
+function resetBackupImportAction(){
+  resetPortableDestination();
+  $('merge-import').textContent=profileImport?'Import profiles':'Import as new study';
 }
-$('open-import').onclick=()=>{
-  importFile=null;resetPortableDestination();$('import-content').value='';$('import-status').textContent='';syncBackupImportAction();
-  $('import-dialog').showModal();
-};
-$('import-content').oninput=()=>{importFile=null;resetPortableDestination();syncBackupImportAction($('import-content').value);};
-$('close-import').onclick = () => $('import-dialog').close();
-$('import-review').onchange = async e => {
-  const file=e.target.files[0];e.target.value='';if(!file||!state.review)return;
-  try {
-    if(file.size>MAX_PORTABLE_STUDY_BYTES)throw new Error('This file exceeds the study backup size limit.');
-    const first=await file.slice(0,400).text();importFile=file;resetPortableDestination();$('import-content').value='';
-    syncBackupImportAction(first);$('import-status').textContent=`Loaded ${file.name}`;
-  } catch(error){importFile=null;resetPortableDestination();syncBackupImportAction();$('import-status').textContent=error.message;}
+function openBackupImport({profiles=false}={}){
+  profileImport=profiles;
+  $('import-title').textContent=profiles?'Import routing profiles':'Import study backup';
+  $('import-help').textContent=profiles?'Add saved profiles without changing the current route.':'Open a separate copy and watch its terrain prepare.';
+  $('import-content').placeholder=profiles?'Or paste exported routing profiles…':'Or paste a QTopo study backup…';
+  importFile=null;$('import-content').value='';$('import-status').textContent='';resetBackupImportAction();
+  backupImportDialog.showModal();
+}
+$('import-routing-profiles').onclick=()=>openBackupImport({profiles:true});
+$('new-study-import').onclick=()=>openBackupImport();
+$('import-content').oninput=()=>{importFile=null;$('import-status').textContent='';resetBackupImportAction();};
+$('close-import').onclick=()=>backupImportDialog.close();
+$('import-review').onchange=event=>{
+  const file=event.target.files[0];event.target.value='';if(!file||!state.review)return;
+  const limit=profileImport?MAX_PORTABLE_REVIEW_BYTES:MAX_PORTABLE_STUDY_BYTES;
+  resetBackupImportAction();$('import-content').value='';
+  importFile=file.size<=limit?file:null;
+  $('import-status').textContent=importFile?`Selected ${file.name}`:'The selected file is too large.';
 };
 $('merge-import').onclick=async()=>{
   if(importingBackup)return;
-  importingBackup=true;$('merge-import').disabled=true;
+  importingBackup=true;$('merge-import').disabled=$('close-import').disabled=true;
   try {
     if(portableDestination){
       const target=portableDestination;
@@ -2579,27 +2587,23 @@ $('merge-import').onclick=async()=>{
     }
     const text=importFile?await importFile.text():$('import-content').value;
     const bytes=new Blob([text]).size;
-    if(bytes>MAX_PORTABLE_STUDY_BYTES)throw new Error('This file exceeds the study backup size limit.');
+    const limit=profileImport?MAX_PORTABLE_REVIEW_BYTES:MAX_PORTABLE_STUDY_BYTES;
+    if(bytes>limit)throw new Error('This file exceeds the import size limit.');
     const imported=JSON.parse(text);
-    if(imported?.type===PORTABLE_STUDY_TYPE){
+    if(!profileImport){
+      if(imported?.type!==PORTABLE_STUDY_TYPE)throw new Error('Choose a study JSON created with Export study. Older review files are no longer supported.');
       const body=portableStudyRequest(imported);
       if(!await choosePortableDestination(body))await submitPortableBackup(body);
       else $('import-status').textContent='Confirm the destination project to start the import.';
       return;
     }
-    if(bytes>MAX_PORTABLE_REVIEW_BYTES)throw new Error('Legacy review and profile files can be up to 5 MiB.');
-    if(imported?.type===PROFILE_EXPORT_TYPE) {
-      state.review.routingProfiles=mergeRoutingProfiles(state.review.routingProfiles,readRoutingProfileExport(imported),()=>reviewId());
-      renderRoutingProfiles();saveProfileLibrary('Profiles imported. Choose one and Load to use it.');
-      notice('Routing profiles imported. Current route settings are unchanged.',false,true);
-    } else {
-      state.review=mergeReviews(state.review,imported,state.manifest,()=>reviewId());
-      state.histories.clear();renderRoutingProfiles();renderWeightControls();showRoutingHeatmap();changed();
-      saveProfileLibrary('Review and its saved profiles imported.');notice('Review imported. Existing notes, alternatives and saved profiles have been kept.',false,true);
-    }
-    $('import-dialog').close();
+    if(imported?.type!==PROFILE_EXPORT_TYPE)throw new Error('Choose a QTopo routing profile JSON.');
+    state.review.routingProfiles=mergeRoutingProfiles(state.review.routingProfiles,readRoutingProfileExport(imported),()=>reviewId());
+    renderRoutingProfiles();saveProfileLibrary('Profiles imported. Choose one and Load to use it.');
+    notice('Routing profiles imported. Current route settings are unchanged.',false,true);
+    backupImportDialog.close();
   } catch(error){$('import-status').textContent=`Import failed: ${error.message}`;}
-  finally{importingBackup=false;$('merge-import').disabled=false;}
+  finally{importingBackup=false;$('merge-import').disabled=$('close-import').disabled=false;}
 };
 
 function readout(coordinate,layer='',overlay='') {
@@ -2793,7 +2797,6 @@ async function start() {
     else accountStudies.set(c.id,item);
   }
   $('export-review').disabled=false;
-  $('open-import').disabled=false;
   if(accountUser){
     state.review.routingProfiles=[];
     try{
