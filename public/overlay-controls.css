@@ -54,6 +54,13 @@
 .basemap-heading{display:flex;align-items:center;gap:6px;margin:8px 0 4px;font-size:12px;font-weight:600;line-height:18px}
 .basemap-heading>label{margin:0!important;font-size:inherit!important}
 .basemap-heading+select{width:100%;min-width:0}
+.map-source-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.map-source-choice{display:grid;grid-template-rows:18px auto;gap:4px;min-width:0}
+.map-source-choice>label,.map-source-choice>.basemap-heading{line-height:18px;margin:0!important}
+.map-source-choice select{min-width:0;width:100%}
+.map-source-choice>.basemap-heading{position:relative}
+.map-source-choice .basemap-copy-menu{position:static!important}
+.map-source-choice .basemap-copy-options{left:auto;right:0}
 .basemap-copy-menu {position:relative;flex:none;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important;overflow:visible!important;background:transparent!important}
 .basemap-copy-menu>summary.copy-icon {list-style:none;padding:2px;font-size:inherit}
 .basemap-copy-menu>summary::-webkit-details-marker {display:none}

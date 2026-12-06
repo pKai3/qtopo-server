@@ -2,6 +2,15 @@ import {coverageColor, coveragePaint, fetchCoverageJSON, mapterhornCoverageURL, 
 import {reviewPath} from './urls.mjs';
 
 const OVERLAY='dem-coverage-browser';
+export const DEM_COVERAGE_FILL=OVERLAY+'-fill';
+export const STUDY_EXTERIOR_LAYER='study-terrain-exterior';
+const aboveCoverage=new Set(['boundary','recorded','gaps','sections','attempts','attempts-pending','attempts-provisional','route-corridor','corridor-downloads','overrides','waypoints','alternatives','vertices','ends','study-bounds','study-draft','study-downloads']);
+export function coverageBeforeLayer(map){
+  return (map.getLayersOrder?.()||[]).find(id=>{
+    const layer=map.getLayer(id);
+    return aboveCoverage.has(layer?.source)||id==='boundary'||id==='study-bounds-halo'||layer?.type==='symbol';
+  });
+}
 const MAX_LATITUDE=85.051128;
 const VIEW_PROVIDERS=studyCoverageLayers([-180,-85,180,85],'mapterhorn');
 const MAX_CACHED_VIEWS=32;
@@ -43,26 +52,29 @@ export function coverageLegendRows(results) {
   return [...rows.values()].sort((a,b)=>(a.resolutionMetres??Infinity)-(b.resolutionMetres??Infinity)||a.id.localeCompare(b.id));
 }
 
-export function attachDEMCoverageBrowser(map,{container,providerSelect,status,legend,sourceLink,retry,isSuspended=()=>false,fetchImpl=fetch}) {
+export function attachDEMCoverageBrowser(map,{container,providerSelect,status,legend,sourceLink,retry,isSuspended=()=>false,draftProvider=()=>null,draftView=null,fetchImpl=fetch}) {
   const doc=container.ownerDocument;
   for(const provider of VIEW_PROVIDERS){
     const option=doc.createElement('option');option.value=provider.id;
     option.textContent=provider.id==='canada-hrdem'?'Canada HRDEM':provider.label;
     providerSelect.append(option);
   }
+  const normalView={container,status,legend,sourceLink,retry};
+  let view=normalView;
   const cachedViews=new Map();
   let selected='',lastKey='',timer,moveTimer,controller,data=empty(),disposed=false,pendingViewport=false;
   const updateDisplay=()=>{
     const source=map.getSource(OVERLAY);
     if(source){source.setData(data);return;}
     if(!data.features.length||!map.getStyle())return;
-    const before=map.getLayersOrder().find(id=>id==='boundary'||id==='study-bounds-halo'||map.getLayer(id)?.type==='symbol');
+    const before=coverageBeforeLayer(map);
     map.addSource(OVERLAY,{type:'geojson',data});
     const color=coveragePaint();
-    map.addLayer({id:OVERLAY+'-fill',type:'fill',source:OVERLAY,paint:{'fill-color':color,'fill-opacity':.28}},before);
+    map.addLayer({id:DEM_COVERAGE_FILL,type:'fill',source:OVERLAY,paint:{'fill-color':color,'fill-opacity':.28}},before);
     map.addLayer({id:OVERLAY+'-outline',type:'line',source:OVERLAY,paint:{'line-color':color,'line-width':1,'line-opacity':['case',['==',['get','overview'],true],0,.8]}},before);
   };
   function setLegend(rows){
+    const {legend}=view;if(!legend)return;
     legend.hidden=!rows.length;
     legend.replaceChildren(...rows.map(row=>{
       const item=doc.createElement('li'),swatch=doc.createElement('span');
@@ -75,13 +87,13 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       return item;
     }));
   }
-  function applyView(view){
-    if(data.features.length!==view.data.features.length||data.features.some((feature,index)=>feature!==view.data.features[index])){
-      data=view.data;
+  function applyView(result){
+    if(data.features.length!==result.data.features.length||data.features.some((feature,index)=>feature!==result.data.features[index])){
+      data=result.data;
       updateDisplay();
     }
-    setLegend(view.rows);
-    status.textContent=view.label;
+    setLegend(result.rows);
+    view.status.textContent=result.label;
   }
   function overlappingViews(provider,windows,overview){
     return [...cachedViews.values()].filter(view=>view.provider===provider&&view.overview===overview
@@ -104,14 +116,26 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
   }
   function sync({force=false}={}) {
     if(disposed)return;
-    const provider=VIEW_PROVIDERS.find(item=>item.id===providerSelect.value);
+    const editing=draftView?draftProvider():null;
+    const nextView=editing===null?normalView:draftView;
+    if(view!==nextView){
+      haltFetch();lastKey='';
+      view.status.hidden=true;view.retry.hidden=true;
+      if(view.sourceLink)view.sourceLink.hidden=true;
+      if(view.legend)view.legend.hidden=true;
+      view.container.classList.toggle('showing-dem-coverage',false);
+      view=nextView;
+    }
+    const {container,status,sourceLink,retry}=view;
+    const provider=VIEW_PROVIDERS.find(item=>item.id===(editing===null?providerSelect.value:editing));
+    const suspended=editing===null&&isSuspended();
     const next=provider?.id||'';
-    if(next!==selected||!next||isSuspended()){
+    if(next!==selected||!next||suspended){
       haltFetch();selected=next;lastKey='';data=empty();updateDisplay();setLegend([]);
       status.textContent='';
     }
-    const enabled=!!next&&!isSuspended();
-    status.hidden=sourceLink.hidden=!enabled;
+    const enabled=!!next&&!suspended;
+    status.hidden=!enabled;if(sourceLink)sourceLink.hidden=!enabled;
     container.classList.toggle('showing-dem-coverage',enabled);
     if(!enabled){retry.hidden=true;return;}
     const b=map.getBounds(),viewport=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];
@@ -121,7 +145,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     // Draw one cached, generalized regional layer instead of issuing many
     // detailed footprint requests for the visible tiles at statewide zooms.
     const windows=overview?[provider.bounds]:visibleWindows.length?coverageViewportWindows(viewport,provider,REQUEST_VIEW_SCALE):[];
-    sourceLink.href=next==='mapterhorn'?mapterhornCoverageURL(windows[0]):provider.url;
+    if(sourceLink)sourceLink.href=next==='mapterhorn'?mapterhornCoverageURL(windows[0]):provider.url;
     const key=JSON.stringify([next,overview,windows]);
     if(!force&&key===lastKey)return;
     // Keep the in-flight fetch useful during a drag. Remember only the newest
@@ -196,16 +220,18 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
   }
   const move=()=>{clearTimeout(moveTimer);moveTimer=undefined;sync();};
   const inMotion=()=>{
-    if(!providerSelect.value||moveTimer!==undefined)return;
+    if(!(draftView?draftProvider()??providerSelect.value:providerSelect.value)||moveTimer!==undefined)return;
     moveTimer=setTimeout(()=>{moveTimer=undefined;sync();},MOTION_SAMPLE_MS);
   };
   const restyle=()=>updateDisplay(),retryLookup=()=>sync({force:true});
   const dispose=()=>{
     disposed=true;haltFetch();clearTimeout(moveTimer);cachedViews.clear();
     providerSelect.removeEventListener('change',move);retry.removeEventListener('click',retryLookup);
+    draftView?.retry.removeEventListener('click',retryLookup);
     map.off('move',inMotion);map.off('moveend',move);map.off('resize',move);map.off('style.load',restyle);map.off('remove',dispose);
   };
   providerSelect.addEventListener('change',move);retry.addEventListener('click',retryLookup);
+  draftView?.retry.addEventListener('click',retryLookup);
   map.on('move',inMotion);map.on('moveend',move);map.on('resize',move);map.on('style.load',restyle);map.on('remove',dispose);
   return {sync};
 }

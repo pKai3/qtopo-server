@@ -1,4 +1,4 @@
-import {coveragePaint} from './study-elevation.mjs';
+import {coverageBeforeLayer,DEM_COVERAGE_FILL,STUDY_EXTERIOR_LAYER} from './dem-coverage-browser.mjs';
 import { draftLabel } from './study-draft.mjs';
 import {waypointFeatures} from './waypoints.mjs';
 import {ENDPOINT_COLOR} from './route-display.mjs';
@@ -89,10 +89,6 @@ export function composeDraftStyle(base,review={version:8,sources:{},layers:[]}) 
   const result=composeReviewStyle(base,{...review,layers:(review.layers||[]).filter(l=>keep.has(l.id)||l.id.startsWith('study-base-'))});
   result.sources['study-downloads']={type:'geojson',data:empty()};
   result.layers.push(...downloadChunkLayers());
-  result.sources['study-coverage']={type:'geojson',data:empty()};
-  const coverageColor=coveragePaint();
-  result.layers.push({id:'study-coverage-fill',type:'fill',source:'study-coverage',paint:{'fill-color':coverageColor,'fill-opacity':.33}},
-    {id:'study-coverage-outline',type:'line',source:'study-coverage',paint:{'line-color':coverageColor,'line-width':1,'line-opacity':.8}});
   result.sources['study-bounds']={type:'geojson',data:empty()};
   result.layers.push({id:'study-bounds-halo',type:'line',source:'study-bounds',paint:{'line-color':'white','line-width':5,'line-opacity':.9}},
     {id:'study-bounds-outline',type:'line',source:'study-bounds',paint:{'line-color':'#007f84','line-width':2,'line-dasharray':[4,2]}});
@@ -106,10 +102,10 @@ const cursorSvg='<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" 
 export const PICK_CURSOR=`url("data:image/svg+xml,${encodeURIComponent(cursorSvg)}") 18 18, crosshair`;
 
 export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,providerFor=studyMapProvider,getProfile=()=>'readable',getSource=()=>'auto',loadBasemap}) {
-  let active=false,integrated=false,preserveMap=false,original,camera,provider,revision=0,selectionRevision=0,controller,points=[],markers=[],options={},chunks=[],coverage=empty();
+  let active=false,integrated=false,preserveMap=false,original,camera,provider,revision=0,selectionRevision=0,controller,points=[],markers=[],options={},chunks=[],coverageAboveMask=false;
   const styles=new Map();let drawnDraftSource,drawnDraftParts;
   const boundMarkers=new Map();let exterior,draggingBounds=null,outside={};
-  const exteriorId='study-terrain-exterior';let exteriorSource,exteriorBounds,outlineSource,outlineBounds;
+  const exteriorId=STUDY_EXTERIOR_LAYER;let exteriorSource,exteriorBounds,outlineSource,outlineBounds;
   function drawTerrainExterior(bounds) {
     if(!bounds&&!map.getLayer?.(exteriorId))return;
     let source=map.getSource(exteriorId);
@@ -125,8 +121,13 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
       if(source!==exteriorSource||key!==exteriorBounds) {
         source.setData(studyExteriorFeature(bounds));exteriorSource=source;exteriorBounds=key;
       }
+      const before=coverageAboveMask?(map.getLayer(DEM_COVERAGE_FILL)?DEM_COVERAGE_FILL:coverageBeforeLayer(map)):undefined;
       if(!map.getLayer(exteriorId))map.addLayer({id:exteriorId,type:'fill',source:exteriorId,
-        paint:{'fill-color':'#e0e3de','fill-opacity':.8,'fill-antialias':false}});
+        paint:{'fill-color':'#e0e3de','fill-opacity':.8,'fill-antialias':false}},before);
+      else if(before){
+        const layers=map.getLayersOrder?.()||[];
+        if(layers.indexOf(exteriorId)>layers.indexOf(before))map.moveLayer(exteriorId,before);
+      }
     }
     if(map.getLayer(exteriorId)) {
       const visibility=bounds?'visible':'none';
@@ -145,10 +146,11 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     const hasArea=!active||options.areaOnly||points.length>1;
     const bounds=hasArea&&selection.greyOutside&&validStudyBounds(selection.bounds)?selection.bounds:null;
     const terrain=!!map.getTerrain?.();
-    // Use a terrain-draped grey wash in 3D, including terrain occlusion. The
-    // flat-map grayscale backdrop remains exact only without an elevation mesh.
-    drawTerrainExterior(terrain?bounds:null);
-    const clip=bounds&&!terrain?outsideBoundsClip(bounds,p=>map.project(p),container.clientWidth,container.clientHeight):null;
+    // A DOM grayscale filter affects the entire canvas, including colored
+    // coverage. Use the terrain-draped wash instead when the coverage is on.
+    const canvasWash=terrain||coverageAboveMask;
+    drawTerrainExterior(canvasWash?bounds:null);
+    const clip=bounds&&!canvasWash?outsideBoundsClip(bounds,p=>map.project(p),container.clientWidth,container.clientHeight):null;
     const next=clip||'';
     if(exterior.style.clipPath!==next)exterior.style.clipPath=next;
     if(exterior.hidden!==!clip)exterior.hidden=!clip;
@@ -191,7 +193,6 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
   function draw() {
     if(!active)return;
     map.getSource('study-downloads')?.setData(downloadChunks(chunks));
-    map.getSource('study-coverage')?.setData(coverage);
     if(options.areaWaypoints)map.getSource('waypoints')?.setData(waypointFeatures(options.areaWaypoints));
     if(options.areaEndpoints)map.getSource('ends')?.setData(studyEndpointFeatures([options.areaEndpoints.start,options.areaEndpoints.end]));
     const source=map.getSource('study-draft'),drawParts=options.parts;
@@ -257,7 +258,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
         camera={center:map.getCenter(),zoom:map.getZoom(),bearing:map.getBearing?.(),pitch:map.getPitch?.()};
       }
       const starting=++revision;
-      active=true;points=[];chunks=[];coverage=empty();options={};provider=undefined;
+      active=true;points=[];chunks=[];options={};provider=undefined;
       drawExterior();
       if(preserveMap) {
         const draft=composeDraftStyle(null);
@@ -281,11 +282,11 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
       if(active&&starting===revision){draw();void basemap(true);}
     },
     update(value,opts){if(!opts.parts||opts.parts!==options.parts)points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&(opts.bounds||points.length>1)){const box=opts.bounds||points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15,duration:600});}},
-    coverage(data){coverage=data||empty();map.getSource('study-coverage')?.setData(coverage);},
+    setCoverageAboveMask(value){if(coverageAboveMask!==value){coverageAboveMask=value;drawExterior();}},
     progress(job){if(Array.isArray(job?.chunks)){chunks=job.chunks;map.getSource('study-downloads')?.setData(downloadChunks(chunks));}},
     freeze(){options={...options,picking:false,boundsEditing:false};draw();},
     async end({restore=true,isCurrent=()=>true}={}) {
-      coverage=empty();map.getSource('study-coverage')?.setData(coverage);
+      coverageAboveMask=false;
       active=false;revision++;selectionRevision++;controller?.abort();for(const marker of markers)marker.remove();markers=[];clearBounds();map.getCanvas().style.cursor='';
       if(!restore)return;
       if(preserveMap){if(camera&&isCurrent())map.jumpTo(camera);return;}

@@ -88,7 +88,7 @@ test('the routing server exposes a read-only bounds lookup with actionable provi
 test('the picker previews the chosen area, discards stale view results, and keeps Prepare usable on provider failure',async()=>{
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const saved={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
-  const elements=new Map(),timers=new Map(),lookups=[];let timer=0;
+  const elements=new Map(),timers=new Map(),lookups=[],previewLayers=[];let timer=0;
   function element(){return {
     dataset:{},children:[],value:'',checked:false,files:[],append(...children){this.children.push(...children);},
     replaceChildren(...children){this.children=children;},setAttribute(){},focus(){},reset(){},
@@ -109,12 +109,16 @@ test('the picker previews the chosen area, discards stale view results, and keep
   }
   try {
     $('study-mapterhorn-preview').hidden=true;
-    const editor=createStudyEditor({onReady(){}});
+    const editor=createStudyEditor({onReady(){},onTerrainCoverage:provider=>previewLayers.push(provider)});
     await editor.start();await editor.open();
     editor.pick([152,-28]);editor.pick([152.01,-27.99]);
     assert.equal($('study-dem-source').value,'mapterhorn');
     assert.equal($('study-mapterhorn-preview').hidden,false,'the default source starts its own footprint preview');
+    assert.equal(previewLayers.at(-1),null,'the map overlay is independently controlled by its checkbox');
+    $('study-coverage-visible').checked=true;$('study-coverage-visible').onchange();
+    assert.equal(previewLayers.at(-1),'mapterhorn','the map receives only a provider, not route-box polygons');
     const first=await lookup();
+    assert.equal(new URL(first.url,'https://localhost').searchParams.has('map'),false,'the area summary does not request map geometry');
     const bounds=[151.99,-28.01,152.02,-27.98];editor.changeBounds(bounds,{preview:true});
     const second=await lookup();
     assert.equal(first.signal.aborted,true);

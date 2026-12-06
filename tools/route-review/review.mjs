@@ -145,7 +145,7 @@ function clearGuestRouting(expired=false){
 }
 let overlays,backroads,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
 const layerOpacities={},originalOpacities=new Map();
-let studyMap,studyContextView,demCoverageBrowser,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
+let studyMap,studyContextView,demCoverageBrowser,draftCoverageProvider='',draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
 let manifestRefresh=Promise.resolve();
 const modeHiddenLayers=new Map();
 const routingModeSources=new Set(['water','boundary','recorded','gaps','sections','attempts','attempts-pending','attempts-provisional','route-corridor','corridor-downloads','overrides','waypoints','alternatives','vertices','ends']);
@@ -166,7 +166,7 @@ const studyEditor=createStudyEditor({onReady:openPreparedStudy,
   confirmRefresh:message=>askStudyAction({title:'Refresh basemap tiles?',message,action:'Refresh tiles'}),
   onCoverageJobs:jobs=>{renderDisplayProgress(jobs);return coverage.observe(jobs);},onCoverageReady:job=>coverage.refresh(job),onLibraryChange:refreshLibrary,onDelete:removeStudyFromBrowser,onEditArea:editStudyArea,
   onDraftStart:beginStudyDraft,onPreparation:renderStudyPreparation,onDraftEnd:endStudyDraft,
-  onDraftChange:(points,options)=>studyMap?.update(points,options),onTerrainCoverage:data=>studyMap?.coverage(data),
+  onDraftChange:(points,options)=>studyMap?.update(points,options),onTerrainCoverage:provider=>{draftCoverageProvider=provider||'';studyMap?.setCoverageAboveMask(!!draftCoverageProvider);demCoverageBrowser?.sync();},
 });
 function syncApplicationLayers() {
   studyCacheTracker?.sync();
@@ -177,7 +177,7 @@ function syncApplicationLayers() {
   for(const id of map.getLayersOrder()) {
     const layer=map.getLayer(id);
     if(!layer)continue;
-    const drafting=['study-draft','study-bounds','study-downloads','study-coverage'].includes(layer.source);
+    const drafting=['study-draft','study-bounds','study-downloads'].includes(layer.source);
     const routing=routingModeSources.has(layer.source)||layer.id.startsWith('routing-evidence-');
     const terrain=['relief','contours','contour-labels'].includes(layer.id);
     if(!drafting&&!routing&&!terrain)continue;
@@ -1435,7 +1435,7 @@ function renderRoutingMapSources(catalog) {
   const control=$('routing-map-source');let source=control.value;
   try{source=new URLSearchParams(globalThis.location?.search).get('provider')||localStorage.getItem('qtopo-review-map-source')||source;}catch{/* Optional display preference. */}
   const available=catalog.providers.filter(provider=>state.applicationMode!=='map'||state.mapView==='raster'||provider.type!=='raster');
-  control.replaceChildren(new Option('Automatic regional maps','auto'),...available.map(provider=>new Option(basemapSourceLabel(provider),provider.id)));
+  control.replaceChildren(new Option('Automatic','auto'),...available.map(provider=>new Option(basemapSourceLabel(provider),provider.id)));
   control.value=available.some(provider=>provider.id===source)?source:'auto';
   control.disabled=false;
 }
@@ -2989,7 +2989,8 @@ async function start() {
   demCoverageBrowser=attachDEMCoverageBrowser(map,{
     container:$('dem-coverage-browser'),providerSelect:$('dem-coverage-provider'),status:$('dem-coverage-status'),
     legend:$('dem-coverage-legend'),sourceLink:$('dem-coverage-source'),retry:$('dem-coverage-retry'),
-    isSuspended:()=>studyEditor.previewing,
+    isSuspended:()=>studyEditor.previewing,draftProvider:()=>studyEditor.active?draftCoverageProvider:null,
+    draftView:{container:$('study-viewport-coverage'),status:$('study-viewport-coverage-status'),retry:$('study-viewport-coverage-retry')},
   });
   backroads=attachBackroadStatus(map,{container:$('backroad-status'),routingControl:$('routing-backroad-control'),onSelectionChange:backroadSelectionChanged,Popup:maplibregl.Popup,enabled:overlayCatalog?.backroadStatus?.enabled,beforeLayer:()=>['boundary','study-draft'].find(id=>map.getLayer(id))});
   renderBackroadRoutingNote();

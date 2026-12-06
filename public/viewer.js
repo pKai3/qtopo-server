@@ -42,7 +42,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     const catalog = await response.json();
     updateNavigation(catalog);
     const initial = catalog.providers.find(p => p.id === catalog.defaultProvider);
-    catalog.providers.unshift({ ...catalog.automatic, id: 'auto', name: 'Automatic regional maps', type: 'vector', center: initial.center, zoom: initial.zoom });
+    catalog.providers.unshift({ ...catalog.automatic, id: 'auto', name: 'Automatic', type: 'vector', center: initial.center, zoom: initial.zoom });
     let provider = catalog.providers.find(p => p.id === params.get('provider')) || catalog.providers[0];
     const findProfile = id => catalog.profiles.find(p => p.id === liveBasemapId(id) || p.aliases?.includes(liveBasemapId(id)));
     let profile = findProfile(params.get('profile')==='classic'?'readable':params.get('profile')) || findProfile(catalog.defaultProfile);

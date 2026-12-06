@@ -232,9 +232,9 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
       }
     },250);
   }
-  let coverageTimer,coverageAbort,coverageKey='',coverageBounds=null,coverageProvider=null,coverageLayerKey='',coverageMap=null,coverageMapLayer=null;
+  let coverageTimer,coverageAbort,coverageKey='',coverageBounds=null,coverageProvider=null,coverageLayerKey='',coverageLayer='';
   const coverageVisibility=$('study-coverage-visible'),coveragePicker=$('study-coverage-layer');
-  const drawCoverage=()=>onTerrainCoverage(coverageVisibility.checked?coverageMap:null);
+  const drawCoverage=()=>onTerrainCoverage(coverageVisibility.checked?coverageLayer:null);
   coverageVisibility.onchange=drawCoverage;
   function renderTerrainCoverage(bounds,provider,{retry=false}={}) {
     const box=$('study-mapterhorn-preview'),status=$('study-mapterhorn-coverage-status'),
@@ -252,28 +252,27 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     coverageBounds=bounds;coverageProvider=provider;
     const layer=choices.find(v=>!changed&&v.id===coveragePicker.value)||choices.find(v=>v.id===provider)||choices[0];
     if(layer)coveragePicker.value=layer.id;
+    coverageLayer=layer&&bbox?layer.id:'';drawCoverage();
     const key=layer&&bbox?layer.id+':'+bbox:'';
     if(!retry&&key===coverageKey)return;
     coverageKey=key;
     clearTimeout(coverageTimer);coverageAbort?.abort();coverageAbort=null;
-    if(!key||coverageMapLayer!==layer.id){coverageMap=null;coverageMapLayer=null;drawCoverage();}
     box.hidden=!key;retryButton.hidden=true;list.hidden=true;grid.hidden=true;list.replaceChildren();
     if(!key)return;
     const mapterhorn=layer.id==='mapterhorn';
     const link=$('study-mapterhorn-coverage-link');
     link.href=mapterhorn?mapterhornCoverageURL(bounds):layer.url;
     link.textContent=mapterhorn?'Open coverage map ↗':'Open provider coverage ↗';
-    status.textContent='Checking '+layer.label+' source footprints…';
+    status.textContent='Checking '+layer.label+' coverage in the terrain area…';
     status.title='';
     const controller=new AbortController();coverageAbort=controller;
     coverageTimer=setTimeout(async()=>{
       try {
-        const query=new URLSearchParams({bounds:bbox,...(mapterhorn?{map:'1'}:{provider:layer.id})});
+        const query=new URLSearchParams({bounds:bbox,...(mapterhorn?{}:{provider:layer.id})});
         const coverage=await fetchCoverageJSON(reviewPath('/api/terrain/'+(mapterhorn?'mapterhorn-coverage':'regional-coverage'))+'?'+query,{
-          signal:controller.signal,onRetry:()=>{status.textContent=coverageMap?'Retrying coverage… Showing the previous area.':'Retrying coverage…';},
+          signal:controller.signal,onRetry:()=>{status.textContent='Retrying terrain area coverage…';},
         });
         if(controller.signal.aborted)return;
-        coverageMap=coverage.map||null;coverageMapLayer=layer.id;drawCoverage();
         if(mapterhorn){
           const {fallback,estimate}=mapterhornCoverageSummary(coverage);
           status.textContent=fallback;
@@ -313,7 +312,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
         }));
       }catch{
         if(controller.signal.aborted)return;
-        status.textContent=coverageMap?'Coverage refresh failed. Showing the previous area.':'Could not check coverage. Open the coverage map or retry. You can still prepare terrain.';
+        status.textContent='Could not check the terrain area. You can still prepare terrain.';
         retryButton.hidden=false;
       }
     },250);

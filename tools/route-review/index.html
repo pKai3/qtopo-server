@@ -75,12 +75,16 @@
           <p id="study-routing-coverage" class="fine" role="status" hidden></p>
           <div id="study-mapterhorn-preview" class="fine" hidden>
             <label class="study-field">Coverage layer<select id="study-coverage-layer"></select></label>
-            <label class="compact-check"><input id="study-coverage-visible" type="checkbox" checked>Show coverage on map</label>
+            <div id="study-viewport-coverage">
+              <label class="compact-check"><input id="study-coverage-visible" type="checkbox" checked>Show coverage on map</label>
+              <p id="study-viewport-coverage-status" role="status" hidden></p>
+              <button id="study-viewport-coverage-retry" type="button" hidden>Retry map coverage</button>
+            </div>
             <a id="study-mapterhorn-coverage-link" target="_blank" rel="noopener noreferrer">Open coverage map ↗</a>
             <p id="study-mapterhorn-coverage-status" role="status"></p>
             <ul id="study-mapterhorn-coverage-sources" hidden></ul>
             <p id="study-mapterhorn-coverage-grid" hidden></p>
-            <button id="study-mapterhorn-coverage-retry" type="button" hidden>Retry coverage</button>
+            <button id="study-mapterhorn-coverage-retry" type="button" hidden>Retry terrain area coverage</button>
           </div>
           <details class="study-coordinates study-source-details"><summary>Source details</summary>
           <div id="study-dem-links" class="fine"></div>
@@ -132,10 +136,13 @@
         <div id="sidebar-panel-layers" class="sidebar-panel" role="tabpanel" data-sidebar-panel="layers" aria-labelledby="sidebar-tab-layers" tabindex="0" hidden>
       <details class="layers-section compact-panel sidebar-section" open><summary>Map layers</summary>
         <div class="map-view-controls"><label class="study-field" id="map-view-label">Map view</label><div id="map-view-modes" class="overlay-segments" role="group" aria-labelledby="map-view-label"><button type="button" data-value="vector" aria-pressed="true">Vector</button><button type="button" data-value="raster" aria-pressed="false">Raster</button></div></div>
+        <div class="map-source-choices"><div class="map-source-choice">
         <label class="study-field" for="routing-map-source">Map source</label>
-        <select id="routing-map-source" disabled><option value="auto">Automatic regional maps</option></select>
+        <select id="routing-map-source" disabled><option value="auto">Automatic</option></select>
+        </div><div class="map-source-choice">
         <div class="basemap-heading"><label class="study-field" for="routing-basemap">Basemap</label><details class="basemap-copy-menu"><summary id="routing-copy-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="routing-copy-basemap" type="button" disabled>Copy basemap URL</button><button id="routing-copy-glo30-shade" type="button" hidden>Copy with GLO-30 hillshade</button><button id="routing-copy-vector-shade" type="button" hidden>Copy with vector hillshade</button><button id="routing-copy-mapterhorn-shade" type="button" hidden>Copy with Mapterhorn hillshade</button><button id="routing-copy-unshaded" type="button" hidden>Copy without hillshade</button></div></details></div>
         <select id="routing-basemap"><option value="default">Default</option></select>
+        </div></div>
         <div data-routing-only><label class="compact-check study-grey-control"><input id="grey-outside" type="checkbox" checked>Grey basemap outside terrain area</label>
         <div class="section-title"><h2>Contours</h2><button id="fit" class="text-button" disabled>Fit terrain ↗</button><button id="fit-recording" class="text-button" disabled>Full route ↗</button></div>
         <div id="contour-source" class="overlay-segments" role="group" aria-label="Contours inside study"><button type="button" data-value="base" aria-pressed="false">Basemap contours</button><button type="button" data-value="dem" aria-pressed="true">Study DEM contours</button></div>

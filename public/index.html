@@ -51,10 +51,13 @@
           <button type="button" data-value="vector" aria-pressed="true">Vector</button>
           <button type="button" data-value="raster" aria-pressed="false">Raster</button>
         </div>
+        <div class="map-source-choices"><div class="map-source-choice">
         <label for="provider">Map source</label><select id="provider" aria-label="Map source"></select>
-        <p id="provider-note" class="hint" hidden></p>
+        </div><div class="map-source-choice">
         <div class="basemap-heading"><label for="profile">Basemap</label><details class="basemap-copy-menu"><summary id="copy-basemap-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="copy-url" type="button">Copy basemap URL</button><button id="copy-glo30-shade-url" type="button" hidden>Copy with GLO-30 hillshade</button><button id="copy-vector-shade-url" type="button" hidden>Copy with vector hillshade</button><button id="copy-mapterhorn-shade-url" type="button" hidden>Copy with Mapterhorn hillshade</button><button id="copy-unshaded-url" type="button" hidden>Copy without hillshade</button></div></details></div>
         <select id="profile" aria-label="Basemap"></select>
+        </div></div>
+        <p id="provider-note" class="hint" hidden></p>
         <div id="map-overlays" role="group" aria-label="Overlays"></div>
         <div id="relief-status" class="hint relief-status" hidden></div>
         <p id="hillshade-delivery" class="hint" hidden>The browser updates as terrain arrives. The Gaia link waits for finished shading; areas without elevation use the normal map.</p>

@@ -18,7 +18,7 @@ test('DEM coverage viewport clips local feeds and splits dateline views',async()
   assert.deepEqual(coverageLegendRows([{sources:[base,fine]},{sources:[fine]}]),[fine,base]);
 });
 
-test('coverage browser is opt-in, follows the map and pauses in the terrain editor',async()=>{
+test('coverage browser follows the map and shares its cache with the terrain editor',async()=>{
   const {attachDEMCoverageBrowser}=await import('../tools/route-review/dem-coverage-browser.mjs');
   const node=()=>({
     children:[],value:'',style:{setProperty(){}},classList:{toggle(){}},hidden:true,
@@ -27,7 +27,8 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   });
   const doc={createElement:node,createTextNode:text=>text},container={...node(),ownerDocument:doc},
     providerSelect=node(),status=node(),legend=node(),sourceLink=node(),retry=node();
-  let viewport=[151,-28,152,-27],source,suspended=false,redraws=0,hold=null;
+  const draftView={container:node(),status:node(),retry:node()};
+  let viewport=[151,-28,152,-27],source,suspended=false,redraws=0,hold=null,draftProvider=null;
   const events={},layers=[],calls=[];
   const map={
     on(name,fn){events[name]=fn;},off(name){delete events[name];},getSource:()=>source,
@@ -38,7 +39,7 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   };
   const feature={type:'Feature',geometry:{type:'MultiPolygon',coordinates:[]},properties:{spacing:30}};
   const mounted=attachDEMCoverageBrowser(map,{container,providerSelect,status,legend,sourceLink,retry,
-    isSuspended:()=>suspended,fetchImpl:async url=>{
+    isSuspended:()=>suspended,draftView,draftProvider:()=>draftProvider,fetchImpl:async url=>{
       calls.push(url);
       if(hold)await hold;
       return new Response(JSON.stringify({map:{features:[feature]},sources:[{id:'glo30',name:'Long label',resolutionMetres:30}]}));
@@ -54,7 +55,16 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   viewport=[151.2,-28,152.2,-27];events.moveend();await settled();
   assert.equal(redraws,beforePan,'do not ask MapLibre to redraw identical cached polygons');
   assert.equal(calls.length,1,'a small pan stays inside the preloaded margin');
+  draftProvider='mapterhorn';suspended=true;mounted.sync();
+  assert.equal(status.hidden,true);assert.equal(draftView.status.hidden,false);
+  assert.equal(calls.length,1,'switching to the draft shares the visible map coverage cache');
   viewport=[152,-28,153,-27];events.moveend();await settled();assert.equal(calls.length,2);
+  assert.match(draftView.status.textContent,/Published source footprints/);
+  draftProvider='';mounted.sync();
+  assert.equal(source.data.features.length,0,'the draft checkbox independently turns off coverage');
+  draftProvider=null;mounted.sync();
+  assert.equal(source.data.features.length,0,'preparation hides both controls and polygons');
+  assert.equal(providerSelect.value,'mapterhorn','the normal map selection is retained');
   assert.equal(new URL(calls[1],'http://localhost').searchParams.get('bounds'),'152.5,-28.5,153.5,-26.5');
   suspended=true;mounted.sync();assert.equal(source.data.features.length,0);assert.equal(status.hidden,true);
   suspended=false;mounted.sync();
@@ -92,4 +102,36 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   assert.equal(calls.length,count+2,'only the newest viewport is requested after completion');
   assert.match(decodeURIComponent(calls.at(-1)),/bounds=-119.5,48.5,-117.5,50.5/);
   events.remove();assert.deepEqual(events,{});
+});
+
+test('draft coverage stays above the grey wash but below routes and labels',async()=>{
+  const {coverageBeforeLayer,DEM_COVERAGE_FILL,STUDY_EXTERIOR_LAYER}=await import('../tools/route-review/dem-coverage-browser.mjs');
+  const {createStudyMap}=await import('../tools/route-review/study-map.mjs');
+  const previous=global.document;
+  const exterior={style:{},classList:{toggle(){}},setAttribute(){}};
+  global.document={createElement:()=>exterior};
+  try {
+    let layers=[{id:'land',type:'fill'},{id:DEM_COVERAGE_FILL,type:'fill'},{id:'track',source:'study-draft',type:'line'},{id:'places',type:'symbol'}];
+    const sources=new Map(),settings=new Map();
+    const map={
+      on(){},getStyle:()=>({layers}),getLayersOrder:()=>layers.map(layer=>layer.id),getLayer:id=>layers.find(layer=>layer.id===id),
+      getSource:id=>sources.get(id),addSource(id){sources.set(id,{setData(){}});},
+      getLayoutProperty:id=>settings.get(id),setLayoutProperty(id,_,value){settings.set(id,value);},
+      addLayer(layer,before){if(before)layers.splice(layers.findIndex(row=>row.id===before),0,layer);else layers.push(layer);},
+      moveLayer(id,before){const index=layers.findIndex(row=>row.id===id);const layer=layers.splice(index,1)[0];this.addLayer(layer,before);},
+      getCanvas:()=>({style:{}}),getContainer:()=>({append(){},clientWidth:100,clientHeight:100}),
+      project:([lon,lat])=>({x:(lon-151)*50,y:(-27-lat)*50}),
+    };
+    assert.equal(coverageBeforeLayer(map),'track');
+    const study=createStudyMap({map,Marker:class{}});
+    study.setOutside([151.2,-28.8,152.7,-27.2],true);
+    assert.equal(exterior.hidden,false,'without coverage use the true grayscale backdrop');
+    study.setCoverageAboveMask(true);
+    assert.equal(exterior.hidden,true,'grayscale backdrop would mute coverage');
+    assert.equal(settings.get(STUDY_EXTERIOR_LAYER),'visible');
+    assert.deepEqual(map.getLayersOrder(),['land',STUDY_EXTERIOR_LAYER,DEM_COVERAGE_FILL,'track','places']);
+    study.setCoverageAboveMask(false);
+    assert.equal(settings.get(STUDY_EXTERIOR_LAYER),'none');
+    assert.equal(exterior.hidden,false);
+  } finally {if(previous===undefined)delete global.document;else global.document=previous;}
 });
