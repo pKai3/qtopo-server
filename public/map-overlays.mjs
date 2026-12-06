@@ -1,10 +1,10 @@
 import {reliefTileURL,refreshReliefTiles} from './relief-refresh.mjs';
 import {heatmapURL,overlaySettings,satelliteTileURLs,LIGHT_HILLSHADE_TILE} from './heatmap-options.mjs';
 import {isRasterLabelLayer} from './raster-preview.mjs';
-import {MAPTERHORN_DEM,mapterhornHillshadePaint} from './map-terrain.mjs';
+import {MAPTERHORN_DEM,GLO30_HILLSHADE_SOURCE,mapterhornHillshadePaint} from './map-terrain.mjs';
 import {createSatelliteAcquisition} from './satellite-acquisition.mjs';
 import vectorHillshade from './vector-hillshade.json' with {type:'json'};
-const HILLSHADE_LAYERS=new Set(['qtopo-relief','world-hillshade','global-vector-hillshade','mapterhorn-hillshade']);
+const HILLSHADE_LAYERS=new Set(['qtopo-relief','world-hillshade','glo30-hillshade','global-vector-hillshade','mapterhorn-hillshade']);
 function hillshadeAnchor(style,preferred) {
   const combined=style.metadata?.['qtopo:combined']||style.layers.some(layer=>layer.id.endsWith('auto-background'));
   return style.layers.find(layer=>!HILLSHADE_LAYERS.has(layer.id)&&(
@@ -15,9 +15,11 @@ export const isBasemap=profile=>!profile?.rasterReady&&!profile?.overlay&&!profi
 export const hillshadeProfile=mode=>mode==='compute'?'hillshade-overlay':null;
 export const LIGHT_HILLSHADE={type:'raster',tiles:[LIGHT_HILLSHADE_TILE],tileSize:256,maxzoom:15,
   attribution:'Hillshade: Esri, Vantor, Airbus DS, USGS, NGA, NASA, CGIAR, N Robinson, NCEAS, NLS, OS, NMA, Geodatastyrelsen, Rijkswaterstaat, GSA, Geoland, FEMA, Intermap and the GIS user community'};
-const QUICK_HILLSHADE_IDS={light:'world-hillshade',mapterhorn:'mapterhorn-hillshade'};
+const QUICK_HILLSHADE_IDS={glo30:'glo30-hillshade',light:'world-hillshade',mapterhorn:'mapterhorn-hillshade'};
 function imageryHillshade(mode,opacity) {
   const id=QUICK_HILLSHADE_IDS[mode];
+  if(id==='glo30-hillshade')return {source:structuredClone(GLO30_HILLSHADE_SOURCE),
+    layer:{id,type:'raster',source:id,minzoom:GLO30_HILLSHADE_SOURCE.minzoom,paint:{'raster-opacity':opacity,'raster-fade-duration':0}}};
   if(id==='world-hillshade')return {source:structuredClone(LIGHT_HILLSHADE),layer:{id,type:'raster',source:id,
     paint:{'raster-opacity':opacity,'raster-fade-duration':0}}};
   if(id==='mapterhorn-hillshade')return {source:structuredClone(MAPTERHORN_DEM),

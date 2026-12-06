@@ -1,3 +1,4 @@
+import {GLO30_HILLSHADE_SOURCE} from './map-terrain.mjs';
 // Activity and palette names documented at https://tjasz.github.io/heatmap/.
 // Keep activity/palette validation shared with the configured server proxy.
 export const HEATMAP_GROUPS = [
@@ -37,6 +38,7 @@ export function heatmapURL(activity='all',color='bluered',source='global',revisi
   const prefix=source==='global'?'/overlays/strava':`/overlays/strava/sources/${source}`;
   return `${prefix}/${activity}/${color}/{z}/{x}/{y}.png${revision?'?rev='+revision:''}`;
 }
+export const GLO30_HILLSHADE_TILE=GLO30_HILLSHADE_SOURCE.tiles[0];
 export const LIGHT_HILLSHADE_TILE='/overlays/hillshade/light-v3/{z}/{x}/{y}.png';
 export const isCopernicusLayer=id=>typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(id);
 export function isCopernicusDate(value) {
@@ -73,7 +75,7 @@ export function satelliteTileURLs(source,value) {
 export function overlayTileURL(kind,value,origin=globalThis.location?.origin||'') {
   const s=overlaySettings(value);
   const tile=kind==='strava'?(s.heatmap?heatmapURL(s.heatmapActivity,s.heatmapColor,s.heatmapSource,s.heatmapRevision):null)
-    :kind==='hillshade'?({light:LIGHT_HILLSHADE_TILE,'global-vector':'/overlays/hillshade/global-vector-v3/{z}/{x}/{y}.png',compute:'/ready/hillshade-overlay/{z}/{x}/{y}.png'}[s.hillshade]||null):null;
+    :kind==='hillshade'?({light:LIGHT_HILLSHADE_TILE,glo30:GLO30_HILLSHADE_TILE,'global-vector':'/overlays/hillshade/global-vector-v3/{z}/{x}/{y}.png',compute:'/ready/hillshade-overlay/{z}/{x}/{y}.png'}[s.hillshade]||null):null;
   return tile?origin.replace(/\/$/,'')+tile:null;
 }
 // Null inherits the installation's imagery defaults; empty dates explicitly
@@ -85,7 +87,7 @@ export function overlaySettings(value={}) {
     copernicusLayer:isCopernicusLayer(value.copernicusLayer)?value.copernicusLayer:'',
     copernicusFrom:value.copernicusFrom==null?null:isCopernicusDate(value.copernicusFrom)?value.copernicusFrom:'',copernicusTo:value.copernicusTo==null?null:isCopernicusDate(value.copernicusTo)?value.copernicusTo:'',
     copernicusCloudCover:Number.isFinite(value.copernicusCloudCover)?Math.max(0,Math.min(100,Math.round(value.copernicusCloudCover))):DEFAULT_OVERLAYS.copernicusCloudCover,
-    hillshade:['light','global-vector','compute','mapterhorn'].includes(value.hillshade)?value.hillshade:'off',hillshadeOpacity:opacity('hillshadeOpacity'),
+    hillshade:['light','global-vector','compute','mapterhorn','glo30'].includes(value.hillshade)?value.hillshade:'off',hillshadeOpacity:opacity('hillshadeOpacity'),
     heatmap:typeof value.heatmap==='boolean'?value.heatmap:DEFAULT_OVERLAYS.heatmap,heatmapOpacity:opacity('heatmapOpacity'),
     heatmapSource:isHeatmapSource(value.heatmapSource)?value.heatmapSource:'global',heatmapRevision:isHeatmapRevision(value.heatmapRevision)?value.heatmapRevision:'',
     heatmapActivity:isHeatmapActivity(value.heatmapActivity)?value.heatmapActivity:'all',heatmapColor:isHeatmapColor(value.heatmapColor)?value.heatmapColor:DEFAULT_OVERLAYS.heatmapColor,

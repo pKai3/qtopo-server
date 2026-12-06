@@ -956,3 +956,10 @@ NSW parcel/property boundary lines are hidden in both vector and raster output; 
 Route legs render progressively, with animated purple dashed connectors for unfinished legs. **Live search preview** in Routing settings optionally displays provisional search paths; completed legs stream regardless of that switch. Provisional geometry never enters totals, elevation profiles or GPX exports. **Export route GPX** is beside the route status and becomes available when the complete route is ready. Start A and End B controls are together above the required stops; automatic stop names follow their positions while custom names are preserved.
 
 The **Map source** selector adds a Victoria vector preview. Tasmania and South Australia topo previews appear only in raster mode. These are explicit previews; automatic coverage still uses QLD, NSW and the world fallback. Victoria's vector basemap does not include contours. Source details and further access preparation are documented in [Tasmania, Victoria and ACT](docs/australian-topo-sources-east.md) and [SA, WA and NT](docs/australian-topo-sources-west.md), including verified endpoints, projections, coverage and access terms.
+
+**GLO-30 hillshade** uses only the public Copernicus GLO-30 surface model. The
+server reads the necessary portions of the source GeoTIFFs and caches the
+rendered tiles. It displays from zoom 8 and overzooms the z12 shade at higher
+zooms. Areas outside the public product are transparent, not filled from
+another DEM. The copy menu can export this shade with a vector basemap.
+The layer does not change the DEM used by routing or 3D terrain.

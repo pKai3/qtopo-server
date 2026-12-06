@@ -167,7 +167,8 @@ test('hillshade sources are available on the options while opacity retains the f
   assert.equal(Number(input.min),0);assert.equal(Number(input.max),100);assert.equal(Number(input.value),100);
   assert.equal(note.hidden,true);
   const shade=f.find(node=>node.attributes['aria-label']==='Hillshade');
-  assert.deepEqual(shade.children.map(button=>button.title),['No hillshade','Esri vector hillshade','Esri World Hillshade','Mapterhorn elevation · live hillshade','Study DEM hillshade']);
+  assert.deepEqual(shade.children.map(button=>button.title),['No hillshade','Esri vector hillshade','Copernicus GLO-30 only · shown from zoom 8','Esri World Hillshade','Mapterhorn elevation · live hillshade','Study DEM hillshade']);
+  assert.deepEqual(shade.children.map(button=>button.textContent),['Off','Vector','GLO-30','ESRI','Mapterhorn','Study DEM']);
   input.value=50;input.oninput();assert.equal(control.value.hillshadeOpacity,.5);assert.equal(changes.at(-1).hillshadeOpacity,.5);
   control.set({hillshade:'global-vector',hillshadeOpacity:1});assert.equal(note.hidden,true);
   control.set({hillshade:'light',hillshadeOpacity:1});assert.equal(note.hidden,true);

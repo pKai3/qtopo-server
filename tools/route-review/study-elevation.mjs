@@ -22,7 +22,7 @@ export function mapterhornCoverageURL(bounds) {
   if(valid(bounds))url.searchParams.set('bbox',bounds.map(value=>value.toFixed(6)).join(','));
   return url.href;
 }
-export const COVERAGE_PALETTE=[0,'#8a8893',.5,'#2e9c40',1,'#058d7f',2,'#287bd3',5,'#7a56c3',10,'#d28a2e',30,'#a7a69a'];
+export const COVERAGE_PALETTE=[0,'#8a8893',.5,'#2e9c40',1,'#058d7f',2,'#287bd3',5,'#7a56c3',10,'#d28a2e',30,'#bf668c'];
 export function coverageColor(spacing){
   if(!Number.isFinite(spacing)||spacing<=0)return COVERAGE_PALETTE[1];
   for(let i=2;i<COVERAGE_PALETTE.length;i+=2)if(spacing<=COVERAGE_PALETTE[i])return COVERAGE_PALETTE[i+1];

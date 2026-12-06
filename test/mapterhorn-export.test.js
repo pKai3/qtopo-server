@@ -8,7 +8,7 @@ const {createCache}=require('../lib/cache');
 const {atomicWrite}=require('../lib/utils');
 const {mapterhornRasterStyle}=require('../lib/mapterhorn-export');
 const {metatileLayout}=require('../lib/metatile');
-const {mapterhornHillshadeCopyURL}=require('../public/preview.mjs');
+const {mapterhornHillshadeCopyURL,glo30HillshadeCopyURL}=require('../public/preview.mjs');
 
 const terrarium=async()=>Buffer.from(await fs.readFile(path.join(__dirname,'fixtures/mapterhorn-export-terrarium.webp.b64'),'utf8'),'base64');
 async function setup(t,deps){
@@ -126,4 +126,34 @@ test('native raster actually shades pixels from a synthetic cached Mapterhorn Te
   const medium=contrast(0,25),strong=contrast(0,70);
   assert.ok(strong.changed>256,`Hillshade at z${z} did not affect enough interior pixels: ${JSON.stringify(strong)}`);
   assert.ok(medium.total>0&&strong.total>medium.total,`Hillshade opacity did not scale: ${JSON.stringify({medium,strong})}`);
+});
+
+
+test('GLO-30 copy exports use the chosen opacity and Copernicus raster, not Mapterhorn',async t=>{
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/YYbL4QAAAAASUVORK5CYII=','base64');
+  const jobs=[],tiles=[];
+  const {url}=await setup(t,{nativeZoom:async(_p,{z})=>z,glo30HillshadeRender:async input=>{tiles.push(input);return png;},
+    renderer:{stats:{},close(){},async render(job){
+      jobs.push(job);
+      await Promise.all(job.outputs.map(({outPath})=>atomicWrite(outPath,png)));
+    }}});
+  const profile=(await fetch(url+'/api/providers').then(r=>r.json())).profiles.find(p=>p.id==='default');
+  const link=glo30HillshadeCopyURL(profile,{id:'canada',type:'vector'},.6);
+  assert.match(link,/export\/glo30\/v1\/60\/default\/canada/);
+  const [z,x,y]=tile(-120.24,49,12);
+  const expanded=link.replace('{z}',z).replace('{x}',x).replace('{y}',y);
+  const response=await fetch(expanded);
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('x-qtopo-hillshade'),'glo30; opacity=60');
+  assert.equal(response.headers.get('access-control-allow-origin'),'*');
+  assert.match(response.headers.get('link'),/copernicus-dem/);
+  const style=jobs[0].style;
+  assert.deepEqual(validateStyleMin(style),[]);
+  assert.equal(style.sources['qtopo-glo30-export'].type,'raster');
+  assert.equal(style.layers.find(layer=>layer.id==='qtopo-glo30-export').paint['raster-opacity'],.6);
+  assert.ok(!style.sources['qtopo-mapterhorn-export']);
+  const overlay=style.sources['qtopo-glo30-export'].tiles[0].replace('{z}',z).replace('{x}',x).replace('{y}',y);
+  for(let i=0;i<2;i++)assert.equal((await fetch(overlay)).status,200);
+  assert.equal(tiles.length,1,'preview and export can reuse the same source tile');
+  assert.equal(glo30HillshadeCopyURL(profile,{id:'nsw-topo',type:'raster'},.6),undefined);
 });

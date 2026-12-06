@@ -16,7 +16,7 @@ export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={
   sync(value);return {set:sync};
 }
 
-export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Study DEM'}],study=false,heatmapOnly=false}={}) {
+export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'glo30',label:'GLO-30'},{id:'light',label:'ESRI'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Study DEM'}],study=false,heatmapOnly=false}={}) {
   const doc=element.ownerDocument;let settings=overlaySettings(value),hillshadeIncluded=false,sources=[],imagerySources=satelliteSources,acquisitionInfo=null,acquisitionRecipe='',refreshingLayers=false;
   const displaySettings=()=>!study&&!heatmapOnly&&settings.hillshade==='compute'?{...settings,hillshade:'mapterhorn'}:settings;
   const node=(tag,className,text)=>{const el=doc.createElement(tag);if(className)el.className=className;if(text)el.textContent=text;return el;};
@@ -83,7 +83,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   cloud.oninput=()=>{cloudOutput.value=`${cloud.value}%`;};cloud.onchange=()=>{settings.copernicusCloudCover=Number(cloud.value);changed();};
   cloudLabel.append(cloudCaption,cloud,cloudOutput);copernicusOptions.append(layerRow,refreshError,dates,dateError,cloudLabel);
   const shadeTitle=node('div','overlay-heading','Hillshade'),shade=segments('Hillshade',hillshadeModes,'hillshade');
-  const shadeDescriptions={off:'No hillshade','global-vector':'Esri vector hillshade',light:'Esri World Hillshade',mapterhorn:'Mapterhorn elevation · live hillshade',compute:'Study DEM hillshade'};
+  const shadeDescriptions={off:'No hillshade','global-vector':'Esri vector hillshade',glo30:'Copernicus GLO-30 only · shown from zoom 8',light:'Esri World Hillshade',mapterhorn:'Mapterhorn elevation · live hillshade',compute:'Study DEM hillshade'};
   for(const button of shade.children)button.title=shadeDescriptions[button.dataset.value]||button.textContent;
   const shadeButtons=[...shade.children];
   const syncShadeModes=()=>shade.replaceChildren(...shadeButtons.filter(button=>study||button.dataset.value!=='compute'));

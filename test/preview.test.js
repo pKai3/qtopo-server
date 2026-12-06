@@ -90,7 +90,7 @@ test('shaded profiles preview the metadata-supplied unshaded raster for automati
   assert.equal(basemapRasterPreviewURL(custom,{id:'auto'},origin),custom.raster);
   assert.equal(basemapRasterPreviewURL(custom,{id:'nsw'},origin),`${origin}/raster/my-style/nsw/{z}/{x}/{y}.png`);
   assert.equal(basemapCopyLabel(vectorProfile),'Copy with vector hillshade');
-  assert.equal(basemapCopyLabel({rasterShade:{mode:'light',opacity:.7}}),'Copy with raster hillshade · 70%');
+  assert.equal(basemapCopyLabel({rasterShade:{mode:'light',opacity:.7}}),'Copy with ESRI hillshade · 70%');
   assert.equal(basemapCopyLabel(custom),'Copy basemap URL');
   assert.deepEqual(vectorProfile,original,'preview never rewrites the baked copy URL');
 });
@@ -157,11 +157,11 @@ test('computed copies use finished metadata URLs for automatic and explicit prov
   assert.strictEqual(basemapOverlaySettings(profile,current),current);assert.deepEqual(current,{hillshade:'global-vector',hillshadeOpacity:.33,heatmap:true});
 });
 
-test('main and routing copy menus expose accessible vector, computed and unshaded actions',async()=>{
+test('main and routing copy menus expose accessible vector, GLO-30 and unshaded actions',async()=>{
   for(const [file,prefix]of [['../public/index.html','copy-'],['../tools/route-review/index.html','routing-copy-']]) {
     const html=await fs.readFile(require.resolve(file),'utf8');
-    for(const label of ['Copy with vector hillshade','Copy with computed hillshade','Copy without hillshade'])assert.ok(html.includes(`type="button" hidden>${label}</button>`));
-    assert.ok(html.includes(`id="${prefix}${prefix==='copy-'?'computed-shade-url':'computed-shade'}"`));
+    for(const label of ['Copy with vector hillshade','Copy with GLO-30 hillshade','Copy without hillshade'])assert.ok(html.includes(`type="button" hidden>${label}</button>`));
+    assert.ok(html.includes(`id="${prefix}${prefix==='copy-'?'glo30-shade-url':'glo30-shade'}"`));
   }
 });
 

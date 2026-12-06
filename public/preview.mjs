@@ -142,6 +142,13 @@ export function computedHillshadeCopyURL(profile,provider={id:'auto'}) {
     :profile?.rasterComputeHillshadeProvider?.replace('{provider}',encodeURIComponent(provider.id));
 }
 
+export function glo30HillshadeCopyURL(profile,provider={id:'auto'},opacity) {
+  if(provider.type==='raster'||!Number.isFinite(opacity)||opacity<0||opacity>1)return undefined;
+  const template=provider.id==='auto'?profile?.rasterGlo30Hillshade
+    :profile?.rasterGlo30HillshadeProvider?.replace('{provider}',encodeURIComponent(provider.id));
+  return template?.replace('{opacity}',String(Math.round(opacity*100)));
+}
+
 export function mapterhornHillshadeCopyURL(profile,provider={id:'auto'},opacity) {
   if(provider.type==='raster'||!Number.isFinite(opacity)||opacity<0||opacity>1)return undefined;
   const template=provider.id==='auto'?profile?.rasterMapterhornHillshade
@@ -229,5 +236,5 @@ export function basemapCopyLabel(profile) {
   const shade=profile?.rasterShade;
   if(!shade||!['light','global-vector'].includes(shade.mode))return 'Copy basemap URL';
   if(shade.mode==='global-vector')return 'Copy with vector hillshade';
-  return `Copy with raster hillshade · ${Math.round(shade.opacity*100)}%`;
+  return `Copy with ESRI hillshade · ${Math.round(shade.opacity*100)}%`;
 }

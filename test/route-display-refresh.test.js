@@ -8,7 +8,7 @@ test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={...routeInputHelpers,isGuestRouting:()=>false,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},foreignStudyCaseId:null,studyDisplayName:c=>c.title,syncStudyRename(){},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},blockedRouteAnimation:undefined,backroads:undefined,renderBackroadRoutingNote(){},loadBackroadStudyRoads(){},...deps};
+  deps={...routeInputHelpers,isGuestRouting:()=>false,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,demCoverageBrowser:undefined,studyEditor:{previewing:false},foreignStudyCaseId:null,studyDisplayName:c=>c.title,syncStudyRename(){},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},blockedRouteAnimation:undefined,backroads:undefined,renderBackroadRoutingNote(){},loadBackroadStudyRoads(){},...deps};
   const realDependencies={loadRoutePreferences:['routingEvidenceProvider','loadMappedPolygon'],preferenceMessage:['requestedRoutingSources','sourceData'],renderRouteStatus:['requestedRoutingSources']};
   const needed=[...new Set([...names,...names.flatMap(name=>realDependencies[name]||[])])];
   const bodies=needed.map(name=>{
@@ -169,21 +169,21 @@ test('routing source choices restore a saved supported provider and include vect
 
 test('routing copy actions use the selected provider and suppress baked-raster hillshade variants',async()=>{
   const preview=await import('../public/preview.mjs'),{studyBasemapProvider}=await import('../tools/route-review/study-map.mjs');
-  const profile={id:'default',raster:'https://map.test/default/{z}/{x}/{y}.png',rasterNoHillshade:'https://map.test/default-no-hillshade/{z}/{x}/{y}.png',rasterNoHillshadeProvider:'https://map.test/raster/default-no-hillshade/{provider}/{z}/{x}/{y}.png',rasterComputeHillshadeProvider:'https://map.test/ready/default-computed-hillshade/{provider}/{z}/{x}/{y}.png'};
+  const profile={id:'default',raster:'https://map.test/default/{z}/{x}/{y}.png',rasterNoHillshade:'https://map.test/default-no-hillshade/{z}/{x}/{y}.png',rasterNoHillshadeProvider:'https://map.test/raster/default-no-hillshade/{provider}/{z}/{x}/{y}.png',rasterGlo30HillshadeProvider:'https://map.test/export/glo30/v1/{opacity}/default/{provider}/{z}/{x}/{y}.png'};
   const raster={id:'nsw-topo',type:'raster',raster:'https://map.test/raster/nsw-topo/{z}/{x}/{y}.png'},copied=[],controls=new Map();
   const $=id=>{if(!controls.has(id))controls.set(id,{value:id==='routing-map-source'?'world':id==='routing-basemap'?'default':'',closest:()=>({open:true})});return controls.get(id);};
-  const deps={...preview,overlayControls:undefined,$,state:{manifest:{application:{qtopo:true}}},overlayCatalog:{profiles:[profile],providers:[{id:'world',type:'vector'},{id:'canada',type:'vector'},raster]},studyBasemapProvider,
+  const deps={...preview,overlayControls:{value:{hillshadeOpacity:.6}},$,state:{manifest:{application:{qtopo:true}}},overlayCatalog:{profiles:[profile],providers:[{id:'world',type:'vector'},{id:'canada',type:'vector'},raster]},studyBasemapProvider,
     map:{getCenter:()=>({lng:-123,lat:50})},location:{origin:'https://map.test'},navigator:{clipboard:{writeText:async value=>copied.push(value)}},notice(){},copyIcon(){}};
   const {routingBasemapProvider}=functions(['routingBasemapProvider'],deps);deps.routingBasemapProvider=routingBasemapProvider;
   const copySource=source.slice(source.indexOf('function renderBasemapCopyButtons('),source.indexOf("$('retry-context').onclick="));
   const {renderBasemapCopyButtons}=new Function(...Object.keys(deps),`${copySource};return {renderBasemapCopyButtons};`)(...Object.values(deps));
-  renderBasemapCopyButtons();await $('routing-copy-basemap').onclick();await $('routing-copy-computed-shade').onclick();
-  assert.deepEqual(copied,['https://map.test/raster/default/world/{z}/{x}/{y}.png','https://map.test/ready/default-computed-hillshade/world/{z}/{x}/{y}.png']);
+  renderBasemapCopyButtons();await $('routing-copy-basemap').onclick();await $('routing-copy-glo30-shade').onclick();
+  assert.deepEqual(copied,['https://map.test/raster/default/world/{z}/{x}/{y}.png','https://map.test/export/glo30/v1/60/default/world/{z}/{x}/{y}.png']);
   $('routing-map-source').value='auto';await $('routing-copy-unshaded').onclick();
   assert.equal(copied.at(-1),profile.rasterNoHillshade);
   $('routing-map-source').value='nsw-topo';renderBasemapCopyButtons();await $('routing-copy-basemap').onclick();
   assert.equal(copied.at(-1),raster.raster);assert.equal($('routing-basemap').disabled,true);
-  for(const id of ['routing-copy-unshaded','routing-copy-vector-shade','routing-copy-computed-shade'])assert.equal($(id).hidden,true);
+  for(const id of ['routing-copy-unshaded','routing-copy-vector-shade','routing-copy-glo30-shade'])assert.equal($(id).hidden,true);
 });
 
 test('a completed DEM uses the latest basemap even when choices change during style loading',async()=>{

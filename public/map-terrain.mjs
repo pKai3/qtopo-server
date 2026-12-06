@@ -4,6 +4,8 @@ export const MAPTERHORN_DEM = Object.freeze({
   encoding: 'terrarium', tileSize: 512, maxzoom: 16,
   attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Terrain: Mapterhorn & contributors</a>',
 });
+export const GLO30_HILLSHADE_SOURCE=Object.freeze({type:'raster',tiles:['/overlays/hillshade/glo30-v1/{z}/{x}/{y}.png'],
+  tileSize:256,minzoom:8,maxzoom:12,attribution:'Contains modified Copernicus WorldDEM-30 data © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018; provided under COPERNICUS by the European Union and ESA.'});
 // Match the live overlay: its original 40% alpha is the 70% control setting.
 export function mapterhornHillshadePaint(opacity) {
   const alpha=Number((opacity*(0.4/0.7)).toFixed(6));

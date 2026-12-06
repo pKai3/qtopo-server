@@ -4,7 +4,7 @@ import {attachOverlayControls} from './overlay-controls.mjs';
 import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
 import {overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from '/vendor/maplibre/maplibre-gl.mjs';
-import { createStateSelector, selectPreview, previewProviders, providerForPreviewMode, regionalTileURL, attachRegionalTileRefresh, basemapRasterPreviewURL, basemapRasterExportURL, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL, mapterhornHillshadeCopyURL } from './preview.mjs';
+import { createStateSelector, selectPreview, previewProviders, providerForPreviewMode, regionalTileURL, attachRegionalTileRefresh, basemapRasterPreviewURL, basemapRasterExportURL, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, glo30HillshadeCopyURL, mapterhornHillshadeCopyURL } from './preview.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
 import { attachContourStatus, addAvailableProfiles } from './contour-status.mjs';
 import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-status.mjs';
@@ -161,7 +161,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       $('relief-status').hidden = selected.bakedHillshade || !hillshadeProfile(overlayControls.value.hillshade);
       $('copy-unshaded-url').hidden=provider.type==='raster'||!profile.rasterNoHillshade;
       $('copy-vector-shade-url').hidden=provider.type==='raster'||!vectorHillshadeCopyProfile(catalog.profiles,profile);
-      $('copy-computed-shade-url').hidden=!computedHillshadeCopyURL(profile,selection?.provider||provider);
+      $('copy-glo30-shade-url').hidden=!glo30HillshadeCopyURL(profile,selection?.provider||provider,overlayControls.value.hillshadeOpacity);
       $('copy-mapterhorn-shade-url').hidden=!mapterhornHillshadeCopyURL(profile,selection?.provider||provider,overlayControls.value.hillshadeOpacity);
       $('copy-url').textContent=provider.type==='raster'?'Copy basemap URL':basemapCopyLabel(profile);
       $('hillshade-delivery').hidden=provider.type==='raster'||!profile.rasterReady;
@@ -275,11 +275,11 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with vector hillshade copied.';}
       catch{void showCopyValue('Copy basemap URL with vector hillshade',url);}
     };
-    $('copy-computed-shade-url').onclick=async()=>{
-      $('copy-computed-shade-url').closest('details').open=false;
-      const url=computedHillshadeCopyURL(profile,selection?.provider||provider);if(!url)return;
-      try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with computed hillshade copied. It waits for finished terrain shading.';}
-      catch{void showCopyValue('Copy basemap URL with computed hillshade',url);}
+    $('copy-glo30-shade-url').onclick=async()=>{
+      $('copy-glo30-shade-url').closest('details').open=false;
+      const url=glo30HillshadeCopyURL(profile,selection?.provider||provider,overlayControls.value.hillshadeOpacity);if(!url)return;
+      try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with GLO-30 hillshade copied.';}
+      catch{void showCopyValue('Copy basemap URL with GLO-30 hillshade',url);}
     };
     $('copy-mapterhorn-shade-url').onclick=async()=>{
       $('copy-mapterhorn-shade-url').closest('details').open=false;
