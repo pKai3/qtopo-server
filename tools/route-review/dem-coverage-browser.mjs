@@ -1,4 +1,4 @@
-import {coverageColor, coveragePaint, mapterhornCoverageURL, studyCoverageLayers} from './study-elevation.mjs';
+import {coverageColor, coveragePaint, fetchCoverageJSON, mapterhornCoverageURL, studyCoverageLayers} from './study-elevation.mjs';
 import {reviewPath} from './urls.mjs';
 
 const OVERLAY='dem-coverage-browser';
@@ -97,9 +97,9 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
           const isMapterhorn=next==='mapterhorn';
           const query=new URLSearchParams({bounds:bounds.join(','),...(isMapterhorn?{map:'1'}:{provider:next,...(overview?{overview:'1'}:{})})});
           const path=isMapterhorn?'mapterhorn-coverage':'regional-coverage';
-          const response=await fetchImpl(reviewPath('/api/terrain/'+path)+'?'+query,{signal});
-          if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.error||'Coverage lookup failed.');}
-          return response.json();
+          return fetchCoverageJSON(reviewPath('/api/terrain/'+path)+'?'+query,{signal,fetchImpl,onRetry:()=>{
+            if(!signal.aborted)status.textContent=data.features.length?'Retrying coverage… Showing the previous view.':'Retrying coverage…';
+          }});
         }));
         if(signal.aborted)return;
         data={type:'FeatureCollection',features:results.flatMap(result=>result.map?.features||[])};

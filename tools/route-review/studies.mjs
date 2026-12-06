@@ -2,7 +2,7 @@ import { reviewPath } from './urls.mjs';
 import { editDraft, draftLabel, draftRequest } from './study-draft.mjs';
 import { recordingParts } from './core.mjs';
 import { automaticStudyBounds, includeRouteInBounds, validateStudyBounds, studyBoundsSize, followStudyPoints, studyEdgeOffsets } from './study-bounds.mjs';
-import { studyElevationPlan, mapterhornCoverageURL, mapterhornCoverageSummary, studyCoverageLayers, coverageColor, regionalRoutingCoverage } from './study-elevation.mjs';
+import { studyElevationPlan, mapterhornCoverageURL, mapterhornCoverageSummary, studyCoverageLayers, coverageColor, regionalRoutingCoverage, fetchCoverageJSON } from './study-elevation.mjs';
 import {MAX_GPX_IMPORT_BYTES,GPX_IMPORT_SIZE_ERROR} from './study-gpx.mjs';
 
 // A direct account-study link is intentional. Last-used or first-study
@@ -232,7 +232,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
       }
     },250);
   }
-  let coverageTimer,coverageAbort,coverageKey='',coverageBounds=null,coverageProvider=null,coverageLayerKey='',coverageMap=null;
+  let coverageTimer,coverageAbort,coverageKey='',coverageBounds=null,coverageProvider=null,coverageLayerKey='',coverageMap=null,coverageMapLayer=null;
   const coverageVisibility=$('study-coverage-visible'),coveragePicker=$('study-coverage-layer');
   const drawCoverage=()=>onTerrainCoverage(coverageVisibility.checked?coverageMap:null);
   coverageVisibility.onchange=drawCoverage;
@@ -256,7 +256,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     if(!retry&&key===coverageKey)return;
     coverageKey=key;
     clearTimeout(coverageTimer);coverageAbort?.abort();coverageAbort=null;
-    coverageMap=null;drawCoverage();
+    if(!key||coverageMapLayer!==layer.id){coverageMap=null;coverageMapLayer=null;drawCoverage();}
     box.hidden=!key;retryButton.hidden=true;list.hidden=true;grid.hidden=true;list.replaceChildren();
     if(!key)return;
     const mapterhorn=layer.id==='mapterhorn';
@@ -269,11 +269,11 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     coverageTimer=setTimeout(async()=>{
       try {
         const query=new URLSearchParams({bounds:bbox,...(mapterhorn?{map:'1'}:{provider:layer.id})});
-        const response=await fetch(reviewPath('/api/terrain/'+(mapterhorn?'mapterhorn-coverage':'regional-coverage'))+'?'+query,{signal:controller.signal});
-        if(!response.ok)throw new Error('Coverage lookup failed.');
-        const coverage=await response.json();
+        const coverage=await fetchCoverageJSON(reviewPath('/api/terrain/'+(mapterhorn?'mapterhorn-coverage':'regional-coverage'))+'?'+query,{
+          signal:controller.signal,onRetry:()=>{status.textContent=coverageMap?'Retrying coverage… Showing the previous area.':'Retrying coverage…';},
+        });
         if(controller.signal.aborted)return;
-        coverageMap=coverage.map||null;drawCoverage();
+        coverageMap=coverage.map||null;coverageMapLayer=layer.id;drawCoverage();
         if(mapterhorn){
           const {fallback,estimate}=mapterhornCoverageSummary(coverage);
           status.textContent=fallback;
@@ -313,7 +313,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
         }));
       }catch{
         if(controller.signal.aborted)return;
-        status.textContent='Could not check coverage. Open the coverage map or retry. You can still prepare terrain.';
+        status.textContent=coverageMap?'Coverage refresh failed. Showing the previous area.':'Could not check coverage. Open the coverage map or retry. You can still prepare terrain.';
         retryButton.hidden=false;
       }
     },250);

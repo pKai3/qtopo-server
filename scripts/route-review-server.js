@@ -260,16 +260,21 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           return send(error.statusCode||500,{type:'error',error:error.statusCode?error.message:'Could not check route terrain.'});
         }finally{res.off('close',close);}
       }
+      function coverageError(error,message){
+        if(error instanceof RangeError)return json(400,{error:error.message});
+        if(error.retryAfter&&/^([0-9]+|[A-Za-z]{3}, .+ GMT)$/.test(error.retryAfter))
+          res.setHeader('Retry-After',error.retryAfter);
+        return json(error.status===429?429:error.status===503&&error.retryAfter?503:502,{error:message});
+      }
       if(url.pathname==='/api/terrain/regional-coverage'&&readOnly) {
         try {return json(200,await regionalDemCoverage(url.searchParams.get('provider'),url.searchParams.get('bounds'),{overview:url.searchParams.get('overview')==='1'}));}
-        catch(error){return error instanceof RangeError?json(400,{error:error.message}):json(502,{error:'Regional coverage could not be checked. Try again or open the provider map.'});}
+        catch(error){return coverageError(error,'Regional coverage could not be checked. Try again or open the provider map.');}
       }
       if(url.pathname==='/api/terrain/mapterhorn-coverage'&&readOnly) {
         try {
           return json(200,await mapterhornCoverage(url.searchParams.get('bounds'),{includeGeometry:url.searchParams.get('map')==='1'}));
         }catch(error) {
-          return error instanceof RangeError?json(400,{error:error.message}):
-            json(502,{error:'Could not check Mapterhorn coverage. Open the coverage map or retry.'});
+          return coverageError(error,'Could not check Mapterhorn coverage. Open the coverage map or retry.');
         }
       }
       if(url.pathname==='/api/studies'||url.pathname.startsWith('/api/studies/')) {

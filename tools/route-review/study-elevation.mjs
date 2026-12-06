@@ -105,3 +105,36 @@ export function studyElevationPlan(bounds,choice,supportedFetchProviders=[]) {
   const overlap=choice==='auto'&&dataset.id==='qld'&&available.some(item=>item.id==='nsw');
   return {...result,id:dataset.id,message:`Planned: ${dataset.name}. ${overlap?'Survey coverage checked during preparation; NSW elevation may be used here.':dataset.note}`};
 }
+
+
+// Only retry transport and transient HTTP failures. A stale pan or source
+// choice aborts both the request and any backoff timer.
+export async function fetchCoverageJSON(url,{signal,fetchImpl=fetch,onRetry=()=>{},delays=[1500,4000]}={}){
+  for(let attempt=0;;attempt++){
+    signal?.throwIfAborted();
+    let response,error;
+    try{response=await fetchImpl(url,{signal});}
+    catch(failure){error=failure;}
+    signal?.throwIfAborted();
+    if(response?.ok)return response.json();
+    const status=response?.status;
+    const retryable=error?.name==='TypeError'||status===408||status===429||[500,502,503,504].includes(status);
+    if(!retryable||attempt>=delays.length){
+      const body=await response?.json().catch(()=>null);
+      throw new Error(body?.error||'Coverage lookup failed.');
+    }
+    const header=response?.headers?.get('Retry-After');
+    const retryAt=header&&/^\d+$/.test(header)?Number(header)*1000:header?Date.parse(header)-Date.now():0;
+    const delay=Math.max(delays[attempt],Number.isFinite(retryAt)?retryAt:0);
+    // Leave the manual option available for long provider outages instead of
+    // scheduling a hidden browser operation far into the future.
+    if(delay>120000)throw new Error('The coverage provider is busy. Try again later.');
+    onRetry(attempt+1);
+    await new Promise((resolve,reject)=>{
+      const abort=()=>{clearTimeout(timer);reject(signal.reason);};
+      const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},delay);
+      signal?.addEventListener('abort',abort,{once:true});
+      if(signal?.aborted)abort();
+    });
+  }
+}
