@@ -66,6 +66,7 @@ import {createRoutingConsiderations,excludeUnavailableConsiderations} from './ro
 import {loadCopernicusInput,releaseCopernicusInput,satelliteRoutingEnabled,copernicusInputSettings} from './routing-input.mjs';
 
 import {validStudyGpx} from './study-gpx.mjs';
+import {createPortableStudy,portableStudyRequest,PORTABLE_STUDY_TYPE,MAX_PORTABLE_STUDY_BYTES,MAX_PORTABLE_REVIEW_BYTES} from './portable-study.mjs';
 
 const $ = id => document.getElementById(id);
 const costComparison=createCostComparison($('route-cost-chart'),{onChange:()=>renderAttempts()});
@@ -769,7 +770,9 @@ function showExport(name, content, type) {
   exportUrl = URL.createObjectURL(new Blob([content], { type }));
   $('download-file').href = exportUrl; $('download-file').download = name;
   $('export-title').textContent = name;
-  $('export-content').value = content; $('export-status').textContent = '';
+  const large=content.length>1024*1024;
+  $('export-content').hidden=large;$('copy-export').hidden=large;
+  $('export-content').value=large?'':content;$('export-status').textContent=large?'Download this backup as a file.':'';
   $('export-dialog').showModal();
 }
 
@@ -1488,6 +1491,15 @@ async function selectCase(id,{preserveCamera=false}={}) {
   if(generation!==state.generation)return;
   const saved=accountStudies.get(id);
   let demoView=null;
+  if(c.portableImport&&!saved&&!accountAutosave.has(id)&&!state.review.cases[id]?.portableImported){
+    try{
+      const response=await fetch(reviewPath('/api/studies/'+encodeURIComponent(id)+'/portable-review'),{cache:'no-store',signal:abort.signal});
+      if(!response.ok)throw new Error('Could not restore the imported study. Retry to load its edits.');
+      const snapshot=await response.json();
+      if(generation!==state.generation)return;
+      state.review=validateReview({...state.review,routing:snapshot.routing,cases:{...state.review.cases,[id]:{...snapshot.entry,portableImported:true}}},state.manifest);
+    }catch(error){if(error.name!=='AbortError'&&generation===state.generation)renderStudyLoading(error.message,true);return;}
+  }
   if(c.publicDemo&&!saved&&!guestLoadedDemos.has(id)){
     try{
       const response=await fetch(reviewPath(`${caseAssetBase(c)}/demo-study.json`),{cache:'no-store',signal:abort.signal});
@@ -1551,6 +1563,7 @@ async function selectCase(id,{preserveCamera=false}={}) {
     notice('');renderCaseDetails(c,data);
     const initial=currentStudySnapshot();if(initial)studyBaselines.set(c.id,studyFingerprint(initial.snapshot));
     applyLayers(); updateAttempts(); renderRoutes();void refreshDisplay(c);context.end();renderStudyLoading();
+    if(accountUser&&c.portableImport&&!saved&&!accountAutosave.has(c.id))queueStudySave(true);
     if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=c.id===foreignStudyCaseId?'Viewing another account’s saved study. Edits are not saved.':accountStudies.has(c.id)?'Saved to your account':isPublicDemoStudy(c.id)?'Public demo · save your own copy to keep edits':'Edits save automatically';$('save-state').classList.remove('error');}
     if(!isGuestRouting())try { localStorage.setItem('qtopo-review-last-case'+(accountUser?':'+accountUser:''), c.id); } catch { /* Optional preference. */ }
   } catch (error) {
@@ -2307,6 +2320,11 @@ const accountAutosave=createAccountAutosave({async write(key,value){
   if(rename&&pendingStudyNames.get(key)===rename)pendingStudyNames.delete(key);
   if(value.gpx&&pendingStudyExports.get(key)===value.gpx)pendingStudyExports.delete(key);
   accountStudies.set(key,item);accountStudies.set(item.caseId,item);
+  if(!previous&&state.c?.id===key&&state.c.portableImport) {
+    const account=accountUser,generation=state.generation;
+    const current=()=>generation===state.generation&&state.c?.id===key&&account===accountUser&&state.applicationMode==='routing';
+    void activateProjectForOpenedItem({kind:'study',caseId:item.caseId},{account,current}).catch(error=>{if(current())notice(error.message,true);});
+  }
   if(item.caseId!==key&&isPublicDemoStudy(key)){
     demoCopies.set(key,item);
     if(state.c?.id===key){window.setTimeout(syncDemoCopy,0);notice('Private copy saved. Open my copy to keep editing it.',false,true);}
@@ -2449,7 +2467,15 @@ $('reverse').onclick = () => { const route=alternative(); if(!route)return;check
 $('delete').onclick = () => { const route=alternative();if(!route)return;checkpoint();currentEntry().routes=currentEntry().routes.filter(r=>r.id!==route.id);state.selected=defaultSelection();state.drawing=false;changed(); };
 $('route-name').oninput = e => { const route=alternative();if(!route)return;route.name=e.target.value;const model=comparisonModel()?.routes.find(r=>r.id===route.id);if(model)model.name=route.name;save();renderStudyComparison();const row=$('route-list').querySelector('[aria-pressed="true"] .route-label');if(row)row.textContent=route.name||'Untitled alternative'; };
 $('route-notes').oninput = e => { if(!state.ready)return;const route=alternative()||section();if(route){route.notes=e.target.value;const model=comparisonModel()?.routes.find(r=>r.id===route.id);if(model)model.notes=route.notes;}else currentEntry().recordedNotes=e.target.value;save(); };
-$('export-review').onclick = () => showExport('terrain-route-review.json',JSON.stringify(state.review,null,2),'application/json');
+$('export-review').onclick=()=>{
+  try {
+    if(!state.ready||!state.c)return showExport('terrain-route-review.json',JSON.stringify(state.review,null,2),'application/json');
+    if(state.c.id===foreignStudyCaseId)throw new Error('Open your own study to export a portable backup.');
+    const title=studyDisplayName(state.c),file=title.replace(/[^a-z0-9]+/gi,'-').replace(/^-|-$/g,'').slice(0,100)||'route';
+    const backup=createPortableStudy(state.c,state.data.recording,currentEntry(),state.review.routing,title);
+    showExport(file+'.qtopo.json',JSON.stringify(backup),'application/json');
+  }catch(error){notice(error.message,true);}
+};
 $('save-drawn-gpx').onclick=async()=>{
   const button=$('save-drawn-gpx'),route=alternative();
   if(button.disabled||(!accountUser&&!savedPlaces?.canSaveGuest())||!route||route.points.length<2||state.c?.id===foreignStudyCaseId)return;
@@ -2480,20 +2506,88 @@ $('copy-export').onclick = async () => {
   try { await navigator.clipboard.writeText($('export-content').value); $('export-status').textContent='Copied. Paste into a file or share it for review.'; }
   catch { $('export-content').focus(); $('export-content').select(); $('export-status').textContent='Text selected. Use your browser’s Copy command.'; }
 };
-$('open-import').onclick = () => { $('import-content').value='';$('import-status').textContent='';$('import-dialog').showModal(); };
+let importFile=null,importingBackup=false,portableDestination=null;
+function resetPortableDestination(){
+  portableDestination=null;$('import-study-destination').hidden=true;
+}
+$('import-study-project').onchange=()=>{
+  const creating=$('import-study-project').value===':new';$('import-new-project-label').hidden=!creating;
+  if(creating)$('import-new-project').focus();
+};
+async function choosePortableDestination(body){
+  const account=accountUser;
+  if(!account){
+    if(!state.manifest.application?.qtopo)return false;
+    const session=await fetch('/api/account/session',{cache:'no-store'}).then(r=>r.json());
+    if(session.enabled)throw new Error('Sign in first to choose a destination project.');
+    return false;
+  }
+  const response=await fetch('/api/account/projects',{cache:'no-store',headers:{'X-QTopo-Account':account}});
+  const projects=await response.json();
+  if(!response.ok||account!==accountUser)throw new Error(projects.error||'Could not load your projects.');
+  const picker=$('import-study-project');
+  picker.replaceChildren(...projects.projects.map(project=>new Option(project.name,project.id)),new Option('Create a new project…',':new'));
+  picker.value=projects.activeId||projects.defaultId||':new';
+  $('import-study-name').textContent='Create a new copy of “'+body.title+'”.';
+  $('import-new-project').value='';$('import-new-project-label').hidden=picker.value!==':new';
+  $('import-study-destination').hidden=false;portableDestination={body,account};
+  $('merge-import').textContent='Import study';picker.focus();
+  return true;
+}
+async function submitPortableBackup(body){
+  $('import-status').textContent='Starting terrain preparation for the new study…';
+  await studyEditor.importPortable(body);
+  $('import-dialog').close();notice('New study imported. Preparing terrain…',false,true);
+}
+function syncBackupImportAction(text='') {
+  const candidate=text?text.length<=MAX_PORTABLE_STUDY_BYTES&&/["']qtopo-route-study["']/.test(text.slice(0,400)):false;
+  $('merge-import').textContent=candidate?'Import as new study':'Load';
+}
+$('open-import').onclick=()=>{
+  importFile=null;resetPortableDestination();$('import-content').value='';$('import-status').textContent='';syncBackupImportAction();
+  $('import-dialog').showModal();
+};
+$('import-content').oninput=()=>{importFile=null;resetPortableDestination();syncBackupImportAction($('import-content').value);};
 $('close-import').onclick = () => $('import-dialog').close();
 $('import-review').onchange = async e => {
   const file=e.target.files[0];e.target.value='';if(!file||!state.review)return;
   try {
-    if(file.size>5*1024*1024)throw new Error('Review files must be smaller than 5 MiB');
-    $('import-content').value=await file.text();$('import-status').textContent=`Loaded ${file.name}`;
-  } catch(error){$('import-status').textContent=error.message;}
+    if(file.size>MAX_PORTABLE_STUDY_BYTES)throw new Error('This file exceeds the study backup size limit.');
+    const first=await file.slice(0,400).text();importFile=file;resetPortableDestination();$('import-content').value='';
+    syncBackupImportAction(first);$('import-status').textContent=`Loaded ${file.name}`;
+  } catch(error){importFile=null;resetPortableDestination();syncBackupImportAction();$('import-status').textContent=error.message;}
 };
-$('merge-import').onclick = () => {
+$('merge-import').onclick=async()=>{
+  if(importingBackup)return;
+  importingBackup=true;$('merge-import').disabled=true;
   try {
-    const text=$('import-content').value;
-    if(new Blob([text]).size>5*1024*1024)throw new Error('Review files must be smaller than 5 MiB');
+    if(portableDestination){
+      const target=portableDestination;
+      if(target.account!==accountUser)throw new Error('The signed-in account changed. Reopen the import dialog.');
+      let targetProjectId=$('import-study-project').value;
+      if(targetProjectId===':new'){
+        const name=$('import-new-project').value.trim();
+        if(!name){$('import-new-project').focus();throw new Error('Enter a name for the new project.');}
+        const {project}=await accountWrite('projects/create',{name,makeActive:false});
+        if(target!==portableDestination||target.account!==accountUser)return;
+        const picker=$('import-study-project');picker.add(new Option(project.name,project.id),picker.options.length-1);picker.value=project.id;
+        $('import-new-project-label').hidden=true;targetProjectId=project.id;
+      }
+      if(!targetProjectId)throw new Error('Choose a destination project.');
+      await submitPortableBackup({...target.body,targetProjectId});
+      return;
+    }
+    const text=importFile?await importFile.text():$('import-content').value;
+    const bytes=new Blob([text]).size;
+    if(bytes>MAX_PORTABLE_STUDY_BYTES)throw new Error('This file exceeds the study backup size limit.');
     const imported=JSON.parse(text);
+    if(imported?.type===PORTABLE_STUDY_TYPE){
+      const body=portableStudyRequest(imported);
+      if(!await choosePortableDestination(body))await submitPortableBackup(body);
+      else $('import-status').textContent='Confirm the destination project to start the import.';
+      return;
+    }
+    if(bytes>MAX_PORTABLE_REVIEW_BYTES)throw new Error('Legacy review and profile files can be up to 5 MiB.');
     if(imported?.type===PROFILE_EXPORT_TYPE) {
       state.review.routingProfiles=mergeRoutingProfiles(state.review.routingProfiles,readRoutingProfileExport(imported),()=>reviewId());
       renderRoutingProfiles();saveProfileLibrary('Profiles imported. Choose one and Load to use it.');
@@ -2505,6 +2599,7 @@ $('merge-import').onclick = () => {
     }
     $('import-dialog').close();
   } catch(error){$('import-status').textContent=`Import failed: ${error.message}`;}
+  finally{importingBackup=false;$('merge-import').disabled=false;}
 };
 
 function readout(coordinate,layer='',overlay='') {

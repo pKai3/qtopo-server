@@ -8,8 +8,9 @@ const {checkedCoverage:checkedCanadianTileCoverage}=require('./canada-water-tile
 const {MAX_GPX_IMPORT_BYTES,GPX_IMPORT_SIZE_ERROR}=require('../tools/route-review/study-gpx.mjs');
 // Keep previously uploaded 25 MiB recordings readable. New uploads use a
 // decimal 25 MB file limit independent of JSON transport escaping.
+const {validatePortableReview,MAX_PORTABLE_REVIEW_BYTES}=require('../tools/route-review/portable-study.mjs');
 const LEGACY_RECORDING_BYTES = 25 * 1024 ** 2;
-const MAX_REQUEST_BYTES = 2*MAX_GPX_IMPORT_BYTES+32*1024;
+const MAX_REQUEST_BYTES = 2*MAX_GPX_IMPORT_BYTES+MAX_PORTABLE_REVIEW_BYTES+32*1024;
 const {makeDemoCase,demoRecording,proof}=require('../lib/demo-study');
 const ID = /^study-[a-f0-9-]{36}$/;
 const GiB = 1024 ** 3;
@@ -167,8 +168,8 @@ function linkedSources(directory, entries=new Map()) {
   }
   return entries;
 }
-function validateRequest(value,{maxGpxBytes=MAX_GPX_IMPORT_BYTES}={}) {
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres','bounds','demSource'].includes(k)))throw error('Invalid study request');
+function validateRequest(value,{maxGpxBytes=MAX_GPX_IMPORT_BYTES,allowPortable=false}={}) {
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres','bounds','demSource',...(allowPortable?['portableReview']:[])].includes(k)))throw error('Invalid study request');
   const demSource=demChoice(value.demSource);
   if(typeof value.title!=='string'||!value.title.trim()||value.title.length>160)throw error('Give the study a name of up to 160 characters');
   const recording=Object.hasOwn(value,'gpx'),endpoints=Object.hasOwn(value,'endpoints');
@@ -186,7 +187,16 @@ function validateRequest(value,{maxGpxBytes=MAX_GPX_IMPORT_BYTES}={}) {
     if(p.start[0]===p.end[0]&&p.start[1]===p.end[1])throw error('Choose different start and end coordinates');
   }
   const bounds=value.bounds==null?null:explicitBounds(value.bounds,recording?[]:[value.endpoints.start,...value.waypoints||[],value.endpoints.end]);
-  return {title:value.title.trim(),kind:recording?'recording':'endpoints',marginMetres,...(bounds?{bounds}:{}),...(demSource==='mapterhorn'?{demSource}:{}),
+  let portableReview;
+  if(value.portableReview!==undefined) {
+    const input=value.portableReview,fullPointCount=input?.fullPointCount;
+    if(!bounds||!Number.isInteger(fullPointCount)||fullPointCount<0||fullPointCount>200000||recording&&fullPointCount<2)
+      throw error('The portable study has invalid terrain bounds or recording size.');
+    if(Buffer.byteLength(JSON.stringify(input))>MAX_PORTABLE_REVIEW_BYTES)throw error('The editable study exceeds 5 MiB.',413);
+    try{portableReview=validatePortableReview(input,{kind:recording?'recording':'endpoints',bounds,fullPointCount,endpoints:value.endpoints});}
+    catch(e){throw error(e.message);}
+  }
+  return {title:value.title.trim(),kind:recording?'recording':'endpoints',marginMetres,...(portableReview?{portableReview}:{}),...(bounds?{bounds}:{}),...(demSource==='mapterhorn'?{demSource}:{}),
     ...(recording?{gpx:value.gpx}:{endpoints:{start:[...value.endpoints.start],end:[...value.endpoints.end]},...(value.waypoints?.length?{waypoints:value.waypoints.map(p=>[...p])}:{})})};
 }
 
@@ -303,13 +313,14 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   const deletions=new Map();
   const baseCount=()=>initialCaseIds.length?initialCaseIds.filter(id=>!deleted.has(id)).length:initialCaseCount;
   const jobDir=id=>path.join(root,id);
-  const retainedRawBytes=id=>{
-    const file=fs.lstatSync(path.join(jobDir(id),'original.gpx'),{throwIfNoEntry:false});
+  const retainedFileBytes=(id,name)=>{
+    const file=fs.lstatSync(path.join(jobDir(id),name),{throwIfNoEntry:false});
     return file?.isFile()?file.size:0;
   };
+  const retainedRawBytes=id=>retainedFileBytes(id,'original.gpx')+retainedFileBytes(id,'portable-review.json');
   const checkRawAllowance=(owner,bytes)=>{
     if(owner&&bytes&&!admitRawStudyBytes(owner,bytes))
-      throw error('Not enough storage for this GPX. Release study cache or delete an import before trying again.',507);
+      throw error('Not enough storage for this study import. Release study cache or delete an import before trying again.',507);
   };
   const clean=value=>{
     let text=String(value||'').slice(0,1000);
@@ -409,7 +420,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       checkRawAllowance(job.owner,bytes);
       guard(bytes);
       fs.writeFileSync(raw,gpx,{flag:'wx',mode:0o600});
-      job.rawGpxBytes=bytes;
+      job.rawGpxBytes=retainedRawBytes(job.id);
     }
     if(job.kind==='endpoints'&&!(point(updated.endpoints?.start)&&point(updated.endpoints?.end)))throw error('The original endpoints could not be preserved. Cache was not released.',409);
     atomicJson(file,updated);
@@ -565,9 +576,9 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const request=readJson(path.join(jobDir(entry.name),'request.json'));
       const status=readJson(path.join(jobDir(entry.name),'status.json'));
       if(request.id!==entry.name||status.id!==entry.name||!['recording','endpoints'].includes(request.kind))throw new Error('Invalid persisted study');
-      const job={id:entry.name,title:request.title,kind:request.kind,owner:status.owner||null,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,...(typeof status.assetRevision==='string'&&ID.test(status.assetRevision)?{assetRevision:status.assetRevision}:{}),
+      const job={id:entry.name,title:request.title,kind:request.kind,owner:status.owner||null,importProjectId:status.importProjectId||null,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,...(typeof status.assetRevision==='string'&&ID.test(status.assetRevision)?{assetRevision:status.assetRevision}:{}),
         ...(request.mode==='coverage'?{mode:'coverage',targetCaseId:request.targetCaseId,sourceIdentity:request.sourceIdentity,fingerprint:status.fingerprint,...(request.refreshSources===true?{refreshSources:true}:{})}:{})};
-      if(job.owner&&job.kind==='recording'&&!job.targetCaseId)job.rawGpxBytes=retainedRawBytes(job.id);
+      if(job.owner&&!job.targetCaseId)job.rawGpxBytes=retainedRawBytes(job.id);
       jobs.set(job.id,job);
       saved.push(job);
     }catch(e) {
@@ -596,6 +607,12 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     cacheStudyIds(){return [...new Set([...jobs.values()].filter(job=>!deletedCase(job)&&!releasedStudy(job)).map(job=>job.targetCaseId||job.id))];},
     isLiveCacheStudy(id){return [...jobs.values()].some(job=>!deletedCase(job)&&!releasedStudy(job)&&logicalStudy(job)===id);},
     ownerOf(id){const job=jobs.get(id);return jobs.get(job?.targetCaseId||id)?.owner||null;},
+    importProjectFor(id){return jobs.get(id)?.importProjectId||null;},
+    hasPortableReview(id){return !deleted.has(id)&&!!retainedFileBytes(id,'portable-review.json');},
+    portableReview(id,c) {
+      if(!c||!this.hasPortableReview(id))throw error('Portable study not found',404);
+      return validatePortableReview(readJson(path.join(jobDir(id),'portable-review.json')),c);
+    },
     temporarilyHiddenStudies(username){return [...jobs.values()].filter(job=>job.owner===username&&!job.targetCaseId&&!deletedCase(job)
       &&(job.state==='released'||(job.assetRevision&&!job.published))).map(job=>job.id);},
     ownedStudies(username){return [...jobs.values()].filter(job=>job.owner===username&&!job.targetCaseId&&!deletedCase(job)).map(summary);},
@@ -743,19 +760,20 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const job=jobs.get(id);delete job.published;set(job,{title:input.title,routingReady:false,displayRevision:undefined});
       return this.retry(id);
     },
-    create(value,owner=null) {
+    create(value,owner=null,{importProjectId=null}={}) {
       if(closed)throw error('Study preparation is stopping',503);
-      const input=validateRequest(value);
+      const input=validateRequest(value,{allowPortable:true});
       if([...jobs.values()].filter(j=>j.mode!=='coverage'&&!deletedCase(j)).length+baseCount()>=maxStudies)throw error('This viewer supports up to 50 studies',409);
-      const rawGpxBytes=input.gpx?Buffer.byteLength(input.gpx):0;
+      const rawGpxBytes=(input.gpx?Buffer.byteLength(input.gpx):0)+(input.portableReview?Buffer.byteLength(JSON.stringify(input.portableReview))+1:0);
       checkRawAllowance(owner,rawGpxBytes);
       guard(rawGpxBytes||4096);
       const id=`study-${randomUUID()}`,directory=jobDir(id),now=nextCreatedAt();
       fs.mkdirSync(directory,{mode:0o700});
-      const {gpx,...request}=input;
-      const job={id,title:input.title,kind:input.kind,owner,rawGpxBytes,waterRequired:true,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
+      const {gpx,portableReview,...request}=input;
+      const job={id,title:input.title,kind:input.kind,owner,...(portableReview&&importProjectId?{importProjectId}:{}),rawGpxBytes,waterRequired:true,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
       try{
         if(gpx!==undefined)fs.writeFileSync(path.join(directory,'original.gpx'),gpx,{mode:0o600,flag:'wx'});
+        if(portableReview)atomicJson(path.join(directory,'portable-review.json'),portableReview);
         atomicJson(path.join(directory,'request.json'),{id,...request});
         atomicJson(path.join(directory,'status.json'),job);
       }catch(error){fs.rmSync(directory,{recursive:true,force:true});throw error;}

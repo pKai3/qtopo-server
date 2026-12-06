@@ -100,6 +100,14 @@ dialog { width:min(620px,calc(100% - 32px));max-height:calc(100dvh - 32px);overf
 #study-confirmation[data-danger] .study-confirmation-icon { background:#f7e7e1;color:#963d2d; }
 #study-confirmation[data-danger] .primary { background:#963d2d;border-color:#963d2d; }
 #study-confirmation[data-danger] .primary:hover { background:#793225; }
+#import-study-destination { margin:16px 0 0;padding:12px 14px;border:1px solid #cbd6c4;border-radius:8px; }
+#import-study-destination legend { font-weight:650; }
+#import-study-destination p { margin:0 0 8px; }
+#import-study-destination label { display:block;font-weight:600; }
+#import-study-destination label[hidden] { display:none; }
+#import-study-destination select,#import-new-project { margin:4px 0 8px; }
+#import-new-project { display:block;width:100%;border:1px solid #ced8c8;border-radius:6px;padding:8px; }
+
 
 @media(max-width:850px) { section { padding:17px; } .map-key { max-width:calc(100% - 70px); } .map-key .direction { display:none; } .stats strong { font-size:18px; } }
 

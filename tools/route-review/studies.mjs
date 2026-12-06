@@ -594,7 +594,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     $('new-study').disabled=enabled===false||active;
     if(enabled===null)$('study-fetch-help').textContent='You can place route points while terrain options load.';
     return refresh();
-  },open,resume,openArea:area=>open(null,null,area),changeBounds,moveAreaWaypoint:(id,p)=>moveAreaPoint('moveWaypoint',id,p),moveAreaEndpoint:(id,p)=>moveAreaPoint('moveEndpoint',id,p),get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
+  },open,resume,importPortable:body=>resume(()=>api('/api/studies',body)),openArea:area=>open(null,null,area),changeBounds,moveAreaWaypoint:(id,p)=>moveAreaPoint('moveWaypoint',id,p),moveAreaEndpoint:(id,p)=>moveAreaPoint('moveEndpoint',id,p),get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,
     prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }

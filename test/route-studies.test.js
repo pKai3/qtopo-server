@@ -541,3 +541,18 @@ test('declining the named permanent deletion sends no request and leaves the dra
     assert.match(prompts[0],/cannot be undone/);
   },{confirmDelete:message=>{prompts.push(message);return false;}});
 });
+
+test('portable recording keeps singleton segments, GPX anchors, exact coordinates and elevation',async()=>{
+  const {emptyReview}=await core,{createPortableStudy,portableStudyRequest}=await import('../tools/route-review/portable-study.mjs');
+  const recording={points:[[152,-28,10],[152.01,-28.01,11],[152.02,-28.02,12]],gaps:[{afterIndex:0}]};
+  const c={kind:'recording',id:'recorded',title:'A split recording',bounds:[151,-29,153,-27],fullPointCount:3,
+    suggestedSegments:[{id:'record',name:'Walk',start:0,end:2}]};
+  const review=emptyReview({datasetId:'source',cases:[c]}),entry=review.cases.recorded;
+  entry.segments[0].waypoints.push({id:'stop',name:'Creek',point:recording.points[1].slice(0,2),positionMode:'gpx',gpxAnchor:{afterIndex:1,fraction:0}});
+  const backup=createPortableStudy(c,recording,entry,review.routing);
+  const imported=portableStudyRequest(JSON.parse(JSON.stringify(backup)));
+  assert.equal(imported.portableReview.fullPointCount,3);
+  assert.match(imported.gpx,/<trkseg><trkpt lat="-28" lon="152"><ele>10<\/ele><\/trkpt><\/trkseg><trkseg>/);
+  assert.deepEqual(imported.portableReview.entry.segments[0].waypoints[0].gpxAnchor,{afterIndex:1,fraction:0});
+  assert.throws(()=>portableStudyRequest(review),/not a supported/);
+});

@@ -925,3 +925,58 @@ test('raw source hardlinks from a rejected study do not stay outside shared cach
   await fs.access(path.join(root,id,'request.json'));
   await assert.rejects(fs.access(path.join(root,id,'output')),{code:'ENOENT'});
 });
+
+test('portable study creates an independent private study on another pack and survives restart',async t=>{
+  const root=await directory(t),base=path.join(root,'base'),studiesDir=path.join(root,'studies'),vendorDir=path.join(root,'vendor');
+  await fs.mkdir(base);await fs.mkdir(vendorDir);
+  const source=await terrainFixture(base,'original',{kind:'endpoints',water:true});
+  const datasetId='3'.repeat(64);
+  await fs.writeFile(path.join(base,'manifest.json'),JSON.stringify({version:2,datasetId,cases:[]}));
+  for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendorDir,name),'fixture');
+  const chosen='a1f0797e-8762-4794-bb25-420834eacbc9',other='13ef625c-acd2-4bf3-bed3-32a25049f1cb';
+  const options={dataDir:base,vendorDir,studiesDir,embedded:true,requireStudyAccount:true,studyStatfs:ampleDisk,
+    studyFolders:user=>user==='alice'?{folders:[{id:chosen,name:'Destination'}],defaultId:chosen,studies:[]}:
+      {folders:[{id:other,name:'Private project'}],defaultId:other,studies:[]},
+    studyIdentity:req=>req.headers['x-test-user']?{username:req.headers['x-test-user']}:null,
+    studyRunner:async({jobDir})=>{
+      const request=JSON.parse(await fs.readFile(path.join(jobDir,'request.json'),'utf8')),output=path.join(jobDir,'output');
+      assert.equal(request.portableReview,undefined,'reviews do not alter the terrain worker recipe');
+      const c=await terrainFixture(output,request.id,{kind:'endpoints',water:true});
+      await fs.writeFile(path.join(output,'case.json'),JSON.stringify(c));return 0;
+    }};
+  let server,origin;
+  const listen=async()=>{
+    server=createReviewServer(options);await new Promise(r=>server.listen(0,'127.0.0.1',r));
+    origin='http://127.0.0.1:'+server.address().port;
+  };
+  const close=()=>new Promise(r=>server.close(r));
+  await listen();t.after(close);
+  const request=(url,user,body)=>fetch(origin+url,{method:body?'POST':'GET',headers:{...(user?{'x-test-user':user}:{}),...(body?{Origin:origin,'Content-Type':'application/json'}:{})},body:body&&JSON.stringify(body)});
+  const {emptyReview}=await import('../tools/route-review/core.mjs');
+  const {createPortableStudy,portableStudyRequest}=await import('../tools/route-review/portable-study.mjs');
+  const review=emptyReview({cases:[source],datasetId:'7'.repeat(64)}),entry=review.cases.original;
+  entry.recordedNotes='Private overnight notes';
+  entry.segments[0].waypoints=[{id:'stop',name:'Saddle',point:source.endpoints.start,positionMode:'free'}];
+  entry.routes=[{id:'drawn',name:'Loop',notes:'Take the ridge',points:[source.endpoints.start,source.endpoints.end],draft:false}];
+  const backup=createPortableStudy(source,null,entry,{...review.routing,latticeSpacingMetres:8});
+  const body=portableStudyRequest(JSON.parse(JSON.stringify(backup)));
+  assert.equal((await request('/api/studies',null,body)).status,401);
+  assert.equal((await request('/api/studies','alice',body)).status,400,'a portable import must confirm the destination');
+  assert.equal((await request('/api/studies','alice',{...body,targetProjectId:other})).status,400,'cannot target another account’s project');
+  const created=await request('/api/studies','alice',{...body,targetProjectId:chosen});assert.equal(created.status,202);
+  const {id}=await created.json();assert.notEqual(id,source.id);
+  const seedPath='/api/studies/'+id+'/portable-review';
+  await until(async()=>(await(await request('/api/studies/'+id,'alice')).json()).state==='ready');
+  const manifest=await(await request('/data/manifest.json','alice')).json(),loaded=manifest.cases[0];
+  assert.deepEqual(manifest.studyPicker.projectGroups,[{name:'Destination',caseIds:[id]}]);
+  assert.equal(loaded.id,id);assert.equal(loaded.portableImport,true);
+  assert.ok(!JSON.stringify(loaded).includes('Private overnight notes'));
+  for(const user of [null,'bob'])assert.equal((await request(seedPath,user)).status,404);
+  const snapshot=await(await request(seedPath,'alice')).json();
+  assert.deepEqual(snapshot.entry,backup.portableReview.entry);
+  assert.equal(snapshot.routing.latticeSpacingMetres,8);
+  await close();await listen();
+  assert.deepEqual(await(await request(seedPath,'alice')).json(),snapshot);
+  assert.deepEqual((await(await request('/data/manifest.json','alice')).json()).studyPicker.projectGroups,[{name:'Destination',caseIds:[id]}]);
+  assert.equal((await request(seedPath,'bob')).status,404);
+});

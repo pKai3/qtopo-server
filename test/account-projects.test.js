@@ -355,3 +355,22 @@ test('opening an assigned own route or study activates its current project witho
   assert.equal(move.status,200);
   assert.deepEqual(await activate(alice,'alice',ownRoute).then(r=>r.json()),{activeId:defaultId},'uses latest assignment');
 });
+
+test('an imported study keeps the confirmed project across an active-project change and respects later moves',async t=>{
+  const accounts=createAccounts(directory(t));t.after(()=>accounts.close());await members(accounts);
+  const projects=accounts.projects,active=projects.list('alice').activeId;
+  const target=projects.create('alice','From another server',{makeActive:false}).project;
+  assert.equal(projects.list('alice').activeId,active,'creating an import destination does not change the current project');
+  const later=projects.create('alice','Other work').project;
+  const caseId='study-00000000-0000-0000-0000-000000000010';
+  const pack={datasetId:'d'.repeat(64),importProjectId:target.id,case:{id:caseId,kind:'endpoints',endpoints:{start:coordinate,end}}};
+  const review=emptyReview({datasetId:pack.datasetId,cases:[pack.case]});
+  const body={caseId,name:'Imported study',snapshot:{entry:review.cases[caseId],routing:review.routing}};
+  const {item}=accounts.studies.save('alice',body,()=>pack);
+  assert.equal(projects.list('alice').items.find(p=>p.id===item.id).projectId,target.id);
+  assert.equal(projects.list('alice').activeId,later.id);
+  projects.move('alice',{kind:'study',id:item.id,projectId:later.id});
+  const updated=accounts.studies.save('alice',{...body,id:item.id,expectedUpdated:item.updated},()=>pack);
+  assert.ok(updated.item);
+  assert.equal(projects.list('alice').items.find(p=>p.id===item.id).projectId,later.id,'autosave never undoes a manual move');
+});

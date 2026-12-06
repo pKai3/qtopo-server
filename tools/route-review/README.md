@@ -538,3 +538,7 @@ raw-strength control, and 184.7 m with the legacy width filter applied to
 v20 experimentally. Median of three local timings: 0.665 s, 0.459 s and
 1.212 s, respectively. Leave live behavior unchanged. Do not commit the
 private study inputs or provider data.
+
+### Moving a study between servers
+
+In Routing, open the source study and choose **Save backup**. On the other server, sign in and choose **Load backup → Import as new study**, then confirm an existing or new destination project. The file contains the editable routes, stops, alternatives, notes and routing settings, plus the source track with its segment gaps if present. It does not contain downloaded terrain, saved route results, or other studies. The destination prepares terrain under a new study ID. Older review backups can still merge into the original terrain pack but cannot create a new study.
