@@ -5,7 +5,9 @@ const notice = document.querySelector('#admin-notice');
 const inviteBox = document.querySelector('#new-invite');
 const inviteLink = document.querySelector('#invite-link');
 const manualForm = document.querySelector('#manual-invite');
-const lists = ['requests','invites','users','library','library-demos','library-log'];
+const emailForm = document.querySelector('#email-invite');
+const emailUnavailable = document.querySelector('#email-invite-unavailable');
+const lists = ['email-invites','requests','invites','users','library','library-demos','library-log'];
 const libraryTools=document.querySelector('#admin-library-tools');
 const libraryUser=document.querySelector('#admin-library-user');
 const libraryEdit=document.querySelector('#admin-library-edit');
@@ -79,6 +81,11 @@ async function refresh(valid) {
   if (!valid()) return;
   users = data.users;
   invites = data.invites;
+  emailForm.hidden = !data.emailInvitesEnabled;
+  emailUnavailable.hidden = !!data.emailInvitesEnabled;
+  render('email-invites', (data.emailInvites||[]).map(i => row(i.email, 'Email invite · expires ' + time(i.expires), [
+    ['Cancel invite', () => change('cancel-email-invite', {email:i.email}, 'Email invite cancelled.'), 'secondary']
+  ])), 'No outstanding email invites.');
   const selected=libraryUser.value;
   libraryUser.replaceChildren(element('option','Choose an account'));
   libraryUser.firstElementChild.value='';
@@ -295,6 +302,24 @@ function change(action, body, done) {
     await refresh(valid);
   });
 }
+emailForm.addEventListener('submit',event=>{
+  event.preventDefault();
+  const email = new FormData(emailForm).get('email');
+  run(async valid=>{
+    const button = emailForm.querySelector('button');
+    button.disabled = true;
+    try{
+      const data = await request('invite-email',{email});
+      if(!valid())return;
+      emailForm.reset();
+      announce('Invitation sent to '+data.email+'.');
+      try{await refresh(valid);}
+      catch{if(valid())announce('Invitation sent to '+data.email+'. Refresh to update the list.');}
+    }finally{
+      if(valid())button.disabled = false;
+    }
+  });
+});
 manualForm.addEventListener('submit',event=>{
   event.preventDefault();
   issue(new FormData(manualForm).get('username'));
@@ -317,6 +342,10 @@ export function showAccountAdmin(isOwner) {
   clearInvite();
   announce('');
   manualForm.reset();
+  document.querySelector('#manual-invite-tools').open=false;
+  emailForm.reset();
+  emailForm.hidden=emailUnavailable.hidden=true;
+  emailForm.querySelector('button').disabled=false;
   hideEditor(libraryEdit);hideEditor(trackEdit);clearPreview();
   libraryTools.open=false;
   libraryUser.value='';libraryUser.dataset.confirmed='';

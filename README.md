@@ -588,6 +588,12 @@ copy member invitations, cancel outstanding invitations, and disable or reset
 member accounts. Member invitations are single-use and expire in 48 hours.
 Signed-in users can change their password on /account/. A successful change
 signs out all other sessions and cancels outstanding reset links.
+In **Administration → Invite by email**, enter the recipient’s address to
+send a private invite using the same SMTP setup as self-signup. They choose
+their own username and password. Email invites expire after 48 hours, work
+once, and can be cancelled until accepted. A manual username link remains
+available when you need to share an invite yourself.
+
 Only the owner sees the dashboard. To recover the owner account, use the same
 command with the existing owner username; ordinary invites cannot reset it.
 

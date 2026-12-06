@@ -46,8 +46,18 @@
 <p>It expires in 48 hours. Send it privately to the person you intend to invite.</p>
 <button type="button" id="copy-invite">Copy invite link</button>
 </div>
+<div id="email-invite-panel">
+<h3>Invite by email</h3>
+<p id="email-invite-help">They’ll get a private link and choose their own username and password. The link expires in 48 hours.</p>
+<form id="email-invite" class="manual-invite" aria-describedby="email-invite-help" hidden>
+<label>Email address<input name="email" type="email" required maxlength="200" autocomplete="off"></label>
+<button>Send invite</button>
+</form>
+<p id="email-invite-unavailable" hidden>Email invitations are unavailable until mail is configured.</p>
+<ul id="admin-email-invites" class="account-list" aria-label="Outstanding email invitations"></ul>
+</div>
 <h3>Earlier signup requests</h3><ul id="admin-requests" class="account-list"></ul>
-<h3>Outstanding invitations</h3><ul id="admin-invites" class="account-list"></ul>
+<h3>Outstanding manual invitations</h3><ul id="admin-invites" class="account-list"></ul>
 <h3>Accounts</h3><ul id="admin-users" class="account-list"></ul>
 <details class="panel" id="admin-library-tools">
 <summary>Manage saved routes and waypoints</summary>
@@ -75,10 +85,12 @@
 <h4>Published demo copies</h4><ul id="admin-library-demos" class="account-list"></ul>
 <h4>Recent administrator actions</h4><ul id="admin-library-log" class="account-list"></ul>
 </details>
+<details class="panel" id="manual-invite-tools"><summary>Create a manual invite link</summary>
 <form id="manual-invite" class="manual-invite">
-<label>Invite a username<input name="username" required minlength="3" maxlength="32" autocomplete="off" autocapitalize="none"></label>
-<button>Create invite</button>
+<label>Username<input name="username" required minlength="3" maxlength="32" autocomplete="off" autocapitalize="none"></label>
+<button>Create invite link</button>
 </form>
+</details>
 </section>
 <div id="guest" hidden>
 <section class="panel" id="sign-in"><h2>Sign in</h2>
