@@ -82,6 +82,7 @@
 .route-status.warning { background:#fff5e9;border-color:#c98146; }
 #route-status-warning { display:block;margin-top:4px;color:#96501c; }
 #route-status-warning[hidden] { display:none; }
+.swatch.blocked { background:#d21e29; }
 .swatch.anchor-escape { background:none;border-top:3px dashed #c76516; }
 .swatch.override { background:none;border-top:3px dashed #a34268; }
 .swatch.pending { background:none;border-top:3px dashed #8426d4; }

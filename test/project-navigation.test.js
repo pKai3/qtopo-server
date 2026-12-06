@@ -80,10 +80,13 @@ test('signed-out mode indicates Default without reading saved folders or writing
   await disabled.nav.refresh();
   assert.equal(disabled.wrapper.hidden,true);
 });
-test('all main pages put active projects between Account and Status',async()=>{
-  for(const filename of ['../public/index.html','../tools/route-review/index.html','../public/account-page.html','../admin/status.html']){
+test('Map and Routing give the remaining toolbar to Projects; Status remains on administrative pages',async()=>{
+  for(const [filename,showStatus] of [['../public/index.html',false],['../tools/route-review/index.html',false],['../public/account-page.html',true],['../admin/status.html',true]]){
     const page=await fs.readFile(require.resolve(filename),'utf8');
-    assert.match(page,/(?:Account|Sign in)<\/(?:button|a)>\s*<span class="project-nav" hidden><select aria-label="Active project" data-project-selector>.*?<\/span><a href="\/status"/s,filename);
+    const nav=page.match(/<nav[^>]+aria-label="QTopo pages"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+    assert.ok(nav,filename);
+    assert.match(nav,/(?:Account|Sign in)<\/(?:button|a)>\s*<span class="project-nav" hidden><select aria-label="Active project" data-project-selector>/,filename);
+    assert.equal(/<a href="\/status"/.test(nav),showStatus,filename);
   }
 });
 test('only the trusted Account frame can request project navigation refresh',()=>{

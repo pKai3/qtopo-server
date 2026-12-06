@@ -1,5 +1,5 @@
 import {recordingDistances} from './core.mjs';
-export const ROUTE_COLORS=Object.freeze({trail:'#4b2b69',heatmap:'#df8a1d',bushbash:'#7550b3','anchor-escape':'#c76516'});
+export const ROUTE_COLORS=Object.freeze({trail:'#4b2b69',heatmap:'#df8a1d',bushbash:'#7550b3','anchor-escape':'#c76516',blocked:'#d21e29'});
 export const OVERRIDE_COLOR='#a34268';
 export const PENDING_ROUTE_COLOR='#8426d4';
 export const ENDPOINT_COLOR='#c26a31';
@@ -12,12 +12,23 @@ export function routeAnchorMessage(item,waypointCount) {
   const label=routeAnchorLabel(item?.anchorIndex,waypointCount);
   return typeof item?.message==='string'?(label?item.message.replace(/Required anchor \d+/,label):item.message):'';
 }
+export function blockedRouteRanges(result) {
+  return result?.blockedSegments?.length?result.blockedSegments:
+    (result?.travelSegments||[]).filter(segment=>segment.mode==='blocked');
+}
+export function blockedRouteWarning(result) {
+  const ranges=result?.status==='ok'?blockedRouteRanges(result):(result?.completedLegs||[]).flatMap(blockedRouteRanges);
+  if(!ranges.length)return '';
+  const names={'ground-slope':'ground slope','route-slope':'route slope',water:'water exclusions'};
+  const reasons=[...new Set(ranges.flatMap(range=>range.reasons||[]))].map(reason=>names[reason]).filter(Boolean);
+  return `Red sections exceed your routing limits${reasons.length?': '+reasons.join(', '):''}. This fallback does not verify a safe crossing.`;
+}
 export function routeWarningMessages(result,waypointCount) {
   // Partial results use leg-local indices (0/1); completed results already
   // use the ordered route indices. Never expose those internal numbers.
   const warnings=result?.warnings?.length?result.warnings:
     (result?.completedLegs||[]).flatMap((leg,index)=>(leg?.warnings||[]).map(w=>({...w,anchorIndex:index+w.anchorIndex})));
-  return [...new Set(warnings.map(w=>routeAnchorMessage(w,waypointCount)).filter(Boolean))];
+  return [...new Set([...warnings.filter(w=>w.kind!=='blocked-sections').map(w=>routeAnchorMessage(w,waypointCount)),blockedRouteWarning(result)].filter(Boolean))];
 }
 export function routeProfileRanges(result) {
   const distances=recordingDistances(result.points);

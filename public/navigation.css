@@ -30,6 +30,8 @@ body{--map-panel-top:calc(var(--map-toolbar-top) + var(--map-toolbar-height,150p
 .app-navigation:has(.project-nav:not([hidden])){width:380px}
 .app-navigation .project-nav{position:relative;display:flex;align-items:center;flex:1.45 1 0;min-width:0}
 .app-navigation .project-nav[hidden]{display:none}
+.map-toolbar .app-navigation:has(.project-nav:not([hidden])) :is(a,[data-account-trigger]){flex:0 0 auto}
+.map-toolbar .app-navigation .project-nav{flex:1 1 auto}
 .project-nav select{width:100%;min-width:0;height:36px;padding:0 3px;border:1px solid #cbd6c4;border-radius:6px;background:#eef3e9;color:#285b45;font:inherit;cursor:pointer;text-overflow:ellipsis}
 .project-nav select:hover{background:#e6eee0}.project-nav select:focus-visible{outline:2px solid #285b45;outline-offset:1px}
 .project-nav select:disabled{opacity:.65;cursor:progress}

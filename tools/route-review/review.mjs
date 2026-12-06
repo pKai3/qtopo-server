@@ -32,7 +32,7 @@ import {synchronizeComparison,materializeComputedSection,writeComparisonToLegacy
 import {createStudyComparisonPanel} from './study-comparison-panel.mjs';
 import {attachComparisonImport} from './comparison-import-ui.mjs';
 import { createRecordedScoreQueue } from './recorded-score.mjs';
-import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarningMessages, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
+import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarningMessages, blockedRouteRanges, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
 import {createPendingRouteAnimation} from './pending-route.mjs';
 import { SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
 import {renderCostRows,createCostComparison} from './cost-breakdown.mjs';
@@ -472,7 +472,7 @@ function updateAttempts(retry = false) {
   queueComparisonScores();
   const combined=[recordedScores.memoryReservation(),fixedScores.memoryReservation()].filter(r=>r?.active);
   const memoryReservation=combined.length?{id:combined.map(x=>x.id).join('+'),bytes:combined.reduce((n,x)=>n+x.bytes,0),until:Promise.all(combined.map(x=>x.until)),active:true}:null;
-  attempts.update({...inputs,inputsForSettings:profileInputs,prioritySectionId:section()?.id,memoryReservation,sections:currentEntry().segments.map(s=>({
+  attempts.update({...inputs,allowConstraintFallback:true,inputsForSettings:profileInputs,prioritySectionId:section()?.id,memoryReservation,sections:currentEntry().segments.map(s=>({
     id:s.id,settings:comparisonModel()?.routes.find(r=>r.id===s.id)?.settings,...sectionEndpoints(state.c,s,state.data.recording),
     waypoints:s.waypoints.map(w=>w.point),straightLegs:straightLegModes(s),
   }))}, retry);
@@ -1147,7 +1147,7 @@ function caseStyle(c, data) {
       { id:'attempts-provisional-halo',type:'line',source:'attempts-provisional',paint:{'line-color':'white','line-width':7,'line-opacity':.95,'line-dasharray':[1.5,1.5],'line-dasharray-transition':{duration:0}}},
       { id:'attempts-provisional',type:'line',source:'attempts-provisional',paint:{'line-color':PENDING_ROUTE_COLOR,'line-width':3.5,'line-opacity':['case',['get','selected'],1,.85],'line-dasharray':[3,3],'line-dasharray-transition':{duration:0}}},
       { id:'attempts-halo',type:'line',source:'attempts',filter:['!=',['get','travelMode'],'anchor-escape'],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff','line-width':5,'line-opacity':0.8}},
-      { id:'attempts',type:'line',source:'attempts',filter:['!=',['get','travelMode'],'anchor-escape'],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':['match',['get','travelMode'],'trail',ROUTE_COLORS.trail,'heatmap',ROUTE_COLORS.heatmap,ROUTE_COLORS.bushbash],'line-width':['case',['get','selected'],3,2],'line-opacity':['case',['get','selected'],1,0.7]}},
+      { id:'attempts',type:'line',source:'attempts',filter:['!=',['get','travelMode'],'anchor-escape'],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':['match',['get','travelMode'],'trail',ROUTE_COLORS.trail,'heatmap',ROUTE_COLORS.heatmap,'blocked',ROUTE_COLORS.blocked,ROUTE_COLORS.bushbash],'line-width':['case',['==',['get','travelMode'],'blocked'],4,['get','selected'],3,2],'line-opacity':['case',['==',['get','travelMode'],'blocked'],1,['get','selected'],1,0.7]}},
       { id:'anchor-escapes-halo',type:'line',source:'attempts',filter:['==',['get','travelMode'],'anchor-escape'],paint:{'line-color':'white','line-width':6}},
       { id:'anchor-escapes',type:'line',source:'attempts',filter:['==',['get','travelMode'],'anchor-escape'],paint:{'line-color':ROUTE_COLORS['anchor-escape'],'line-width':3,'line-dasharray':[2,2]}},
       { id:'overrides-halo',type:'line',source:'overrides',paint:{'line-color':'white','line-width':6}},
@@ -1540,7 +1540,7 @@ function syncRouteLegend() {
   const visible={full:showRecorded&&!!state.data?.recording?.points.length,section:showRecorded&&!!currentEntry().segments.length,
     gaps:showRecorded&&!!state.data?.recording?.gaps.length,drawn:state.ready&&currentEntry().routes.some(r=>r.points.length>=2),
     pending:showAttempts&&attemptGeometrySnapshot?.pending};
-  for(const mode of ['trail','heatmap','bushbash','override','anchor-escape'])visible[mode]=modes?.has(mode)===true;
+  for(const mode of ['trail','heatmap','bushbash','override','anchor-escape','blocked'])visible[mode]=modes?.has(mode)===true;
   for(const item of document.querySelectorAll('[data-route-key]'))item.hidden=!visible[item.dataset.routeKey];
 }
 function attemptBeingEdited(id) { return drag&&(drag.boundary||drag.waypointId)&&section()?.id===id; }
@@ -1555,7 +1555,7 @@ function renderRouteStatus(result,preparing) {
   const evidence=[used?.copernicus?.waterEnabled?'satellite water':null,result?.assumptions?.intermittentWater?.enabled&&result.assumptions.intermittentWater.available?'wetlands / tidal areas':null,used?.copernicus?.vegetationEnabled?'vegetation':null,used?.glaciers?.enabled?'glaciers':null,used?.vegetation?.enabled?'mapped vegetation':null,used?.copernicus?.snowEnabled?'snow/ice':null,result?.assumptions?.streamCrossings?.enabled?'stream crossings':null].filter(Boolean);
   const modeWithEvidence=evidence.length?`${completedMode==='Terrain only'?'Terrain':completedMode} + ${evidence.join(' + ')}`:completedMode;
   const costPerKm=Number.isFinite(result?.metrics?.cost)&&result.metrics.length>0?Math.round(result.metrics.cost*1000/result.metrics.length).toLocaleString():'—';
-  $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?routeAnchorMessage(result,section()?.waypoints.length??0):result?.status==='ok'?`Route ready · ${modeWithEvidence} · ${(result.metrics.length/1000).toFixed(2)} km`:result?.status==='running'?`Calculating route · ${selectedMode}…`:result?.status==='queued'&&result.message?result.message:section()?`Queued for routing · ${selectedMode}…`:'Select a section to route.');
+  $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?routeAnchorMessage(result,section()?.waypoints.length??0):result?.status==='ok'?`${result.constraintFallback?'Fallback route · red sections exceed routing limits':'Route ready'} · ${modeWithEvidence} · ${(result.metrics.length/1000).toFixed(2)} km`:result?.status==='running'?`Calculating route · ${selectedMode}…`:result?.status==='queued'&&result.message?result.message:section()?`Queued for routing · ${selectedMode}…`:'Select a section to route.');
   $('route-status-message').title=result?.status==='ok'?`Cost ${Number.isFinite(result.metrics.cost)?Math.round(result.metrics.cost).toLocaleString():'partial (overrides)'} · ${costPerKm} cost/km`:'';
   if(result&&result.status!=='ok'&&section()&&!attemptBeingEdited(section().id)&&!pending) {
     const complete=result.completedLegs?.filter(leg=>leg?.status==='ok').length||0,total=section().waypoints.length+1;
@@ -1589,7 +1589,7 @@ function renderRouteComparison(s,result,waiting) {
   const rows=[],hasRecording=!!(s&&state.data.recording),proposed=!waiting&&result?.status==='ok'?result:null;
   const comparisonKey=JSON.stringify([state.c.id,s?.id]),recordedScore=hasRecording&&!waiting?recordedScores.result(s.id):null;
   costComparison.update({key:comparisonKey,settings:state.review.routing,
-    proposed:proposed?{metrics:proposed.verifiedTerrainMetrics||proposed.metrics,partial:!!proposed.overrides?.length}:null,
+    proposed:proposed&&!proposed.constraintFallback?{metrics:proposed.verifiedTerrainMetrics||proposed.metrics,partial:!!proposed.overrides?.length}:null,
     recorded:recordedScore?.metrics?{metrics:recordedScore.metrics,feasible:recordedScore.feasible}:null});
   $('recorded-cost-panel').hidden=!hasRecording;
   if(hasRecording) {
@@ -1601,7 +1601,7 @@ function renderRouteComparison(s,result,waiting) {
     $('recorded-cost-note').textContent=waiting||score?.message||'Scoring the plotted GPX with the current routing settings…';
     $('recorded-cost-note').classList.toggle('error',!!score&&(!['ok','queued','running'].includes(score.status)||score.feasible===false));
   }
-  if(s)rows.push(['Proposed Route',proposed?{...calculatedStats(proposed),cost:proposed.metrics.cost}:null,
+  if(s)rows.push([proposed?.constraintFallback?'Fallback route':'Proposed Route',proposed?{...calculatedStats(proposed),cost:proposed.constraintFallback?null:proposed.metrics.cost}:null,
     !!waiting||!result||['queued','running'].includes(result.status)]);
   const held=costComparison.heldFor(comparisonKey);
   if(held)rows.push([held.partial?'Kept result (partial)':'Kept result',held.metrics,false]);
@@ -1614,11 +1614,11 @@ function renderRouteComparison(s,result,waiting) {
     for(const text of texts){const cell=document.createElement('td');cell.textContent=text;row.append(cell);}
     return row;
   }));
-  renderCostBreakdown('cost-breakdown',proposed?.verifiedTerrainMetrics||proposed?.metrics);
+  renderCostBreakdown('cost-breakdown',proposed?.constraintFallback?null:proposed?.verifiedTerrainMetrics||proposed?.metrics);
   const trailLength=proposed?.metrics.trailLength||proposed?.verifiedTerrainMetrics?.trailLength||0;
   const environment=proposed?.verifiedTerrainMetrics||proposed?.metrics;
   const satelliteNote=satelliteRoutingEnabled(state.review.routing)&&Number.isFinite(environment?.copernicusCoveragePercent)?` Satellite coverage along route: ${Math.round(environment.copernicusCoveragePercent)}%; ${(environment.copernicusUnknownLength/1000).toFixed(2)} km unknown/cloudy.`:'';
-  $('cost-note').textContent=proposed?`Relative score under the current settings; lower is preferred. ${proposed.overrides?.length?'Only verified legs have a cost; straight overrides are excluded. ':''}${(trailLength/1000).toFixed(2)} km follows mapped ${state.review.routing.includeRoads?'trails and roads':'trails'}.${satelliteNote}`:'Full-route cost is unavailable until all legs finish.';
+  $('cost-note').textContent=proposed?.constraintFallback?'This fallback crosses routing exclusions. Its score is not comparable to routes within the limits.':proposed?`Relative score under the current settings; lower is preferred. ${proposed.overrides?.length?'Only verified legs have a cost; straight overrides are excluded. ':''}${(trailLength/1000).toFixed(2)} km follows mapped ${state.review.routing.includeRoads?'trails and roads':'trails'}.${satelliteNote}`:'Full-route cost is unavailable until all legs finish.';
 }
 function renderAttempts() {
   if (!state.ready) return;
@@ -1660,6 +1660,7 @@ function renderAttempts() {
     $('attempt-summary').textContent=`A → ${s.waypoints.length?s.waypoints.map((_,i)=>i+1).join(' → ')+' → ':''}B · ${s.waypoints.length} required stop${s.waypoints.length===1?'':'s'}. Gain/loss samples the ${sourceResolution(state.c)} every 5 m; costs use the native terrain model.${gap?' Recorded gain/loss omitted because the GPX has a gap.':''}`;
     const trailLength=result.metrics.trailLength||result.verifiedTerrainMetrics?.trailLength||0;
     if(state.review.routing.useTrails)$('attempt-summary').textContent+=` ${(trailLength/1000).toFixed(2)} km on mapped ${state.review.routing.includeRoads?'trails and roads':'trails'}.`;
+    if(result.constraintFallback)$('attempt-summary').textContent+=' Fallback route: red sections are outside your routing limits.';
     if(result.overrides?.length)$('attempt-summary').textContent+=` ${result.overrides.length} straight-line override${result.overrides.length===1?'':'s'} (dashed): water and terrain checks bypassed on those legs.`;
   } else {
     const progress=result?.progress;
@@ -2124,10 +2125,11 @@ function completedRouteSnapshot(s,result){
   if(result?.status!=='ok')return null;
 
     const route={name:`${s.name} — Proposed Route`,notes:[s.notes,`Required stops: ${s.waypoints.map(w=>w.name).join(' → ')||'none'}. Provisional terrain routing with optional mapped trails and heatmap preferences; optional satellite vegetation and water indications are not passability validation.`,...routeWarningMessages(result,s.waypoints.length),`Routing settings: ${JSON.stringify(state.review.routing)}`,satelliteRoutingEnabled(state.review.routing)&&state.data.copernicus?`Satellite inputs: ${JSON.stringify(state.data.copernicus.provenance)}`:''].filter(Boolean).join('\n'),points:result.points};
-  return {name:route.name,gpx:routeGpx(route,state.data.sample,`Proposed route from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[],anchorEscapes:result.anchorEscapes||[],routeStops:s.waypoints})};
+  const blockedSegments=blockedRouteRanges(result);
+  return {name:route.name,...(blockedSegments.length?{blocked:true}:{}),gpx:routeGpx(route,state.data.sample,`Proposed route from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`,{overrides:result.overrides||[],anchorEscapes:result.anchorEscapes||[],blockedSegments,routeStops:s.waypoints})};
 }
 $('export-attempt').onclick=()=>{
-  try { const snapshot=proposedRouteSnapshot();if(snapshot)showExport(`${state.c.id}-proposed-route.gpx`,snapshot.gpx,'application/gpx+xml'); }
+  try { const snapshot=proposedRouteSnapshot();if(snapshot&&(!snapshot.blocked||window.confirm('Export this fallback route? Its red sections exceed your routing limits and may not appear red in another app. This is not a verified safe crossing.')))showExport(`${state.c.id}-${snapshot.blocked?'fallback-route':'proposed-route'}.gpx`,snapshot.gpx,'application/gpx+xml'); }
   catch(error){notice(error.message,true,true);}
 };
 let openedAccountStudy=null,foreignStudyCaseId=null,accountUser=null,profileRevision=null;
@@ -2141,7 +2143,9 @@ function captureStudyExport(allowNew=false){
   const candidates=current?[current,...segments.filter(s=>s!==current)]:segments;
   for(const s of candidates){
     const result=attempts.result(s.id);
-    if(result?.status!=='ok')continue;
+    // A fallback has an explicit export confirmation instead of quietly
+    // replacing the last GPX shown by Account.
+    if(result?.status!=='ok'||blockedRouteRanges(result).length)continue;
     const key=id+':'+s.id;
     let seen=seenStudyExports.get(result);
     if(seen?.has(key))continue;

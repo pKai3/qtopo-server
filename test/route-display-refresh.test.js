@@ -474,7 +474,7 @@ test('map A and B retain orange identity for endpoint, GPX and drawn routes',()=
 });
 
 test('route GPX export is visible in the status header and refuses incomplete or failed leg previews',async()=>{
-  const {routeWarningMessages}=await import('../tools/route-review/route-display.mjs');
+  const {routeWarningMessages,blockedRouteRanges}=await import('../tools/route-review/route-display.mjs');
   const html=fs.readFileSync(require('node:path').join(__dirname,'../tools/route-review/index.html'),'utf8');
   assert.equal((html.match(/id="export-attempt"/g)||[]).length,1);
   const button=html.indexOf('id="export-attempt"');
@@ -483,7 +483,7 @@ test('route GPX export is visible in the status header and refuses incomplete or
   assert.ok(!html.includes('id="route-settings-jump"'));
   const start=source.indexOf("function proposedRouteSnapshot(){"),end=source.indexOf("\nlet openedAccountStudy",start);
   const control={},exports=[],s={id:'s',name:'Study',notes:'',waypoints:[]};let result={status:'running',completedLegs:[{status:'ok',points:[[1,2],[3,4]]}],provisionalLegs:[{points:[[3,4],[4,5]]}]};
-  const deps={routeWarningMessages,$:()=>control,section:()=>s,attempts:{result:()=>result},state:{c:{id:'study',source:{title:'DEM'}},review:{routing:{}},data:{sample:()=>100}},
+  const deps={blockedRouteRanges,routeWarningMessages,$:()=>control,section:()=>s,attempts:{result:()=>result},state:{c:{id:'study',source:{title:'DEM'}},review:{routing:{}},data:{sample:()=>100}},
     satelliteRoutingEnabled:()=>false,sourceResolution:()=> '1 m DEM',routeGpx:route=>route.points,showExport:(...args)=>exports.push(args),notice:message=>assert.fail(message)};
   new Function(...Object.keys(deps),source.slice(start,end))(...Object.values(deps));
   control.onclick();result={...result,status:'budget-exceeded'};control.onclick();assert.deepEqual(exports,[]);
