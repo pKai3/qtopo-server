@@ -136,20 +136,21 @@ test('rename is available for an owned or temporary saved study, never a demo or
   state.preparingStudy={id:'new'};assert.equal(setup(null).canRenameStudy(),false);
 });
 
-test('recenter frames the selected route without changing the selection',()=>{
-  const state={applicationMode:'routing',ready:true,c:{id:'study'},data:{},selected:'imported'};
-  const fitted=[],layout=[];
-  const studyEditor={previewing:false};
-  const {recenterRoute}=views(['fitSection','recenterRoute'],{state,studyEditor,mapShell:{isPhone:true},routingLayout:{beginMapInteraction:()=>layout.push('map')},
-    fit:()=>fitted.push('terrain'),fitBounds:b=>fitted.push(b),section:()=>null,
-    selectedPoints:()=>[[99,99],[100,100]],
-    comparisonModel:()=>({routes:[{id:'imported',kind:'imported',geometry:[[[1,2],[4,5]],[[2,1],[5,3]]]}]})});
-  recenterRoute();
-  assert.deepEqual(fitted,[[1,1,5,5]]);
+test('recenter terrain fits the current visible boundary without dismissing drawers or changing the route',()=>{
+  const terrain=[1,2,5,6],state={applicationMode:'routing',ready:true,
+    c:{id:'study',requestedBounds:terrain,bounds:[0,0,7,8]},selected:'imported'};
+  const fitted=[],studyEditor={previewing:false},surface={};
+  let padding={left:405,right:20,top:60,bottom:180};
+  const {recenterTerrain}=views(['fitBounds','fit','recenterTerrain'],{state,studyEditor,
+    $:()=>surface, displayedStudyBounds:c=>c.requestedBounds,
+    routingFitPadding:element=>{assert.equal(element,surface);return padding;},
+    map:{fitBounds:(bounds,options)=>fitted.push({bounds,padding:options.padding})}});
+  recenterTerrain();
+  assert.deepEqual(fitted[0],{bounds:[[1,2],[5,6]],padding});
   assert.equal(state.selected,'imported');
-  assert.deepEqual(layout,['map']);
-  state.selected='recorded';recenterRoute();
-  assert.deepEqual(fitted.at(-1),[99,99,100,100]);
-  studyEditor.previewing=true;recenterRoute();
-  assert.equal(fitted.length,2,'do not recenter a different study during terrain edits');
+  padding={left:20,right:20,top:60,bottom:20};
+  recenterTerrain();
+  assert.deepEqual(fitted[1],{bounds:[[1,2],[5,6]],padding});
+  studyEditor.previewing=true;recenterTerrain();
+  assert.equal(fitted.length,2,'do not fit saved bounds over an active terrain edit');
 });
