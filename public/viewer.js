@@ -20,7 +20,7 @@ import {attachMapShell} from './map-shell.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachSiteTour} from './site-tour.mjs';
-import {attachMapTerrain} from './map-terrain.mjs';
+import {installMapterhornSmoothing,attachMapTerrain} from './map-terrain.mjs';
 import {createGlobeControl} from './map-globe.mjs';
 import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from './preview.mjs';
 (async () => {
@@ -88,6 +88,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     }
     // Resolve the actual camera after MapLibre restores the shared URL hash.
     // Start empty so automatic vector mode never briefly requests PNG tiles.
+    installMapterhornSmoothing(maplibregl);
     const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, ...navigationCamera(), hash: !startupLocation.enabled, maxZoom:24,minZoom:0, attributionControl:false,
       transformRequest(url,type) {
         if(type!=='Tile')return {url};

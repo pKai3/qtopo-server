@@ -158,3 +158,111 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
   map.addControl(control, position);
   return control;
 }
+
+// Display-only 30 m box average on decoded elevations, before MapLibre shades
+// them. Never resize the Terrarium RGB channels: carries between bytes are
+// part of the numeric encoding, not colours to interpolate independently.
+export const SMOOTH_MAPTERHORN_PROTOCOL='qtopo-mapterhorn-smooth';
+export const SMOOTH_MAPTERHORN_ZOOM=14;
+const SIZE=512, CIRCUMFERENCE=2*Math.PI*6378137;
+const spacing=(z,row)=>CIRCUMFERENCE/(SIZE*2**z)/Math.cosh(Math.PI*(1-2*row/2**z));
+export const smoothingRadius=(z,row)=>Math.max(0,Math.round((30/spacing(z,row)-1)/2));
+const clamp=(p,low,high)=>Math.min(high,Math.max(low,p));
+const wrap=(p,n)=>((p%n)+n)%n;
+
+export function smoothTerrarium({z,y,read,size=SIZE}) {
+  const radii=Array.from({length:size},(_,r)=>smoothingRadius(z,y+(r+.5)/size));
+  const halo=Math.max(...radii), stride=size+2*halo+1;
+  const sums=new Float64Array(stride*stride), counts=new Uint32Array(stride*stride);
+  for(let y=0;y<stride-1;y++){
+    let sum=0,count=0;
+    for(let x=0;x<stride-1;x++){
+      const h=read(x-halo,y-halo);
+      if(Number.isFinite(h)){sum+=h;count++;}
+      const i=(y+1)*stride+x+1;
+      sums[i]=sum+sums[i-stride];counts[i]=count+counts[i-stride];
+    }
+  }
+  const output=new Uint8ClampedArray(size*size*4);
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+    const r=radii[y], a=(y+halo-r)*stride+x+halo-r, b=a+2*r+1;
+    const c=a+(2*r+1)*stride,d=b+(2*r+1)*stride;
+    const n=counts[d]-counts[c]-counts[b]+counts[a];
+    const encoded=clamp(Math.round(((n?(sums[d]-sums[c]-sums[b]+sums[a])/n:0)+32768)*256),0,16777215);
+    const i=(y*size+x)*4;
+    output[i]=encoded>>>16;output[i+1]=(encoded>>>8)&255;output[i+2]=encoded&255;output[i+3]=255;
+  }
+  return output;
+}
+
+const installed=new WeakSet();
+export function installMapterhornSmoothing(maplibre) {
+  if(installed.has(maplibre))return;
+  const decoded=new Map();
+  function acquire(z,x,y,signal) {
+    signal.throwIfAborted();
+    const key=`${z}/${x}/${y}`;
+    let entry=decoded.get(key);
+    if(!entry){
+      const controller=new AbortController();
+      entry={controller,users:0,settled:false};
+      entry.promise=(async()=>{
+        const response=await fetch(`/terrain/mapterhorn/${key}.webp`,{signal:controller.signal});
+        if(!response.ok)throw new Error('Mapterhorn elevation tile unavailable');
+        const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none'});
+        try {
+          if(bitmap.width!==SIZE||bitmap.height!==SIZE)throw new Error('Unexpected Mapterhorn tile size');
+          const canvas=new OffscreenCanvas(SIZE,SIZE),context=canvas.getContext('2d');
+          context.drawImage(bitmap,0,0);
+          return context.getImageData(0,0,SIZE,SIZE).data;
+        } finally {bitmap.close();}
+      })().then(data=>{entry.settled=true;return data;},error=>{
+        if(decoded.get(key)===entry)decoded.delete(key);
+        throw error;
+      });
+    }
+    decoded.delete(key);decoded.set(key,entry);
+    for(const [old,item]of decoded){
+      if(decoded.size<=32)break;
+      if(item.settled&&!item.users)decoded.delete(old);
+    }
+    entry.users++;
+    return new Promise((resolve,reject)=>{
+      const release=()=>{
+        signal.removeEventListener('abort',onAbort);
+        if(--entry.users===0&&!entry.settled){
+          if(decoded.get(key)===entry)decoded.delete(key);
+          entry.controller.abort();
+        }
+      };
+      const onAbort=()=>{release();reject(signal.reason);};
+      signal.addEventListener('abort',onAbort,{once:true});
+      entry.promise.then(data=>{if(!signal.aborted){release();resolve(data);}},
+        error=>{if(!signal.aborted){release();reject(error);}});
+    });
+  }
+  maplibre.addProtocol(SMOOTH_MAPTERHORN_PROTOCOL,async({url},{signal})=>{
+    const coords=new RegExp('^'+SMOOTH_MAPTERHORN_PROTOCOL+'://(\\d+)/(\\d+)/(\\d+)\\.webp$').exec(url);
+    if(!coords)throw new Error('Invalid Mapterhorn tile URL');
+    const [z,x,y]=coords.slice(1).map(Number), n=2**z;
+    if(z>SMOOTH_MAPTERHORN_ZOOM||x>=n||y>=n)throw new Error('Invalid Mapterhorn tile coordinates');
+    if(!smoothingRadius(z,y)&&!smoothingRadius(z,y+1)){
+      const response=await fetch(`/terrain/mapterhorn/${z}/${x}/${y}.webp`,{signal});
+      if(!response.ok)throw new Error('Mapterhorn elevation tile unavailable');
+      return {data:await response.arrayBuffer()};
+    }
+    const tiles=await Promise.all([-1,0,1].flatMap(dy=>[-1,0,1].map(dx=>
+      acquire(z,wrap(x+dx,n),clamp(y+dy,0,n-1),signal))));
+    signal.throwIfAborted();
+    const output=smoothTerrarium({z,y,read:(px,py)=>{
+      py=clamp(py,-y*SIZE,(n-y)*SIZE-1);
+      const dx=Math.floor(px/SIZE),dy=Math.floor(py/SIZE);
+      const data=tiles[(dy+1)*3+dx+1],i=(wrap(py,SIZE)*SIZE+wrap(px,SIZE))*4;
+      return data[i+3]?data[i]*256+data[i+1]+data[i+2]/256-32768:NaN;
+    }});
+    const canvas=new OffscreenCanvas(SIZE,SIZE);
+    canvas.getContext('2d').putImageData(new ImageData(output,SIZE,SIZE),0,0);
+    return {data:canvas.transferToImageBitmap()};
+  });
+  installed.add(maplibre);
+}

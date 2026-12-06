@@ -964,3 +964,7 @@ zooms. Areas outside the public product are transparent, not filled from
 another DEM. It is not offered in the Hillshade selector; existing map URLs
 and the vector basemap copy option still work.
 The layer does not change the DEM used by routing or 3D terrain.
+
+**Smooth (~30 m)** averages Mapterhorn elevations horizontally in the browser
+before calculating hillshade. It softens differences in source detail without
+switching to Copernicus data or changing routing or the 3D surface.
