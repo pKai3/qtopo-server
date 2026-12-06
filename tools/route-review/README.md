@@ -546,7 +546,7 @@ In Routing, open the source study and choose **Export study**. On the other serv
 
 ### Preview terrain coverage
 
-In **Terrain area & source**, choose an elevation dataset to draw the provider's
+New studies default to Mapterhorn. Choose **Automatic · regional first** to prefer a regional dataset in **Terrain area & source**. Saved studies retain their source. Choose an elevation dataset to draw the provider's
 published coverage inside the proposed area, before downloading a DEM. **Coverage
 layer** switches the preview independently of the selected acquisition dataset.
 Mapterhorn source footprints, Queensland and NSW survey coverage, and Canada's

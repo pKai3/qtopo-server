@@ -147,7 +147,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
   const $=id=>document.getElementById(id),panel=$('study-editor');
   let timer,busy=false,pending=null,enabled=null,refreshing=null,refreshAgain=false,active=false,preparing=false,editingId=null;
   let points=[],gpxPoints=[],gpxParts=[],history=[],pickIndex=null,searchResult=null,librarySignature,gpxRevision=0;
-  let elevationChoice='',elevationOptionsKey='',boundsMode='auto',customBounds=null,areaOffsets=null,areaContext=null,failedRecording=false,nativeSpacing=null,nativeSource=null,pendingArea=null,boundsInputError=false,studyKind='endpoints';
+  let elevationChoice='mapterhorn',elevationOptionsKey='',boundsMode='auto',customBounds=null,areaOffsets=null,areaContext=null,failedRecording=false,nativeSpacing=null,nativeSource=null,pendingArea=null,boundsInputError=false,studyKind='endpoints';
   const deletedIds=new Set(),removing=new Map();let pollRevision=0,selectionRevision=0,latestJobs=[],retryingCleanup=false,supportedFetchProviders=[];
   const preparationTokens=new Map();
   async function api(url,body) {
@@ -323,12 +323,15 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
   function renderElevationPlan(bounds=selectedBounds()) {
     const source=$('study-dem-source');
     let plan=studyElevationPlan(requiredPoints().length>=2?bounds:null,elevationChoice,supportedFetchProviders);
-    if(!plan.choices.some(choice=>choice.id===elevationChoice)){elevationChoice='';plan=studyElevationPlan(requiredPoints().length>=2?bounds:null,elevationChoice,supportedFetchProviders);}
+    if(plan.choices.length&&!plan.choices.some(choice=>choice.id===elevationChoice)){
+      elevationChoice=plan.choices.find(choice=>choice.id==='mapterhorn')?.id||plan.choices[0].id;
+      plan=studyElevationPlan(bounds,elevationChoice,supportedFetchProviders);
+    }
     const placeholder=document.createElement('option');placeholder.value='';placeholder.disabled=true;
     placeholder.textContent=plan.hasBounds?(plan.choices.length?'Choose an elevation dataset…':'No dataset available for this area'):'Set route bounds first';
     const optionsKey=JSON.stringify([placeholder.textContent,plan.choices]);
     if(elevationOptionsKey!==optionsKey){elevationOptionsKey=optionsKey;source.replaceChildren(placeholder,...plan.choices.map(choice=>{const option=document.createElement('option');option.value=choice.id;option.textContent=choice.name;return option;}));}
-    source.value=elevationChoice;source.disabled=busy||!plan.choices.length;
+    source.value=plan.choices.length?elevationChoice:'';source.disabled=busy||!plan.choices.length;
     source.title=plan.hasBounds?'Choose elevation for the selected terrain area.':'Set route bounds first by placing A and B or importing a GPX recording.';
     $('study-dem-plan').textContent=plan.message;
     renderTerrainCoverage(bounds,plan.id);
@@ -644,7 +647,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     areaContext=area;failedRecording=request?.kind==='recording';pendingArea=null;boundsMode='auto';customBounds=null;areaOffsets=null;boundsInputError=false;
     nativeSpacing=area?.nativeSpacingMetres||request?.nativeSpacingMetres||null;
     nativeSource=area?.sourceId||request?.sourceId||null;
-    elevationChoice=area?.demSource||request?.demSource||(area||request?'auto':'');
+    elevationChoice=area?.demSource||request?.demSource||(area||request?'auto':'mapterhorn');
     studyKind=failedRecording?'recording':'endpoints';$('study-margin').value=String(request?.marginMetres||500);$('study-grey-outside').checked=true;
     if(request) {
       $('study-title').value=request.title;
@@ -774,8 +777,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
         else {pending=created.id;pendingArea={request,fingerprint:created.requestedFingerprint,applyWaypoints};await close({job:created});$('study-jobs').open=true;await refresh();}
         return;
       }
-      const body={title:$('study-title').value.trim(),marginMetres:Number($('study-margin').value)};
-      if($('study-dem-source').value==='mapterhorn')body.demSource='mapterhorn';
+      const body={title:$('study-title').value.trim(),marginMetres:Number($('study-margin').value),demSource:$('study-dem-source').value};
       if(failedRecording) {
         const created=await api(`/api/studies/${editingId}/revise`,{bounds:boundsMode==='custom'?bounds:null,marginMetres:body.marginMetres,demSource:$('study-dem-source').value});if(!current())return;pending=created.id||created.job?.id;
         await close({job:created.job||created});$('study-jobs').open=true;await refresh();return;

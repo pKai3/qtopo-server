@@ -112,9 +112,8 @@ test('the picker previews the chosen area, discards stale view results, and keep
     const editor=createStudyEditor({onReady(){}});
     await editor.start();await editor.open();
     editor.pick([152,-28]);editor.pick([152.01,-27.99]);
-    assert.equal($('study-mapterhorn-preview').hidden,true,'no selection is made on behalf of the user');
-    $('study-dem-source').value='mapterhorn';$('study-dem-source').onchange();
-    assert.equal($('study-mapterhorn-preview').hidden,false);
+    assert.equal($('study-dem-source').value,'mapterhorn');
+    assert.equal($('study-mapterhorn-preview').hidden,false,'the default source starts its own footprint preview');
     const first=await lookup();
     const bounds=[151.99,-28.01,152.02,-27.98];editor.changeBounds(bounds,{preview:true});
     const second=await lookup();

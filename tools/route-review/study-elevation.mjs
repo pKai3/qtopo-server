@@ -96,7 +96,7 @@ export function regionalRoutingCoverage(footprints,points,{recording=false,singl
 export function studyElevationPlan(bounds,choice,supportedFetchProviders=[]) {
   const hasBounds=valid(bounds),available=hasBounds?datasets.filter(dataset=>supportedFetchProviders.includes(dataset.id)
     &&(!dataset.bounds||contains(dataset.bounds,bounds))):[];
-  const choices=available.length?[{id:'auto',name:'Automatic · regional first'},...(available.some(dataset=>dataset.id==='mapterhorn')?[{id:'mapterhorn',name:'Mapterhorn · global'}]:[])]:[];
+  const choices=available.length?[...(available.some(dataset=>dataset.id==='mapterhorn')?[{id:'mapterhorn',name:'Mapterhorn · global'}]:[]),{id:'auto',name:'Automatic · regional first'}]:[];
   const result={hasBounds,available,choices};
   if(!hasBounds)return {...result,message:'Set route bounds first by placing A and B or importing a GPX recording.'};
   if(!available.length)return {...result,message:'No downloadable elevation dataset is configured for this area.'};

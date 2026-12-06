@@ -41,6 +41,18 @@ test('Canadian acquisition is available without the optional Australian fetcher'
   assert.deepEqual(jobs.list().supportedFetchProviders,['canada-mrdem-30','mapterhorn']);
 });
 
+test('new API jobs default to Mapterhorn while explicit regional-first requests still work',async t=>{
+  const root=await directory(t),jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async()=>1});
+  t.after(()=>jobs.close());
+  const omitted=jobs.create(endpoint),automatic=jobs.create({...endpoint,demSource:'auto'});
+  const persisted=async job=>JSON.parse(await fs.readFile(path.join(root,job.id,'request.json'),'utf8'));
+  assert.equal((await persisted(omitted)).demSource,'mapterhorn');
+  assert.equal((await persisted(automatic)).demSource,undefined);
+  await until(()=>jobs.get(automatic.id).state==='error');
+  assert.equal(jobs.draft(omitted.id).demSource,'mapterhorn');
+  assert.equal(jobs.draft(automatic.id).demSource,undefined);
+});
+
 test('study source cache reaches the worker and live pin owners exclude permanently deleted jobs',async t=>{
   const root=await directory(t),studyCacheDir=path.join(root,'shared-sources');let received;
   const jobs=createStudyJobs({studiesDir:path.join(root,'studies'),basePack:root,studyCacheDir,statfs:ampleDisk,
@@ -182,7 +194,7 @@ test('disk and study limits fail before scheduling or deleting anything',async t
 test('failed endpoint studies reopen and revise the same job while retaining checked chunks',async t=>{
   const root=await directory(t);let calls=0;
   const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async()=>{calls++;return 1;}});t.after(()=>jobs.close());
-  const job=jobs.create({...endpoint,waypoints:[[152.0005,-28.0002]]});
+  const job=jobs.create({...endpoint,demSource:'auto',waypoints:[[152.0005,-28.0002]]});
   await until(()=>jobs.get(job.id).state==='error');
   const jobDirectory=path.join(root,job.id),terrain=path.join(jobDirectory,'terrain');await fs.mkdir(path.join(terrain,'chunks'),{recursive:true});
   await fs.writeFile(path.join(terrain,'chunks','verified.tif'),'unchanged terrain');

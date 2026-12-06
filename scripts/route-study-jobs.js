@@ -168,9 +168,9 @@ function linkedSources(directory, entries=new Map()) {
   }
   return entries;
 }
-function validateRequest(value,{maxGpxBytes=MAX_GPX_IMPORT_BYTES,allowPortable=false}={}) {
+function validateRequest(value,{maxGpxBytes=MAX_GPX_IMPORT_BYTES,allowPortable=false,defaultDemSource='auto'}={}) {
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres','bounds','demSource',...(allowPortable?['portableReview']:[])].includes(k)))throw error('Invalid study request');
-  const demSource=demChoice(value.demSource);
+  const demSource=demChoice(value.demSource===undefined?defaultDemSource:value.demSource);
   if(typeof value.title!=='string'||!value.title.trim()||value.title.length>160)throw error('Give the study a name of up to 160 characters');
   const recording=Object.hasOwn(value,'gpx'),endpoints=Object.hasOwn(value,'endpoints');
   if(recording===endpoints)throw error('Provide either a GPX recording or start and end coordinates');
@@ -760,7 +760,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const source=patchOnly?{title:previous.title,marginMetres:previous.marginMetres,...(previous.bounds?{bounds:previous.bounds}:{}),
         ...(previous.demSource?{demSource:previous.demSource}:{}),
         ...(previous.kind==='recording'?{gpx:fs.readFileSync(path.join(directory,'original.gpx'),'utf8')}:{endpoints:previous.endpoints,waypoints:previous.waypoints||[]}),...value}:value;
-      const input=validateRequest(source,{maxGpxBytes:LEGACY_RECORDING_BYTES});if(input.kind!==previous.kind)throw error('Keep this study’s original route type');
+      const input=validateRequest(source,{maxGpxBytes:LEGACY_RECORDING_BYTES,defaultDemSource:previous.demSource??'auto'});if(input.kind!==previous.kind)throw error('Keep this study’s original route type');
       if(input.kind==='recording'&&input.gpx!==fs.readFileSync(path.join(directory,'original.gpx'),'utf8'))throw error('Keep the original GPX when revising its terrain box');
       if(input.kind==='recording'&&input.bounds)explicitBounds(input.bounds,draft.recording.points);
       guard();
@@ -784,7 +784,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     },
     create(value,owner=null,{importProjectId=null}={}) {
       if(closed)throw error('Study preparation is stopping',503);
-      const input=validateRequest(value,{allowPortable:true});
+      const input=validateRequest(value,{allowPortable:true,defaultDemSource:'mapterhorn'});
       if([...jobs.values()].filter(j=>j.mode!=='coverage'&&!deletedCase(j)).length+baseCount()>=maxStudies)throw error('This viewer supports up to 50 studies',409);
       const rawGpxBytes=(input.gpx?Buffer.byteLength(input.gpx):0)+(input.portableReview?Buffer.byteLength(JSON.stringify(input.portableReview))+1:0);
       checkRawAllowance(owner,rawGpxBytes);
