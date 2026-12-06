@@ -43,7 +43,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     map.addSource(OVERLAY,{type:'geojson',data});
     const color=coveragePaint();
     map.addLayer({id:OVERLAY+'-fill',type:'fill',source:OVERLAY,paint:{'fill-color':color,'fill-opacity':.28}},before);
-    map.addLayer({id:OVERLAY+'-outline',type:'line',source:OVERLAY,paint:{'line-color':color,'line-width':1,'line-opacity':.8}},before);
+    map.addLayer({id:OVERLAY+'-outline',type:'line',source:OVERLAY,paint:{'line-color':color,'line-width':1,'line-opacity':['case',['==',['get','overview'],true],0,.8]}},before);
   };
   function setLegend(rows){
     legend.hidden=!rows.length;
@@ -72,7 +72,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     if(!enabled){controller?.abort();clearTimeout(timer);retry.hidden=true;return;}
     const b=map.getBounds(),viewport=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];
     const visibleWindows=coverageViewportWindows(viewport,provider);
-    const overviewSpan=next==='canada-hrdem'?8:['qld','nsw'].includes(next)?4:Infinity;
+    const overviewSpan=next==='canada-hrdem'?12:['qld','nsw'].includes(next)?4:Infinity;
     const overview=visibleWindows.some(b=>b[2]-b[0]>overviewSpan||b[3]-b[1]>overviewSpan);
     // Draw one cached, generalized regional layer instead of issuing many
     // detailed footprint requests for the visible tiles at statewide zooms.

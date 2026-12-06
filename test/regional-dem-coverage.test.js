@@ -86,12 +86,12 @@ test('statewide coverage pages through catalogues and reuses one overview across
   }
 });
 
-test('Canadian wide-view uses the official extent and respects a throttled detail service',async()=>{
+test('Canadian wide-view uses the same footprint layer and respects a throttled detail service',async()=>{
   const bounds=[-130,45,-110,55],calls=[];
   const coverage=createRegionalDemCoverage({fetchImpl:async url=>{
     const parsed=new URL(url);calls.push(parsed.pathname);
-    if(parsed.pathname.endsWith('/5/query'))return new Response(null,{status:429,headers:{'Retry-After':'60'}});
-    assert.match(parsed.pathname,/\/4\/query$/);
+    assert.match(parsed.pathname,/\/5\/query$/);
+    if(parsed.searchParams.has('geometry'))return new Response(null,{status:429,headers:{'Retry-After':'60'}});
     assert.match(parsed.searchParams.get('where'),/ftp_dtm1 IS NOT NULL/);
     return Response.json({features:[
       {properties:{ftp_dtm1:'/root/2m/terrain/'},geometry:square(-125,49,-124,50)},
@@ -105,4 +105,20 @@ test('Canadian wide-view uses the official extent and respects a throttled detai
   await assert.rejects(coverage('canada-hrdem',[-124,49,-123,50]),/slow down/);
   assert.equal(await coverage('canada-hrdem',[-125,49,-112,53],{overview:true}),overview);
   assert.equal(calls.length,2);
+});
+
+test('HRDEM overview merges overlaps, with finer coverage taking precedence',async()=>{
+  const geometry=square(-125,49,-123,50);
+  const coverage=createRegionalDemCoverage({fetchImpl:async()=>Response.json({features:[
+    {properties:{ftp_dtm1:'/root/1m/terrain/'},geometry},
+    {properties:{ftp_dtm1:'/root/1m/terrain/'},geometry},
+    {properties:{ftp_dtm1:'/root/2m/terrain/'},geometry:square(-124,49,-122,50)},
+  ]})});
+  const {map}=await coverage('canada-hrdem',[-130,45,-110,55],{overview:true});
+  assert.equal(map.features.length,2);
+  for(const f of map.features)assert.equal(f.geometry.coordinates.length,1);
+  const [coarse,fine]=map.features;
+  assert.equal(Math.min(...coarse.geometry.coordinates.flat(2).map(p=>p[0])),-123);
+  assert.equal(Math.max(...fine.geometry.coordinates.flat(2).map(p=>p[0])),-123);
+  assert.ok(map.features.every(f=>f.properties.overview));
 });
