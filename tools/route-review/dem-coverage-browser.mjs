@@ -5,7 +5,8 @@ const OVERLAY='dem-coverage-browser';
 const MAX_LATITUDE=85.051128;
 const VIEW_PROVIDERS=studyCoverageLayers([-180,-85,180,85],'mapterhorn');
 const MAX_CACHED_VIEWS=32;
-const REQUEST_VIEW_SCALE=1.5;
+const REQUEST_VIEW_SCALE=2;
+const MOTION_SAMPLE_MS=120;
 const empty=()=>({type:'FeatureCollection',features:[]});
 const roundOut=(value,fn)=>fn(value*1e5)/1e5;
 const intersects=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
@@ -50,7 +51,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     providerSelect.append(option);
   }
   const cachedViews=new Map();
-  let selected='',lastKey='',timer,controller,data=empty(),disposed=false;
+  let selected='',lastKey='',timer,moveTimer,controller,data=empty(),disposed=false,pendingViewport=false;
   const updateDisplay=()=>{
     const source=map.getSource(OVERLAY);
     if(source){source.setData(data);return;}
@@ -97,18 +98,22 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     if(cachedViews.size>=MAX_CACHED_VIEWS)cachedViews.delete(cachedViews.keys().next().value);
     cachedViews.set(view.key,view);
   }
+  function haltFetch(){
+    controller?.abort();controller=null;
+    clearTimeout(timer);pendingViewport=false;
+  }
   function sync({force=false}={}) {
     if(disposed)return;
     const provider=VIEW_PROVIDERS.find(item=>item.id===providerSelect.value);
     const next=provider?.id||'';
     if(next!==selected||!next||isSuspended()){
-      selected=next;lastKey='';data=empty();updateDisplay();setLegend([]);
+      haltFetch();selected=next;lastKey='';data=empty();updateDisplay();setLegend([]);
       status.textContent='';
     }
     const enabled=!!next&&!isSuspended();
     status.hidden=sourceLink.hidden=!enabled;
     container.classList.toggle('showing-dem-coverage',enabled);
-    if(!enabled){controller?.abort();clearTimeout(timer);retry.hidden=true;return;}
+    if(!enabled){retry.hidden=true;return;}
     const b=map.getBounds(),viewport=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];
     const visibleWindows=coverageViewportWindows(viewport,provider);
     const overviewSpan=next==='canada-hrdem'?12:['qld','nsw'].includes(next)?4:Infinity;
@@ -119,8 +124,10 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     sourceLink.href=next==='mapterhorn'?mapterhornCoverageURL(windows[0]):provider.url;
     const key=JSON.stringify([next,overview,windows]);
     if(!force&&key===lastKey)return;
-    lastKey=key;
-    controller?.abort();clearTimeout(timer);
+    // Keep the in-flight fetch useful during a drag. Remember only the newest
+    // viewport; when this batch settles, sync reads that viewport afresh.
+    if(controller&&!force){pendingViewport=true;return;}
+    haltFetch();lastKey=key;
     retry.hidden=true;
     if(!windows.length){
       data=empty();updateDisplay();setLegend([]);
@@ -146,8 +153,8 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     const replace=force||requests.length>6;
     if(replace)requests=windows;
     status.textContent=data.features.length?'Loading new coverage…':'Checking coverage…';
-    controller=new AbortController();
-    const {signal}=controller;
+    const job=controller=new AbortController();
+    const {signal}=job;
     timer=setTimeout(async()=>{
       let failed;
       const load=async bounds=>{
@@ -176,21 +183,29 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       // Stream successful pieces as they arrive, without flooding a provider
       // with concurrent requests after a fast drag across the map.
       for(let start=0;start<requests.length&&!signal.aborted;start+=2)await Promise.all(requests.slice(start,start+2).map(load));
-      if(signal.aborted)return;
-      if(failed){
+      if(signal.aborted||controller!==job)return;
+      controller=null;
+      const again=pendingViewport;pendingViewport=false;
+      if(again)sync();
+      if(!controller&&failed&&lastKey===key){
         status.textContent=data.features.length?'Some coverage could not be refreshed. Showing loaded areas.':
           /zoom in|reduce the study area/i.test(failed.message)?'Zoom in to see coverage.':'Coverage unavailable. Try again or open the provider map.';
         retry.hidden=false;
       }
-    },200);
+    },0);
   }
-  const move=()=>sync(),restyle=()=>updateDisplay(),retryLookup=()=>sync({force:true});
+  const move=()=>{clearTimeout(moveTimer);moveTimer=undefined;sync();};
+  const inMotion=()=>{
+    if(!providerSelect.value||moveTimer!==undefined)return;
+    moveTimer=setTimeout(()=>{moveTimer=undefined;sync();},MOTION_SAMPLE_MS);
+  };
+  const restyle=()=>updateDisplay(),retryLookup=()=>sync({force:true});
   const dispose=()=>{
-    disposed=true;controller?.abort();clearTimeout(timer);cachedViews.clear();
+    disposed=true;haltFetch();clearTimeout(moveTimer);cachedViews.clear();
     providerSelect.removeEventListener('change',move);retry.removeEventListener('click',retryLookup);
-    map.off('moveend',move);map.off('resize',move);map.off('style.load',restyle);map.off('remove',dispose);
+    map.off('move',inMotion);map.off('moveend',move);map.off('resize',move);map.off('style.load',restyle);map.off('remove',dispose);
   };
   providerSelect.addEventListener('change',move);retry.addEventListener('click',retryLookup);
-  map.on('moveend',move);map.on('resize',move);map.on('style.load',restyle);map.on('remove',dispose);
+  map.on('move',inMotion);map.on('moveend',move);map.on('resize',move);map.on('style.load',restyle);map.on('remove',dispose);
   return {sync};
 }

@@ -27,7 +27,7 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   });
   const doc={createElement:node,createTextNode:text=>text},container={...node(),ownerDocument:doc},
     providerSelect=node(),status=node(),legend=node(),sourceLink=node(),retry=node();
-  let viewport=[151,-28,152,-27],source,suspended=false,redraws=0;
+  let viewport=[151,-28,152,-27],source,suspended=false,redraws=0,hold=null;
   const events={},layers=[],calls=[];
   const map={
     on(name,fn){events[name]=fn;},off(name){delete events[name];},getSource:()=>source,
@@ -40,6 +40,7 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   const mounted=attachDEMCoverageBrowser(map,{container,providerSelect,status,legend,sourceLink,retry,
     isSuspended:()=>suspended,fetchImpl:async url=>{
       calls.push(url);
+      if(hold)await hold;
       return new Response(JSON.stringify({map:{features:[feature]},sources:[{id:'glo30',name:'Long label',resolutionMetres:30}]}));
     }});
   const settled=()=>new Promise(resolve=>setTimeout(resolve,240));
@@ -48,13 +49,13 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   assert.match(calls[0],/\/api\/terrain\/mapterhorn-coverage\?.*map=1/);
   assert.deepEqual(source.data.features,[feature]);assert.equal(legend.children[0].children[1],'Copernicus GLO-30');
   assert.deepEqual(layers,[['dem-coverage-browser-fill','places'],['dem-coverage-browser-outline','places']]);
-  assert.equal(new URL(calls[0],'http://localhost').searchParams.get('bounds'),'150.75,-28.25,152.25,-26.75');
+  assert.equal(new URL(calls[0],'http://localhost').searchParams.get('bounds'),'150.5,-28.5,152.5,-26.5');
   const beforePan=redraws;
   viewport=[151.2,-28,152.2,-27];events.moveend();await settled();
   assert.equal(redraws,beforePan,'do not ask MapLibre to redraw identical cached polygons');
   assert.equal(calls.length,1,'a small pan stays inside the preloaded margin');
   viewport=[152,-28,153,-27];events.moveend();await settled();assert.equal(calls.length,2);
-  assert.equal(new URL(calls[1],'http://localhost').searchParams.get('bounds'),'152.25,-28.25,153.25,-26.75');
+  assert.equal(new URL(calls[1],'http://localhost').searchParams.get('bounds'),'152.5,-28.5,153.5,-26.5');
   suspended=true;mounted.sync();assert.equal(source.data.features.length,0);assert.equal(status.hidden,true);
   suspended=false;mounted.sync();
   assert.equal(source.data.features.length,2,'cached polygons from both strips draw synchronously after leaving terrain edit');
@@ -80,5 +81,15 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   providerSelect.value='canada-hrdem';providerSelect.events.change();
   assert.deepEqual(source.data.features,[feature],'switching the provider back on draws its own cached polygons immediately');
   await settled();assert.equal(calls.length,count);
+  let release;hold=new Promise(resolve=>{release=resolve;});
+  viewport=[-122,49,-121,50];events.move();await settled();
+  assert.equal(calls.length,count+1,'requests start while the map is moving, without moveend');
+  for(const x of [-121,-120,-119]){
+    viewport=[x,49,x+1,50];events.move();
+  }
+  await settled();assert.equal(calls.length,count+1,'movement queues no extra request while a batch is in flight');
+  hold=null;release();await settled();
+  assert.equal(calls.length,count+2,'only the newest viewport is requested after completion');
+  assert.match(decodeURIComponent(calls.at(-1)),/bounds=-119.5,48.5,-117.5,50.5/);
   events.remove();assert.deepEqual(events,{});
 });
