@@ -7,6 +7,7 @@ const {loadConfig}=require('../lib/config');
 const {createCache}=require('../lib/cache');
 const {atomicWrite}=require('../lib/utils');
 const {mapterhornRasterStyle}=require('../lib/mapterhorn-export');
+const {metatileLayout}=require('../lib/metatile');
 const {mapterhornHillshadeCopyURL}=require('../public/preview.mjs');
 
 const terrarium=async()=>Buffer.from(await fs.readFile(path.join(__dirname,'fixtures/mapterhorn-export-terrarium.webp.b64'),'utf8'),'base64');
@@ -96,15 +97,33 @@ test('native raster actually shades pixels from a synthetic cached Mapterhorn Te
   const rgba=new Map();
   const {loadImage,createCanvas}=require('canvas');
   const base={version:8,sources:{},layers:[{id:'backdrop',type:'background',paint:{'background-color':'#888888'}}]};
-  for(const opacity of [0,70]){
+  // The synthetic DEM changes 28 m per sample. At z6 a sample spans
+  // about a kilometre, where shading can fall below the pixel comparator.
+  // At z12 the same fixture gives clear slopes across the tile interiors.
+  const [z,x,y]=tile(-122.9,49.05,12);
+  const layout=metatileLayout({z,x,y},config);
+  assert.equal(layout.mode,'static','exercise the buffered mode used by the export endpoint');
+  for(const opacity of [0,25,70]){
     const file=path.join(root,'native-'+opacity+'.png'),style=mapterhornRasterStyle(base,opacity);
     for(const source of Object.values(style.sources))source.tiles=source.tiles.map(tile=>url+tile);
-    await renderer.render({kind:'vector',z:6,x:52,y:35,origin:url,size:256,styleKey:'synthetic-'+opacity,outPath:file,style});
+    await renderer.render({kind:'vector',z,x,y,layout,origin:url,size:256,styleKey:'synthetic-'+opacity,outPath:file,style});
     const ctx=createCanvas(256,256).getContext('2d');
     ctx.drawImage(await loadImage(file),0,0);
     rgba.set(opacity,ctx.getImageData(0,0,256,256).data);
   }
-  let changed=0;
-  for(let i=0;i<rgba.get(0).length;i+=4)if(Math.abs(rgba.get(0)[i]-rgba.get(70)[i])>=4)changed++;
-  assert.ok(changed>256,`Hillshade did not affect enough pixels: ${changed}`);
+  function contrast(from,to){
+    let changed=0,any=0,maxDelta=0,total=0;
+    // Exclude padding so seam effects alone cannot pass the test.
+    for(let r=8;r<248;r++)for(let c=8;c<248;c++){
+      const i=(r*256+c)*4;
+      const delta=Math.max(...[0,1,2].map(k=>Math.abs(rgba.get(from)[i+k]-rgba.get(to)[i+k])));
+      if(delta)any++;
+      if(delta>=4)changed++;
+      maxDelta=Math.max(delta,maxDelta);total+=delta;
+    }
+    return {changed,any,maxDelta,total};
+  }
+  const medium=contrast(0,25),strong=contrast(0,70);
+  assert.ok(strong.changed>256,`Hillshade at z${z} did not affect enough interior pixels: ${JSON.stringify(strong)}`);
+  assert.ok(medium.total>0&&strong.total>medium.total,`Hillshade opacity did not scale: ${JSON.stringify({medium,strong})}`);
 });
