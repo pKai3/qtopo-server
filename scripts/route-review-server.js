@@ -5,8 +5,10 @@ const path = require('node:path');
 const { pipeline } = require('node:stream');
 const { createHash, randomBytes } = require('node:crypto');
 const {createStudyJobs,readStudyBody} = require('./route-study-jobs');
+const {createCorridorChecks, MAX_BODY_BYTES: MAX_CORRIDOR_BODY} = require('./route-corridor');
 const {sanitizeDemoSnapshot}=require('../lib/demo-study');
 const {maxCells} = require('../tools/route-review/limits.json');
+const {createMapterhornCoverage}=require('../lib/mapterhorn-coverage');
 
 const ROOT = path.resolve(__dirname, '..');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
@@ -20,7 +22,7 @@ function hashFile(file) {
 }
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, studyIdentity=()=>null, studyFolders=()=>null, requireStudyAccount=false, onStudyDeleted = () => {}, onStudyReleased = () => {}, onStorageChanged = () => {}, setStudySources=()=>true, admitRawStudyBytes=()=>true }) {
+  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, coverageFetch = fetch, corridorRunner, studyIdentity=()=>null, studyFolders=()=>null, requireStudyAccount=false, onStudyDeleted = () => {}, onStudyReleased = () => {}, onStorageChanged = () => {}, setStudySources=()=>true, admitRawStudyBytes=()=>true }) {
   if(initializeEmpty) {
     fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
     const target=path.join(dataDir,'manifest.json');
@@ -32,6 +34,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     }
   }
   const dataRoot = fs.realpathSync(dataDir);
+  const mapterhornCoverage=createMapterhornCoverage({fetchImpl:coverageFetch});
   let terrainCache, terrainStorage, terrainTiles, terrainFiles;
   function standaloneTerrain() {
     if (!terrainTiles) {
@@ -67,6 +70,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   }
   for (const name of ['index.html', 'review.css', 'routing-controls.css', 'review.mjs', 'account-autosave.mjs', 'study-gpx.mjs', 'display-settings.mjs', 'routing-considerations.mjs', 'routing-evidence-display.mjs', 'routing-evidence-raster.mjs', 'routing-evidence-worker.mjs', 'environmental-costs.mjs', 'profile.mjs', 'profile-alignment.mjs', 'waypoints.mjs', 'waypoint-reorder.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs', 'routing-config.mjs', 'routing-profiles.mjs', 'route-smoothing.mjs', 'route-display.mjs', 'pending-route.mjs', 'summits.mjs', 'water.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
   for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
+  for(const name of ['route-corridor.mjs','route-corridor-worker.mjs','route-corridor-ui.mjs'])add('/'+name,path.join(ROOT,'tools/route-review'),name);
   add('/asset-checksum.mjs', path.join(ROOT, 'tools/route-review'), 'asset-checksum.mjs');
   add('/map-navigation.mjs', path.join(ROOT, 'public'), 'map-navigation.mjs');
   add('/site-tour.mjs', path.join(ROOT, 'public'), 'site-tour.mjs');
@@ -188,6 +192,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       registerCase(c,root,true,replace);
       if(replace)manifest.cases[manifest.cases.findIndex(item=>item.id===c.id)]=c;else manifest.cases.push(c);
     }}):null;
+  const checkCorridor=createCorridorChecks({studyCacheDir:studyCacheDir||(studiesDir?path.join(path.dirname(studiesDir),'study-cache'):undefined),runner:corridorRunner});
   const canReadStudy=(id,identity)=>{const owner=studies?.ownerOf(id);return !owner||identity?.username===owner||identity?.admin===true;};
   const handle = async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -213,6 +218,36 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         ||(job.state!=='error'&&!Object.values(job.display||{}).some(layer=>layer?.state==='error'));
       const dataCase=/^\/data\/([a-z0-9-]+)\//.exec(decodeURIComponent(url.pathname));
       if(dataCase&&!mayRead(dataCase[1]))return fail(404,'Not found');
+      if(url.pathname==='/api/terrain/corridor') {
+        if(req.method!=='POST')return json(405,{error:'Use Validate on a completed route.'});
+        if(req.headers.origin!==origin.origin)return json(403,{error:'Terrain checks require the same origin.'});
+        if(requireStudyAccount&&!identity?.username)return json(401,{error:'Sign in to validate terrain for a study.'});
+        const abort=new AbortController(),close=()=>abort.abort();
+        res.once('close',close);
+        try {
+          const body=await readStudyBody(req,{maxBytes:MAX_CORRIDOR_BODY});
+          const target=manifest.cases.find(c=>c.id===body?.caseId&&mayRead(c.id));
+          if(!target)return json(404,{error:'Prepared study not found.'});
+          const result=await checkCorridor(body,{studyBounds:target.bounds,
+            client:identity?.username||req.socket?.remoteAddress,signal:abort.signal});
+          // A study can be removed while terrain downloads.
+          if(abort.signal.aborted||res.destroyed)return;
+          if(!manifest.cases.includes(target)||!canReadStudy(target.id,studyIdentity(req)))
+            return json(404,{error:'Prepared study not found.'});
+          return json(200,result);
+        }catch(error) {
+          if(abort.signal.aborted||res.destroyed)return;
+          return json(error.statusCode||500,{error:error.statusCode?error.message:'Could not check route terrain.'});
+        }finally{res.off('close',close);}
+      }
+      if(url.pathname==='/api/terrain/mapterhorn-coverage'&&readOnly) {
+        try {
+          return json(200,await mapterhornCoverage(url.searchParams.get('bounds')));
+        }catch(error) {
+          return error instanceof RangeError?json(400,{error:error.message}):
+            json(502,{error:'Could not check Mapterhorn coverage. Open the coverage map or retry.'});
+        }
+      }
       if(url.pathname==='/api/studies'||url.pathname.startsWith('/api/studies/')) {
         try {
           if(!studies)return json(req.method==='GET'||req.method==='HEAD'?200:503,{enabled:false,jobs:[],message:'Study creation is not configured'});

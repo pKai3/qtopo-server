@@ -622,7 +622,7 @@ test('study deletion restores unclipped basemap contours without reloading the m
   const state={c:null,ready:false,applicationMode:'routing',manifest:{application:{qtopo:true},cases:[]},generation:4};
   let layers=0,options=0,manifestRefreshes=0;
   const {showEmptyStudy,refreshLibrary}=functions(['showEmptyStudy','refreshLibrary','renderEmptyStudyMessage'],{
-    state,$,studyContextView:{clear:()=>assert.fail('already cleared')},renderStudyLoading(){},studyMap:{setOutside(){}},
+    state,$,routeCorridor:{clear(){}},studyContextView:{clear:()=>assert.fail('already cleared')},renderStudyLoading(){},studyMap:{setOutside(){}},
     document:{body:{classList:{toggle(){}}}},visibleCases:()=>state.manifest.cases,
     renderCaseOptions(){options++;},syncApplicationLayers(){layers++;},refreshManifest:async()=>{manifestRefreshes++;},syncStudyContours,
     map:{getStyle:()=>assert.fail('Do not serialize the live map style'),setStyle:()=>assert.fail('Do not replace the live basemap'),

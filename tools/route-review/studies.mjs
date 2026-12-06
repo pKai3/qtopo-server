@@ -2,7 +2,7 @@ import { reviewPath } from './urls.mjs';
 import { editDraft, draftLabel, draftRequest } from './study-draft.mjs';
 import { recordingParts } from './core.mjs';
 import { automaticStudyBounds, includeRouteInBounds, validateStudyBounds, studyBoundsSize, followStudyPoints, studyEdgeOffsets } from './study-bounds.mjs';
-import { studyElevationPlan } from './study-elevation.mjs';
+import { studyElevationPlan, mapterhornCoverageURL, mapterhornCoverageSummary } from './study-elevation.mjs';
 import {MAX_GPX_IMPORT_BYTES,GPX_IMPORT_SIZE_ERROR} from './study-gpx.mjs';
 
 // A direct account-study link is intentional. Last-used or first-study
@@ -178,6 +178,43 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     $('study-area-help').textContent=areaContext?'Drag route points or resize the proposed area, then apply. Point moves are saved after the terrain is ready; route settings and the original recording are kept.'
       :'Drag the sides or corners before downloading. The box keeps every route point and stop inside; custom bounds add no extra margin.';
   }
+  let coverageTimer,coverageAbort,coverageKey='',coverageBounds=null;
+  function renderMapterhornCoverage(bounds,{retry=false}={}) {
+    const box=$('study-mapterhorn-preview'),status=$('study-mapterhorn-coverage-status'),
+      list=$('study-mapterhorn-coverage-sources'),grid=$('study-mapterhorn-coverage-grid'),retryButton=$('study-mapterhorn-coverage-retry');
+    const key=bounds?.map(value=>value.toFixed(6)).join(',')||'';
+    if(!retry&&key===coverageKey)return;
+    coverageKey=key;coverageBounds=bounds;
+    clearTimeout(coverageTimer);coverageAbort?.abort();coverageAbort=null;
+    box.hidden=!key;retryButton.hidden=true;list.hidden=true;grid.hidden=true;list.replaceChildren();
+    if(!key)return;
+    $('study-mapterhorn-coverage-link').href=mapterhornCoverageURL(bounds);
+    status.textContent='Checking Mapterhorn source footprints…';
+    const controller=new AbortController();coverageAbort=controller;
+    coverageTimer=setTimeout(async()=>{
+      try {
+        const response=await fetch(reviewPath('/api/terrain/mapterhorn-coverage')+'?'+new URLSearchParams({bounds:key}),{signal:controller.signal});
+        if(!response.ok)throw new Error('Coverage lookup failed.');
+        const coverage=await response.json();
+        if(controller.signal.aborted)return;
+        const {sourceRows,fallback,estimate}=mapterhornCoverageSummary(coverage);
+        status.textContent=fallback+' Source footprints may overlap; they do not identify the source of each tile.';
+        grid.textContent=estimate+' Vertical accuracy is not available from the coverage map.';
+        grid.hidden=false;list.hidden=!sourceRows.length;
+        list.replaceChildren(...sourceRows.map(({id,title,detail})=>{
+          const row=document.createElement('li'),link=document.createElement('a');
+          link.href='https://mapterhorn.com/attribution/#'+encodeURIComponent(id);
+          link.target='_blank';link.rel='noopener noreferrer';link.textContent=title;
+          row.append(link,document.createTextNode(' · '+detail));return row;
+        }));
+      }catch{
+        if(controller.signal.aborted)return;
+        status.textContent='Could not check coverage. Open the coverage map or retry. You can still prepare terrain.';
+        retryButton.hidden=false;
+      }
+    },250);
+  }
+  $('study-mapterhorn-coverage-retry').onclick=()=>renderMapterhornCoverage(coverageBounds,{retry:true});
   function renderElevationPlan(bounds=selectedBounds()) {
     const source=$('study-dem-source');
     let plan=studyElevationPlan(requiredPoints().length>=2?bounds:null,elevationChoice,supportedFetchProviders);
@@ -189,6 +226,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     source.value=elevationChoice;source.disabled=busy||!plan.choices.length;
     source.title=plan.hasBounds?'Choose elevation for the selected terrain area.':'Set route bounds first by placing A and B or importing a GPX recording.';
     $('study-dem-plan').textContent=plan.message;
+    renderMapterhornCoverage(plan.id==='mapterhorn'?bounds:null);
     const links=$('study-dem-links');links.replaceChildren();links.hidden=!plan.available.length;
     const heading=document.createElement('div');heading.textContent='Horizontal source resolution · coverage unconfirmed';links.append(heading);
     const anchor=({name,url})=>{const link=document.createElement('a');link.href=url;link.textContent=name;link.target='_blank';link.rel='noopener noreferrer';return link;};
@@ -196,7 +234,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
       const row=document.createElement('div'),resolution=document.createElement('span');resolution.textContent=` · ${dataset.resolution}.`;
       row.append(anchor(dataset),resolution);
       for(const detail of dataset.links||[]) {
-        const separator=document.createElement('span');separator.textContent=' · ';row.append(separator,anchor(detail));
+        const separator=document.createElement('span');separator.textContent=' · ';row.append(separator,anchor(detail.name==='Coverage'?{...detail,url:mapterhornCoverageURL(bounds)}:detail));
       }
       links.append(row);
     }
@@ -270,6 +308,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     const selection=++selectionRevision;
     if(!active&&!preparing){if(!keepPreparation)onPreparation(null);return;}
     active=false;gpxRevision++;panel.hidden=true;preparing=!!job;
+    renderMapterhornCoverage(null);
     if(!job){pending=null;pendingArea=null;}
     if(job){
       $('study-job-list').replaceChildren();

@@ -72,6 +72,13 @@
           <p id="study-footprint" class="fine" role="status"></p></details>
           <label class="study-field">Elevation dataset<select id="study-dem-source" required disabled aria-describedby="study-dem-plan study-dem-links study-dem-grid" title="Automatic uses regional elevation where available, then Mapterhorn. Mapterhorn's underlying resolution varies by location."><option value="" disabled selected>Set route bounds first</option></select></label>
           <p id="study-dem-plan" class="fine" role="status">Set route bounds first.</p>
+          <div id="study-mapterhorn-preview" class="fine" hidden>
+            <a id="study-mapterhorn-coverage-link" target="_blank" rel="noopener noreferrer">Open coverage map ↗</a>
+            <p id="study-mapterhorn-coverage-status" role="status"></p>
+            <ul id="study-mapterhorn-coverage-sources" hidden></ul>
+            <p id="study-mapterhorn-coverage-grid" hidden></p>
+            <button id="study-mapterhorn-coverage-retry" type="button" hidden>Retry coverage</button>
+          </div>
           <details class="study-coordinates study-source-details"><summary>Source details</summary>
           <div id="study-dem-links" class="fine"></div>
           <p id="study-dem-grid" class="fine" hidden></p>
@@ -280,6 +287,21 @@
     <div class="map-shell">
       <div class="route-hud" id="route-hud">
       <div id="route-status" class="route-status" role="status" aria-live="polite" hidden><div class="route-status-copy sr-only"><span id="route-status-message"></span><small id="route-status-warning" hidden></small><div id="route-search-progress" hidden><progress id="route-search-bar" aria-label="Route search budget used" aria-describedby="route-search-detail"></progress><small id="route-search-detail"></small></div></div><button id="export-attempt" type="button" class="primary" disabled><span id="route-status-spinner" class="preparation-spinner" aria-hidden="true" hidden></span>Export route GPX</button><button id="route-status-retry" class="text-button" hidden>Retry</button></div>
+      <div id="route-corridor-controls" class="route-corridor-controls" hidden>
+        <div class="edit-actions">
+          <label title="Distance on each side of the preview route">Corridor <select id="route-corridor-width">
+            <option value="50">±50 m</option><option value="100" selected>±100 m</option><option value="150">±150 m</option>
+          </select></label>
+          <label id="route-corridor-source-control" hidden>Check with <select id="route-corridor-source">
+            <option value="auto" selected>Automatic</option><option value="direct">Direct Canadian LiDAR</option>
+          </select></label>
+          <button id="route-validate" type="button" title="Check this route against direct high-resolution elevation. Does not change the line.">Validate</button>
+          <button id="route-refine" type="button" hidden title="Find a better line around flagged slopes inside the checked corridor.">Refine</button>
+          <button id="route-refine-keep" type="button" hidden>Keep for comparison</button>
+          <button id="route-corridor-cancel" type="button" hidden>Cancel</button>
+        </div>
+        <small id="route-corridor-status" class="fine" role="status" aria-live="polite"></small>
+      </div>
       <details id="map-legend-drawer" class="map-legend-drawer" open>
         <summary>Map legend</summary>
         <div class="map-legend-content">

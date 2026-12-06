@@ -422,3 +422,8 @@ button.routing-layer-guide-info:hover { background:#e4eddf; }
 
 .route-recenter-control.maplibregl-ctrl-group button{display:grid;place-items:center;color:#285b45}
 .creating-study .route-recenter-control,.preparing-study .route-recenter-control{display:none}
+
+.route-corridor-controls { margin-block: .45rem; }
+.route-corridor-controls .edit-actions { gap: .35rem; align-items: center; flex-wrap: wrap; }
+.route-corridor-controls label { display: inline-flex; gap: .3em; align-items: center; }
+.route-corridor-controls small:not(:empty) { display: block; margin-top: .35rem; }
