@@ -140,7 +140,9 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
     onAdd() {
       container = document.createElement('div'); container.className = 'maplibregl-ctrl maplibregl-ctrl-group map-terrain-control';
       button = document.createElement('button'); button.type = 'button'; button.onclick = toggle; container.append(button); sync();
-      map.dragRotate?.enable(); map.touchPitch?.enable();
+      // Circular mouse rotation flips direction above the canvas midpoint.
+      // Keep horizontal bearing consistent without changing vertical tilt.
+      map.dragRotate?.enable({around:'center',movement:'linear'}); map.touchPitch?.enable();
       map.on('movestart', moving); map.on('moveend', stopped);
       map.on('pitch', pitched); map.on('style.load', loaded); map.on('styledata', changed);
       // A prepared style can emit style.load before this control attaches.
