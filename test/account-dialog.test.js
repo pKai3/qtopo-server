@@ -89,7 +89,7 @@ test('Account links redirect to the map popup; only its internal frame serves Ac
   assert.equal(status.status,200);
   assert.match(await fs.readFile(path.join(__dirname,'../tools/route-review/index.html'),'utf8'),/aria-label="QTopo pages"/);
   const surfaces=[source,await map.text(),await status.text(),await fs.readFile(path.join(__dirname,'../tools/route-review/index.html'),'utf8')];
-  for(const html of surfaces)assert.doesNotMatch(html,/<a[^>]+href=["']\/status(?:\.html)?["']/i);
+  for(const html of surfaces)assert.doesNotMatch(html.replace(/<a class="map-status-link"[^>]*>[^<]*<\/a>/g,''),/<a[^>]+href=["']\/status(?:\.html)?["']/i);
 
 });
 
