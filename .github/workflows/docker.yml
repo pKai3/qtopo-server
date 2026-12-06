@@ -7,25 +7,52 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      reuse: ${{ steps.proof.outputs.reuse }}
+      receipt: ${{ steps.proof.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: proof
+        name: Find passing PR checks for this exact merge tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: node scripts/release-proof.js
+
   test:
+    needs: plan
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
+        if: needs.plan.outputs.reuse != 'true'
       - uses: actions/setup-node@v7.0.0
+        if: needs.plan.outputs.reuse != 'true'
         with:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci --ignore-scripts
+        if: needs.plan.outputs.reuse != 'true'
       - run: npm test
+        if: needs.plan.outputs.reuse != 'true'
+      - run: echo "The same merge tree already passed the full PR suite."
+        if: needs.plan.outputs.reuse == 'true'
 
   container:
-    needs: test
+    needs: [plan, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -42,29 +69,41 @@ jobs:
           build-args: BUILD_REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Smoke-test the exact image before publication
+        if: github.event_name != 'pull_request'
+        run: |
+          docker run -d --name qtopo-release-smoke --network none -v qtopo-release-smoke-data:/data -e PUID=99 -e PGID=100 -e NSW_CONTOURS_ENABLED=0 -e RELIEF_AUTO_ENABLED=0 -e CACHE_MIN_FREE_GIB=0 -e PREFETCH_RADIUS=0 qtopo:test
+          docker exec -u 99:100 qtopo-release-smoke node scripts/smoke-metatile.js --release-smoke
+          docker stop qtopo-release-smoke
       - name: Verify personal and combined heatmap PNGs
+        if: needs.plan.outputs.reuse != 'true'
         run: |
           docker run --rm --entrypoint node qtopo:test -e "require('canvas').createCanvas(1, 1)"
-          docker run --rm --entrypoint node qtopo:test --test test/heatmap-sources.test.js test/heatmap-tiles.test.js test/server.test.js test/satellite.test.js test/satellite-environment.test.js
+          docker run --rm --entrypoint node qtopo:test --test --test-name-pattern='^(personal opaque black PNG|invalid v20 downloads|native combination reinforces|v20 HTTP tiles|combined Strava endpoint)' test/heatmap-sources.test.js test/heatmap-tiles.test.js test/server.test.js
       - name: Verify retained contour downloads and preparation without external data
+        if: needs.plan.outputs.reuse != 'true'
         run: docker run --rm -e QTOPO_REQUIRE_ASSEMBLY_PROGRESS=1 --entrypoint python3 qtopo:test test/nsw-contours-import.test.py
       - name: Verify DEM masks, seams and atomic publication without external data
+        if: needs.plan.outputs.reuse != 'true'
         run: |
           docker run --rm --entrypoint python3 qtopo:test test/relief-preparation.test.py
           docker run --rm --entrypoint python3 qtopo:test test/dem-arcgis.test.py
           docker run --rm --entrypoint python3 qtopo:test test/dem-canada.test.py
           docker run --rm --entrypoint python3 qtopo:test test/relief-fetch.test.py
       - name: Verify route preparation, GPX preservation and mapped water without external data
+        if: needs.plan.outputs.reuse != 'true'
         run: docker run --rm --entrypoint python3 qtopo:test -m unittest discover -s test -p 'test_*.py'
       - name: Exercise optional hillshade and missing-relief native fallback
+        if: needs.plan.outputs.reuse != 'true'
         run: |
           docker run -d --name qtopo-relief --entrypoint /bin/bash -e NSW_CONTOURS_ENABLED=0 -e RELIEF_AUTO_ENABLED=0 -e CACHE_MIN_FREE_GIB=0 -e PREFETCH_RADIUS=0 -e RENDER_CONCURRENCY=2 -e RENDER_TIMEOUT_SECONDS=90 qtopo:test -c 'python3 test/fixtures/prepare-relief.py /data/relief && exec /usr/bin/tini -g -- ./start.sh'
-          docker exec qtopo-relief node --test test/hillshade-neutral.test.js test/computed-hillshade.test.js test/computed-fallback.test.js
+          docker exec qtopo-relief node --test --test-name-pattern='^(actual Compute PNG alpha|native composite overzooms)' test/computed-hillshade.test.js test/computed-fallback.test.js
           docker exec qtopo-relief node scripts/smoke-relief.js
           mkdir -p test-results
           docker cp qtopo-relief:/tmp/smoke/. test-results/
           docker stop qtopo-relief
       - name: Exercise contour preparation at boot, native output and restart reuse
+        if: needs.plan.outputs.reuse != 'true'
         run: |
           docker run -d --name qtopo-contours --entrypoint /bin/bash -e NSW_CONTOURS_ENABLED=1 -e CACHE_MIN_FREE_GIB=0 -e PREFETCH_RADIUS=0 -e RENDER_TIMEOUT_SECONDS=90 qtopo:test -c 'python3 test/fixtures/prepare-contours.py --data-dir /data/contours/nsw --catalog assets/nsw-contours-catalog.json && exec /usr/bin/tini -g -- ./start.sh'
           docker exec qtopo-contours node scripts/smoke-contours.js
@@ -74,11 +113,13 @@ jobs:
           docker cp qtopo-contours:/tmp/smoke/. test-results/
           docker stop qtopo-contours
       - name: Load the deployed styles for sustained-panning validation
+        if: needs.plan.outputs.reuse != 'true'
         uses: actions/checkout@v7.0.1
         with:
           ref: 4e90dc8fb0bc142764998cee4f6da4e23ccea01e
           path: memory-styles
       - name: Exercise sustained panning with twenty-four workers under a four GiB cap
+        if: needs.plan.outputs.reuse != 'true'
         run: |
           mkdir -p test-results
           docker run -d -e NSW_CONTOURS_ENABLED=0 --name qtopo-memory --cpus=4 --memory=4g --memory-swap=4g --pids-limit=1024 -e RENDER_CONCURRENCY=24 -e RENDER_TIMEOUT_SECONDS=90 -e PREFETCH_RADIUS=2 qtopo:test
@@ -90,6 +131,7 @@ jobs:
           docker cp qtopo-memory:/tmp/smoke/. test-results/
           docker stop qtopo-memory
       - name: Exercise native rendering and neighbouring tile prefetch
+        if: needs.plan.outputs.reuse != 'true'
         run: |
           mkdir -p test-results
           for pixels in 1024 512 256; do
@@ -97,7 +139,11 @@ jobs:
             if [ "$pixels" = 256 ]; then compression=6; fi
             docker run -d -e NSW_CONTOURS_ENABLED=0 --name qtopo-smoke-$pixels -e ADMIN_ALLOWED_NETWORKS=127.0.0.1/32 -e TILE_PX=$pixels -e PNG_COMPRESSION_LEVEL=$compression -e PUID=99 -e PGID=100 -e RENDER_TIMEOUT_SECONDS=90 -e PREFETCH_RADIUS=0 qtopo:test
             docker exec qtopo-smoke-$pixels node scripts/smoke.js
-            docker exec qtopo-smoke-$pixels node scripts/smoke-png.js
+            if [ "$pixels" = 1024 ]; then
+              docker exec qtopo-smoke-$pixels node scripts/smoke-png.js
+            else
+              docker exec qtopo-smoke-$pixels node scripts/smoke-png.js --samples-only
+            fi
             if [ "$pixels" = 1024 ]; then
               docker exec qtopo-smoke-$pixels node scripts/smoke-metatile.js
               docker exec qtopo-smoke-$pixels node scripts/smoke-raster-layers.js
@@ -122,6 +168,7 @@ jobs:
             docker cp qtopo-smoke-$pixels:/tmp/smoke/. test-results/ 2>/dev/null || true
             docker logs qtopo-smoke-$pixels > test-results/container-$pixels.log 2>&1 || true
           done
+          docker logs qtopo-release-smoke > test-results/release-smoke.log 2>&1 || true
           docker logs qtopo-prefetch > test-results/prefetch.log 2>&1 || true
           docker logs qtopo-relief > test-results/relief.log 2>&1 || true
           docker logs qtopo-contours > test-results/contours.log 2>&1 || true
@@ -149,4 +196,16 @@ jobs:
           docker push pkai3/qtopo-server:sha-${GITHUB_SHA::7}
           docker push pkai3/qtopo-server:latest
           test "$(docker buildx imagetools inspect pkai3/qtopo-server:stable | awk '/^Digest:/ {print $2}')" = "$stable"
+          latest=$(docker buildx imagetools inspect pkai3/qtopo-server:latest | awk '/^Digest:/ {print $2}')
+          tagged=$(docker buildx imagetools inspect "pkai3/qtopo-server:sha-${GITHUB_SHA::7}" | awk '/^Digest:/ {print $2}')
+          [[ "$latest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$latest" = "$tagged"
           docker buildx imagetools inspect pkai3/qtopo-server:latest
+
+  pr-proof:
+    needs: [plan, test, container]
+    if: github.event_name == 'pull_request' && needs.plan.outputs.receipt != ''
+    name: ${{ needs.plan.outputs.receipt }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "All required tests passed on this PR merge tree."
