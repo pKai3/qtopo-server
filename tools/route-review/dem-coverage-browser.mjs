@@ -72,8 +72,9 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     if(!enabled){controller?.abort();clearTimeout(timer);retry.hidden=true;return;}
     const b=map.getBounds(),viewport=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];
     const visibleWindows=coverageViewportWindows(viewport,provider);
-    const overview=['qld','nsw'].includes(next)&&visibleWindows.some(b=>b[2]-b[0]>4||b[3]-b[1]>4);
-    // Draw one cached, generalized statewide layer instead of issuing many
+    const overviewSpan=next==='canada-hrdem'?8:['qld','nsw'].includes(next)?4:Infinity;
+    const overview=visibleWindows.some(b=>b[2]-b[0]>overviewSpan||b[3]-b[1]>overviewSpan);
+    // Draw one cached, generalized regional layer instead of issuing many
     // detailed footprint requests for the visible tiles at statewide zooms.
     const windows=overview?[provider.bounds]:visibleWindows;
     sourceLink.href=next==='mapterhorn'?mapterhornCoverageURL(windows[0]):provider.url;
@@ -103,11 +104,12 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
         if(signal.aborted)return;
         data={type:'FeatureCollection',features:results.flatMap(result=>result.map?.features||[])};
         updateDisplay();setLegend(coverageLegendRows(results));
-        status.textContent=!data.features.length?'No published footprints in this view.':overview?'Statewide survey footprints. Zoom in for detail.':results.some(result=>result.coarseFootprint)?'Approximate catalogue extent.':'Published source footprints.';
+        status.textContent=!data.features.length?'No published footprints in this view.':overview?(results.some(result=>result.stale)?'Showing cached survey footprints.':'Survey footprint overview. Zoom in for detail.'):results.some(result=>result.coarseFootprint)?'Approximate catalogue extent.':'Published source footprints.';
       }catch(error){
         if(signal.aborted)return;
-        data=empty();updateDisplay();setLegend([]);
-        status.textContent=/zoom in|reduce the study area/i.test(error.message)?'Zoom in to see coverage.':'Coverage unavailable. Try again or open the provider map.';
+        // A failed detail request should not erase the last successful view.
+        status.textContent=data.features.length?'Coverage refresh failed. Showing the previous view.':
+          /zoom in|reduce the study area/i.test(error.message)?'Zoom in to see coverage.':'Coverage unavailable. Try again or open the provider map.';
         retry.hidden=false;
       }
     },200);

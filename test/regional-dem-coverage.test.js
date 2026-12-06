@@ -85,3 +85,24 @@ test('statewide coverage pages through catalogues and reuses one overview across
     assert.deepEqual(offsets,[0,160]);
   }
 });
+
+test('Canadian wide-view uses the official extent and respects a throttled detail service',async()=>{
+  const bounds=[-130,45,-110,55],calls=[];
+  const coverage=createRegionalDemCoverage({fetchImpl:async url=>{
+    const parsed=new URL(url);calls.push(parsed.pathname);
+    if(parsed.pathname.endsWith('/5/query'))return new Response(null,{status:429,headers:{'Retry-After':'60'}});
+    assert.match(parsed.pathname,/\/4\/query$/);
+    assert.match(parsed.searchParams.get('where'),/ftp_dtm1 IS NOT NULL/);
+    return Response.json({features:[
+      {properties:{ftp_dtm1:'/root/2m/terrain/'},geometry:square(-125,49,-124,50)},
+      {properties:{ftp_dsm1:'/root/1m/surface/'},geometry:square(-125,49,-124,50)},
+    ]});
+  }});
+  const overview=await coverage('canada-hrdem',bounds,{overview:true});
+  assert.equal(overview.overview,true);assert.equal(overview.map.features.length,1);
+  assert.deepEqual(overview.sources.map(r=>r.resolutionMetres),[2]);
+  await assert.rejects(coverage('canada-hrdem',[-125,49,-124,50]),/unavailable/);
+  await assert.rejects(coverage('canada-hrdem',[-124,49,-123,50]),/slow down/);
+  assert.equal(await coverage('canada-hrdem',[-125,49,-112,53],{overview:true}),overview);
+  assert.equal(calls.length,2);
+});
