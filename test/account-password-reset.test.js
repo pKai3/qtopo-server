@@ -190,6 +190,8 @@ test('administrator verifies an address using their password and session, then c
   assert.equal((await request('owner-recovery-verify?token='+sent[0].token)).status,405);
   const proof={token:sent[0].token};
   assert.equal((await request('owner-recovery-verify',proof,{session:member})).status,403);
+  assert.equal((await request('owner-recovery-verify',proof)).status,401);
+  assert.equal((await request('owner-recovery-verify',proof,{session:admin,source:'https://mail.example.test'})).status,403);
   assert.equal((await request('owner-recovery-verify',proof,{session:admin})).status,200);
   assert.equal((await request('owner-recovery-verify',proof,{session:admin})).status,400);
   assert.deepEqual(await request('owner-recovery-email',null,{session:admin}).then(r=>r.json()),{email,enabled:true});

@@ -58,26 +58,40 @@ const forgotPanel=document.querySelector('#forgot-password'),resetPanel=document
 const fragment=new URLSearchParams(location.hash.slice(1));
 const invite=fragment.get('invite'),verify=fragment.get('verify'),reset=fragment.get('reset'),recovery=fragment.get('recovery');
 const ownerRecovery=document.querySelector('#owner-recovery-email'),ownerEmailStatus=document.querySelector('#owner-recovery-status');
-const ownerConfirm=ownerRecovery.querySelector('[data-action="owner-recovery-verify"]');
 const ownerRequest=ownerRecovery.querySelector('[data-action="owner-recovery-email"]');
 let recoveryReadEpoch=0;
 async function refreshOwnerRecovery(admin){
   const turn=++recoveryReadEpoch;
   ownerRecovery.hidden=!admin;
   ownerRequest.hidden=true;
-  ownerConfirm.hidden=!admin||!recoveryToken;
   if(!admin){ownerEmailStatus.textContent='';return;}
-  if(recoveryToken)ownerRecovery.open=true;
+  const token=recoveryToken;
+  let verificationError='';
+  if(token){
+    recoveryToken=null;
+    ownerRecovery.open=true;
+    ownerEmailStatus.textContent='Verifying your recovery email…';
+    try{
+      // A link only sends the authenticated same-origin POST after the
+      // account page has confirmed the administrator session.
+      const response=await fetch('/api/account/owner-recovery-verify',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+      const data=await response.json();
+      if(turn!==recoveryReadEpoch)return;
+      if(!response.ok)throw new Error(data.error||'Could not verify this recovery email.');
+      message('Recovery email verified. You can now reset the administrator password by email.');
+    }catch(error){verificationError=error.message||'Could not verify this recovery email.';}
+  }
+  if(turn!==recoveryReadEpoch)return;
   try{
     const response=await fetch('/api/account/owner-recovery-email',{cache:'no-store'});
-    if(turn!==recoveryReadEpoch)return;
     if(!response.ok)throw new Error('Could not load recovery email settings.');
     const data=await response.json();
     if(turn!==recoveryReadEpoch)return;
-    ownerEmailStatus.textContent=data.email?'Verified: '+data.email:
-      data.enabled?'No verified recovery email yet.':'Email recovery is unavailable until mail is configured.';
-    ownerRequest.hidden=!data.enabled||!!recoveryToken;
-  }catch(error){if(turn===recoveryReadEpoch)ownerEmailStatus.textContent=error.message;}
+    ownerEmailStatus.textContent=verificationError||(data.email?'Verified: '+data.email:
+      data.enabled?'No verified recovery email yet.':'Email recovery is unavailable until mail is configured.');
+    ownerRequest.hidden=!data.enabled;
+  }catch(error){if(turn===recoveryReadEpoch)ownerEmailStatus.textContent=verificationError||error.message;}
 }
 const linkToken=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{43}$/.test(value)?value:null;
 let verificationToken=linkToken(verify),resetToken=linkToken(reset),recoveryToken=linkToken(recovery),registrationEnabled=false,passwordResetEnabled=false;
@@ -159,7 +173,6 @@ for(const form of document.querySelectorAll('[data-action]')){
         delete body.confirmPassword;
         body.token=action==='reset-password'?resetToken:verificationToken;
       }
-      if(action==='owner-recovery-verify')body.token=recoveryToken;
       const res=await fetch('/api/account/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       const data=await res.json();
       if(!res.ok)throw new Error(data.error||'Could not complete the request.');
@@ -169,11 +182,10 @@ for(const form of document.querySelectorAll('[data-action]')){
       else {
         form.reset();
         if(action==='verify-registration')verificationToken=null;
-        if(action==='owner-recovery-verify')recoveryToken=null;
         if(action==='reset-password'){resetToken=null;verificationToken=null;}
         update(data.username,data.admin);
-        if(action!=='password'&&action!=='owner-recovery-verify')notifyParent('session');
-        message(action==='owner-recovery-verify'?'Recovery email verified. You can now reset the administrator password by email.':action==='password'?'Password changed. Other devices were signed out.':action==='verify-registration'?'Email verified. Your account is ready.':
+        if(action!=='password')notifyParent('session');
+        message(action==='password'?'Password changed. Other devices were signed out.':action==='verify-registration'?'Email verified. Your account is ready.':
           action==='reset-password'?'Password reset. You can sign in to that account with the new password.':'Signed in.');
       }
     }catch(err){message(err.message||'Could not connect to QTopo.',true);}
@@ -183,11 +195,6 @@ for(const form of document.querySelectorAll('[data-action]')){
     }
   });
 }
-document.querySelector('#owner-recovery-cancel').addEventListener('click',()=>{
-  recoveryToken=null;
-  message('');
-  void refreshOwnerRecovery(!ownerRecovery.hidden);
-});
 document.querySelector('#sign-out').addEventListener('click',async event=>{
   const button=event.currentTarget;button.disabled=true;
   try{
@@ -202,9 +209,9 @@ try{
   else {
     registrationEnabled=data.registrationEnabled===true;
     passwordResetEnabled=data.passwordResetEnabled===true;
-    update(data.username,data.admin);
     const invalid=fragment.has('recovery')&&!recoveryToken?'recovery':fragment.has('reset')&&!resetToken?'reset':fragment.has('verify')&&!verificationToken?'verification':'';
     message(invalid?'This '+invalid+' link is invalid. Request a new link from Account.':
       recoveryToken&&data.admin!==true?'Sign in as the administrator to verify this recovery email.':'',!!invalid);
+    update(data.username,data.admin);
   }
 }catch{message('Account service unavailable.',true);}
