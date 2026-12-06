@@ -16,7 +16,7 @@ export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={
   sync(value);return {set:sync};
 }
 
-export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Study DEM'}],study=false,heatmapOnly=false,collapseHeatmap=!heatmapOnly}={}) {
+export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Study DEM'}],study=false,heatmapOnly=false}={}) {
   const doc=element.ownerDocument;let settings=overlaySettings(value),hillshadeIncluded=false,sources=[],imagerySources=satelliteSources,acquisitionInfo=null,acquisitionRecipe='',refreshingLayers=false;
   const displaySettings=()=>!study&&!heatmapOnly&&settings.hillshade==='compute'?{...settings,hillshade:'mapterhorn'}:settings;
   const node=(tag,className,text)=>{const el=doc.createElement(tag);if(className)el.className=className;if(text)el.textContent=text;return el;};
@@ -90,7 +90,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   syncShadeModes();
   const shadeOpacity=opacity('Hillshade opacity','hillshadeOpacity');
   const shadeCopy=copyURL('hillshade','Copy hillshade overlay URL');shadeTitle.append(shadeCopy.row);
-  const heatLabel=node(collapseHeatmap?'summary':'div','overlay-heading','Strava heatmap');
+  const heatLabel=node('div','overlay-heading','Strava heatmap');
   const heatOptions=node('div','heatmap-options');
   const sourceLabel=node('label','heatmap-source','Map source'),source=node('select');source.setAttribute('aria-label','Map Strava source');sourceLabel.append(source);
   source.onchange=()=>{const selected=sources.find(s=>s.id===source.value);if(!selected)return;settings.heatmapSource=selected.id;settings.heatmapRevision=selected.revision||'';changed();};
@@ -108,14 +108,11 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   const colors=node('div');
   const palette=attachHeatmapPalette(colors,{value:settings.heatmapColor,onChange:color=>{settings.heatmapColor=color;changed();}});
   const heatOpacity=opacity('Strava opacity','heatmapOpacity');
-  const heatCopy=copyURL('strava','Copy Strava overlay URL');if(!collapseHeatmap)heatLabel.append(heatCopy.row);
+  const heatCopy=copyURL('strava','Copy Strava overlay URL');heatLabel.append(heatCopy.row);
   const heatView=segments('Strava display',[{id:'original',label:'Original'},{id:'processed',label:'Processed'}],'heatmapView');
   const heatStatus=node('small','overlay-subtitle');heatStatus.setAttribute('role','status');
   heatOptions.append(sourceLabel,activity);if(study)heatOptions.append(heatView,heatStatus);heatOptions.append(colors,heatOpacity.row);
-  let heatControls=[heatLabel,groups,heatOptions];
-  if(collapseHeatmap){
-    const disclosure=node('details','heatmap-disclosure');disclosure.append(heatLabel,heatCopy.row,groups,heatOptions);heatControls=[disclosure];
-  }
+  const heatControls=[heatLabel,groups,heatOptions];
   const shadeNote=node('small','overlay-subtitle');
   element.replaceChildren(...(heatmapOnly?heatControls:[satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,sceneKey,shadeTitle,shade,shadeOpacity.row,shadeNote,...heatControls]));
   function syncRefresh(){const pending=refreshingLayers||!!imagerySources.find(source=>source.id==='copernicus')?.pending;refreshLayers.disabled=pending;refreshLayers.setAttribute('aria-busy',String(pending));}

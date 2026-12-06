@@ -87,6 +87,3 @@
 .backroad-context-message:empty {display:none}
 .backroad-popup {color:#26392f;overflow-wrap:anywhere}
 .backroad-popup p {margin:5px 0}
-
-.heatmap-disclosure > summary { cursor:pointer;margin-block:4px 7px; }
-.heatmap-disclosure[open] > .overlay-segments { margin-bottom:6px; }

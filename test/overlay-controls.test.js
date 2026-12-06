@@ -294,3 +294,20 @@ test('Strava palettes are full swatches with accessible names and a selected sta
   assert.deepEqual(changes,['gray']);
   assert.equal(f.root.children.filter(b=>b.attributes['aria-pressed']==='true').length,1);
 });
+
+
+test('Strava uses a plain heading with its copy action inline in Map and Routing',async()=>{
+  const {attachOverlayControls,attachHeatmapControls}=await import('../public/overlay-controls.mjs');
+  for(const [attach,study] of [[attachOverlayControls,false],[attachOverlayControls,true],[attachHeatmapControls,true]]){
+    const f=documentFixture(),control=attach(f.root,{study});
+    const heading=f.find(node=>node.textContent==='Strava heatmap');
+    assert.equal(heading.tagName,'div');
+    assert.ok(f.root.children.includes(heading),'not inside a disclosure menu');
+    const copy=heading.children.find(node=>node.className==='overlay-copy');
+    assert.equal(copy.hidden,true,'no link to copy while heatmap is off');
+    control.set({heatmap:true,heatmapView:'original'});
+    assert.equal(copy.hidden,false);
+    assert.ok(copy.children.some(node=>node.title==='Copy Strava overlay URL'));
+    assert.ok(f.root.children.some(node=>node.attributes['aria-label']==='Strava activity group'));
+  }
+});
