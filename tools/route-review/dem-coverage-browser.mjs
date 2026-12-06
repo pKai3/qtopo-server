@@ -1,0 +1,120 @@
+import {coverageColor, coveragePaint, mapterhornCoverageURL, studyCoverageLayers} from './study-elevation.mjs';
+import {reviewPath} from './urls.mjs';
+
+const OVERLAY='dem-coverage-browser';
+const MAX_LATITUDE=85.051128;
+const VIEW_PROVIDERS=studyCoverageLayers([-180,-85,180,85],'mapterhorn');
+const empty=()=>({type:'FeatureCollection',features:[]});
+const roundOut=(value,fn)=>fn(value*1e5)/1e5;
+const intersects=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
+
+export function coverageViewportWindows(bounds,provider) {
+  const [w,s,e,n]=bounds;
+  if(!bounds.every(Number.isFinite)||w>=e||s>=n)return [];
+  const south=Math.max(-MAX_LATITUDE,roundOut(s,Math.floor)),north=Math.min(MAX_LATITUDE,roundOut(n,Math.ceil));
+  if(north<=south)return [];
+  const width=e-w,west=((w+180)%360+360)%360-180;
+  const ranges=width>=360?[[-180,180]]:west+width<=180?[[west,west+width]]:[[west,180],[-180,west+width-360]];
+  return ranges.map(([left,right])=>[Math.max(-180,roundOut(left,Math.floor)),south,Math.min(180,roundOut(right,Math.ceil)),north])
+    .filter(b=>b[0]<b[2]&&intersects(b,provider.bounds))
+    .map(b=>b.map((value,index)=>provider.id==='mapterhorn'?value:index<2?Math.max(value,provider.bounds[index]):Math.min(value,provider.bounds[index])));
+}
+
+export function coverageLegendRows(results) {
+  const rows=new Map();
+  for(const {sources=[]} of results)for(const row of sources)
+    if(!rows.has(row.id))rows.set(row.id,row);
+  return [...rows.values()].sort((a,b)=>(a.resolutionMetres??Infinity)-(b.resolutionMetres??Infinity)||a.id.localeCompare(b.id));
+}
+
+export function attachDEMCoverageBrowser(map,{container,providerSelect,status,legend,sourceLink,retry,isSuspended=()=>false,fetchImpl=fetch}) {
+  const doc=container.ownerDocument;
+  for(const provider of VIEW_PROVIDERS){
+    const option=doc.createElement('option');option.value=provider.id;
+    option.textContent=provider.id==='canada-hrdem'?'Canada HRDEM':provider.label;
+    providerSelect.append(option);
+  }
+  let selected='',lastKey='',timer,controller,data=empty(),disposed=false;
+  const updateDisplay=()=>{
+    const source=map.getSource(OVERLAY);
+    if(source){source.setData(data);return;}
+    if(!data.features.length||!map.getStyle())return;
+    const before=map.getLayersOrder().find(id=>id==='boundary'||id==='study-bounds-halo'||map.getLayer(id)?.type==='symbol');
+    map.addSource(OVERLAY,{type:'geojson',data});
+    const color=coveragePaint();
+    map.addLayer({id:OVERLAY+'-fill',type:'fill',source:OVERLAY,paint:{'fill-color':color,'fill-opacity':.28}},before);
+    map.addLayer({id:OVERLAY+'-outline',type:'line',source:OVERLAY,paint:{'line-color':color,'line-width':1,'line-opacity':.8}},before);
+  };
+  function setLegend(rows){
+    legend.hidden=!rows.length;
+    legend.replaceChildren(...rows.map(row=>{
+      const item=doc.createElement('li'),swatch=doc.createElement('span');
+      swatch.className='study-coverage-swatch';
+      swatch.style.setProperty('--coverage-color',coverageColor(row.resolutionMetres));
+      swatch.setAttribute('aria-hidden','true');
+      const name=row.id==='glo30'?'Copernicus GLO-30':row.name;
+      const detail=row.id==='glo30'?'':Number.isFinite(row.resolutionMetres)?` · ${row.resolutionMetres} m grid`:'';
+      item.append(swatch,doc.createTextNode(name+detail));
+      return item;
+    }));
+  }
+  function sync({force=false}={}) {
+    if(disposed)return;
+    const provider=VIEW_PROVIDERS.find(item=>item.id===providerSelect.value);
+    const next=provider?.id||'';
+    if(next!==selected||!next||isSuspended()){
+      selected=next;lastKey='';data=empty();updateDisplay();setLegend([]);
+      status.textContent='';
+    }
+    const enabled=!!next&&!isSuspended();
+    status.hidden=sourceLink.hidden=!enabled;
+    container.classList.toggle('showing-dem-coverage',enabled);
+    if(!enabled){controller?.abort();clearTimeout(timer);retry.hidden=true;return;}
+    const b=map.getBounds(),viewport=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];
+    const windows=coverageViewportWindows(viewport,provider);
+    sourceLink.href=next==='mapterhorn'?mapterhornCoverageURL(windows[0]):provider.url;
+    const key=JSON.stringify([next,windows]);
+    if(!force&&key===lastKey)return;
+    lastKey=key;
+    controller?.abort();clearTimeout(timer);
+    retry.hidden=true;
+    if(!windows.length){
+      data=empty();updateDisplay();setLegend([]);
+      status.textContent='This provider does not cover the area in view.';
+      return;
+    }
+    status.textContent='Checking coverage…';
+    controller=new AbortController();
+    const {signal}=controller;
+    timer=setTimeout(async()=>{
+      try{
+        const results=await Promise.all(windows.map(async bounds=>{
+          const isMapterhorn=next==='mapterhorn';
+          const query=new URLSearchParams({bounds:bounds.join(','),...(isMapterhorn?{map:'1'}:{provider:next})});
+          const path=isMapterhorn?'mapterhorn-coverage':'regional-coverage';
+          const response=await fetchImpl(reviewPath('/api/terrain/'+path)+'?'+query,{signal});
+          if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.error||'Coverage lookup failed.');}
+          return response.json();
+        }));
+        if(signal.aborted)return;
+        data={type:'FeatureCollection',features:results.flatMap(result=>result.map?.features||[])};
+        updateDisplay();setLegend(coverageLegendRows(results));
+        status.textContent=!data.features.length?'No published footprints in this view.':results.some(result=>result.coarseFootprint)?'Approximate catalogue extent.':'Published source footprints.';
+      }catch(error){
+        if(signal.aborted)return;
+        data=empty();updateDisplay();setLegend([]);
+        status.textContent=/zoom in|reduce the study area/i.test(error.message)?'Zoom in to see coverage.':'Coverage unavailable. Try again or open the provider map.';
+        retry.hidden=false;
+      }
+    },200);
+  }
+  const move=()=>sync(),restyle=()=>updateDisplay(),retryLookup=()=>sync({force:true});
+  const dispose=()=>{
+    disposed=true;controller?.abort();clearTimeout(timer);
+    providerSelect.removeEventListener('change',move);retry.removeEventListener('click',retryLookup);
+    map.off('moveend',move);map.off('resize',move);map.off('style.load',restyle);map.off('remove',dispose);
+  };
+  providerSelect.addEventListener('change',move);retry.addEventListener('click',retryLookup);
+  map.on('moveend',move);map.on('resize',move);map.on('style.load',restyle);map.on('remove',dispose);
+  return {sync};
+}

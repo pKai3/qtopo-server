@@ -2,7 +2,7 @@ import { reviewPath } from './urls.mjs';
 import { editDraft, draftLabel, draftRequest } from './study-draft.mjs';
 import { recordingParts } from './core.mjs';
 import { automaticStudyBounds, includeRouteInBounds, validateStudyBounds, studyBoundsSize, followStudyPoints, studyEdgeOffsets } from './study-bounds.mjs';
-import { studyElevationPlan, mapterhornCoverageURL, mapterhornCoverageSummary, studyCoverageLayers, coverageColor } from './study-elevation.mjs';
+import { studyElevationPlan, mapterhornCoverageURL, mapterhornCoverageSummary, studyCoverageLayers, coverageColor, regionalRoutingCoverage } from './study-elevation.mjs';
 import {MAX_GPX_IMPORT_BYTES,GPX_IMPORT_SIZE_ERROR} from './study-gpx.mjs';
 
 // A direct account-study link is intentional. Last-used or first-study
@@ -177,13 +177,60 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
   }
   function renderBounds() {
     const bounds=selectedBounds(),plan=renderElevationPlan(bounds),spacing=estimatedStudySpacing(plan.id,nativeSpacing,nativeSource),size=studyBoundsSize(bounds,spacing||1);
-    $('create-study').disabled=busy||!enabled||boundsInputError||!$('study-dem-source').value||requiredPoints().length<2;
+    $('create-study').disabled=busy||!enabled||boundsInputError||!$('study-dem-source').value||requiredPoints().length<2||preflightBlocked||preflightPending;
     $('study-bounds-mode').value=boundsMode;$('study-bounds-mode').disabled=busy;$('study-margin').disabled=boundsMode==='custom'||busy;
     $('study-reset-bounds').disabled=!bounds||busy;$('study-fit-bounds').disabled=!bounds;
     for(const [i,key]of ['west','south','east','north'].entries()){$(`study-bounds-${key}`).value=bounds?bounds[i].toFixed(6):'';$(`study-bounds-${key}`).disabled=!bounds||busy;}
     $('study-footprint').textContent=size?`${(size.width/1000).toFixed(2)} × ${(size.height/1000).toFixed(2)} km · ${(size.area/1e6).toFixed(2)} km². ${spacing?`Approximately ${(size.rawBytes/1024**2).toFixed(1)} MiB of uncompressed elevation at ${size.spacing} m spacing; download size varies.`:'Terrain spacing and download size will be checked during preparation.'}`:'';
     $('study-area-help').textContent=areaContext?'Drag route points or resize the proposed area, then apply. Point moves are saved after the terrain is ready; route settings and the original recording are kept.'
       :'Drag the sides or corners before downloading. The box keeps every route point and stop inside; custom bounds add no extra margin.';
+  }
+  let preflightKey='',preflightTimer,preflightAbort,preflightBlocked=false,preflightPending=false;
+  function renderRoutingCoverage(bounds,plan) {
+    const provider=active&&elevationChoice==='auto'&&['qld','nsw'].includes(plan?.id)?plan.id:null;
+    const bbox=bounds?.map(n=>n.toFixed(7)).join(',');
+    const route=provider&&bbox?requiredPoints():[];
+    const sampleCount=Math.min(64,route.length);
+    const anchors=Array.from({length:sampleCount},(_,i)=>route[Math.round(i*(route.length-1)/Math.max(1,sampleCount-1))]);
+    const recording=isRecording()||!!areaContext?.parts?.length;
+    const key=anchors.length>=2?JSON.stringify([provider,bbox,recording,anchors]):'';
+    if(key===preflightKey)return;
+    preflightKey=key;preflightBlocked=false;preflightPending=!!key;
+    clearTimeout(preflightTimer);preflightAbort?.abort();preflightAbort=null;
+    const status=$('study-routing-coverage');status.hidden=!key;status.classList?.toggle('warning',false);
+    if(!key)return;
+    status.textContent='Checking route points against published DEM coverage…';
+    const controller=new AbortController();preflightAbort=controller;
+    const lookup=async id=>{
+      const response=await fetch(reviewPath('/api/terrain/regional-coverage')+'?'+new URLSearchParams({bounds:bbox,provider:id}),{signal:controller.signal});
+      if(!response.ok)throw new Error('Coverage unavailable');
+      return response.json();
+    };
+    preflightTimer=setTimeout(async()=>{
+      try{
+        let id=provider,singleSurvey=id==='qld';
+        let data=await lookup(singleSurvey?'qld-routing':id);
+        if(singleSurvey&&data.candidateCount===0&&plan.available.some(dataset=>dataset.id==='nsw')){
+          id='nsw';singleSurvey=false;data=await lookup(id);
+        }
+        if(controller.signal.aborted)return;
+        const shapes=singleSurvey?data.footprints:data.map?.features.map(feature=>feature.geometry.coordinates);
+        if(!Array.isArray(shapes))throw new Error('Coverage unavailable');
+        // An intersecting record can be unplugged from its pixels or touch just
+        // the edge of the requested extent. Only a confirmed empty catalogue
+        // is a hard stop; a boundary warning never claims pixel-level certainty.
+        const result=singleSurvey&&data.candidateCount>0&&!shapes.length?
+          {blocked:false,warning:true,message:'No usable Queensland 1 m footprint within the terrain area. Try Mapterhorn.'}:
+          regionalRoutingCoverage(shapes,anchors,{recording,singleSurvey});
+        preflightBlocked=result.blocked;
+        status.classList?.toggle('warning',!!(result.blocked||result.warning));
+        status.textContent=result.message;
+      }catch{
+        if(!controller.signal.aborted)status.textContent='Could not check published coverage. Preparation can still check the DEM.';
+      }finally{
+        if(!controller.signal.aborted){preflightPending=false;$('create-study').disabled=busy||!enabled||boundsInputError||preflightBlocked||(!isRecording()&&!areaContext&&!coordinateInputsValid());}
+      }
+    },250);
   }
   let coverageTimer,coverageAbort,coverageKey='',coverageBounds=null,coverageProvider=null,coverageLayerKey='',coverageMap=null;
   const coverageVisibility=$('study-coverage-visible'),coveragePicker=$('study-coverage-layer');
@@ -285,6 +332,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     source.title=plan.hasBounds?'Choose elevation for the selected terrain area.':'Set route bounds first by placing A and B or importing a GPX recording.';
     $('study-dem-plan').textContent=plan.message;
     renderTerrainCoverage(bounds,plan.id);
+    renderRoutingCoverage(bounds,plan);
     const links=$('study-dem-links');links.replaceChildren();links.hidden=!plan.available.length;
     const heading=document.createElement('div');heading.textContent='Horizontal source resolution · coverage unconfirmed';links.append(heading);
     const anchor=({name,url})=>{const link=document.createElement('a');link.href=url;link.textContent=name;link.target='_blank';link.rel='noopener noreferrer';return link;};
@@ -302,7 +350,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
   }
   function changeBounds(bounds,{preview=false}={}) {
     if(!active||busy)return;
-    try{customBounds=validateStudyBounds(bounds,requiredPoints());if(areaContext)areaOffsets=studyEdgeOffsets(customBounds,requiredPoints());boundsMode='custom';boundsInputError=false;setError('');renderBounds();$('create-study').disabled=busy||!enabled||!$('study-dem-source').value||requiredPoints().length<2;if(!preview)emitDraft();}
+    try{customBounds=validateStudyBounds(bounds,requiredPoints());if(areaContext)areaOffsets=studyEdgeOffsets(customBounds,requiredPoints());boundsMode='custom';boundsInputError=false;setError('');renderBounds();$('create-study').disabled=busy||!enabled||!$('study-dem-source').value||requiredPoints().length<2||preflightBlocked||preflightPending;if(!preview)emitDraft();}
     catch(error){boundsInputError=true;renderElevationPlan(null);$('create-study').disabled=true;setError(error.message);}
   }
   function moveAreaPoint(kind,id,point) {
@@ -332,7 +380,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     $('study-gpx').required=recording&&!failedRecording&&!areaContext;$('study-gpx-upload').hidden=failedRecording;
     $('study-recording-kept').hidden=!failedRecording;$('study-recording-kept').textContent=`Original recording retained · ${gpxPoints.length.toLocaleString()} points. Only the terrain area will change.`;
     renderBounds();
-    $('create-study').disabled=busy||!enabled||boundsInputError||!$('study-dem-source').value||requiredPoints().length<2;
+    $('create-study').disabled=busy||!enabled||boundsInputError||!$('study-dem-source').value||requiredPoints().length<2||preflightBlocked||preflightPending;
     $('undo-study-point').disabled=!history.length;
     $('study-pick-help').textContent=pickIndex!==null?`Click to replace ${draftLabel(pickIndex,points.length)}.`
       :points.length===0?'Click the map for start A.':points.length===1?'Now click an end B.':'Drag points to adjust; click to extend the route.';
@@ -367,6 +415,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     if(!active&&!preparing){if(!keepPreparation)onPreparation(null);return;}
     active=false;gpxRevision++;panel.hidden=true;preparing=!!job;
     renderTerrainCoverage(null,null);
+    renderRoutingCoverage(null,null);
     if(!job){pending=null;pendingArea=null;}
     if(job){
       $('study-job-list').replaceChildren();
@@ -701,7 +750,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     finally{busy=false;renderDraft();}
   };
   $('study-form').onsubmit=async event=>{
-    event.preventDefault();if(busy||!enabled||boundsInputError)return;
+    event.preventDefault();if(busy||!enabled||boundsInputError||preflightBlocked)return;
     if(!['auto','mapterhorn'].includes($('study-dem-source').value)){setError('Choose an elevation dataset.');$('study-dem-source').focus();return;}
     if(!isRecording()&&!areaContext&&!coordinateInputsValid()){setError('Enter valid start and end coordinates before creating the study.');$('create-study').disabled=true;return;}
     busy=true;setError('');renderDraft();

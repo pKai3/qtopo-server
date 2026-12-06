@@ -433,3 +433,8 @@ button.routing-layer-guide-info:hover { background:#e4eddf; }
 #route-corridor-status:empty { display:none; }
 
 .study-coverage-swatch { display:inline-block; width:.8em; height:.8em; margin-inline-end:.35em; border-radius:2px; background:var(--coverage-color,#8a8893); }
+
+.dem-coverage-browser { margin:12px 0; }
+.dem-coverage-browser p { margin:6px 0; }
+.dem-coverage-browser ul { margin:6px 0; padding:0; list-style:none; }
+.dem-coverage-browser a { font-size:12px; }

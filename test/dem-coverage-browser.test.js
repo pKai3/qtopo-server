@@ -1,0 +1,52 @@
+const assert=require('node:assert/strict');
+const test=require('node:test');
+
+test('DEM coverage viewport clips local feeds and splits dateline views',async()=>{
+  const {coverageViewportWindows,coverageLegendRows}=await import('../tools/route-review/dem-coverage-browser.mjs');
+  const global={id:'mapterhorn',bounds:[-180,-85,180,85]};
+  assert.deepEqual(coverageViewportWindows([170,-40,190,-30],global),[[170,-40,180,-30],[-180,-40,-170,-30]]);
+  assert.deepEqual(coverageViewportWindows([-186,-91,-175,-80],global),[[174,-85.051128,180,-80],[-180,-85.051128,-175,-80]]);
+  const qld={id:'qld',bounds:[130,-32,164,-8]};
+  assert.deepEqual(coverageViewportWindows([120,-35,150,-20],qld),[[130,-32,150,-20]]);
+  assert.deepEqual(coverageViewportWindows([-137,48,-123,59],qld),[]);
+  const fine={id:'hrdem',resolutionMetres:2},base={id:'glo30',resolutionMetres:30};
+  assert.deepEqual(coverageLegendRows([{sources:[base,fine]},{sources:[fine]}]),[fine,base]);
+});
+
+test('coverage browser is opt-in, follows the map and pauses in the terrain editor',async()=>{
+  const {attachDEMCoverageBrowser}=await import('../tools/route-review/dem-coverage-browser.mjs');
+  const node=()=>({
+    children:[],value:'',style:{setProperty(){}},classList:{toggle(){}},hidden:true,
+    events:{},addEventListener(key,fn){this.events[key]=fn;},removeEventListener(key){delete this.events[key];},
+    append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},setAttribute(){},
+  });
+  const doc={createElement:node,createTextNode:text=>text},container={...node(),ownerDocument:doc},
+    providerSelect=node(),status=node(),legend=node(),sourceLink=node(),retry=node();
+  let viewport=[151,-28,152,-27],source,suspended=false;
+  const events={},layers=[],calls=[];
+  const map={
+    on(name,fn){events[name]=fn;},off(name){delete events[name];},getSource:()=>source,
+    getStyle:()=>({version:8}),getLayersOrder:()=>['places'],getLayer:()=>({type:'symbol'}),
+    getBounds:()=>({getWest:()=>viewport[0],getSouth:()=>viewport[1],getEast:()=>viewport[2],getNorth:()=>viewport[3]}),
+    addSource(id,value){source={data:value.data,setData(data){this.data=data;}};},
+    addLayer(layer,before){layers.push([layer.id,before]);},
+  };
+  const feature={type:'Feature',geometry:{type:'MultiPolygon',coordinates:[]},properties:{spacing:30}};
+  const mounted=attachDEMCoverageBrowser(map,{container,providerSelect,status,legend,sourceLink,retry,
+    isSuspended:()=>suspended,fetchImpl:async url=>{
+      calls.push(url);
+      return new Response(JSON.stringify({map:{features:[feature]},sources:[{id:'glo30',name:'Long label',resolutionMetres:30}]}));
+    }});
+  const settled=()=>new Promise(resolve=>setTimeout(resolve,240));
+  events.moveend();assert.equal(calls.length,0);
+  providerSelect.value='mapterhorn';providerSelect.events.change();await settled();
+  assert.match(calls[0],/\/api\/terrain\/mapterhorn-coverage\?.*map=1/);
+  assert.deepEqual(source.data.features,[feature]);assert.equal(legend.children[0].children[1],'Copernicus GLO-30');
+  assert.deepEqual(layers,[['dem-coverage-browser-fill','places'],['dem-coverage-browser-outline','places']]);
+  viewport=[152,-28,153,-27];events.moveend();await settled();assert.equal(calls.length,2);
+  suspended=true;mounted.sync();assert.equal(source.data.features.length,0);assert.equal(status.hidden,true);
+  suspended=false;mounted.sync();await settled();assert.equal(calls.length,3);
+  source=null;events['style.load']();assert.deepEqual(source.data.features,[feature]);
+  providerSelect.value='';providerSelect.events.change();assert.deepEqual(source.data.features,[]);
+  events.remove();assert.deepEqual(events,{});
+});

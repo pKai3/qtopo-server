@@ -14,3 +14,4 @@
 .shared-map-queue-legend{display:flex;flex-wrap:wrap;gap:5px 12px;list-style:none;padding:0;margin:10px 0 0;font-size:11px;color:#5f6d63}
 .shared-map-queue-legend li{display:flex;align-items:center;gap:4px}.shared-map-queue-legend i{width:8px;height:8px;border-radius:2px}
 .shared-map-relief{margin-top:8px;border-top:1px solid var(--line,#dce4d4);padding-top:8px}.shared-map-relief:empty{display:none}.shared-map-relief details{font-size:11px}.shared-map-relief dl{display:grid;grid-template-columns:1fr auto;gap:3px 12px;margin:6px 0}.shared-map-relief dt,.shared-map-relief dd{margin:0}.shared-map-relief dd{text-align:right}
+.shared-map-extras [hidden]{display:none!important}

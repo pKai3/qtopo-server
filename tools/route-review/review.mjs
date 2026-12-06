@@ -1,4 +1,5 @@
 import {createRouteCorridorControls} from './route-corridor-ui.mjs';
+import {attachDEMCoverageBrowser} from './dem-coverage-browser.mjs';
 import {showCopyValue} from './action-dialog.mjs';
 import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources,withRasterHillshade} from './map-overlays.mjs';
 import {sha256Hex} from './asset-checksum.mjs';
@@ -144,7 +145,7 @@ function clearGuestRouting(expired=false){
 }
 let overlays,backroads,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
 const layerOpacities={},originalOpacities=new Map();
-let studyMap,studyContextView,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
+let studyMap,studyContextView,demCoverageBrowser,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
 let manifestRefresh=Promise.resolve();
 const modeHiddenLayers=new Map();
 const routingModeSources=new Set(['water','boundary','recorded','gaps','sections','attempts','attempts-pending','attempts-provisional','route-corridor','corridor-downloads','overrides','waypoints','alternatives','vertices','ends']);
@@ -256,6 +257,7 @@ async function openPreparedStudy(id) {
     if(state.ready&&state.c?.id===id)queueStudySave(true);
 }
 async function beginStudyDraft({replacing=false}={}) {
+    demCoverageBrowser?.sync();
     state.emptyStudyShown=false;
     if(!replacing){draftReturnReady=state.ready;draftReturnId=$('case-select').value;draftReturnTab=sidebarTabs.active;}
     routingLayout.openControls();
@@ -270,6 +272,7 @@ async function beginStudyDraft({replacing=false}={}) {
     if(generation===state.generation)syncApplicationLayers();
 }
 async function endStudyDraft({preparing=false,restore=true,cancelled=false,replacing=false}={}) {
+    if(!replacing)demCoverageBrowser?.sync();
     if(replacing){
       document.body.classList.remove('preparing-study');
       await studyMap.end({restore:false});
@@ -2983,6 +2986,11 @@ async function start() {
   studyCacheTracker=createStudyCacheTracker({getStudy:()=>activeCacheStudy()?{id:activeCacheStudy(),bounds:state.c.bounds}:null});
   map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:initialMap?.style||{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center,zoom:initialStudy?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
   map.on('remove',()=>studyCacheTracker.dispose());
+  demCoverageBrowser=attachDEMCoverageBrowser(map,{
+    container:$('dem-coverage-browser'),providerSelect:$('dem-coverage-provider'),status:$('dem-coverage-status'),
+    legend:$('dem-coverage-legend'),sourceLink:$('dem-coverage-source'),retry:$('dem-coverage-retry'),
+    isSuspended:()=>studyEditor.previewing,
+  });
   backroads=attachBackroadStatus(map,{container:$('backroad-status'),routingControl:$('routing-backroad-control'),onSelectionChange:backroadSelectionChanged,Popup:maplibregl.Popup,enabled:overlayCatalog?.backroadStatus?.enabled,beforeLayer:()=>['boundary','study-draft'].find(id=>map.getLayer(id))});
   renderBackroadRoutingNote();
   const mapReady=new Promise(resolve=>map.once('load',resolve));
@@ -3008,10 +3016,10 @@ async function start() {
   routingEvidence=createRoutingEvidenceDisplay(map,{onStatus:renderEvidenceKey});
   map.on('style.load',()=>{originalOpacities.clear();void applyMapOverlays();if(state.ready&&state.c)void refreshDisplay(state.c);});
   if(state.manifest.application?.qtopo){const {createSharedMapExtras}=await import('/shared-map-extras.mjs');
-  sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),getView:()=>{
+  sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),showOnMapContent:$('dem-coverage-browser'),getView:()=>{
     const value=overlayControls.value,profile=overlayCatalog?.profiles.find(item=>item.id===$('routing-basemap').value),provider=routingBasemapProvider();
     return {mode:provider.type==='raster'?'raster':state.mapView,zoom:map.getZoom(),provider:provider.id,profile:hillshadeProfile(value.hillshade)||profile?.id,overlay:value.hillshade!=='off',liveURL:profile?.rasterReady};
-  },onProfiles:adoptMapProfiles});}
+  },onProfiles:adoptMapProfiles});$('dem-coverage-standalone').remove();}
   syncApplicationControls();
   map.on('styledata',()=>{
     if(layerSyncFrame!==undefined)return;

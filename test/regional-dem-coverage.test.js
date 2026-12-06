@@ -40,3 +40,26 @@ test('catalogue extent is labelled broad coverage rather than a native survey',a
   assert.equal(r.coarseFootprint,true);
   assert.equal(r.sources[0].resolutionMetres,30);
 });
+
+test('Queensland routing preflight checks eligible ground rasters in the download catalogue',async()=>{
+  const coverage=createRegionalDemCoverage({fetchImpl:async url=>{
+    const parsed=new URL(url),params=parsed.searchParams;
+    assert.match(parsed.pathname,/DEM_TimeSeries_AllUsers\/ImageServer\/query$/);
+    assert.match(params.get('where'),/res_value = 1 AND is_public = 1/);
+    assert.equal(Number(params.get('maxAllowableOffset')),0.00001);
+    const shell=[[149,-28],[149,-26],[151,-26],[151,-28],[149,-28]];
+    return Response.json({features:[
+      {attributes:{objectid:2,title:'ground elevations',res_value:1,is_public:1},geometry:{rings:[shell]}},
+      {attributes:{objectid:3,title:'DSM',res_value:1,is_public:1},geometry:{rings:[shell]}},
+      {attributes:{objectid:4,title:'ground elevations',res_value:.5,is_public:1},geometry:{rings:[shell]}},
+    ]});
+  }});
+  const {candidateCount,footprints}=await coverage('qld-routing',[149,-28,152,-26]);
+  assert.equal(candidateCount,1);
+  const {regionalRoutingCoverage}=await import('../tools/route-review/study-elevation.mjs');
+  assert.match(regionalRoutingCoverage(footprints,[[150,-27],[151.5,-27]],{singleSurvey:true}).message,/ at B/);
+  assert.equal(regionalRoutingCoverage([],[[150,-27],[151.5,-27]]).blocked,true);
+  assert.match(regionalRoutingCoverage(footprints,[[150,-27],[151,-27]]).message,/within published/);
+  const other=[square(151,-28,152,-26).coordinates];
+  assert.match(regionalRoutingCoverage([...footprints,other],[[150,-27],[151.5,-27]],{singleSurvey:true}).message,/No single Queensland/);
+});

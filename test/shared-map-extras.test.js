@@ -128,3 +128,21 @@ test('Server activity has a separate icon link that preserves the map tab',async
   assert.match(link.attributes['aria-label'],/server status/);
   panel.dispose();
 });
+
+test('the same Show on map disclosure keeps DEM coverage available in both Map and Routing',async()=>{
+  const {createSharedMapExtras}=await import('../public/shared-map-extras.mjs'),f=fixture(),w=watches();
+  const coverage=f.doc.createElement('div');coverage.id='dem-coverage-browser';
+  const panel=createSharedMapExtras({...f,showOnMapContent:coverage,watchRelief:w.watch,watchContours:w.watch,getView:()=>({mode:'vector',provider:'auto'})});
+  const disclosure=f.find(el=>el.tagName==='details'&&el.children[0]?.textContent==='Show on map');
+  assert.equal(disclosure.children.includes(coverage),true);
+  panel.setEnabled(false);
+  assert.equal(f.container.hidden,false);
+  assert.equal(f.find(el=>el.tagName==='fieldset').hidden,true);
+  assert.equal(f.find(el=>el.className==='map-status-access').hidden,true);
+  assert.equal(w.started.length,0);
+  panel.setEnabled(true);
+  assert.equal(f.find(el=>el.tagName==='fieldset').hidden,false);
+  assert.equal(f.find(el=>el.className==='map-status-access').hidden,false);
+  assert.equal(w.started.length,2);
+  panel.dispose();
+});

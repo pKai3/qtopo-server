@@ -61,6 +61,38 @@ export function mapterhornCoverageSummary({sources=[],finerPercent,grid}={}) {
   return {sourceRows,fallback,estimate};
 }
 
+// Exact at the scale of the published footprints, including holes. Treat a
+// boundary hit as covered: a catalogue boundary is not proof of raster NoData.
+function ringPosition([x,y],ring){
+  let inside=false;
+  for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+    const [ax,ay]=ring[j],[bx,by]=ring[i];
+    const cross=(x-ax)*(by-ay)-(y-ay)*(bx-ax);
+    if(Math.abs(cross)<1e-12&&x>=Math.min(ax,bx)-1e-9&&x<=Math.max(ax,bx)+1e-9&&y>=Math.min(ay,by)-1e-9&&y<=Math.max(ay,by)+1e-9)return 0;
+    if((ay>y)!==(by>y)&&x<(bx-ax)*(y-ay)/(by-ay)+ax)inside=!inside;
+  }
+  return inside?1:-1;
+}
+function coversPoint(shape,point){
+  return shape.some(([outer,...holes])=>ringPosition(point,outer)>=0&&!holes.some(ring=>ringPosition(point,ring)>0));
+}
+export function regionalRoutingCoverage(footprints,points,{recording=false,singleSurvey=false}={}){
+  if(!footprints.length)return {blocked:true,message:'No published coverage for this DEM. Choose Mapterhorn or move the route.'};
+  // Large recordings can contain hundreds of thousands of vertices. Check an
+  // even sample, including both ends, and leave numerical proof to preparation.
+  const count=Math.min(64,points.length);
+  const sample=Array.from({length:count},(_,i)=>points[Math.round(i*(points.length-1)/Math.max(1,count-1))]);
+  const covered=footprints.map(shape=>sample.map(p=>coversPoint(shape,p)));
+  const missing=sample.map((_,i)=>i).filter(i=>!covered.some(hits=>hits[i]));
+  if(missing.length){
+    const where=recording?'part of the recording':missing.map(i=>i===0?'A':i===count-1?'B':`Stop ${i}`).join(', ');
+    return {blocked:!recording&&missing.length===count,warning:true,message:`No published DEM footprint at ${where}. Choose Mapterhorn or move the route.`};
+  }
+  if(singleSurvey&&!covered.some(hits=>hits.every(Boolean)))
+    return {blocked:false,warning:true,message:'No single Queensland 1 m survey covers the checked route points. Try Mapterhorn.'};
+  return {blocked:false,message:recording?'Checked recording points are within published footprints.':'Route points are within published footprints.'};
+}
+
 export function studyElevationPlan(bounds,choice,supportedFetchProviders=[]) {
   const hasBounds=valid(bounds),available=hasBounds?datasets.filter(dataset=>supportedFetchProviders.includes(dataset.id)
     &&(!dataset.bounds||contains(dataset.bounds,bounds))):[];

@@ -73,6 +73,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   for (const name of ['index.html', 'review.css', 'routing-controls.css', 'review.mjs', 'account-autosave.mjs', 'study-gpx.mjs', 'display-settings.mjs', 'routing-considerations.mjs', 'routing-evidence-display.mjs', 'routing-evidence-raster.mjs', 'routing-evidence-worker.mjs', 'environmental-costs.mjs', 'profile.mjs', 'profile-alignment.mjs', 'waypoints.mjs', 'waypoint-reorder.mjs', 'core.mjs', 'attempts.mjs', 'routing.mjs', 'routing-worker.mjs', 'routing-config.mjs', 'routing-profiles.mjs', 'route-smoothing.mjs', 'route-display.mjs', 'pending-route.mjs', 'summits.mjs', 'water.mjs']) add(name === 'index.html' ? '/' : `/${name}`, path.join(ROOT, 'tools/route-review'), name);
   for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
   for(const name of ['route-corridor.mjs','route-corridor-worker.mjs','route-corridor-ui.mjs'])add('/'+name,path.join(ROOT,'tools/route-review'),name);
+  add('/dem-coverage-browser.mjs',path.join(ROOT,'tools/route-review'),'dem-coverage-browser.mjs');
   add('/asset-checksum.mjs', path.join(ROOT, 'tools/route-review'), 'asset-checksum.mjs');
   add('/map-navigation.mjs', path.join(ROOT, 'public'), 'map-navigation.mjs');
   add('/site-tour.mjs', path.join(ROOT, 'public'), 'site-tour.mjs');
