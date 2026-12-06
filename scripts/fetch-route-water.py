@@ -158,12 +158,16 @@ def checked_unavailable_water(case):
         return False
 
 
-def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES):
+def water_features(collection):
     if (not isinstance(collection,dict) or collection.get('type')!='FeatureCollection' or
             not isinstance(collection.get('features'),list) or len(collection['features'])>MAX_SOURCE_FEATURES):
         raise WaterError('Invalid or oversized water FeatureCollection')
+    return collection['features']
+
+
+def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES):
     vertices = 0
-    for feature in collection['features']:
+    for feature in water_features(collection):
         geometry = feature.get('geometry') if isinstance(feature,dict) else None
         if not isinstance(feature,dict) or feature.get('type')!='Feature' or not isinstance(geometry,dict) or geometry.get('type') not in ('Polygon','MultiPolygon'):
             raise WaterError('Water barriers must contain complete polygon geometry')
@@ -588,6 +592,79 @@ def rectangle_collection(collection,bounds):
     return result
 
 
+def clipped_water_area(collection,bounds):
+    """Keep area from GDAL's post-clip output, never from unchecked raw input.
+
+    Polygon/rectangle intersections may also return a point at a corner, a
+    line on an edge, or both alongside polygons in a GeometryCollection.
+    Only discard those zero-area pieces when every segment is on the same
+    clip edge at both ends. Any unexplained non-polygon still fails closed.
+    """
+    west,south,east,north=bounds
+    tolerance=1e-12  # floating-point roundoff in GDAL's geographic coordinates
+
+    def edge_mask(point):
+        if (not isinstance(point,list) or len(point)!=2 or
+                any(type(v) not in (int,float) or not math.isfinite(v) for v in point)):
+            return 0
+        x,y=point
+        if not west-tolerance<=x<=east+tolerance or not south-tolerance<=y<=north+tolerance:
+            return 0
+        return ((1 if abs(x-west)<=tolerance else 0) | (2 if abs(x-east)<=tolerance else 0) |
+                (4 if abs(y-south)<=tolerance else 0) | (8 if abs(y-north)<=tolerance else 0))
+
+    def edge_line(points):
+        if not isinstance(points,list) or len(points)<2:return False
+        prior=edge_mask(points[0])
+        for point in points[1:]:
+            current=edge_mask(point)
+            if not prior & current:return False
+            prior=current
+        return True
+
+    def edge_contact(geometry):
+        points=geometry.get('coordinates')
+        kind=geometry.get('type')
+        if kind=='Point':return bool(edge_mask(points))
+        if kind=='LineString':return edge_line(points)
+        if not isinstance(points,list) or not points:return False
+        if kind=='MultiPoint':return all(edge_mask(point) for point in points)
+        if kind=='MultiLineString':return all(edge_line(line) for line in points)
+        return False
+
+    clipped=[]
+    changed=False
+    for feature in water_features(collection):
+        geometry=feature.get('geometry') if isinstance(feature,dict) else None
+        if not isinstance(geometry,dict) or feature.get('type')!='Feature':
+            raise WaterError('Invalid clipped water feature')
+        kind=geometry.get('type')
+        if kind in ('Polygon','MultiPolygon'):
+            clipped.append(feature)
+            continue
+        changed=True
+        if kind=='GeometryCollection':
+            parts=geometry.get('geometries')
+            if not isinstance(parts,list) or not parts:
+                raise WaterError('Invalid clipped water geometry collection')
+            polygons=[]
+            for part in parts:
+                if not isinstance(part,dict):
+                    raise WaterError('Invalid clipped water geometry collection')
+                coordinates=part.get('coordinates')
+                if part.get('type')=='Polygon':
+                    polygons.append(coordinates)
+                elif part.get('type')=='MultiPolygon' and isinstance(coordinates,list) and coordinates:
+                    polygons.extend(coordinates)
+                elif not edge_contact(part):
+                    raise WaterError('Unexpected non-polygon geometry away from the clipped water boundary')
+            if polygons:
+                clipped.append({**feature,'geometry':{'type':'MultiPolygon','coordinates':polygons}})
+        elif not edge_contact(geometry):
+            raise WaterError('Unexpected non-polygon geometry away from the clipped water boundary')
+    return {**collection,'features':clipped} if changed else collection
+
+
 def clip_collection(source,output,bounds,max_vertices=MAX_OUTPUT_VERTICES):
     collection=json.loads(source.read_text())
     validate_collection(collection)
@@ -620,7 +697,10 @@ def clip_collection(source,output,bounds,max_vertices=MAX_OUTPUT_VERTICES):
                 raise WaterError('Invalid clipped water topology; no automatic geometry repair was applied')
         common.run('ogr2ogr','-f','GeoJSON','-nln','water','-nlt','PROMOTE_TO_MULTI','-clipsrc',*bounds,
                    '-lco','COORDINATE_PRECISION=15',output,normalized)
-    clipped=json.loads(output.read_text()); vertices=validate_collection(clipped,max_vertices)
+    original=json.loads(output.read_text())
+    clipped=clipped_water_area(original,bounds)
+    vertices=validate_collection(clipped,max_vertices)
+    if clipped is not original:common.write_json(output,clipped)
     return len(clipped['features']),vertices
 
 
