@@ -890,11 +890,13 @@ test('releasing a private study removes cached sources but preserves its origina
   let jobs=createStudyJobs(opts);
   t.after(()=>jobs.close());
   const {id}=jobs.create({title:'Archived route',gpx},'member');
+  const originalUsage={usedBytes:Buffer.byteLength(gpx),studies:[{id,bytes:Buffer.byteLength(gpx)}]};
   await until(()=>jobs.get(id).state==='ready');
   assert.equal(cached.at(-1).files[0].bytes,12);
   assert.equal(publications,1);
   assert.throws(()=>jobs.releaseCache(id,'someone-else'),/not found/);
   assert.equal(jobs.releaseCache(id,'member').state,'released');
+  assert.deepEqual(jobs.rawStudyUsage('member'),originalUsage,'retained original still counts after release');
   assert.equal(releases,1);
   assert.equal(jobs.isLiveCacheStudy(id),false);
   assert.equal(await fs.readFile(path.join(root,id,'original.gpx'),'utf8'),gpx);
@@ -902,6 +904,7 @@ test('releasing a private study removes cached sources but preserves its origina
   await assert.rejects(fs.access(path.join(root,id,'output')),{code:'ENOENT'});
   await jobs.close();jobs=createStudyJobs(opts);
   assert.equal(jobs.get(id).state,'released');
+  assert.deepEqual(jobs.rawStudyUsage('member'),originalUsage,'released original remains metered after restart');
   assert.equal(publications,1,'startup must not recompute released studies');
   jobs.rebuildCache(id,'member');
   await until(()=>jobs.get(id).state==='ready');
