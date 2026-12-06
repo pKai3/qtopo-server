@@ -21,6 +21,30 @@ const EARTH = 6371008.8;
 export const MAX_EXPANDED = 10000000;
 export const ANCHOR_ESCAPE_LIMITS = Object.freeze({maxLengthMetres:1000,maxExpandedNodes:100000});
 const EPSILON = 1e-7;
+const BLOCKED_REASONS=['ground-slope','route-slope','water'];
+const blockedWarning=()=>({kind:'blocked-sections',message:'No route meeting all selected limits was found. Red sections cross a routing restriction; this is not a passability or safety assessment.'});
+function recordViolation(violations,kind,from=0,to=1){
+  violations.add(kind);
+  violations.intervals?.push([from,to]);
+}
+function blockedMetres(intervals,length){
+  intervals.sort((a,b)=>a[0]-b[0]);
+  let total=0,end=0;
+  for(const [from,to] of intervals){
+    total+=Math.max(0,to-Math.max(from,end));
+    end=Math.max(end,to);
+  }
+  // A touching edge may be blocked at a point (e.g. a steep DEM cell
+  // corner). Preserve a nonzero cost without charging an entire coarse edge.
+  return Math.max(Math.min(.01,length),total*length);
+}
+function addBlocked(ranges,index,legIndex,edge){
+  const previous=ranges.at(-1),reasons=edge.reasons;
+  if(previous?.legIndex===legIndex&&previous.endPointIndex===index-1&&previous.reasons.join()===reasons.join()){
+    previous.endPointIndex=index;previous.lengthMetres+=edge.blocked;
+  }else ranges.push({legIndex,startPointIndex:index-1,endPointIndex:index,reasons,lengthMetres:edge.blocked});
+}
+
 const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 const EXTRA_DIRECTIONS=[];
 for(const [a,b]of [[2,1],[3,1],[3,2]])for(const sx of [-1,1])for(const sy of [-1,1])EXTRA_DIRECTIONS.push([a*sx,b*sy],[b*sx,a*sy]);
@@ -36,12 +60,13 @@ const withEnvironmentCoverage=metrics=>({...metrics,copernicusCoveragePercent:me
 
 class MinHeap {
   items = [];
+  constructor(compare=(a,b)=>a.f-b.f){this.compare=compare;}
   push(value) {
     let i = this.items.length;
     this.items.push(value);
     while (i > 0) {
       const parent = (i - 1) >>> 1;
-      if (this.items[parent].f <= value.f) break;
+      if (this.compare(this.items[parent],value)<=0) break;
       this.items[i] = this.items[parent];
       i = parent;
     }
@@ -53,8 +78,8 @@ class MinHeap {
       let i = 0;
       while (i * 2 + 1 < this.items.length) {
         let child = i * 2 + 1;
-        if (child + 1 < this.items.length && this.items[child + 1].f < this.items[child].f) child++;
-        if (this.items[child].f >= last.f) break;
+        if (child + 1 < this.items.length && this.compare(this.items[child+1],this.items[child])<0) child++;
+        if (this.compare(this.items[child],last)>=0) break;
         this.items[i] = this.items[child];
         i = child;
       }
@@ -129,9 +154,9 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   const copernicus=settings.useCopernicusWater||settings.useCopernicusVegetation||settings.useCopernicusSnow?createCopernicusSampler(options.copernicus,{estimateVegetation:settings.useCopernicusVegetation,waterBufferMeters:settings.useCopernicusWater?settings.satelliteWaterBufferMeters:0}):null;
   const project=coordinate=>[MERCATOR*radians(coordinate[0]),MERCATOR*Math.asinh(Math.tan(radians(coordinate[1])))];
   const hardMapped=mappedWater&&weights.water===100,hardIntermittent=intermittentWater&&weights.intermittentWater===100,hardSatellite=copernicus&&settings.useCopernicusWater&&weights.copernicusWater===100;
-  const blockedWaterIntervals=(a,b)=>{
-    const intervals=hardMapped?mappedWater.blockedIntervals(a,b):[];
-    if(hardIntermittent)intervals.push(...intermittentWater.blockedIntervals(a,b));
+  const blockedWaterIntervals=(a,b,allowMapped=false)=>{
+    const intervals=hardMapped&&!allowMapped?mappedWater.blockedIntervals(a,b):[];
+    if(hardIntermittent&&!allowMapped)intervals.push(...intermittentWater.blockedIntervals(a,b));
     if(hardSatellite)intervals.push(...copernicus.waterIntervals(project(a),project(b)));
     intervals.sort((a,b)=>a[0]-b[0]);const merged=[];
     for(const interval of intervals){const previous=merged.at(-1);if(previous&&interval[0]<=previous[1]+1e-10)previous[1]=Math.max(previous[1],interval[1]);else merged.push(interval);}
@@ -421,10 +446,10 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   }
 
   function supportsPassable(a, b, onTrail=false, violations) {
-    const allowed=(x,y)=>{
+    const allowed=(x,y,from,to)=>{
       const slope=slopeAt(x,y);
       if(slope===1||(slope===2&&(onTrail||rawHeatAt(x0+(x+.5)*dx,y0+(y+.5)*dy)>=HEATMAP_STRONG_THRESHOLD)))return true;
-      if(slope===2&&violations){violations.add('ground-slope');return true;}
+      if(slope===2&&violations){recordViolation(violations,'ground-slope',from,to);return true;}
       return false;
     };
     const breaks = [0, 1];
@@ -435,11 +460,11 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       for (let cell = Math.floor(low) + 1; cell < high; cell++) breaks.push((cell - a[axis]) / delta);
     }
     breaks.sort((a, b) => a - b);
-    for(const t of breaks)if(!allowed(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t))return false;
+    for(const t of breaks)if(!allowed(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,t,t))return false;
     for (let i = 1; i < breaks.length; i++) {
       if (breaks[i] - breaks[i - 1] <= 1e-12) continue;
       const t = (breaks[i] + breaks[i - 1]) / 2;
-      if (!allowed(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)) return false;
+      if (!allowed(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,breaks[i-1],breaks[i])) return false;
     }
     return true;
   }
@@ -474,6 +499,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     if(water?.segmentBlocked(a.coordinate,b.coordinate,mappedCrossing)) {
       if(!violations)return null;
       violations.add('water');
+      if(violations.intervals)violations.intervals.push(...blockedWaterIntervals(a.coordinate,b.coordinate,mappedCrossing));
     }
     let previousZ = sample(a.x, a.y);
     if (previousZ === null || sample(b.x, b.y) === null || !supportsPassable(a, b,onTrail,violations)) return null;
@@ -503,7 +529,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       const previousRawStrength=rawHeatAt(x0+(a.x+(b.x-a.x)*(i-1)/steps+.5)*dx,y0+(a.y+(b.y-a.y)*(i-1)/steps+.5)*dy);
       if(!onTrail&&Math.min(rawStrength,previousRawStrength)<HEATMAP_STRONG_THRESHOLD&&grade>maxRouteGrade*(1+1e-7)) {
         if(!violations)return null;
-        violations.add('route-slope');
+        recordViolation(violations,'route-slope',(i-1)/steps,t);
       }
       const factor=onTrail?weights.trailCost:1-(1-weights.heatmapCost)*(curveHeat(strength)+curveHeat(previousStrength))/2;
       paidLength+=ds*factor;paidAscent+=Math.max(0,change)*factor;paidDescent+=Math.max(0,-change)*factor;
@@ -874,6 +900,104 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     return { status: 'ok', vertices: [start, ...vertices, {...end,trailFromPrevious:ends.trailEdges.has(searchNode(bestNode))}],searchCost:best };
   }
 
+  // Run only after the normal search proves disconnection. A fallback uses
+  // the same terrain samples, trail exceptions and route geometry graph. The
+  // primary objective is the union of restricted metres, then ordinary edge
+  // cost. Strava strength still influences edge costs, but history-based
+  // Strava departures are priced only on the final fallback geometry.
+  function relaxedEdge(a,b,onTrail=false){
+    const violations=new Set();
+    violations.intervals=[];
+    const edge=evaluateEdge(a,b,onTrail,violations);
+    if(!edge)return null; // Never invent support across a DEM or nodata gap.
+    return {...edge,blocked:violations.size?blockedMetres(violations.intervals,edge.length):0,
+      reasons:BLOCKED_REASONS.filter(kind=>violations.has(kind))};
+  }
+  function relaxedConnections(anchorPoint,outgoing) {
+    const costs=new Map(),ix=lowerCell(columns,anchorPoint.x),iy=lowerCell(rows,anchorPoint.y);
+    const add=(id,onTrail)=>{
+      const v=vertex(id),edge=outgoing?relaxedEdge(anchorPoint,v,onTrail):relaxedEdge(v,anchorPoint,onTrail);
+      if(edge)costs.set(id,{blocked:edge.blocked,cost:edge.forward,onTrail});
+    };
+    for(let y=Math.max(0,iy-1);y<=Math.min(ny-1,iy+2);y++)for(let x=Math.max(0,ix-1);x<=Math.min(nx-1,ix+2);x++)add(y*nx+x,false);
+    for(const {id} of trails.near(anchorPoint.coordinate,16)){
+      const node=id+latticeCount;
+      add(node,trailConnector(anchorPoint,vertex(node)));
+    }
+    return costs;
+  }
+  let violationScores;
+  function relaxedLeg(start,end,state,progress) {
+    const starts=relaxedConnections(start,true),ends=relaxedConnections(end,false);
+    if(!starts.size||!ends.size)return {status:'no-route',message:'No DEM-supported path connects an anchor to the search lattice, even with routing restrictions relaxed.'};
+    violationScores??=storage.array(Float64Array,baseStateCount);
+    generation=(generation+1)>>>0;
+    if(!generation){seen.fill(0);closed.fill(0);generation=1;}
+    const lowerCost=id=>minimumTravelMultiplier*weights.distance*distance(vertex(id).coordinate,end.coordinate);
+    const heap=new MinHeap((a,b)=>a.blocked-b.blocked||a.f-b.f);
+    const better=(blocked,cost,oldBlocked,oldCost)=>blocked<oldBlocked||(blocked===oldBlocked&&cost<oldCost);
+    let bestBlocked=Infinity,best=Infinity,bestState=-1;
+    const depart=(onTrail,next)=>onTrail&&!next?weights.leaveTrail:0;
+    function admit(node,onTrail,blocked,cost,parent){
+      const id=node*2+Number(onTrail),f=cost+lowerCost(node);
+      if(closed.get(id)===generation||!better(blocked,f,bestBlocked,best)
+        ||seen.get(id)===generation&&!better(blocked,cost,violationScores.get(id),scores.get(id)))return;
+      seen.set(id,generation);violationScores.set(id,blocked);scores.set(id,cost);parents.set(id,parent);
+      heap.push({id,blocked,g:cost,f});
+    }
+    const startedOnTrail=trails.onTrail(start.coordinate);
+    for(const [node,edge] of starts)admit(node,edge.onTrail,edge.blocked,edge.cost+depart(startedOnTrail,edge.onTrail),-1);
+    while(heap.items.length){
+      const {id,blocked,g,f}=heap.pop();
+      if(closed.get(id)===generation||g!==scores.get(id)||blocked!==violationScores.get(id))continue;
+      if(!better(blocked,f,bestBlocked,best))break;
+      if(state.sharedBudget&&Atomics.load(state.sharedBudget,2))return {status:'cancelled',message:'Obsolete route search cancelled.'};
+      let available=state.expanded<state.maxExpanded;
+      if(state.sharedBudget){
+        available=false;let used=Atomics.load(state.sharedBudget,0);
+        while(used<state.maxExpanded){const old=Atomics.compareExchange(state.sharedBudget,0,used,used+1);if(old===used){available=true;break;}used=old;}
+      }
+      if(!available)return {status:'budget-exceeded',message:'The shared search budget was reached before a DEM-supported fallback could be verified.'};
+      closed.set(id,generation);state.expanded++;
+      const node=Math.floor(id/2),onTrail=!!(id%2),ending=ends.get(node);
+      if(ending&&better(blocked+ending.blocked,g+ending.cost+depart(onTrail,ending.onTrail),bestBlocked,best)){
+        bestBlocked=blocked+ending.blocked;best=g+ending.cost+depart(onTrail,ending.onTrail);bestState=id;
+      }
+      const step=(next,cost,trail)=>{
+        if(closed.get(next*2+Number(trail))===generation)return;
+        if(Number.isFinite(cost)){admit(next,trail,blocked,g+cost+depart(onTrail,trail),id);return;}
+        const edge=relaxedEdge(vertex(node),vertex(next),trail);
+        if(edge)admit(next,trail,blocked+edge.blocked,g+edge.forward+depart(onTrail,trail),id);
+      };
+      if(node<latticeCount){
+        const ix=node%nx,iy=Math.floor(node/nx);let barrier=false;
+        for(let direction=0;direction<DIRECTIONS.length;direction++){
+          const [vx,vy]=DIRECTIONS[direction],x=ix+vx,y=iy+vy;if(x<0||x>=nx||y<0||y>=ny)continue;
+          const next=y*nx+x,cost=neighbourCost(node,next,direction);
+          if(!Number.isFinite(cost))barrier=true;
+          step(next,cost,false);
+        }
+        if(barrier&&settings.maxRouteSlopeDegrees<settings.maxSlopeDegrees)for(let direction=0;direction<EXTRA_DIRECTIONS.length;direction++){
+          const [vx,vy]=EXTRA_DIRECTIONS[direction],x=ix+vx,y=iy+vy;if(x<0||x>=nx||y<0||y>=ny)continue;
+          const next=y*nx+x;if(closed.get(next*2)===generation)continue;
+          step(next,switchbackCost(node,next,direction),false);
+        }
+        for(const next of trailLinks.get(node)||[])step(...trailLatticeNeighbour(node,next,false));
+      }else{
+        const index=node-latticeCount;
+        for(const next of trails.edges[index])step(next+latticeCount,mappedTrailCost(node,next+latticeCount),true);
+        for(const next of trailToLattice[index])step(...trailLatticeNeighbour(next,node,true));
+      }
+      if(state.expanded%4096===0)progress?.({expandedNodes:state.expanded,frontierNodes:heap.items.length,phase:'constraint-fallback',
+        ...(state.sharedBudget?{sharedExpandedNodes:Atomics.load(state.sharedBudget,0)}:{})});
+    }
+    if(bestState<0)return {status:'no-route',message:'No connected route exists within the available DEM and search lattice, even with routing restrictions relaxed.'};
+    const vertices=[];
+    for(let id=bestState;id>=0;id=parents.get(id))vertices.push({...vertex(Math.floor(id/2)),trailFromPrevious:!!(id%2)});
+    vertices.reverse();
+    return {status:'ok',relaxed:true,vertices:[start,...vertices,{...end,trailFromPrevious:ends.get(Math.floor(bestState/2)).onTrail}]};
+  }
+
   function route(request, onProgress, onLeg,onSearchProgress) {
     if(scoringOnly)return {status:'error',message:'This worker scores supplied geometry only; route search is unavailable.'};
     heatStates?.clear();
@@ -882,6 +1006,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     const result = (status, extra = {}) => ({ status,anchorEscapes,warnings, ...extra, assumptions:requestAssumptions, expandedNodes: state.expanded,extraStateCount:Math.max(state.extraStateCount,heatStates?.size||0),extraStateLimit:following?maxHeatStates:0 });
     try {
       const { start, end, waypoints = [] } = request ?? {};
+      const allowFallback=request?.allowConstraintFallback===true;
       if (!validCoordinate(start) || !validCoordinate(end) || !Array.isArray(waypoints)
           || waypoints.length > 100 || !waypoints.every(validCoordinate)) return result('error', { message: 'Provide valid start/end coordinates and at most 100 ordered waypoints.' });
       const straightLegs=request.straightLegs===undefined?Array(waypoints.length+1).fill(false):request.straightLegs;
@@ -901,7 +1026,8 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         state.maxExpanded = cap;
       }
       requestAssumptions={...assumptions,maxExpandedNodes:state.maxExpanded,
-        ...(overriddenLegs.length?{straightOverrides:{...assumptions.straightOverrides,legIndices:overriddenLegs}}:{})};
+        ...(overriddenLegs.length?{straightOverrides:{...assumptions.straightOverrides,legIndices:overriddenLegs}}:{}),
+        ...(allowFallback?{constraintFallback:{model:'Only after strict disconnection, minimize native-sampled restricted metres before ordinary edge cost without crossing missing DEM. Strava exit history is repriced after the fallback search. Right of access and safety are unverified.'}}:{})};
       const anchors = [start, ...waypoints, end].map(anchor);
       // A wet/missing-data anchor may be used only when every adjacent leg is
       // explicitly overridden. It can never become a connector for A* search.
@@ -909,11 +1035,14 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       for (let i = 0; i < anchors.length; i++) if (!uncheckedAnchor(i)&&sample(anchors[i].x, anchors[i].y) === null) {
         return result('outside-coverage', { message: `Required anchor ${i + 1} is outside the DEM or needs missing elevation cells.`, anchorIndex: i });
       }
-      const escapes=Array(anchors.length).fill(null);
+      const escapes=Array(anchors.length).fill(null),blockedAnchors=new Set();
       for(let i=0;i<anchors.length;i++)if(!uncheckedAnchor(i)) {
         const reason=anchorRestrictions(anchors[i]);if(!reason)continue;
         const escape=escapeAnchor(anchors[i],reason,state,value=>onProgress?.({leg:Math.max(1,i),legs:anchors.length-1,maxExpandedNodes:state.maxExpanded,...value}));
-        if(escape.status!=='ok')return result(escape.status,{message:`Required anchor ${i+1}: ${escape.message}`,anchorIndex:i});
+        if(escape.status!=='ok'){
+          if(allowFallback&&['blocked-slope','blocked-water'].includes(escape.status)){blockedAnchors.add(i);continue;}
+          return result(escape.status,{message:`Required anchor ${i+1}: ${escape.message}`,anchorIndex:i});
+        }
         const reasonName=reason===3?'water-and-ground-slope':reason===1?'water':'ground-slope';
         const description=anchorRestrictionDescription(anchors[i],reason);
         const activeBefore=[];let active=reason;
@@ -925,7 +1054,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         escapes[i]={...escape,record,activeBefore};anchorEscapes.push(record);
         warnings.push({kind:'anchor-escape',anchorIndex:i,message:`Required anchor ${i+1} is in ${description}. Its marked ${Math.round(escape.length)} m connection crosses that restriction to reach valid terrain; the anchor has not moved.`});
       }
-      const vertices = [], waypointIndices = [0],overrides=[];
+      const vertices = [], waypointIndices = [0],overrides=[],blockedSegments=[];
       const metrics = { length: 0, ascent: 0, descent: 0, cost: 0,trailLength:0,trailDepartures:0,heatmapLength:0,heatmapDepartures:0,streamCrossings:0,intermittentWaterLength:0,glacierLength:0,vegetationLength:0,copernicusKnownLength:0,copernicusUnknownLength:0,copernicusSnowLength:0,breakdown:{streamCrossings:0,water:0,intermittentWater:0,distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveTrail:0,leaveHeatmap:0,heatmapCenter:0,heatmapDrop:0,glaciers:0,vegetation:0,copernicusWater:0,copernicusVegetation:0,copernicusSnow:0,copernicusUnknown:0} };
       const travelSegments=[];
       const addTravel=(segments,i,mode)=>{
@@ -941,10 +1070,17 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         progress({ expandedNodes: state.expanded, frontierNodes: 0 });
         const straight=straightLegs[i-1];
         const startEscape=straight?null:escapes[i-1],endEscape=straight?null:escapes[i];
-        const leg = straight?{status:'ok',vertices:[anchors[i-1],anchors[i]]}:legRoute(startEscape?.vertices.at(-1)||anchors[i - 1],endEscape?.vertices.at(-1)||anchors[i], state, progress,
+        const head=startEscape?.vertices.at(-1)||anchors[i-1],tail=endEscape?.vertices.at(-1)||anchors[i];
+        let leg = straight?{status:'ok',vertices:[anchors[i-1],anchors[i]]}
+          :blockedAnchors.has(i-1)||blockedAnchors.has(i)?{status:'no-route',message:'A required anchor has no local exit under the selected constraints.'}
+          :legRoute(head,tail,state,progress,
           onSearchProgress?preview=>onSearchProgress(i-1,{...preview,points:startEscape?[...startEscape.record.points.slice(0,-1),...preview.points]:preview.points}):undefined);
+        if(allowFallback&&leg.status==='no-route'){
+          progress({expandedNodes:state.expanded,frontierNodes:0,phase:'constraint-fallback'});
+          leg=relaxedLeg(head,tail,state,progress);
+        }
         if (leg.status !== 'ok') return result(leg.status, { message: leg.message, leg: i });
-        const smooth=!straight&&settings.smoothing&&settings.smoothingStrength>0;
+        const smooth=!straight&&!leg.relaxed&&settings.smoothing&&settings.smoothingStrength>0;
         const acceptPathChange=smooth&&following?smoothingHistoryGuard(leg.vertices,
           (state,a,b)=>heatTransition(state,a,b,!!b.trailFromPrevious),undefined,terminalHeatCharge):undefined;
         let legVertices=smooth?smoothTerrainRoute(leg.vertices,{strength:settings.smoothingStrength/100,evaluateEdge,interpolate,acceptPathChange,traceThreshold:settings.useHeatmap?heatmapTraceThreshold(settings.heatmapSource):undefined,distance:(a,b)=>distance(a.coordinate,b.coordinate)}):leg.vertices;
@@ -957,7 +1093,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
         if(startEscape)legVertices=[...startEscape.vertices.map((v,j)=>({...v,...(j?{escapeAnchorIndex:i-1}:{})})),...legVertices.slice(1)];
         if(endEscape)legVertices=[...legVertices,...endEscape.vertices.slice(0,-1).reverse().map(v=>({...v,escapeAnchorIndex:i}))];
         const startPointIndex=Math.max(0,vertices.length-1),legTravel=[];
-        const legEscapes=[];
+        const legEscapes=[],legBlocked=[];
         for(const [escape,index,start,end]of [[startEscape,i-1,0,(startEscape?.vertices.length||1)-1],[endEscape,i,legVertices.length-(endEscape?.vertices.length||1),legVertices.length-1]])if(escape) {
           const range={startPointIndex:start,endPointIndex:end,legIndex:0};
           escape.record.ranges.push({...range,startPointIndex:startPointIndex+start,endPointIndex:startPointIndex+end,legIndex:i-1});
@@ -980,13 +1116,16 @@ export function createTerrainRouter(grid, buffer, options = {}) {
               if(!escapeStep(escape.vertices[pair-1],escape.vertices[pair],escape.activeBefore[pair-1]))return result('error',{message:'Anchor escape verification failed; no route is returned.',leg:i});
               const violations=new Set();edge=evaluateEdge(a,b,trailConnector(a,b),violations);
               if([...violations].some(kind=>kind==='water'?!(escape.reasonBits&1):!(escape.reasonBits&2)))edge=null;
-            }else edge=evaluateEdge(a,b,!!b.trailFromPrevious);
+            }else edge=leg.relaxed?relaxedEdge(a,b,!!b.trailFromPrevious):evaluateEdge(a,b,!!b.trailFromPrevious);
             if(!edge)return result('error',{message:'Final DEM, ground-slope or water-barrier verification failed; no route is returned.',leg:i});
             if(escape||a.escapeAnchorIndex!==undefined){addPendingExit(metrics,legHeatState);legHeatState=0;}
             const heat=escape?noHeatTransition:heatTransition(legHeatState,a,b,!!b.trailFromPrevious),departures=heat.departures;
             legHeatState=heat.state;
             const onHeatTrace=isHeatmapTrace(edge.heatmapLength/edge.length,settings.heatmapSource);
-            mode=escape?'anchor-escape':b.trailFromPrevious?'trail':settings.useHeatmap&&edge.length>0&&onHeatTrace?'heatmap':'bushbash';
+            mode=escape?'anchor-escape':edge.blocked>0?'blocked':b.trailFromPrevious?'trail':settings.useHeatmap&&edge.length>0&&onHeatTrace?'heatmap':'bushbash';
+            if(mode==='blocked'){
+              addBlocked(legBlocked,j,0,edge);addBlocked(blockedSegments,startPointIndex+j,i-1,edge);
+            }
             metrics.length+=edge.length;metrics.ascent+=edge.ascent;metrics.descent+=edge.descent;
             metrics.cost+=edge.forward+weights.leaveHeatmap*heat.charge;metrics.trailLength+=edge.trailLength;metrics.heatmapLength+=edge.heatmapLength;metrics.heatmapDepartures+=departures;
             for(const key of ['streamCrossings','intermittentWaterLength','glacierLength','vegetationLength','copernicusKnownLength','copernicusUnknownLength','copernicusSnowLength'])metrics[key]+=edge[key];
@@ -1006,8 +1145,10 @@ export function createTerrainRouter(grid, buffer, options = {}) {
           const legMetrics = Object.fromEntries(Object.keys(metrics).filter(key => key !== 'breakdown').map(key => [key, metrics[key] - before[key]]));
           legMetrics.breakdown = Object.fromEntries(Object.entries(metrics.breakdown).map(([key, value]) => [key, value - before.breakdown[key]]));
           repriceStreamCrossings(legMetrics,legVertices.map(v=>v.coordinate),streams,weights.streamCrossings,legOverrides);
+          const legWarnings=warnings.filter(w=>w.anchorIndex===i-1&&startEscape||w.anchorIndex===i&&endEscape).map(w=>({...w,anchorIndex:w.anchorIndex-(i-1)}));
+          if(legBlocked.length)legWarnings.push(blockedWarning());
           onLeg(i-1,{status:'ok',points:legVertices.map(v=>[...v.coordinate]),travelSegments:legTravel,overrides:legOverrides,anchorEscapes:legEscapes,
-            warnings:warnings.filter(w=>w.anchorIndex===i-1&&startEscape||w.anchorIndex===i&&endEscape).map(w=>({...w,anchorIndex:w.anchorIndex-(i-1)})),
+            warnings:legWarnings,...(legBlocked.length?{constraintFallback:true,blockedSegments:legBlocked}:{}),
             expandedNodes:state.expanded-beforeExpanded, assumptions:requestAssumptions,
             metrics:straight?{length:directLength-beforeDirect,ascent:null,descent:null,cost:null}:withEnvironmentCoverage(legMetrics),
             ...(straight?{verifiedTerrainMetrics:withEnvironmentCoverage(legMetrics)}:{})});
@@ -1015,7 +1156,9 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       }
       if(metrics.length+directLength>MAX_ROUTE_METRES)return result('error',{message:'Review routes are limited to 500 km; no partial route is returned.'});
       repriceStreamCrossings(metrics,vertices.map(v=>v.coordinate),streams,weights.streamCrossings,overrides);
+      if(blockedSegments.length)warnings.push(blockedWarning());
       return result('ok', { points: vertices.map(v => [...v.coordinate]), waypointIndices, overrides, travelSegments,
+        ...(blockedSegments.length?{constraintFallback:true,blockedSegments}:{}),
         metrics:overrides.length?{length:metrics.length+directLength,ascent:null,descent:null,cost:null}:withEnvironmentCoverage(metrics),
         ...(overrides.length?{verifiedTerrainMetrics:withEnvironmentCoverage(metrics)}:{}) });
     } catch (error) {
@@ -1109,7 +1252,7 @@ export function mergeRouteLegResults(request, legs, { expandedNodes, workers = 1
     if (!Array.isArray(leg.points) || leg.points.length < 2 || !leg.points.every(validCoordinate)
       || !leg.points[0].every((v, k) => v === anchors[i][k]) || !leg.points.at(-1).every((v, k) => v === anchors[i + 1][k])) return failure('error', 'A routed leg did not preserve its exact anchors; no partial route is returned.');
   }
-  const points = [], waypointIndices = [0], overrides = [], travelSegments = [],anchorEscapes=[],warnings=[],escapeByAnchor=new Map();
+  const points = [], waypointIndices = [0], overrides = [], travelSegments = [],anchorEscapes=[],warnings=[],blockedSegments=[],escapeByAnchor=new Map();
   const metrics = { length: 0, ascent: 0, descent: 0, cost: 0, trailLength: 0, trailDepartures: 0, heatmapLength: 0, heatmapDepartures: 0,streamCrossings:0,intermittentWaterLength:0,glacierLength:0,vegetationLength:0,copernicusKnownLength:0,copernicusUnknownLength:0,copernicusSnowLength:0,
     breakdown: { streamCrossings:0,water: 0,intermittentWater:0, distance: 0, ascent: 0, descent: 0, steepGrade: 0, crossSlope: 0, gully: 0, spur: 0, leaveTrail: 0, leaveHeatmap: 0, heatmapCenter: 0,heatmapDrop:0,glaciers:0,vegetation:0,copernicusWater:0,copernicusVegetation:0,copernicusSnow:0,copernicusUnknown:0 } };
   let length = 0;
@@ -1124,6 +1267,21 @@ export function mergeRouteLegResults(request, legs, { expandedNodes, workers = 1
     for (const [key, value] of Object.entries(verified.breakdown || {})) {
       if (!Number.isFinite(value)) return failure('error', 'A routed leg has invalid costs; no partial route is returned.');
       metrics.breakdown[key] = (metrics.breakdown[key] || 0) + value;
+    }
+    if(leg.blockedSegments!==undefined&&!Array.isArray(leg.blockedSegments))return failure('error','Invalid blocked segment metadata.');
+    let previousBlockedEnd=0;
+    for(const segment of leg.blockedSegments||[]){
+      const {startPointIndex:start,endPointIndex:end,reasons,lengthMetres}=segment??{};
+      if(!Number.isInteger(start)||!Number.isInteger(end)||start<previousBlockedEnd||end<=start||end>=leg.points.length
+        ||!Array.isArray(reasons)||!reasons.length||reasons.length>BLOCKED_REASONS.length
+        ||new Set(reasons).size!==reasons.length||reasons.some(reason=>!BLOCKED_REASONS.includes(reason))
+        ||!Number.isFinite(lengthMetres)||lengthMetres<=0||leg.overrides?.length)
+        return failure('error','Blocked segment ranges do not match the routed leg.');
+      let measured=0;
+      for(let j=start+1;j<=end;j++)measured+=distance(leg.points[j-1],leg.points[j]);
+      if(lengthMetres>measured+1e-7*Math.max(1,measured))return failure('error','Invalid blocked segment length.');
+      blockedSegments.push({legIndex:i,startPointIndex:offset+start,endPointIndex:offset+end,reasons,lengthMetres});
+      previousBlockedEnd=end;
     }
     for (const override of leg.overrides || []) overrides.push({ ...override, legIndex: i, startPointIndex: offset + override.startPointIndex, endPointIndex: offset + override.endPointIndex });
     if(leg.anchorEscapes!==undefined&&!Array.isArray(leg.anchorEscapes))return failure('error','Invalid anchor escape metadata.');
@@ -1160,7 +1318,9 @@ export function mergeRouteLegResults(request, legs, { expandedNodes, workers = 1
   if (length > MAX_ROUTE_METRES) return failure('error', 'Review routes are limited to 500 km; no partial route is returned.');
   const base = assumptions || legs[0].assumptions, totalExpanded = expandedNodes ?? legs.reduce((sum, leg) => sum + (leg.expandedNodes || 0), 0);
   repriceStreamCrossings(metrics,points,streamCounter,base?.streamCrossings?.costPerCrossing??0,overrides);
+  if(blockedSegments.length)warnings.push(blockedWarning());
   return { status: 'ok', points, waypointIndices, overrides, travelSegments,anchorEscapes,warnings, expandedNodes: totalExpanded,
+    ...(blockedSegments.length?{constraintFallback:true,blockedSegments}:{}),
     assumptions: { ...base, straightOverrides: { ...base?.straightOverrides, legIndices: overrides.map(leg => leg.legIndex) },
       execution: { mode: workers > 1 ? 'parallel-waypoint-legs' : workers ? 'sequential-waypoint-legs' : 'cached-waypoint-legs', workers, sharedSearchBudget: workers > 1 } },
     metrics: overrides.length ? { length, ascent: null, descent: null, cost: null } : withEnvironmentCoverage(metrics),
