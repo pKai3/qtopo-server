@@ -4,7 +4,7 @@ import {attachOverlayControls} from './overlay-controls.mjs';
 import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
 import {overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from '/vendor/maplibre/maplibre-gl.mjs';
-import { createStateSelector, selectPreview, previewProviders, providerForPreviewMode, regionalTileURL, attachRegionalTileRefresh, basemapRasterPreviewURL, basemapRasterExportURL, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL, mapterhornHillshadeCopyURL } from './preview.mjs';
+import { createStateSelector, selectPreview, previewProviders, providerForPreviewMode, regionalTileURL, attachRegionalTileRefresh, basemapRasterPreviewURL, basemapRasterExportURL, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, glo30HillshadeCopyURL, mapterhornHillshadeCopyURL } from './preview.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
 import { attachContourStatus, addAvailableProfiles } from './contour-status.mjs';
 import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-status.mjs';
@@ -20,7 +20,7 @@ import {attachMapShell} from './map-shell.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachSiteTour} from './site-tour.mjs';
-import {attachMapTerrain} from './map-terrain.mjs';
+import {installMapterhornSmoothing,attachMapTerrain} from './map-terrain.mjs';
 import {createGlobeControl} from './map-globe.mjs';
 import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from './preview.mjs';
 (async () => {
@@ -42,7 +42,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     const catalog = await response.json();
     updateNavigation(catalog);
     const initial = catalog.providers.find(p => p.id === catalog.defaultProvider);
-    catalog.providers.unshift({ ...catalog.automatic, id: 'auto', name: 'Automatic regional maps', type: 'vector', center: initial.center, zoom: initial.zoom });
+    catalog.providers.unshift({ ...catalog.automatic, id: 'auto', name: 'Automatic', type: 'vector', center: initial.center, zoom: initial.zoom });
     let provider = catalog.providers.find(p => p.id === params.get('provider')) || catalog.providers[0];
     const findProfile = id => catalog.profiles.find(p => p.id === liveBasemapId(id) || p.aliases?.includes(liveBasemapId(id)));
     let profile = findProfile(params.get('profile')==='classic'?'readable':params.get('profile')) || findProfile(catalog.defaultProfile);
@@ -88,6 +88,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     }
     // Resolve the actual camera after MapLibre restores the shared URL hash.
     // Start empty so automatic vector mode never briefly requests PNG tiles.
+    installMapterhornSmoothing(maplibregl);
     const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, ...navigationCamera(), hash: !startupLocation.enabled, maxZoom:24,minZoom:0, attributionControl:false,
       transformRequest(url,type) {
         if(type!=='Tile')return {url};
@@ -130,7 +131,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       if(!response.ok)throw new Error('Could not load the state boundary.');return createStateSelector(await response.json());
     }).catch(error=>{stateSelector=null;throw error;});}
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
-    attachMapTerrain(map);
+    const mapTerrain=attachMapTerrain(map);
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
     const siteTour=attachSiteTour({dialog:$('routing-help')});
     map.addControl(collapsedAttributionControl(maplibregl.AttributionControl,{onTour:siteTour.open}), 'bottom-left');
@@ -161,7 +162,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       $('relief-status').hidden = selected.bakedHillshade || !hillshadeProfile(overlayControls.value.hillshade);
       $('copy-unshaded-url').hidden=provider.type==='raster'||!profile.rasterNoHillshade;
       $('copy-vector-shade-url').hidden=provider.type==='raster'||!vectorHillshadeCopyProfile(catalog.profiles,profile);
-      $('copy-computed-shade-url').hidden=!computedHillshadeCopyURL(profile,selection?.provider||provider);
+      $('copy-glo30-shade-url').hidden=!glo30HillshadeCopyURL(profile,selection?.provider||provider,overlayControls.value.hillshadeOpacity);
       $('copy-mapterhorn-shade-url').hidden=!mapterhornHillshadeCopyURL(profile,selection?.provider||provider,overlayControls.value.hillshadeOpacity);
       $('copy-url').textContent=provider.type==='raster'?'Copy basemap URL':basemapCopyLabel(profile);
       $('hillshade-delivery').hidden=provider.type==='raster'||!profile.rasterReady;
@@ -224,7 +225,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       }
     }
     map.on('style.load', () => { applyLayers(); showRegions();applyOverlays(); });
-    map.on('error', e => {if(e.sourceId==='strava-heatmap'||e.sourceId===BACKROAD_SOURCE)return;console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
+    map.on('error', e => {if(mapTerrain.isRetryingTile(e)||e.sourceId==='strava-heatmap'||e.sourceId===BACKROAD_SOURCE)return;console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
     const satelliteCursor=createSatelliteCursor(map,()=>({settings:overlayControls.value,source:catalog.satelliteSources?.find(s=>s.id==='copernicus')}));
     const stopCoordinates=attachMapCoordinates({map,element:$('coordinates'),overlayReadout:satelliteCursor.read});
     map.once('remove',()=>{stopCoordinates();satelliteCursor.dispose();});
@@ -275,11 +276,11 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with vector hillshade copied.';}
       catch{void showCopyValue('Copy basemap URL with vector hillshade',url);}
     };
-    $('copy-computed-shade-url').onclick=async()=>{
-      $('copy-computed-shade-url').closest('details').open=false;
-      const url=computedHillshadeCopyURL(profile,selection?.provider||provider);if(!url)return;
-      try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with computed hillshade copied. It waits for finished terrain shading.';}
-      catch{void showCopyValue('Copy basemap URL with computed hillshade',url);}
+    $('copy-glo30-shade-url').onclick=async()=>{
+      $('copy-glo30-shade-url').closest('details').open=false;
+      const url=glo30HillshadeCopyURL(profile,selection?.provider||provider,overlayControls.value.hillshadeOpacity);if(!url)return;
+      try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with GLO-30 hillshade copied.';}
+      catch{void showCopyValue('Copy basemap URL with GLO-30 hillshade',url);}
     };
     $('copy-mapterhorn-shade-url').onclick=async()=>{
       $('copy-mapterhorn-shade-url').closest('details').open=false;

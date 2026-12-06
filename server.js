@@ -11,6 +11,7 @@ const { createProfileCatalog } = require('./lib/profile-files');
 const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay } = require('./lib/profiles');
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
+const {createGlo30Hillshade,MAX_ZOOM:GLO30_MAX_ZOOM,TTL:GLO30_TTL}=require('./lib/glo30-hillshade');
 const { createMapterhornTiles, TTL:MAPTERHORN_TTL, MAX_ZOOM:MAPTERHORN_MAX_ZOOM } = require('./lib/mapterhorn');
 const {mapterhornExportProfile,mapterhornOpacity,mapterhornRasterRevision,mapterhornRasterStyle,MAPTERHORN_EXPORT_ATTRIBUTION}=require('./lib/mapterhorn-export');
 const { createSatelliteTiles } = require('./lib/satellite');
@@ -113,6 +114,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const files = createCacheFiles({ isPinned: file => cachePins?.has(file) }), fileScopes = new AsyncLocalStorage();
   const cache = dependencies.cache || createCache({ timeoutMs: config.upstreamTimeoutMs, emptyTTL: config.emptyTTL, concurrency: config.upstreamConcurrency, logger: L, files });
   const heatmapTiles = createHeatmapTiles(config, cache, files);
+  const glo30Hillshade=createGlo30Hillshade(config,files,{render:dependencies.glo30HillshadeRender});
   const lightHillshade = createLightHillshade(config, cache, files, dependencies.lightHillshadeTransform);
   const mapterhorn = createMapterhornTiles(config, cache);
   const satellite = createSatelliteTiles(config, cache, dependencies.satelliteOptions);
@@ -243,7 +245,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const profileTile = /^\/([a-z][a-z0-9-]*)\/(\d+)\/(\d+)\/(\d+)\.png$/;
   // Public map data can be used directly by Gaia and other browser clients.
   // Keep status/log endpoints outside this policy, and never enable credentials.
-  app.use(['/satellite', '/overlays', '/raster', '/export/mapterhorn', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
+  app.use(['/satellite', '/overlays', '/raster', '/export/mapterhorn', '/export/glo30', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain, X-QTopo-Layers, X-QTopo-Hillshade, Link');
     if (req.method === 'OPTIONS') {
@@ -408,8 +410,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       for (const id of p.id === 'auto' ? rasterFootprint(tile).regions : [p.id]) if (['qld','nsw'].includes(id)) automaticRelief.requestMap(id,tile);
     }
     const {style,revision:baseRevision}=await styleForRaster(p,tile,profile);
-    const mapterhornExport=profile.mapterhornOpacity!==undefined;
-    const revision=mapterhornExport?mapterhornRasterRevision(baseRevision,profile.mapterhornOpacity):baseRevision;
+    const shadeMode=profile.glo30Opacity!==undefined?'glo30':profile.mapterhornOpacity!==undefined?'mapterhorn':null;
+    const shadeOpacity=profile.glo30Opacity??profile.mapterhornOpacity;
+    const revision=shadeMode?mapterhornRasterRevision(baseRevision,shadeOpacity,shadeMode):baseRevision;
     interest?.signal?.throwIfAborted();
     const outPath = path.join(config.rasterDir, 'v2', p.id, revision, String(tile.z), String(tile.x), `${tile.y}.png`);
     await holdFile(outPath);
@@ -438,7 +441,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         }));
         Object.assign(job, { kind: 'vector', layout, outputs,
           renderKey: path.join(config.rasterDir, 'v2', p.id, revision, 'metatile', String(tile.z), `${layout.x}-${layout.y}`),
-          origin: internalOrigin, style: absoluteStyle(renderStyle(mapterhornExport?mapterhornRasterStyle(style,profile.mapterhornOpacity,p.id==='auto'):style,config.labelScale,p.id==='qld'),internalOrigin),
+          origin: internalOrigin, style: absoluteStyle(renderStyle(shadeMode?mapterhornRasterStyle(style,shadeOpacity,p.id==='auto',shadeMode):style,config.labelScale,p.id==='qld'),internalOrigin),
         });
       }
       interest?.signal?.throwIfAborted();
@@ -456,6 +459,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if(profile.mapterhornOpacity!==undefined){
       res.set('X-QTopo-Hillshade',`mapterhorn; opacity=${profile.mapterhornOpacity}`);
       if(profile.mapterhornOpacity)res.append('Link',`<${MAPTERHORN_EXPORT_ATTRIBUTION}>; rel="attribution"`);
+    }
+    if(profile.glo30Opacity!==undefined){
+      res.set('X-QTopo-Hillshade',`glo30; opacity=${profile.glo30Opacity}`);
+      if(profile.glo30Opacity)res.append('Link','<https://registry.opendata.aws/copernicus-dem/>; rel="attribution"');
     }
     await sendFile(res, result.path, 'image/png');
   }
@@ -484,6 +491,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
           if(p?.type==='raster'||!mapterhornExportProfile(profile))throw httpError('Mapterhorn export is not available for this basemap',400);
           profile={...profile,noHillshade:true,mapterhornOpacity:req.mapterhornOpacity};
         }
+        if(req.glo30Opacity!==undefined){
+          if(p?.type==='raster'||!mapterhornExportProfile(profile))throw httpError('GLO-30 export is not available for this basemap',400);
+          profile={...profile,noHillshade:true,glo30Opacity:req.glo30Opacity};
+        }
         lifetime.signal.throwIfAborted();
         if (actions.cacheBusy) throw httpError('Rendered tiles are being cleared; please retry shortly.', 503);
         const tile = coordinates(req, p || providers.qld);
@@ -507,7 +518,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         }
         activeRasterRequests++;
         const focus = requestFocus.observe(req.ip, tile), interest = { ...focus.forTile(tile), signal: lifetime.signal };
-        const finish = req.mapterhornOpacity!==undefined?()=>{}:prefetch.begin(`${profile.noHillshade?'default-no-hillshade':profile.id}@${profile.prefetchToken||profile.token}:${p?.id || 'auto'}:${layers}`, tile, focus);
+        const finish = (req.mapterhornOpacity!==undefined||req.glo30Opacity!==undefined)?()=>{}:prefetch.begin(`${profile.noHillshade?'default-no-hillshade':profile.id}@${profile.prefetchToken||profile.token}:${p?.id || 'auto'}:${layers}`, tile, focus);
         let success = false;
         try {
           const result = await (p ? rasterFile(p, tile, PRIORITY.REQUEST, 0, interest, profile) : automaticRasterFile(tile, PRIORITY.REQUEST, 0, interest, profile));
@@ -561,6 +572,8 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         return { id, name: id === 'mobile' ? 'Mobile' : id==='default'?'Default':p.name, aliases: p.id === 'mobile-3x' ? ['mobile-3x'] : id==='default'?['readable','classic','default-no-hillshade']:[],
           hidden: hidden.has(id), factor: p.factor, refined: p.refined, raster: `${origin(req)}/${id}/{z}/{x}/{y}.png`,
           ...(mapterhornExportProfile(p)?{
+            rasterGlo30Hillshade:`${origin(req)}/export/glo30/v1/{opacity}/${id}/{z}/{x}/{y}.png`,
+            rasterGlo30HillshadeProvider:`${origin(req)}/export/glo30/v1/{opacity}/${id}/{provider}/{z}/{x}/{y}.png`,
             rasterMapterhornHillshade:`${origin(req)}/export/mapterhorn/v1/{opacity}/${id}/{z}/{x}/{y}.png`,
             rasterMapterhornHillshadeProvider:`${origin(req)}/export/mapterhorn/v1/{opacity}/${id}/{provider}/{z}/{x}/{y}.png`,
           }:{}),
@@ -759,6 +772,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if (result.empty) return res.status(404).end();
     await sendFile(res, result.path, 'image/webp');
   }));
+  app.get('/overlays/hillshade/glo30-v1/:z/:x/:y.png',fileRequest(async(req,res,signal)=>{
+    const tile=parseTile(req.params,GLO30_MAX_ZOOM);
+    if(!tile)throw httpError('Invalid GLO-30 hillshade tile',400);
+    const file=await glo30Hillshade.readTile(tile,holdFile);
+    signal.throwIfAborted();headers(res,GLO30_TTL/1000);await sendFile(res,file,'image/png');
+  }));
   app.get(['/overlays/hillshade/light-v1/:z/:x/:y.png','/overlays/hillshade/light-v2/:z/:x/:y.png','/overlays/hillshade/light-v3/:z/:x/:y.png'], fileRequest(async (req, res, signal) => {
     const tile = parseTile(req.params, MAX_MAP_ZOOM);
     if (!tile) throw httpError('Invalid Light hillshade tile', 400);
@@ -920,6 +939,11 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     return req.params.provider?raster(req,res):automaticRaster(req,res);
   }
   app.get(['/export/mapterhorn/v1/:opacity/:profile/:provider/:z/:x/:y.png','/export/mapterhorn/v1/:opacity/:profile/:z/:x/:y.png'],exportMapterhorn);
+  app.get(['/export/glo30/v1/:opacity/:profile/:provider/:z/:x/:y.png','/export/glo30/v1/:opacity/:profile/:z/:x/:y.png'],(req,res)=>{
+    if(Object.keys(req.query).length)throw httpError('Unexpected parameters on GLO-30 export',400);
+    req.glo30Opacity=mapterhornOpacity(req.params.opacity,'GLO-30');
+    return req.params.provider?raster(req,res):automaticRaster(req,res);
+  });
   app.get('/raster/:profile/:provider/:z/:x/:y.png', raster);
   for(const profile of reliefProfiles) {
     app.get(`/ready/${profile}/:provider/:z/:x/:y.png`, (req,res)=>{

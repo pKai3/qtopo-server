@@ -499,7 +499,7 @@ test('raster previews queue live hillshade before labels and reuse it when contr
   const {composeReviewStyle}=await import('../tools/route-review/study-map.mjs');
   const {createMapOverlays,withRasterHillshade}=await import('../public/map-overlays.mjs');
   const base=rasterPreviewStyle({url:'/base/{z}/{x}/{y}.png',splitLabels:true});
-  for(const style of [base,composeReviewStyle(base)])for(const [mode,id] of [['light','world-hillshade'],['mapterhorn','mapterhorn-hillshade']]){
+  for(const style of [base,composeReviewStyle(base)])for(const [mode,id] of [['light','world-hillshade'],['glo30','glo30-hillshade'],['mapterhorn','mapterhorn-hillshade']]){
     const settings={hillshade:mode,hillshadeOpacity:.6};
     const seeded=withRasterHillshade(style,settings),map=fakeMap();
     assert.equal(style.sources[id],undefined,'do not modify the reusable basemap style');

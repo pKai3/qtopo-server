@@ -83,7 +83,7 @@ test('typed and pasted study coordinates update the draft before change, preserv
     $('study-end').onchange();assert.equal($('study-start').value,'51.17,','committing one field cannot erase unfinished text in the other');
     $('study-start').value='51.17, -115.58';$('study-start').oninput();
     $('study-title').value='Banff coordinates';await $('study-form').onsubmit({preventDefault(){}});
-    assert.deepEqual(requests,[{title:'Banff coordinates',marginMetres:500,endpoints:{start:points[0],end:points[1]}}]);
+    assert.deepEqual(requests,[{title:'Banff coordinates',marginMetres:500,demSource:'auto',endpoints:{start:points[0],end:points[1]}}]);
   }finally{for(const [key,value]of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}}
 });
 
@@ -275,18 +275,17 @@ test('New replaces visible preparation immediately without waiting or stealing t
   },{onDraftEnd:opts=>opts.replacing?new Promise(resolve=>{completePrevious=resolve;}):Promise.resolve()});
 });
 
-test('new studies require an explicit elevation choice and send Mapterhorn to preparation',async()=>{
-  await deletionEditor(async({editor,$,requests})=>{
-    await editor.open();editor.pick([10,45]);editor.pick([10.01,45.01]);$('study-title').value='Global hike';
-    assert.equal($('create-study').disabled,true);
-    await $('study-form').onsubmit({preventDefault(){}});
-    assert.match($('study-error').textContent,/Choose an elevation dataset/);
-    assert.equal(requests.some(r=>r.body?.title==='Global hike'),false);
-    $('study-dem-source').value='mapterhorn';$('study-dem-source').onchange();
-    assert.equal($('create-study').disabled,false);
-    await $('study-form').onsubmit({preventDefault(){}});
-    assert.equal(requests.find(r=>r.body?.title==='Global hike').body.demSource,'mapterhorn');
-  });
+test('new studies default to Mapterhorn globally and inside regional coverage',async()=>{
+  for(const [points,override] of [[[[10,45],[10.01,45.01]],false],[[[152,-28],[152.01,-28.01]],false],[[[152,-28],[152.01,-28.01]],true]]){
+    await deletionEditor(async({editor,$,requests})=>{
+      await editor.open();for(const point of points)editor.pick(point);$('study-title').value='New hike';
+      assert.equal($('study-dem-source').value,'mapterhorn');
+      assert.equal($('create-study').disabled,false);
+      if(override){$('study-dem-source').value='auto';$('study-dem-source').onchange();}
+      await $('study-form').onsubmit({preventDefault(){}});
+      assert.equal(requests.find(r=>r.body?.title==='New hike').body.demSource,override?'auto':'mapterhorn');
+    });
+  }
 });
 
 test('new-study progress covers request validation, draft teardown and opening without invented percentages',async()=>{

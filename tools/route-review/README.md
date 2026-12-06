@@ -542,3 +542,39 @@ private study inputs or provider data.
 ### Moving a study between servers
 
 In Routing, open the source study and choose **Export study**. On the other server, sign in and choose **New → Import study backup**, then confirm an existing or new destination project. After confirmation the map opens the imported study’s area and shows terrain preparation progress, then opens its route editor automatically. The file contains the editable routes, stops, alternatives, notes and routing settings, plus the source track with its segment gaps if present. It does not contain downloaded terrain, saved route results, or other studies. The destination prepares terrain under a new study ID. Legacy review files are not accepted. Routing profile JSONs can be loaded from **Saved routing profiles → Import profiles**.
+
+
+### Preview terrain coverage
+
+New studies default to Mapterhorn. Choose **Automatic · regional first** to prefer a regional dataset in **Terrain area & source**. Saved studies retain their source. Choose an elevation dataset to draw the provider's
+published coverage inside the proposed area, before downloading a DEM. **Coverage
+layer** switches the preview independently of the selected acquisition dataset.
+Mapterhorn source footprints, Queensland and NSW survey coverage, and Canada's
+MRDEM and HRDEM can be inspected where applicable. MRDEM shows a coarse catalogue
+extent; the Canadian HRDEM preview is for **Validate**, not a switch to HRDEM for
+whole-study preparation. Footprints can overlap or have holes. The preview is not
+a guarantee about a specific output pixel, and an unavailable provider catalogue
+does not block preparation.
+
+### Validate and refine a Mapterhorn route
+
+Prepare a study with **Mapterhorn**, then calculate a route. **Validate** downloads
+high-resolution elevation only around that route. In Canada, Automatic reuses
+the prepared grid when the published 2 m footprint covers the corridor and the
+actual grid is fine enough, otherwise it checks direct NRCan HRDEM. Use **Direct
+Canadian LiDAR** to request the original survey explicitly. Footprints describe
+likely coverage, not pixel provenance. The corridor width is
+per side; widening it requires a new check. Validate uses the study downloader’s
+configured concurrency (32 by default) and 4 GiB download budget. It streams
+only the intersecting terrain blocks into a sparse browser index, with no
+separate corridor block limit. A check leaves the route intact.
+Red means a sampled slope exceeds the selected terrain limits; amber means
+unavailable elevation. Straight-line overrides are not checked. The check is
+about elevations and slopes, not approval, access, or on-the-ground safety.
+
+**Refine** reruns local searches around flagged sections on that high-resolution
+terrain while retaining required stops and enabled routing evidence. It previews
+only accepted replacements; it does not overwrite the original. **Keep for
+comparison** stores the refined geometry as a fixed comparison route. A failed
+local search does not rule out a route beyond the corridor. Checks and refinement
+previews are temporary; a change to the preview line invalidates them.

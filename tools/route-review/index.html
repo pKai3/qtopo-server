@@ -70,8 +70,22 @@
           </div>
           <label class="compact-check study-grey-control"><input id="study-grey-outside" type="checkbox" checked>Grey outside selected area</label>
           <p id="study-footprint" class="fine" role="status"></p></details>
-          <label class="study-field">Elevation dataset<select id="study-dem-source" required disabled aria-describedby="study-dem-plan study-dem-links study-dem-grid" title="Automatic uses regional elevation where available, then Mapterhorn. Mapterhorn's underlying resolution varies by location."><option value="" disabled selected>Set route bounds first</option></select></label>
+          <label class="study-field">Elevation dataset<select id="study-dem-source" required disabled aria-describedby="study-dem-plan study-routing-coverage study-dem-links study-dem-grid" title="Mapterhorn is the default for new studies. Automatic selects a regional source first."><option value="" disabled selected>Set route bounds first</option></select></label>
           <p id="study-dem-plan" class="fine" role="status">Set route bounds first.</p>
+          <p id="study-routing-coverage" class="fine" role="status" hidden></p>
+          <div id="study-mapterhorn-preview" class="fine" hidden>
+            <label class="study-field">Coverage layer<select id="study-coverage-layer"></select></label>
+            <div id="study-viewport-coverage">
+              <label class="compact-check"><input id="study-coverage-visible" type="checkbox" checked>Show coverage on map</label>
+              <p id="study-viewport-coverage-status" role="status" hidden></p>
+              <button id="study-viewport-coverage-retry" type="button" hidden>Retry map coverage</button>
+            </div>
+            <a id="study-mapterhorn-coverage-link" target="_blank" rel="noopener noreferrer">Open coverage map ↗</a>
+            <p id="study-mapterhorn-coverage-status" role="status"></p>
+            <ul id="study-mapterhorn-coverage-sources" hidden></ul>
+            <p id="study-mapterhorn-coverage-grid" hidden></p>
+            <button id="study-mapterhorn-coverage-retry" type="button" hidden>Retry terrain area coverage</button>
+          </div>
           <details class="study-coordinates study-source-details"><summary>Source details</summary>
           <div id="study-dem-links" class="fine"></div>
           <p id="study-dem-grid" class="fine" hidden></p>
@@ -122,10 +136,13 @@
         <div id="sidebar-panel-layers" class="sidebar-panel" role="tabpanel" data-sidebar-panel="layers" aria-labelledby="sidebar-tab-layers" tabindex="0" hidden>
       <details class="layers-section compact-panel sidebar-section" open><summary>Map layers</summary>
         <div class="map-view-controls"><label class="study-field" id="map-view-label">Map view</label><div id="map-view-modes" class="overlay-segments" role="group" aria-labelledby="map-view-label"><button type="button" data-value="vector" aria-pressed="true">Vector</button><button type="button" data-value="raster" aria-pressed="false">Raster</button></div></div>
+        <div class="map-source-choices"><div class="map-source-choice">
         <label class="study-field" for="routing-map-source">Map source</label>
-        <select id="routing-map-source" disabled><option value="auto">Automatic regional maps</option></select>
-        <div class="basemap-heading"><label class="study-field" for="routing-basemap">Basemap</label><details class="basemap-copy-menu"><summary id="routing-copy-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="routing-copy-basemap" type="button" disabled>Copy basemap URL</button><button id="routing-copy-vector-shade" type="button" hidden>Copy with vector hillshade</button><button id="routing-copy-computed-shade" type="button" hidden>Copy with computed hillshade</button><button id="routing-copy-mapterhorn-shade" type="button" hidden>Copy with Mapterhorn hillshade</button><button id="routing-copy-unshaded" type="button" hidden>Copy without hillshade</button></div></details></div>
+        <select id="routing-map-source" disabled><option value="auto">Automatic</option></select>
+        </div><div class="map-source-choice">
+        <div class="basemap-heading"><label class="study-field" for="routing-basemap">Basemap</label><details class="basemap-copy-menu"><summary id="routing-copy-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="routing-copy-basemap" type="button" disabled>Copy basemap URL</button><button id="routing-copy-glo30-shade" type="button" hidden>Copy with GLO-30 hillshade</button><button id="routing-copy-vector-shade" type="button" hidden>Copy with vector hillshade</button><button id="routing-copy-mapterhorn-shade" type="button" hidden>Copy with Mapterhorn hillshade</button><button id="routing-copy-unshaded" type="button" hidden>Copy without hillshade</button></div></details></div>
         <select id="routing-basemap"><option value="default">Default</option></select>
+        </div></div>
         <div data-routing-only><label class="compact-check study-grey-control"><input id="grey-outside" type="checkbox" checked>Grey basemap outside terrain area</label>
         <div class="section-title"><h2>Contours</h2><button id="fit" class="text-button" disabled>Fit terrain ↗</button><button id="fit-recording" class="text-button" disabled>Full route ↗</button></div>
         <div id="contour-source" class="overlay-segments" role="group" aria-label="Contours inside study"><button type="button" data-value="base" aria-pressed="false">Basemap contours</button><button type="button" data-value="dem" aria-pressed="true">Study DEM contours</button></div>
@@ -133,9 +150,22 @@
         <label class="overlay-opacity">Contour opacity<input id="contour-opacity" type="range" min="0" max="100" value="100"><output id="contour-opacity-value">100%</output></label></div>
         <p id="contour-detail" class="fine"></p></div>
         <div id="routing-map-overlays" role="group" aria-label="Overlays"></div>
-        <div id="backroad-status" class="backroad-control" hidden></div>
         <div id="routing-relief-status" class="fine" data-routing-only hidden></div>
         <div id="shared-map-extras"></div>
+        <details id="dem-coverage-standalone"><summary>Show on map</summary>
+        <div id="geographic-map-overlays">
+        <div id="backroad-status" class="backroad-control" hidden></div>
+        <div id="dem-coverage-browser" class="dem-coverage-browser">
+          <label class="study-field" for="dem-coverage-provider">DEM coverage</label>
+          <select id="dem-coverage-provider"><option value="">Off</option></select>
+          <p id="dem-coverage-status" class="fine" role="status" hidden></p>
+          <ul id="dem-coverage-legend" class="fine" aria-label="Terrain coverage legend" hidden></ul>
+          <a id="dem-coverage-source" target="_blank" rel="noopener noreferrer" hidden>Open provider map ↗</a>
+          <button id="dem-coverage-retry" type="button" class="text-button" hidden>Retry coverage</button>
+        </div>
+        </div>
+        </details>
+
         <input id="show-contours" type="checkbox" hidden checked>
         <p id="context-detail" class="fine" hidden></p><button id="retry-context" class="text-button" hidden>Retry map layers</button>
       </details>
@@ -279,7 +309,26 @@
     </aside>
     <div class="map-shell">
       <div class="route-hud" id="route-hud">
-      <div id="route-status" class="route-status" role="status" aria-live="polite" hidden><div class="route-status-copy sr-only"><span id="route-status-message"></span><small id="route-status-warning" hidden></small><div id="route-search-progress" hidden><progress id="route-search-bar" aria-label="Route search budget used" aria-describedby="route-search-detail"></progress><small id="route-search-detail"></small></div></div><button id="export-attempt" type="button" class="primary" disabled><span id="route-status-spinner" class="preparation-spinner" aria-hidden="true" hidden></span>Export route GPX</button><button id="route-status-retry" class="text-button" hidden>Retry</button></div>
+      <div id="route-status" class="route-status" role="status" aria-live="polite" hidden><div class="route-status-copy sr-only"><span id="route-status-message"></span><small id="route-status-warning" hidden></small><div id="route-search-progress" hidden><progress id="route-search-bar" aria-label="Route search budget used" aria-describedby="route-search-detail"></progress><small id="route-search-detail"></small></div></div>
+        <div class="route-status-actions">
+          <div id="route-corridor-controls" class="route-corridor-controls" hidden>
+            <div class="route-corridor-actions">
+              <label title="Distance on each side of the preview route"><select id="route-corridor-width" aria-label="Corridor width">
+                <option value="50">±50 m</option><option value="100" selected>±100 m</option><option value="150">±150 m</option>
+              </select></label>
+              <label id="route-corridor-source-control" hidden><select id="route-corridor-source" aria-label="Terrain check source">
+                <option value="auto" selected>Automatic</option><option value="direct">Direct Canadian LiDAR</option>
+              </select></label>
+              <button id="route-validate" type="button" title="Check this route against direct high-resolution elevation. Does not change the line.">Validate</button>
+              <button id="route-refine" type="button" hidden title="Find a better line around flagged slopes inside the checked corridor.">Refine</button>
+              <button id="route-refine-keep" type="button" hidden>Keep for comparison</button>
+              <button id="route-corridor-cancel" type="button" hidden>Cancel</button>
+            </div>
+          </div>
+          <button id="export-attempt" type="button" class="primary" disabled><span id="route-status-spinner" class="preparation-spinner" aria-hidden="true" hidden></span>Export route GPX</button><button id="route-status-retry" class="text-button" hidden>Retry</button>
+        </div>
+        <small id="route-corridor-status" class="fine" role="status" aria-live="polite"></small>
+      </div>
       <details id="map-legend-drawer" class="map-legend-drawer" open>
         <summary>Map legend</summary>
         <div class="map-legend-content">
@@ -295,7 +344,7 @@
       <div id="map" aria-label="Interactive terrain map"></div>
       <div id="study-preparation" class="study-preparation" role="status" aria-live="polite" hidden>
         <span id="preparation-spinner" class="preparation-spinner" aria-hidden="true"></span>
-        <div><strong id="preparation-title"></strong><p id="preparation-stage"></p><progress id="preparation-progress" max="100" aria-label="Study download progress"></progress><small id="preparation-detail"></small><div class="chunk-key"><span>□ Queued</span><span>□ Downloading</span><span>□ Ready</span><span>□ No coverage</span></div></div>
+        <div><strong id="preparation-title"></strong><p id="preparation-stage"></p><progress id="preparation-progress" max="100" aria-label="Study download progress"></progress><small id="preparation-detail"></small><div id="preparation-chunk-key" class="chunk-key"><span>□ Queued</span><span>□ Downloading</span><span>□ Ready</span><span>□ No coverage</span></div><div class="preparation-actions"><button type="button" id="preparation-cancel" hidden>Cancel</button><button type="button" id="preparation-edit" hidden>Edit terrain setup</button><button type="button" id="preparation-dismiss" hidden>Dismiss</button></div><p id="preparation-action-error" role="alert" hidden></p></div>
       </div>
       <div id="notice" class="notice">
         <div class="notice-actions">

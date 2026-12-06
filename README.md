@@ -2,7 +2,7 @@
 
 One XYZ tile source for Gaia GPS and other mapping apps, covering Queensland and NSW automatically. Queensland uses your editable vector style; NSW uses the official NSW vector basemap. Both are rendered into PNG tiles for the GPS client. The browser supports interactive vectors and a preview of the GPS raster tile source.
 
-**Canada Topographic (CBMT)** is available in **Map source**, with federal contours, trails, glaciers, water and place names in both vector and raster modes. Copy its raster URL from the viewer for Gaia. Canada is an explicit source; Automatic regional maps continues to combine Queensland, NSW and World. Canadian route studies use the federal 30 m bare-earth MRDEM baseline with inland-water polygons from the same Canada Topographic basemap. See [Canadian terrain acquisition](docs/canada-dem-acquisition.md) for coverage, retained provenance and limits.
+**Canada Topographic (CBMT)** is available in **Map source**, with federal contours, trails, glaciers, water and place names in both vector and raster modes. Copy its raster URL from the viewer for Gaia. Canada is an explicit source; Automatic regional maps continues to combine Queensland, NSW and World. New route studies default to Mapterhorn. In Canada, the regional-first option uses federal 30 m bare-earth MRDEM where configured. Inland-water polygons come from the Canada Topographic basemap. See [Canadian terrain acquisition](docs/canada-dem-acquisition.md) for coverage, retained provenance and limits.
 
 ## Performance benchmarks
 
@@ -679,7 +679,7 @@ mapped water-area sources are unchanged.
 
 Map and Routing can show an optional **Backroad conditions** layer from
 [Service Road Atlas](https://backroadstatus.com/developer/docs/tiles.html).
-Set BACKROAD_STATUS_ENABLED=1 to offer this optional layer. QTopo fetches raw
+The layer is on by default in Canada and can be turned off in Map Layers or disabled server-wide with `BACKROAD_STATUS_ENABLED=0`. QTopo fetches raw
 vector tiles on demand and caches them for an hour alongside its other map
 resources. The browser draws and styles the tiles from QTopo's own URL;
 there is no browser CORS dependency, bulk download, or PNG conversion.
@@ -723,7 +723,7 @@ observations may be older. The display overlay does not change raster tiles or G
 | ADMIN_ALLOWED_NETWORKS | empty (web logs inaccessible) | Comma-separated client IP addresses/CIDRs allowed to read raw logs; map, routing and status are public |
 | ADMIN_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] | Exact hostnames/IPs allowed for private logs, without schemes or ports; also prevents DNS rebinding for log access |
 | REVIEW_ENABLED | 1 | Enable public routing and its shared study library; 0 disables its mount and navigation link |
-| BACKROAD_STATUS_ENABLED | 0 | Offer the optional cached backroad conditions layer on Map and Routing (set to 1) |
+| BACKROAD_STATUS_ENABLED | 1 | Offer cached Backroad Status on Map and Routing (set to 0 to disable) |
 | STRAVA_HEATMAP_SOURCES | empty (v19/v20 global sources only) | JSON array of named personal heatmap proxies; see the Strava section for template, tile size, cache and revision options |
 | COPERNICUS_INSTANCE_ID | empty (disabled) | CDSE configuration instance UUID for satellite imagery; kept server-side |
 | COPERNICUS_LAYER | TRUE-COLOR | Preferred default configured layer ID; also recognizes TRUE_COLOR, then falls back to the first available layer |
@@ -956,3 +956,15 @@ NSW parcel/property boundary lines are hidden in both vector and raster output; 
 Route legs render progressively, with animated purple dashed connectors for unfinished legs. **Live search preview** in Routing settings optionally displays provisional search paths; completed legs stream regardless of that switch. Provisional geometry never enters totals, elevation profiles or GPX exports. **Export route GPX** is beside the route status and becomes available when the complete route is ready. Start A and End B controls are together above the required stops; automatic stop names follow their positions while custom names are preserved.
 
 The **Map source** selector adds a Victoria vector preview. Tasmania and South Australia topo previews appear only in raster mode. These are explicit previews; automatic coverage still uses QLD, NSW and the world fallback. Victoria's vector basemap does not include contours. Source details and further access preparation are documented in [Tasmania, Victoria and ACT](docs/australian-topo-sources-east.md) and [SA, WA and NT](docs/australian-topo-sources-west.md), including verified endpoints, projections, coverage and access terms.
+
+**GLO-30 hillshade** uses only the public Copernicus GLO-30 surface model. The
+server reads the necessary portions of the source GeoTIFFs and caches the
+rendered tiles. It displays from zoom 8 and overzooms the z12 shade at higher
+zooms. Areas outside the public product are transparent, not filled from
+another DEM. It is not offered in the Hillshade selector; existing map URLs
+and the vector basemap copy option still work.
+The layer does not change the DEM used by routing or 3D terrain.
+
+The experimental 30 m Mapterhorn smoothing pipeline is retained in code but
+not enabled for live maps. Saved settings and old smoothing links open
+standard Mapterhorn instead.

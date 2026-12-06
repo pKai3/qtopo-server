@@ -41,6 +41,18 @@ test('Canadian acquisition is available without the optional Australian fetcher'
   assert.deepEqual(jobs.list().supportedFetchProviders,['canada-mrdem-30','mapterhorn']);
 });
 
+test('new API jobs default to Mapterhorn while explicit regional-first requests still work',async t=>{
+  const root=await directory(t),jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async()=>1});
+  t.after(()=>jobs.close());
+  const omitted=jobs.create(endpoint),automatic=jobs.create({...endpoint,demSource:'auto'});
+  const persisted=async job=>JSON.parse(await fs.readFile(path.join(root,job.id,'request.json'),'utf8'));
+  assert.equal((await persisted(omitted)).demSource,'mapterhorn');
+  assert.equal((await persisted(automatic)).demSource,undefined);
+  await until(()=>jobs.get(automatic.id).state==='error');
+  assert.equal(jobs.draft(omitted.id).demSource,'mapterhorn');
+  assert.equal(jobs.draft(automatic.id).demSource,undefined);
+});
+
 test('study source cache reaches the worker and live pin owners exclude permanently deleted jobs',async t=>{
   const root=await directory(t),studyCacheDir=path.join(root,'shared-sources');let received;
   const jobs=createStudyJobs({studiesDir:path.join(root,'studies'),basePack:root,studyCacheDir,statfs:ampleDisk,
@@ -182,7 +194,7 @@ test('disk and study limits fail before scheduling or deleting anything',async t
 test('failed endpoint studies reopen and revise the same job while retaining checked chunks',async t=>{
   const root=await directory(t);let calls=0;
   const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async()=>{calls++;return 1;}});t.after(()=>jobs.close());
-  const job=jobs.create({...endpoint,waypoints:[[152.0005,-28.0002]]});
+  const job=jobs.create({...endpoint,demSource:'auto',waypoints:[[152.0005,-28.0002]]});
   await until(()=>jobs.get(job.id).state==='error');
   const jobDirectory=path.join(root,job.id),terrain=path.join(jobDirectory,'terrain');await fs.mkdir(path.join(terrain,'chunks'),{recursive:true});
   await fs.writeFile(path.join(terrain,'chunks','verified.tif'),'unchanged terrain');
@@ -642,7 +654,7 @@ test('deleting a routing-ready study returns pending until background display se
   assert.equal((await request('/api/studies/delete',{caseId:created.id})).status,200);
 });
 
-test('failed ownerless preparation is admin-only without hiding the owner’s private failures',async t=>{
+test('failed guest preparation is visible only to the creating tab and admins',async t=>{
   const root=await directory(t),base=path.join(root,'base'),studiesDir=path.join(root,'jobs'),vendorDir=path.join(root,'vendor');
   await fs.mkdir(base);await fs.mkdir(vendorDir);
   for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendorDir,name),'fixture');
@@ -653,8 +665,8 @@ test('failed ownerless preparation is admin-only without hiding the owner’s pr
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
   const origin=`http://127.0.0.1:${server.address().port}`;
-  const request=(url,user,body)=>fetch(origin+url,{...(body?{method:'POST',body:JSON.stringify(body)}:{}),
-    headers:{Origin:origin,'Content-Type':'application/json',...(user?{'x-fixture-user':user}:{})}});
+  const request=(url,user,body,token)=>fetch(origin+url,{...(body?{method:'POST',body:JSON.stringify(body)}:{}),
+    headers:{Origin:origin,'Content-Type':'application/json',...(user?{'x-fixture-user':user}:{}),...(token?{'x-qtopo-preparation':token}:{})}});
   const publicJob=await (await request('/api/studies',null,{...endpoint,title:'Public draft'})).json();
   const privateJob=await (await request('/api/studies','owner',{...endpoint,title:'Private draft'})).json();
   const list=async user=>(await (await request('/api/studies',user)).json()).jobs;
@@ -665,8 +677,33 @@ test('failed ownerless preparation is admin-only without hiding the owner’s pr
   assert.equal((await request('/api/studies/'+publicJob.id,'owner')).status,404);
   assert.equal((await request('/api/studies/'+publicJob.id+'/draft',null)).status,404);
   assert.equal((await request('/api/studies/'+publicJob.id+'/retry','owner',{})).status,404);
+  const guestStatus=await (await request('/api/studies/'+publicJob.id,null,null,publicJob.preparationToken)).json();
+  assert.equal(guestStatus.state,'error');
+  assert.equal(guestStatus.preparationToken,undefined);
+  assert.equal(guestStatus.guestProof,undefined);
+  assert.equal((await request('/api/studies/'+publicJob.id+'/draft',null,null,publicJob.preparationToken)).status,200);
+  assert.equal((await request('/api/studies/'+privateJob.id,'other',null,publicJob.preparationToken)).status,404);
   assert.equal((await request('/api/studies/'+publicJob.id+'/draft','admin')).status,200);
   assert.equal((await request('/api/studies/'+privateJob.id,'owner')).status,200);
+});
+
+test('cancel stops queued and running workers without deleting their route drafts',async t=>{
+  const root=await directory(t);let count=0,aborted=false;
+  const jobs=createStudyJobs({studiesDir:root,basePack:root,statfs:ampleDisk,runner:async({signal})=>{
+    count++;
+    return new Promise(resolve=>signal.addEventListener('abort',()=>{aborted=true;resolve(1);},{once:true}));
+  }});t.after(()=>jobs.close());
+  const first=jobs.create(endpoint),second=jobs.create(endpoint);
+  await until(()=>jobs.get(first.id).state==='running');
+  assert.equal(jobs.cancel(second.id).state,'cancelled');
+  assert.equal(jobs.cancel(first.id).state,'cancelled');
+  assert.equal(aborted,true);
+  await tick();
+  assert.equal(count,1);
+  assert.equal(jobs.get(first.id).state,'cancelled');
+  assert.deepEqual(jobs.draft(first.id).endpoints,endpoint.endpoints);
+  assert.equal(jobs.mayManageGuest(first.id,first.preparationToken),true);
+  assert.equal(jobs.mayManageGuest(first.id,second.preparationToken),false);
 });
 
 test('numeric routing publishes before display finishes and display refresh does not rehash the DEM',async t=>{

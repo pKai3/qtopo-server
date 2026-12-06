@@ -8,7 +8,7 @@ const REGION='shared-map-regions',TIERS=['requested','neighbours','zoom'];
 
 // Additional Map controls for the existing routing map. This controller never
 // constructs a map or owns its camera, basemap selection, or routing sources.
-export function createSharedMapExtras({map,container,getView=()=>({mode:'vector'}),onProfiles=()=>{},
+export function createSharedMapExtras({map,container,showOnMapContent,getView=()=>({mode:'vector'}),onProfiles=()=>{},
   document:doc=container.ownerDocument,storage=globalThis.localStorage,fetchImpl=globalThis.fetch,
   setTimer=globalThis.setTimeout,clearTimer=globalThis.clearTimeout,
   watchRelief=attachReliefUpdates,watchContours=attachContourStatus,
@@ -26,6 +26,7 @@ export function createSharedMapExtras({map,container,getView=()=>({mode:'vector'
   const regionsLabel=node('label','shared-map-regions'),regions=node('input');regions.type='checkbox';regions.onchange=syncLayers;regionsLabel.append(regions,'Legacy regions of interest');advanced.append(regionsLabel);
   const live=node('button','text-button','Copy live hillshade URL'),copyStatus=node('p','fine');live.type='button';copyStatus.setAttribute('role','status');
   live.onclick=async()=>{const url=getView().liveURL;if(url){await copy(url);if(!disposed)copyStatus.textContent='Live hillshade URL copied.';}};advanced.append(live,copyStatus);
+  if(showOnMapContent)advanced.append(showOnMapContent);
   const activity=node('details','shared-map-activity'),activitySummary=node('summary','','Server activity');
   try{activity.open=storage?.getItem('qtopo-map-activity-open')==='1';}catch{activity.open=false;}
   activity.append(activitySummary);const rows={};
@@ -73,7 +74,7 @@ export function createSharedMapExtras({map,container,getView=()=>({mode:'vector'
     for(const id of [REGION,REGION+'-labels'])if(map.getLayer(id)) {
       const wanted=enabled&&regions.checked?'visible':'none';if((map.getLayoutProperty(id,'visibility')??'visible')!==wanted)map.setLayoutProperty(id,'visibility',wanted);
     }
-    live.hidden=!getView().liveURL;
+    live.hidden=!enabled||!getView().liveURL;
   }
   const count=value=>Number.isFinite(value)?Math.max(0,value):0;
   const activityVisible=()=>enabled&&!disposed&&!doc.hidden&&activity.open;
@@ -119,5 +120,8 @@ export function createSharedMapExtras({map,container,getView=()=>({mode:'vector'
   function dispose(){if(disposed)return;enabled=false;restoreLayers();disposed=true;stopActivity();stopWatchers();map.off('style.load',restyle);map.off('moveend',syncWatchers);map.off('remove',dispose);doc.removeEventListener('visibilitychange',syncActivity);
     for(const id of [REGION+'-labels',REGION])if(map.getLayer(id))map.removeLayer(id);if(map.getSource(REGION))map.removeSource(REGION);container.replaceChildren();container.hidden=true;}
   map.on('remove',dispose);
-  return {setEnabled(value){if(disposed)return;enabled=!!value;container.hidden=!enabled;syncLayers();syncWatchers();syncActivity();},sync(){syncLayers();syncWatchers();},dispose};
+  return {setEnabled(value){if(disposed)return;enabled=!!value;container.hidden=!enabled&&!showOnMapContent;
+    groups.hidden=regionsLabel.hidden=copyStatus.hidden=activityHeader.hidden=!enabled;
+    live.hidden=!enabled||!getView().liveURL;
+    syncLayers();syncWatchers();syncActivity();},sync(){syncLayers();syncWatchers();},dispose};
 }

@@ -6,11 +6,11 @@ const path = require('node:path');
 const { loadConfig } = require('../lib/config');
 const { createReviewServer } = require('../scripts/route-review-server');
 
-test('Backroad Status defaults off and pages do not need cross-origin tile access', async t=>{
+test('Backroad Status defaults on and pages do not need cross-origin tile access', async t=>{
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'qtopo-backroad-test-'));
   t.after(()=>fs.rmSync(dataDir,{force:true,recursive:true}));
-  assert.equal(loadConfig({DATA_DIR:dataDir}).backroadStatusEnabled,false);
-  assert.equal(loadConfig({DATA_DIR:dataDir,BACKROAD_STATUS_ENABLED:'1'}).backroadStatusEnabled,true);
+  assert.equal(loadConfig({DATA_DIR:dataDir}).backroadStatusEnabled,true);
+  assert.equal(loadConfig({DATA_DIR:dataDir,BACKROAD_STATUS_ENABLED:'0'}).backroadStatusEnabled,false);
   for(const embedded of [true,false]){
     const server=createReviewServer({dataDir,embedded,initializeEmpty:true});
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -95,7 +95,7 @@ test('click details use the segment and its timestamp, not the nearest different
   for(const unsafe of ['https://backroadstatus.com.evil.test/','https://user@backroadstatus.com/','https://backroadstatus.com:444/','http://backroadstatus.com/','javascript:alert(1)'])assert.equal(backroadSourceLink(unsafe),'https://backroadstatus.com/');
 });
 
-test('overlay opts in, leaves off-area styles alone, survives style changes and removes provider layers',async()=>{
+test('overlay defaults on, respects explicit Off, leaves off-area styles alone, survives style changes and removes provider layers',async()=>{
   const {attachBackroadStatus,BACKROAD_SOURCE}=await import('../public/backroad-status.mjs');
   const callbacks={},requests=[],sources=new Map(),layers=new Map();
   const map={
@@ -124,8 +124,7 @@ test('overlay opts in, leaves off-area styles alone, survives style changes and 
   assert.equal(container.hidden,true);
   instance.setEnabled(true);
   assert.equal(container.hidden,false);
-  assert.equal(control.checked,false);
-  routeToggle.checked=true;routeToggle.onchange();
+  assert.equal(control.checked,true);
   assert.equal(control.checked,true);assert.equal(instance.selected(),true);assert.equal(routingControl.hidden,false);
   assert.match(status.textContent,/zoom in/i);
   assert.deepEqual(requests,[]);
@@ -143,7 +142,7 @@ test('overlay opts in, leaves off-area styles alone, survives style changes and 
   assert.equal(layers.size,3);
   control.checked=false;control.onchange();
   assert.equal(routeToggle.checked,false);assert.equal(instance.selected(),false);
-  assert.deepEqual(toggles,[true,false]);assert.deepEqual(writes.map(([,value])=>value),['1','0']);
+  assert.deepEqual(toggles,[true,false]);assert.deepEqual(writes.map(([,value])=>value),['0']);
   assert.equal(sources.size,0);
   assert.equal(layers.size,0);
   instance.setEnabled(false);

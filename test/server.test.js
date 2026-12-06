@@ -60,9 +60,9 @@ test('Backroad serves same-origin vector tiles on demand and reuses the server c
   }});
   const deps={renderer:{stats:{},close(){}}};
   const env={RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0'};
-  const disabled=await server(t,deps,env);
+  const disabled=await server(t,deps,{...env,BACKROAD_STATUS_ENABLED:'0'});
   assert.equal((await fetch(disabled.url+hit)).status,404);
-  const enabled=await server(t,{...deps,cache},{...env,BACKROAD_STATUS_ENABLED:'1'});
+  const enabled=await server(t,{...deps,cache},env);
   assert.equal((await(await fetch(enabled.url+'/api/providers')).json()).backroadStatus.enabled,true);
   for(const [request,status] of [[hit+'?url=other',400],[hit.replace('/11/324/','/15/324/'),400],[hit.replace('/324/','/2048/'),400],[hit.replace('/324/','/40/'),204]]){
     assert.equal((await fetch(enabled.url+request)).status,status);
@@ -89,10 +89,10 @@ test('Backroad context endpoints expose only enabled, bounded, fixed upstream la
   const backroadFire={readTile:async tile=>{fireCalls.push(tile);return {type:'FeatureCollection',features:[]};}};
   const deps={renderer:{stats:{},close(){}}};
   const env={RELIEF_AUTO_ENABLED:'0',NSW_CONTOURS_ENABLED:'0'};
-  const disabled=await server(t,deps,env);
+  const disabled=await server(t,deps,{...env,BACKROAD_STATUS_ENABLED:'0'});
   const prefix='/overlays/backroad-status/';
   assert.equal((await fetch(disabled.url+prefix+'closures/11/323/696.mvt')).status,404);
-  const enabled=await server(t,{...deps,cache,backroadFire},{...env,BACKROAD_STATUS_ENABLED:'1'});
+  const enabled=await server(t,{...deps,cache,backroadFire},env);
   const get=path=>fetch(enabled.url+prefix+path);
   assert.equal((await get('closures/11/40/696.mvt')).status,204);
   assert.equal((await get('closures/11/323/696.mvt?url=x')).status,400);

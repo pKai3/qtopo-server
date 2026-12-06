@@ -135,3 +135,46 @@ test('3D clicks before the first style installs are applied when that style arri
   listeners.get('style.load')();assert.equal(installs,1);
   control.onRemove();
 });
+
+test('transient Mapterhorn failures retry only errored DEM tiles without reloading the source',async()=>{
+  const {attachMapterhornRetry,TERRAIN_SOURCE}=await import('../public/map-terrain.mjs');
+  const handlers=new Map(),browser=new Map(),calls=[];
+  const sources=new Map([[TERRAIN_SOURCE,{}],['mapterhorn-hillshade',{}]]);
+  const map={on:(type,fn)=>handlers.set(type,fn),off:type=>handlers.delete(type),
+    getSource:id=>sources.get(id),refreshTiles:(...args)=>calls.push(args)};
+  let now=0,timer;
+  const recovery=attachMapterhornRetry(map,{
+    events:{addEventListener:(type,fn)=>browser.set(type,fn),removeEventListener:type=>browser.delete(type)},
+    now:()=>now,schedule:(fn,ms)=>(timer={fn,ms}),cancel:()=>{timer=undefined;},delays:[10,20],
+  });
+  const tick=()=>{const {fn,ms}=timer;timer=undefined;now+=ms;fn();};
+  const tile={state:'errored',tileID:{canonical:{z:6,x:4,y:6}}};
+  const other={state:'errored',tileID:{canonical:{z:6,x:5,y:6}}};
+  const fail=(sourceId,tile,status)=>{
+    const event={sourceId,tile,error:{status}};handlers.get('error')(event);return recovery.handles(event);
+  };
+  assert.equal(fail('basemap',tile,502),false,'other layers are unaffected');
+  assert.equal(fail(TERRAIN_SOURCE,tile,404),false,'missing fine coverage retains MapLibre parent fallback');
+  assert.equal(fail(TERRAIN_SOURCE,tile,403),false,'permanent HTTP errors are not retried');
+  assert.equal(fail(TERRAIN_SOURCE,tile,502),true);
+  assert.equal(fail(TERRAIN_SOURCE,other,429),true);
+  assert.equal(fail('mapterhorn-hillshade',tile,undefined),true,'transport errors are retried');
+  assert.equal(timer.ms,10);
+  tick();
+  assert.deepEqual(calls,[[TERRAIN_SOURCE,[tile.tileID.canonical,other.tileID.canonical]],['mapterhorn-hillshade',[tile.tileID.canonical]]]);
+  tile.state='loaded';
+  handlers.get('sourcedata')({sourceId:TERRAIN_SOURCE,tile,sourceDataType:'content'});
+  assert.equal(fail(TERRAIN_SOURCE,other,502),true);
+  assert.equal(timer.ms,20);tick();
+  assert.deepEqual(calls.at(-1),[TERRAIN_SOURCE,[other.tileID.canonical]]);
+  assert.equal(fail(TERRAIN_SOURCE,other,502),false,'persistent failures surface instead of retrying forever');
+  assert.equal(timer,undefined);
+  browser.get('online')();
+  sources.set('mapterhorn-hillshade',{});
+  handlers.get('styledata')();
+  tick();
+  assert.deepEqual(calls.at(-1),[TERRAIN_SOURCE,[other.tileID.canonical]],'reconnect recovers the failing source but does not touch a replaced source');
+  recovery.dispose();
+  assert.equal(handlers.size,0);
+  assert.equal(browser.size,0);
+});

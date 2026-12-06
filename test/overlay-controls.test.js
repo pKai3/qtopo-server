@@ -168,6 +168,7 @@ test('hillshade sources are available on the options while opacity retains the f
   assert.equal(note.hidden,true);
   const shade=f.find(node=>node.attributes['aria-label']==='Hillshade');
   assert.deepEqual(shade.children.map(button=>button.title),['No hillshade','Esri vector hillshade','Esri World Hillshade','Mapterhorn elevation · live hillshade','Study DEM hillshade']);
+  assert.deepEqual(shade.children.map(button=>button.textContent),['Off','Vector','ESRI','Mapterhorn','Study DEM']);
   input.value=50;input.oninput();assert.equal(control.value.hillshadeOpacity,.5);assert.equal(changes.at(-1).hillshadeOpacity,.5);
   control.set({hillshade:'global-vector',hillshadeOpacity:1});assert.equal(note.hidden,true);
   control.set({hillshade:'light',hillshadeOpacity:1});assert.equal(note.hidden,true);
@@ -183,6 +184,12 @@ test('hillshade sources are available on the options while opacity retains the f
   mainControls.setStudyMode(false);
   assert.equal(main.find(node=>node.dataset.value==='compute'),undefined);
   assert.equal(mainControls.value.hillshade,'mapterhorn');
+  mainControls.set({hillshade:'glo30'});
+  assert.equal(mainControls.value.hillshade,'glo30','existing GLO-30 links still work');
+  assert.equal(main.find(node=>node.dataset.value==='glo30'),undefined);
+  mainControls.set({hillshade:'mapterhorn-smooth'});
+  assert.equal(mainControls.value.hillshade,'mapterhorn','retired smoothing preferences select standard Mapterhorn');
+  assert.equal(main.find(node=>node.dataset.value==='mapterhorn-smooth'),undefined);
 });
 
 test('baked basemap shade hides additional shade controls without changing saved preference or other overlays',async()=>{

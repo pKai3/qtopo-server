@@ -158,25 +158,34 @@ async function withEditor(run,{providers=['qld','nsw','canada-mrdem-30','mapterh
   const elements=new Map(),requests=[],previews=[],ended=[],preparations=[];let responseJob;
   const element=()=>({dataset:{},children:[],value:'',checked:false,files:[],append(...c){this.children.push(...c);},replaceChildren(...c){this.children=c;},setAttribute(){},focus(){},reset(){}});
   const $=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);};
-  global.document={getElementById:$,createElement:element};global.setTimeout=()=>1;global.clearTimeout=()=>{};
+  const timers=new Map();let timerId=0;
+  global.document={getElementById:$,createElement:element};
+  global.setTimeout=(fn,delay)=>{timers.set(++timerId,{fn,delay});return timerId;};
+  global.clearTimeout=id=>timers.delete(id);
+  async function finishPreflight(){
+    for(const [id,{fn,delay}]of [...timers])if(delay===250){timers.delete(id);await fn();}
+  }
   global.fetch=async(url,options)=>{
     const body=options?.body&&JSON.parse(options.body);requests.push({url,body});
+    if(String(url).includes('provider=qld-routing'))return {ok:true,json:async()=>({
+      candidateCount:1,footprints:[[[[138,-30],[155,-30],[155,-9],[138,-9],[138,-30]]]],
+    })};
     return {ok:true,json:async()=>body?{id:'job-new',state:'queued',mode:String(url).endsWith('/coverage')?'coverage':undefined,caseId:'hike',requestedFingerprint:'current'}:{enabled:true,supportedFetchProviders:providers,jobs:responseJob?[responseJob]:[]}};
   };
   const editor=createStudyEditor({onReady:async()=>{},onPreparation:job=>preparations.push(job),onDraftEnd:async opts=>ended.push(opts),onDraftChange:(points,options)=>previews.push({points:structuredClone(points),options:structuredClone(options)})});
-  try{await editor.start();await run({editor,$,requests,previews,ended,preparations,setJob:job=>{responseJob=job;}});}
+  try{await editor.start();await run({editor,$,requests,previews,ended,preparations,finishPreflight,setJob:job=>{responseJob=job;}});}
   finally{for(const [k,v]of Object.entries(saved)){if(v===undefined)delete global[k];else global[k]=v;}}
 }
 
 test('new study bounds are previewed and resized locally before explicit creation',async()=>{
-  await withEditor(async({editor,$,requests,previews})=>{
+  await withEditor(async({editor,finishPreflight,$,requests,previews})=>{
     await editor.open();editor.pick(route[0]);editor.pick(route.at(-1));
     $('study-dem-source').value='auto';$('study-dem-source').onchange();
     assert.ok(previews.at(-1).options.bounds);assert.equal(requests.filter(r=>r.body).length,0);
     const custom=[151.9,-28.1,152.2,-27.9];editor.changeBounds(custom,{preview:true});
     assert.equal($('study-bounds-mode').value,'custom');assert.equal(requests.filter(r=>r.body).length,0);
     editor.changeBounds(custom);assert.deepEqual(previews.at(-1).options.bounds,custom);
-    $('study-title').value='New route';await $('study-form').onsubmit({preventDefault(){}});
+    $('study-title').value='New route';await finishPreflight();await $('study-form').onsubmit({preventDefault(){}});
     const posted=requests.find(r=>r.body).body;
     assert.deepEqual(posted.bounds,custom);assert.deepEqual(posted.endpoints,{start:route[0],end:route.at(-1)});
   });
@@ -209,7 +218,8 @@ test('elevation choices wait for route bounds and show only regional sources for
     assert.match($('study-dem-source').children[0].textContent,/Set route bounds first/);
     editor.pick([152,-28]);assert.equal($('study-dem-source').disabled,true,'A alone is not a route');
     editor.pick([152.1,-27.9]);assert.equal($('study-dem-source').disabled,false);
-    assert.deepEqual($('study-dem-source').children.map(option=>option.value),['','auto','mapterhorn']);
+    assert.deepEqual($('study-dem-source').children.map(option=>option.value),['','mapterhorn','auto']);
+    assert.equal($('study-dem-source').value,'mapterhorn','new studies default to Mapterhorn');
     const names=()=>$('study-dem-links').children.slice(1).map(row=>row.children[0].textContent);
     assert.deepEqual(names(),['Queensland elevation surveys','Mapterhorn']);
     $('study-dem-source').value='auto';$('study-dem-source').onchange();
@@ -263,7 +273,7 @@ test('Automatic retains a known Queensland spacing only for its matching regiona
 });
 
 test('entering start and end coordinates commits points, previews their area and enables creation',async()=>{
-  await withEditor(async({editor,$,requests,previews})=>{
+  await withEditor(async({editor,finishPreflight,$,requests,previews})=>{
     await editor.open();
     const start=$('study-start'),end=$('study-end');
     start.value='-28.282362, 152.732902';start.onchange({target:start});
@@ -271,12 +281,12 @@ test('entering start and end coordinates commits points, previews their area and
     assert.ok(previews.at(-1).options.bounds,'one committed point already has a proposed terrain area');
     assert.equal($('create-study').disabled,true,'an end is required');
     end.value='-28.236865, 152.652391';end.onchange({target:end});
-    $('study-dem-source').value='auto';$('study-dem-source').onchange();
+    assert.equal($('study-dem-source').value,'mapterhorn');
     const expected=[[152.732902,-28.282362],[152.652391,-28.236865]];
     assert.deepEqual(previews.at(-1).points,expected);assert.equal($('study-error').hidden,true);
     assert.equal($('create-study').disabled,false);assert.doesNotMatch($('study-pick-help').textContent,/start A/);
     assert.equal(requests.filter(request=>request.body).length,0,'typing previews locally without starting a download');
-    await $('study-form').onsubmit({preventDefault(){}});
+    await finishPreflight();await $('study-form').onsubmit({preventDefault(){}});
     assert.deepEqual(requests.find(request=>request.body).body.endpoints,{start:expected[0],end:expected[1]});
   });
 });
@@ -298,12 +308,12 @@ test('existing area expansion submits coverage without moving points, and reset 
   const {studyAreaDraft}=await import('../tools/route-review/study-draft.mjs');
   const c={id:'hike',title:'Existing',kind:'endpoints',bounds:[151.99,-28.02,152.03,-27.99],endpoints:{start:route[0],end:route.at(-1)}};
   const sections=[{id:'original',name:'Keep',notes:'Keep notes',waypoints:[{id:'same-id',point:route[1]}]}],before=JSON.stringify(sections);
-  await withEditor(async({editor,$,requests,previews})=>{
+  await withEditor(async({editor,finishPreflight,$,requests,previews})=>{
     await editor.openArea(studyAreaDraft(c,sections,null));editor.pick([154,-29]);
     const expanded=[151.95,-28.1,152.1,-27.9];editor.changeBounds(expanded);
     assert.deepEqual(previews.at(-1).points,route);assert.equal(JSON.stringify(sections),before);
     $('study-reset-bounds').onclick();assert.equal($('study-bounds-mode').value,'auto');assert.notDeepEqual(previews.at(-1).options.bounds,expanded);
-    editor.changeBounds(expanded);await $('study-form').onsubmit({preventDefault(){}});
+    editor.changeBounds(expanded);await finishPreflight();await $('study-form').onsubmit({preventDefault(){}});
     const posted=requests.find(r=>r.body);
     assert.ok(posted.url.endsWith('/api/studies/coverage'));assert.deepEqual(posted.body.bounds,expanded);
     assert.deepEqual(posted.body.segments[0],{endpoints:c.endpoints,waypoints:[route[1]]});assert.equal(JSON.stringify(sections),before);
@@ -317,7 +327,7 @@ test('area editing previews a waypoint beyond the old box, rolls back the draft 
     {id:'untouched',waypoints:[{id:'other-stop',point:route[1]}]}];
   const before=JSON.stringify(sections),applied=[];
   const draft=()=>editableStudyArea(c,sections,null,'current',(section,edits)=>applied.push({section,edits}));
-  await withEditor(async({editor,$,requests,previews,setJob})=>{
+  await withEditor(async({editor,finishPreflight,$,requests,previews,setJob})=>{
     await editor.openArea(draft());
     editor.moveAreaWaypoint('stop',[152.04,-28]);
     assert.ok(previews.at(-1).options.bounds[2]>152.04,'live proposed east edge follows the waypoint');
@@ -328,7 +338,7 @@ test('area editing previews a waypoint beyond the old box, rolls back the draft 
     editor.moveAreaWaypoint('stop',[152.04,-28]);await editor.close({cancelled:true});
     assert.equal(requests.filter(r=>r.body).length,0);assert.deepEqual(applied,[]);assert.equal(JSON.stringify(sections),before);
     await editor.openArea(draft());editor.moveAreaWaypoint('stop',[152.04,-28]);
-    await $('study-form').onsubmit({preventDefault(){}});
+    await finishPreflight();await $('study-form').onsubmit({preventDefault(){}});
     const posted=requests.find(r=>r.body).body;
     assert.ok(posted.bounds[2]>152.04);
     assert.deepEqual(posted.segments.map(s=>s.waypoints),[[[152.04,-28]],[route[1]]]);
@@ -360,11 +370,11 @@ test(`existing study switches ${current||'legacy Mapterhorn'} to ${next} without
   const c={id:'hike',title:'Existing',kind:'endpoints',bounds:[151.99,-28.02,152.03,-27.99],
     endpoints:{start:route[0],end:route.at(-1)},source:{id:source},...(current?{demSource:current}:{})};
   const sections=[{id:'original',name:'Keep',notes:'Keep notes',waypoints:[{id:'same-id',point:route[1]}]}],before=JSON.stringify({c,sections});
-  await withEditor(async({editor,$,requests,setJob,preparations})=>{
+  await withEditor(async({editor,finishPreflight,$,requests,setJob,preparations})=>{
     await editor.openArea(studyAreaDraft(c,sections,null));
     assert.equal($('study-dem-source').value,current||'mapterhorn');
     $('study-dem-source').value=next;$('study-dem-source').onchange();
-    await $('study-form').onsubmit({preventDefault(){}});
+    await finishPreflight();await $('study-form').onsubmit({preventDefault(){}});
     const posted=requests.find(r=>r.body);
     assert.ok(posted.url.endsWith('/api/studies/coverage'));
     assert.equal(posted.body.caseId,'hike');assert.equal(posted.body.demSource,next);
@@ -378,10 +388,10 @@ test(`existing study switches ${current||'legacy Mapterhorn'} to ${next} without
 });
 
 test('a failed recording can change only its area and retain the original GPX without another file upload',async()=>{
-  await withEditor(async({editor,$,requests,previews})=>{
+  await withEditor(async({editor,finishPreflight,$,requests,previews})=>{
     await editor.open({kind:'recording',title:'Saved GPX',recording:{points:route,gaps:[]},marginMetres:500},'failed-gpx');
     assert.equal($('study-gpx').required,false);assert.equal($('study-recording-kept').hidden,false);
-    editor.changeBounds([151.9,-28.1,152.1,-27.9]);await $('study-form').onsubmit({preventDefault(){}});
+    editor.changeBounds([151.9,-28.1,152.1,-27.9]);await finishPreflight();await $('study-form').onsubmit({preventDefault(){}});
     const posted=requests.find(r=>r.body);
     assert.ok(posted.url.endsWith('/failed-gpx/revise'));assert.deepEqual(posted.body,{bounds:[151.9,-28.1,152.1,-27.9],marginMetres:500,demSource:'auto'});
     assert.deepEqual(previews.at(-1).points,route);assert.equal(posted.body.gpx,undefined);
@@ -395,8 +405,8 @@ test('invalid manual bounds cannot submit the old box silently',async()=>{
     editor.changeBounds([152.005,-28.02,152.03,-27.9]);
     assert.equal($('create-study').disabled,true);await $('study-form').onsubmit({preventDefault(){}});
     assert.equal(requests.filter(r=>r.body).length,0);
-    $('study-reset-bounds').onclick();assert.equal($('study-dem-source').disabled,false);assert.equal($('study-dem-source').value,'');
-    $('study-dem-source').value='auto';$('study-dem-source').onchange();assert.equal($('create-study').disabled,false);
+    $('study-reset-bounds').onclick();assert.equal($('study-dem-source').disabled,false);assert.equal($('study-dem-source').value,'auto');
+    $('study-dem-source').value='mapterhorn';$('study-dem-source').onchange();assert.equal($('create-study').disabled,false);
   });
 });
 
@@ -446,14 +456,17 @@ test('new study clears the old shading immediately and waits for A and B, while 
 
 
 test('an elevation selection clears when resizing leaves its configured regional coverage',async()=>{
-  await withEditor(async({editor,$})=>{
+  await withEditor(async({editor,$,finishPreflight})=>{
     await editor.open();editor.pick([152,-28]);editor.pick([152.1,-27.9]);
-    $('study-dem-source').value='auto';$('study-dem-source').onchange();assert.equal($('create-study').disabled,false);
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
+    assert.equal($('create-study').disabled,true,'Automatic checks regional coverage first');
+    await finishPreflight();assert.equal($('create-study').disabled,false);
     editor.changeBounds([137,-28.1,152.2,-27.8]);
     assert.equal($('study-dem-source').value,'');assert.equal($('study-dem-source').disabled,true);
     assert.equal($('create-study').disabled,true);assert.match($('study-dem-plan').textContent,/No downloadable/);
     $('study-reset-bounds').onclick();assert.equal($('study-dem-source').disabled,false);
-    assert.equal($('study-dem-source').value,'','returning to covered bounds does not silently reinstate a discarded choice');
+    assert.equal($('study-dem-source').value,'auto','the only available source is selected when the bounds are valid again');
+    assert.equal($('create-study').disabled,true,'the restored area requires a fresh coverage check');
   },{providers:['qld']});
 });
 
@@ -477,7 +490,7 @@ test('dragging an endpoint previews the new box with its original edge clearance
     requestedBounds:[151.99,-28.02,152.03,-27.99],endpoints:{start:[152,-28],end:[152.02,-28]}};
   const s={id:'route',waypoints:[]},saved=[];
   const draft=()=>editableStudyArea(c,[s],null,'route',(...values)=>saved.push(values));
-  await withEditor(async({editor,$,requests,previews,setJob})=>{
+  await withEditor(async({editor,finishPreflight,$,requests,previews,setJob})=>{
     await editor.openArea(draft());assert.deepEqual(previews.at(-1).options.bounds,c.requestedBounds);
     editor.moveAreaEndpoint('end',[152.06,-28]);
     const preview=previews.at(-1).options;
@@ -488,7 +501,7 @@ test('dragging an endpoint previews the new box with its original edge clearance
     editor.moveAreaEndpoint('end',[152.06,-28]);await editor.close({cancelled:true});
     assert.equal(requests.filter(r=>r.body).length,0);assert.deepEqual(saved,[]);
     await editor.openArea(draft());editor.moveAreaEndpoint('end',[152.06,-28]);
-    await $('study-form').onsubmit({preventDefault(){}});
+    await finishPreflight();await $('study-form').onsubmit({preventDefault(){}});
     assert.deepEqual(requests.find(r=>r.body).body.segments[0].endpoints.end,[152.06,-28]);assert.deepEqual(saved,[]);
     setJob({id:'job-new',caseId:c.id,mode:'coverage',state:'ready',requestFingerprint:'current'});
     await editor.start();assert.deepEqual(saved[0][2].end,[152.06,-28]);

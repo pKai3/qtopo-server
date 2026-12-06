@@ -64,3 +64,33 @@ test('resolution comparison is available before choosing within the defined regi
     assert.deepEqual(byId.mapterhorn.links,[{name:'Coverage',url:'https://mapterhorn.com/coverage/'},{name:'Source attribution',url:'https://mapterhorn.com/attribution/'}]);
   }
 });
+
+test('coverage preview lets users compare providers without changing the study dataset',async()=>{
+  const {studyCoverageLayers,studyElevationPlan,coverageColor,coveragePaint}=await import('../tools/route-review/study-elevation.mjs');
+  const bounds=[-123.15,49.69,-123.1,49.71];
+  assert.deepEqual(studyCoverageLayers(bounds,'canada-mrdem-30').map(v=>v.id),['mapterhorn','canada-mrdem-30','canada-hrdem']);
+  assert.equal(studyElevationPlan(bounds,'auto',['canada-mrdem-30','mapterhorn']).id,'canada-mrdem-30');
+  assert.notEqual(coverageColor(.5),coverageColor(1));
+  assert.ok(coveragePaint().includes(coverageColor(.5)));
+});
+
+test('coverage requests retry transient errors but not invalid windows',async()=>{
+  const {fetchCoverageJSON}=await import('../tools/route-review/study-elevation.mjs');
+  let calls=0,retries=0;
+  const fetchImpl=async()=>++calls<3?new Response('{}',{status:502}):Response.json({sources:[]});
+  assert.deepEqual(await fetchCoverageJSON('/coverage',{delays:[1,1],fetchImpl,onRetry:()=>retries++}),{sources:[]});
+  assert.equal(calls,3);assert.equal(retries,2);
+  await assert.rejects(fetchCoverageJSON('/coverage',{delays:[1,1],fetchImpl:async()=>{calls++;return Response.json({error:'Zoom in'},{status:400});}}),/Zoom in/);
+  assert.equal(calls,4);
+});
+
+test('changing the coverage view cancels a retry that is waiting on Retry-After',async()=>{
+  const {fetchCoverageJSON}=await import('../tools/route-review/study-elevation.mjs');
+  const controller=new AbortController();
+  let calls=0;
+  const request=fetchCoverageJSON('/coverage',{signal:controller.signal,delays:[1],fetchImpl:async()=>{
+    calls++;return new Response('{}',{status:429,headers:{'Retry-After':'60'}});
+  },onRetry:()=>controller.abort()});
+  await assert.rejects(request,{name:'AbortError'});
+  assert.equal(calls,1);
+});
