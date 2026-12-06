@@ -492,3 +492,61 @@ test('prefixed raster labels stay above hillshade when injected late and after s
     assert.ok(ids().indexOf(id)<ids().indexOf(label));
   }
 });
+
+
+test('raster previews queue live hillshade before labels and reuse it when controls attach',async()=>{
+  const {rasterPreviewStyle}=await import('../public/raster-preview.mjs');
+  const {composeReviewStyle}=await import('../tools/route-review/study-map.mjs');
+  const {createMapOverlays,withRasterHillshade}=await import('../public/map-overlays.mjs');
+  const base=rasterPreviewStyle({url:'/base/{z}/{x}/{y}.png',splitLabels:true});
+  for(const style of [base,composeReviewStyle(base)])for(const [mode,id] of [['light','world-hillshade'],['mapterhorn','mapterhorn-hillshade']]){
+    const settings={hillshade:mode,hillshadeOpacity:.6};
+    const seeded=withRasterHillshade(style,settings),map=fakeMap();
+    assert.equal(style.sources[id],undefined,'do not modify the reusable basemap style');
+    const sourceIds=Object.keys(seeded.sources),label=sourceIds.find(key=>key.endsWith('topo-labels'));
+    assert.ok(sourceIds.indexOf(id)<sourceIds.indexOf(label),'queue shade before the labels require a server render');
+    assert.deepEqual(validateStyleMin(seeded),[]);
+    assert.ok(seeded.layers.findIndex(layer=>layer.id===id)>seeded.layers.findIndex(layer=>layer.id.endsWith('topographic-map')));
+    assert.ok(seeded.layers.findIndex(layer=>layer.id===id)<seeded.layers.findIndex(layer=>layer.id.endsWith('topographic-labels')));
+    Object.assign(map.style,seeded);
+    const controller=createMapOverlays(map);
+    await controller.update(settings);
+    assert.deepEqual(map.added,[],'startup does not issue duplicate requests');
+    await controller.update({hillshade:'off'});
+    assert.equal(map.getLayer(id),undefined);
+  }
+  assert.equal(withRasterHillshade(base,{hillshade:'compute'}),base,'study DEM is not baked into the initial view');
+});
+
+
+test('Strava sits above glacier, vegetation and late terrain evidence but below route lines',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const {createRoutingEvidenceDisplay}=await import('../tools/route-review/routing-evidence-display.mjs');
+  const map=fakeMap(),empty={type:'FeatureCollection',features:[]};
+  const workers=[];
+  map.style.layers.push({id:'boundary',type:'line'},{id:'attempts',type:'line'},{id:'waypoint-labels',type:'symbol'});
+  map.setLayoutProperty=(id,key,value)=>{(map.getLayer(id).layout||={})[key]=value;};
+  const view=createRoutingEvidenceDisplay(map,{
+    makeWorker(){const worker={postMessage(){},terminate(){}};workers.push(worker);return worker;},
+    urls:{createObjectURL:()=> 'blob:test',revokeObjectURL(){}},
+  });
+  const overlays=createMapOverlays(map);
+  const check=id=>{
+    const ids=map.style.layers.map(layer=>layer.id),heat=ids.indexOf(id);assert.ok(heat>=0);
+    for(const kind of ['glaciers','vegetation','satelliteVegetation','satelliteSnow']){
+      const i=ids.indexOf('routing-evidence-'+kind);assert.ok(i>=0&&i<heat,kind);
+    }
+    assert.ok(heat<ids.indexOf('labels'),'basemap labels stay legible');
+    assert.ok(heat<ids.indexOf('boundary')&&heat<ids.indexOf('attempts')&&heat<ids.indexOf('waypoint-labels'));
+  };
+  const context={key:'same-study',bounds:[0,0,1,1],vegetation:empty,glaciers:empty,copernicus:{tiles:[]},
+    settings:{useVegetation:true,useGlaciers:true,useCopernicusVegetation:true,useCopernicusSnow:true},display:{}};
+  await overlays.update({heatmap:true,heatmapBeforeId:'boundary'});
+  view.update(context);
+  workers[0].onmessage({data:{images:{satelliteVegetation:{},satelliteSnow:{}},coordinates:[[0,1],[1,1],[1,0],[0,0]]}});
+  check('strava-heatmap');
+  await overlays.update({heatmap:false});view.sync();
+  map.addLayer({id:'strava-processed',type:'raster'},'labels');view.sync();
+  check('strava-processed');
+  view.update(context);assert.equal(workers.length,1,'restacking only changes display');
+});

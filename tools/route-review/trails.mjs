@@ -45,9 +45,15 @@ export async function fetchTrails(bounds,provider,{signal,onProgress=()=>{},incl
 // A separate graph follows the published line itself. Only its edges are
 // allowed to bypass slope limits; nearby off-trail lattice edges never are.
 export function createTrailGraph(collection,{toVertex,inside,spacing=4}) {
-  const nodes=[],edges=[],buckets=new Map(),unique=new Map();let vertices=0;
+  const nodes=[],edges=[],buckets=new Map(),unique=new Map();let vertices=0,backroadHops=0,backroadLimited=false;
   if(!collection)return {nodes,edges,near:()=>[],onTrail:()=>false};
   if(collection.type!=='FeatureCollection'||!Array.isArray(collection.features))throw new Error('Invalid mapped trails');
+  const hasBackroadRoads=collection.features.some(feature=>feature.properties?.source==='backroadstatus');
+  // Keep sources separate so Backroad exceptions require actual connected
+  // provider geometry, not the looser historical basemap proximity check.
+  const verifiedEdges=hasBackroadRoads?new Set():null;
+  const backroadEdges=hasBackroadRoads?new Set():null;
+  const edgeKey=(a,b)=>Math.min(a,b)*100000+Math.max(a,b);
   const cell=32, key=(x,y)=>`${x},${y}`;
   const add=p=>{
     if(!inside(p))return -1;
@@ -57,19 +63,28 @@ export function createTrailGraph(collection,{toVertex,inside,spacing=4}) {
     const id=nodes.length,xy=project(p),v={...toVertex(p),projected:xy};nodes.push(v);edges.push(new Set());unique.set(idKey,id);
     const k=key(Math.floor(xy[0]/cell),Math.floor(xy[1]/cell));if(!buckets.has(k))buckets.set(k,[]);buckets.get(k).push(id);return id;
   };
-  for(const feature of collection.features) {
+  const ordered=hasBackroadRoads?[...collection.features.filter(f=>f.properties?.source!=='backroadstatus'),
+    ...collection.features.filter(f=>f.properties?.source==='backroadstatus')]:collection.features;
+  outer: for(const feature of ordered) {
+    const backroad=feature.properties?.source==='backroadstatus';
     const g=feature.geometry,lines=g?.type==='LineString'?[g.coordinates]:g?.type==='MultiLineString'?g.coordinates:null;
     if(!lines)throw new Error('Trail geometry must be a line');
     for(const line of lines) {
-      vertices+=line.length;if(vertices>500000)throw new Error('Mapped trails exceed the vertex limit');
+      vertices+=line.length;if(vertices>500000){if(backroad){backroadLimited=true;break outer;}throw new Error('Mapped trails exceed the vertex limit');}
       if(line.some(p=>!Array.isArray(p)||p.length<2||!p.slice(0,2).every(Number.isFinite)||Math.abs(p[0])>180||Math.abs(p[1])>=85.05112878))throw new Error('Invalid trail coordinates');
       for(let i=1;i<line.length;i++) {
         const a=line[i-1],b=line[i],length=distance(a,b),parts=Math.max(1,Math.ceil(length/spacing));
+        if(backroad&&(parts+1+backroadHops>24000||parts+nodes.length>=100000)){backroadLimited=true;break outer;}
+        if(backroad)backroadHops+=parts+1;
         if(parts>100000)throw new Error('Oversized mapped trail segment');
         const pa=project(a),pb=project(b);let previous=-1;
         for(let j=0;j<=parts;j++) {
           const p=j===0?a.slice(0,2):j===parts?b.slice(0,2):unproject(pa.map((v,k)=>v+(pb[k]-v)*j/parts));
-          const id=add(p);if(previous>=0&&id>=0&&id!==previous){edges[previous].add(id);edges[id].add(previous);}previous=id;
+          const id=add(p);if(previous>=0&&id>=0&&id!==previous){
+            edges[previous].add(id);edges[id].add(previous);
+            if(backroad)backroadEdges.add(edgeKey(previous,id));
+            else verifiedEdges?.add(edgeKey(previous,id));
+          }previous=id;
         }
       }
     }
@@ -81,14 +96,58 @@ export function createTrailGraph(collection,{toVertex,inside,spacing=4}) {
     }
     return candidates.sort((a,b)=>a.d-b.d).slice(0,24);
   }
-  function onTrail(p,tolerance=.25) {
+  function onTrail(p,tolerance=.25,verifiedOnly=false,backroadOnly=false) {
     const xy=project(p),scale=Math.cos(p[1]*rad);
     for(const {id}of near(p,spacing*2))for(const j of edges[id]) {
+      if((verifiedOnly&&verifiedEdges&&!verifiedEdges.has(edgeKey(id,j)))||
+        (backroadOnly&&!backroadEdges?.has(edgeKey(id,j))))continue;
       const a=nodes[id].projected,b=nodes[j].projected,dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy;
       const t=l?Math.max(0,Math.min(1,((xy[0]-a[0])*dx+(xy[1]-a[1])*dy)/l)):0;
       if(Math.hypot(xy[0]-a[0]-t*dx,xy[1]-a[1]-t*dy)*scale<=tolerance)return true;
     }
     return false;
   }
-  return {nodes,edges,near,onTrail};
+  // 1 cm accommodates projection/coordinate rounding, not a road corridor.
+  const roadPrecision=.01;
+  function backroadCovers(from,to){
+    if(!backroadEdges?.size)return false;
+    const a=project(from),b=project(to),x=b[0]-a[0],y=b[1]-a[1],length=Math.hypot(x,y);
+    if(length<1e-9)return onTrail(from,roadPrecision,false,true);
+    const scale=Math.cos(from[1]*rad),tolerance=roadPrecision/scale;
+    const along=p=>((p[0]-a[0])*x+(p[1]-a[1])*y)/length;
+    const aligned=p=>Math.abs((p[0]-a[0])*y-(p[1]-a[1])*x)<=tolerance*length;
+    const next=[],seen=new Set();
+    function add(id,alongMetres){
+      if(alongMetres>=length-tolerance)return true;
+      if(!seen.has(id)){next.push([id,alongMetres]);seen.add(id);}
+      return false;
+    }
+    for(const {id} of near(from,spacing+roadPrecision)){
+      const start=nodes[id].projected;
+      const startDistance=along(start);
+      if(!aligned(start)||startDistance>tolerance)continue;
+      for(const j of edges[id]){
+        const end=nodes[j].projected;
+        if(!backroadEdges.has(edgeKey(id,j))||!aligned(end))continue;
+        const endDistance=along(end);
+        if(endDistance>=-tolerance&&endDistance>startDistance&&add(j,endDistance))return true;
+      }
+    }
+    // At each boundary, continue only along an adjoining provider edge.
+    // Separate collinear lines (even with a sub-metre gap) never join here.
+    while(next.length){
+      const [id,alongMetres]=next.pop();
+      for(const j of edges[id]){
+        const end=nodes[j].projected;
+        if(!backroadEdges.has(edgeKey(id,j))||!aligned(end))continue;
+        const endDistance=along(end);
+        if(endDistance>alongMetres&&add(j,endDistance))return true;
+      }
+    }
+    return false;
+  }
+  return {nodes,edges,near,onTrail,hasBackroadRoads,backroadLimited,backroadCovers,
+    onBackroad:p=>onTrail(p,roadPrecision,false,true),
+    edgeBackroad:(a,b)=>backroadEdges?.has(edgeKey(a,b))===true,
+    edgeVerified:(a,b)=>!verifiedEdges||verifiedEdges.has(edgeKey(a,b))};
 }

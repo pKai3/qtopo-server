@@ -1,6 +1,8 @@
 // Account exports store only the exact GPX profile written by routeGpx, not
 // imported markup. Parse it in order so arbitrary XML, external entities,
 // and malformed point data cannot be retained as a generated route.
+export const MAX_GPX_IMPORT_BYTES=25_000_000;
+export const GPX_IMPORT_SIZE_ERROR='GPX files can be up to 25 MB.';
 export const MAX_STUDY_GPX_BYTES=2*1024**2;
 const prefix='<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1">';
 const textPattern=/(?:[^<&]|&(?:amp|lt|gt|quot|apos);)*/uy;

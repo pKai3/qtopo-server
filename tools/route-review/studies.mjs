@@ -3,6 +3,7 @@ import { editDraft, draftLabel, draftRequest } from './study-draft.mjs';
 import { recordingParts } from './core.mjs';
 import { automaticStudyBounds, includeRouteInBounds, validateStudyBounds, studyBoundsSize } from './study-bounds.mjs';
 import { studyElevationPlan } from './study-elevation.mjs';
+import {MAX_GPX_IMPORT_BYTES,GPX_IMPORT_SIZE_ERROR} from './study-gpx.mjs';
 
 // A direct account-study link is intentional. Last-used or first-study
 // fallback is limited to the standalone terrain review.
@@ -11,6 +12,25 @@ export function initialRoutingStudy(cases,{mode,newStudy,integrated,savedCaseId,
   if(savedCaseId)return cases.find(c=>c.id===savedCaseId)||null;
   if(integrated)return null;
   return cases.find(c=>c.id===preferredId)||cases[0]||null;
+}
+
+// Group only cases explicitly classified for this session by the server.
+export function draftRoutingStudyGroups(cases,{demoCaseIds=[],ownCaseIds=[],releasedStudies=[],projectGroups=[]}={},savedName=()=>undefined) {
+  const demo=new Set(demoCaseIds),own=new Set(ownCaseIds),visible=new Set(cases.map(c=>c.id));
+  const demos=cases.filter(c=>demo.has(c.id)).map(c=>({id:c.id,title:c.title}));
+  const mine=[
+    ...cases.filter(c=>own.has(c.id)&&!demo.has(c.id)).map(c=>({id:c.id,title:savedName(c.id)||c.title})),
+    ...releasedStudies.filter(c=>!visible.has(c.id)).map(c=>({id:c.id,title:(savedName(c.id)||c.title)+' (prepare terrain)'})),
+  ];
+  const remaining=new Map(mine.map(study=>[study.id,study]));
+  const folders=projectGroups.map(({name,caseIds})=>{
+    const studies=caseIds.flatMap(id=>{
+      const study=remaining.get(id);remaining.delete(id);return study?[study]:[];
+    });
+    return {label:'Project: '+name,studies};
+  });
+  return [{label:'Demo routes',studies:demos},...folders,{label:'My studies',studies:[...remaining.values()]}]
+    .filter(group=>group.studies.length);
 }
 
 // The timeout also lets background tabs finish when animation frames are
@@ -30,10 +50,31 @@ export function parseStudyCoordinate(text) {
   return [values[1],values[0]];
 }
 
+// Acquisition workers report phases, measurements and diagnostic messages.
+// The browser owns presentation so the same preparation has the same label
+// regardless of how a provider downloaded or assembled its source data.
+const studyStageLabels=new Map([
+  ['queued','Waiting for terrain preparation…'],
+  ['preparing','Preparing terrain…'],
+  ['planning','Checking the study and cached terrain…'],
+  ['discovery','Finding elevation data…'],
+  ['probe','Checking elevation data…'],
+  ['download','Downloading terrain'],
+  ['processing','Processing elevation data'],
+  ['water','Fetching basemap features'],
+  ['water-processing','Checking basemap features…'],
+  ['preparation','Preparing the routing grid…'],
+  ['display','Routing ready · Preparing map display…'],
+  ['ready','Terrain ready'],
+  ['released','Terrain cache released'],
+]);
 export function studyProgress(job) {
   const measurable=Number.isFinite(job.completed)&&job.total>0&&['download','water','processing'].includes(job.phase);
   const percent=measurable&&job.state!=='error'?Math.min(100,Math.floor(100*job.completed/job.total)):null;
-  const label=job.state==='error'?job.message||'Preparation failed':job.phase==='download'?'Downloading terrain':job.phase==='water'?(job.unit==='tiles'?'Downloading basemap tiles':'Downloading mapped features'):job.message||job.state;
+  const localStage=job.phase==='request'||job.phase==='loading';
+  const label=job.state==='error'?(job.message||'Preparation failed')
+    :localStage&&job.message?job.message
+    :studyStageLabels.get(job.phase)||studyStageLabels.get(job.state)||studyStageLabels.get('preparing');
   const unit=['tiles','layers','chunks','sources'].includes(job.unit)?job.unit:job.phase==='water'?'sources':'chunks';
   const detail=[measurable?`${job.completed}/${job.total} ${unit} ${job.phase==='processing'?'processed':'checked'}`:null,
     job.phase==='processing'&&job.processingWorkers?`${job.processingWorkers} processing workers`:null,
@@ -66,10 +107,10 @@ export function estimatedStudySpacing(plannedSource,knownSpacing,retainedSource)
   return null;
 }
 
-export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
+export function createStudyEditor({onReady,confirmDelete=message=>window.confirm(message),onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
   onPreparation=()=>{},onLibraryChange=async()=>{},onDelete=()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{},onEditArea=async()=>{}}) {
   const $=id=>document.getElementById(id),panel=$('study-editor');
-  let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false,active=false,preparing=false,editingId=null;
+  let timer,busy=false,pending=null,enabled=null,refreshing=null,refreshAgain=false,active=false,preparing=false,editingId=null;
   let points=[],gpxPoints=[],gpxParts=[],history=[],pickIndex=null,searchResult=null,librarySignature,gpxRevision=0;
   let elevationChoice='',elevationOptionsKey='',boundsMode='auto',customBounds=null,areaContext=null,failedRecording=false,nativeSpacing=null,nativeSource=null,pendingArea=null,boundsInputError=false,studyKind='endpoints';
   const deletedIds=new Set(),removing=new Map();let pollRevision=0,selectionRevision=0,latestJobs=[],retryingCleanup=false,supportedFetchProviders=[];
@@ -85,12 +126,12 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   const previewPoints=()=>areaContext?.points||(isRecording()?gpxPoints:points);
   const requiredPoints=()=>areaContext?.requiredPoints||previewPoints();
   function selectedBounds() {
-    if(boundsMode==='custom'){customBounds=includeRouteInBounds(customBounds,requiredPoints());return customBounds;}
+    if(boundsMode==='custom')return includeRouteInBounds(customBounds,requiredPoints());
     return automaticStudyBounds(requiredPoints(),Number($('study-margin').value)||500);
   }
   function emitDraft({fit=false}={}) {
     if(active)onDraftChange(previewPoints(),{picking:!isRecording()&&!areaContext,areaOnly:!!areaContext,pickIndex,recording:isRecording(),
-      parts:areaContext?.parts||(isRecording()?gpxParts:null),bounds:selectedBounds(),requiredPoints:requiredPoints(),boundsEditing:!busy,
+      parts:areaContext?.parts||(isRecording()?gpxParts:null),areaWaypoints:areaContext?.waypoints,bounds:selectedBounds(),requiredPoints:requiredPoints(),boundsEditing:!busy,
       greyOutside:$('study-grey-outside').checked,fit});
   }
   function renderBounds() {
@@ -100,7 +141,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     $('study-reset-bounds').disabled=!bounds||busy;$('study-fit-bounds').disabled=!bounds;
     for(const [i,key]of ['west','south','east','north'].entries()){$(`study-bounds-${key}`).value=bounds?bounds[i].toFixed(6):'';$(`study-bounds-${key}`).disabled=!bounds||busy;}
     $('study-footprint').textContent=size?`${(size.width/1000).toFixed(2)} × ${(size.height/1000).toFixed(2)} km · ${(size.area/1e6).toFixed(2)} km². ${spacing?`Approximately ${(size.rawBytes/1024**2).toFixed(1)} MiB of uncompressed elevation at ${size.spacing} m spacing; download size varies.`:'Terrain spacing and download size will be checked during preparation.'}`:'';
-    $('study-area-help').textContent=areaContext?'Change the elevation dataset or resize the area. Waypoints, route settings and the original recording are kept; routes recalculate with the new terrain.'
+    $('study-area-help').textContent=areaContext?'Drag waypoints or resize the proposed area, then apply. Waypoint moves are saved after the terrain is ready; route settings and the original recording are kept.'
       :'Drag the sides or corners before downloading. The box keeps every route point and stop inside; custom bounds add no extra margin.';
   }
   function renderElevationPlan(bounds=selectedBounds()) {
@@ -133,6 +174,12 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     if(!active||busy)return;
     try{customBounds=validateStudyBounds(bounds,requiredPoints());boundsMode='custom';boundsInputError=false;setError('');renderBounds();$('create-study').disabled=busy||!enabled||!$('study-dem-source').value||requiredPoints().length<2;if(!preview)emitDraft();}
     catch(error){boundsInputError=true;renderElevationPlan(null);$('create-study').disabled=true;setError(error.message);}
+  }
+  function moveAreaWaypoint(id,point) {
+    if(!active||busy)return;
+    const next=areaContext?.moveWaypoint?.(id,point);
+    if(!next)return;
+    areaContext=next;boundsInputError=false;setError('');renderBounds();emitDraft();
   }
   function coordinateInputsValid() {
     try {
@@ -193,7 +240,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     if(job)onPreparation(job);else if(!keepPreparation)onPreparation(null);
     await ending;
     if(selection!==selectionRevision)return;
-    $('new-study').disabled=!enabled;
+    $('new-study').disabled=enabled===false;
   }
   async function forgetCase(id) {
     if(deletedIds.has(id))return;
@@ -205,8 +252,11 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     if(editingDeleted||pendingDeleted&&preparing&&!active)await close();
     if(editingDeleted){editingId=null;areaContext=null;}
   }
-  function removeCase(id) {
+  function removeCase(id,title) {
     if(removing.has(id))return removing.get(id);
+    const name=title||latestJobs.find(job=>(job.caseId||job.id)===id)?.title;
+    if(!confirmDelete(`Permanently delete ${name?'“'+name+'”':'this study'}? Its waypoints, route exports and prepared terrain will be removed. This cannot be undone.`))
+      return Promise.resolve({cancelled:true});
     const operation=(async()=>{
       pollRevision++;clearTimeout(timer);
       try {
@@ -255,7 +305,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
         }catch(e){jobError(e.message);}finally{edit.disabled=false;}};item.append(edit);
       }
       const remove=document.createElement('button');remove.className='text-button danger';remove.textContent='Delete study';remove.setAttribute('aria-label',`Delete study ${job.title}`);
-      remove.onclick=async()=>{remove.disabled=true;try{await removeCase(job.caseId||job.id);}catch(e){jobError(e.message);remove.disabled=false;}};
+      remove.onclick=async()=>{remove.disabled=true;try{await removeCase(job.caseId||job.id,job.title);}catch(e){jobError(e.message);}finally{remove.disabled=false;}};
       item.append(remove);
     }
     return item;
@@ -266,11 +316,17 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     const revision=pollRevision;
     try {
       const result=await api('/api/studies');if(revision!==pollRevision)return;
-      enabled=result.enabled;
+      enabled=result.enabled===true;
       supportedFetchProviders=Array.isArray(result.supportedFetchProviders)?result.supportedFetchProviders:[];
-      if(active)renderBounds();
-      $('study-job-error').textContent='';$('new-study').disabled=!enabled||active;
-      if(!enabled){$('study-job-list').replaceChildren();$('study-jobs').hidden=true;return;}
+      if(active){
+        renderBounds();
+        if(!isRecording()&&!areaContext&&!coordinateInputsValid())$('create-study').disabled=true;
+      }
+      $('study-job-error').textContent='';$('new-study').disabled=enabled===false||active;
+      if(!enabled){
+        $('study-fetch-help').textContent='Study preparation is not available on this server.';
+        $('study-job-list').replaceChildren();$('study-jobs').hidden=true;return;
+      }
       for(const id of result.deletedCaseIds||[])await forgetCase(id);
       if(revision!==pollRevision)return;
       const jobs=(result.jobs||[]).filter(job=>!deletedIds.has(job.caseId||job.id));latestJobs=jobs;
@@ -300,8 +356,10 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
           const closedSelection=selectionRevision+1;
           await close({keepPreparation:true});
           if(revision===pollRevision&&selectionRevision===closedSelection&&!active&&!deletedIds.has(job.caseId)) {
-            try{await onCoverageReady(job);}
-            finally{if(selectionRevision===closedSelection&&!active)onPreparation(null);}
+            try {
+              await onCoverageReady(job);
+              if(revision===pollRevision&&selectionRevision===closedSelection&&!active&&!deletedIds.has(job.caseId))area.applyWaypoints?.();
+            } finally{if(selectionRevision===closedSelection&&!active)onPreparation(null);}
           }
         };
         await onCoverageReady(areaReady);
@@ -340,11 +398,27 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     clearTimeout(timer);timer=setTimeout(refresh,0);
     return result;
   }
-  async function open(request=null,id=null,area=null) {
-    if(active||!enabled)return;
-    selectionRevision++;
+  async function resume(rebuild) {
+    const revision=++selectionRevision;
+    const job=await rebuild();
+    if(revision!==selectionRevision)return;
+    if(!job?.id)throw new Error('Could not prepare saved terrain.');
+    pending=job.id;
+    await close({job});
+    $('study-jobs').open=true;
+    await refresh();
+  }
+  function open(request=null,id=null,area=null) {
+    if(active||enabled===false)return;
+    const selection=++selectionRevision,current=()=>active&&selection===selectionRevision;
+    const replacing=preparing;
     onPreparation(null);
-    if(preparing){preparing=false;onPreparation(null);await onDraftEnd({restore:true});}
+    if(replacing){
+      preparing=false;pending=null;pendingArea=null;
+      // A background preparation can still finish; it no longer owns this
+      // editor. Don't restore a previous map or gate the new draft on it.
+      Promise.resolve(onDraftEnd({restore:false,replacing:true})).catch(error=>{if(current())setError(error.message);});
+    }
     active=true;gpxRevision++;points=[];gpxPoints=[];gpxParts=[];history=[];pickIndex=null;editingId=id;setError('');$('study-form').reset();
     areaContext=area;failedRecording=request?.kind==='recording';pendingArea=null;boundsMode='auto';customBounds=null;boundsInputError=false;
     nativeSpacing=area?.nativeSpacingMetres||request?.nativeSpacingMetres||null;
@@ -361,7 +435,12 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     $('study-editor-title').textContent=area?`Terrain · ${area.title}`:editingId?'Edit study':'New route study';
     $('create-study').textContent=area?'Apply terrain changes':editingId?'Save and retry':'Create study';
     panel.hidden=false;$('new-study').disabled=true;
-    try{await onDraftStart();renderDraft({fit:!!request||!!area});$(area?'study-bounds-mode':'study-title').focus();}catch(e){setError(e.message);}
+    try{
+      const mapReady=onDraftStart({replacing});
+      renderDraft({fit:!!request||!!area});
+      $(area?'study-bounds-mode':'study-title').focus({preventScroll:true});
+      Promise.resolve(mapReady).catch(error=>{if(current())setError(error.message);});
+    }catch(error){if(current())setError(error.message);}
   }
   $('new-study').onclick=()=>open();
   $('retry-study-cleanup').onclick=async()=>{
@@ -390,7 +469,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     if(file&&!$('study-title').value)$('study-title').value=file.name.replace(/\.gpx$/i,'').replaceAll('_',' ');
     try{
       if(file){
-        if(file.size>24*1024**2)throw new Error('GPX files can be up to 24 MiB');
+        if(file.size>MAX_GPX_IMPORT_BYTES)throw new Error(GPX_IMPORT_SIZE_ERROR);
         const text=await file.text();if(revision!==gpxRevision||!active)return;
         const xml=new DOMParser().parseFromString(text,'application/xml');
         if(xml.querySelector('parsererror')||xml.documentElement.localName!=='gpx'||/<!DOCTYPE|<!ENTITY/i.test(text))throw new Error('Invalid GPX file');
@@ -431,7 +510,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
   $('study-refresh-sources').onclick=async()=>{
     if(!active||busy||!areaContext||!enabled)return;
     if(!window.confirm('Refresh basemap tiles for the saved study area? Unsaved area or source edits will not be applied.'))return;
-    const request={caseId:areaContext.request.caseId,segments:structuredClone(areaContext.request.segments),refreshSources:true};
+    const request={caseId:areaContext.request.caseId,segments:structuredClone(areaContext.savedSegments||areaContext.request.segments),refreshSources:true};
     const selection=selectionRevision,current=()=>selection===selectionRevision&&active;
     busy=true;setError('');renderDraft();
     try{
@@ -460,14 +539,18 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     try {
       const bounds=validateStudyBounds(selectedBounds(),requiredPoints());
       if(areaContext) {
+        const applyWaypoints=areaContext.applyWaypoints;
         const request={...structuredClone(areaContext.request),bounds,demSource:$('study-dem-source').value},created=await api('/api/studies/coverage',request);
         if(!current())return;
         if(created.state==='ready'){
           report('Opening prepared terrain…');const closedSelection=selectionRevision+1;
           await close({keepPreparation:true});
-          if(closedSelection===selectionRevision&&!active)try{await onCoverageReady(created);}finally{if(closedSelection===selectionRevision&&!active)onPreparation(null);}
+          if(closedSelection===selectionRevision&&!active)try {
+            await onCoverageReady(created);
+            if(closedSelection===selectionRevision&&!active&&!deletedIds.has(created.caseId))applyWaypoints?.();
+          } finally{if(closedSelection===selectionRevision&&!active)onPreparation(null);}
         }
-        else {pending=created.id;pendingArea={request,fingerprint:created.requestedFingerprint};await close({job:created});$('study-jobs').open=true;await refresh();}
+        else {pending=created.id;pendingArea={request,fingerprint:created.requestedFingerprint,applyWaypoints};await close({job:created});$('study-jobs').open=true;await refresh();}
         return;
       }
       const body={title:$('study-title').value.trim(),marginMetres:Number($('study-margin').value)};
@@ -477,7 +560,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
         await close({job:created.job||created});$('study-jobs').open=true;await refresh();return;
       } else if(isRecording()) {
         const file=$('study-gpx').files[0];if(!file)throw new Error('Choose a GPX file');
-        if(file.size>24*1024**2)throw new Error('GPX files can be up to 24 MiB');
+        if(file.size>MAX_GPX_IMPORT_BYTES)throw new Error(GPX_IMPORT_SIZE_ERROR);
         report('Reading GPX recording…');body.gpx=await file.text();if(!current())return;
         report('Sending recording and checking available storage…');
       } else Object.assign(body,draftRequest(points));
@@ -486,7 +569,13 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       await close({job:created.job||created});$('study-jobs').open=true;await refresh();
     }catch(error){if(current()){setError(error.message);onPreparation(null);}}finally{busy=false;renderDraft();}
   };
-  return {start:refresh,open,openArea:area=>open(null,null,area),changeBounds,get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
+  return {start(){
+    // Geometry can be drafted while capabilities/jobs are still arriving.
+    // Only the terrain submission is gated on a positive response.
+    $('new-study').disabled=enabled===false||active;
+    if(enabled===null)$('study-fetch-help').textContent='You can place route points while terrain options load.';
+    return refresh();
+  },open,resume,openArea:area=>open(null,null,area),changeBounds,moveAreaWaypoint,get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,
     prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }

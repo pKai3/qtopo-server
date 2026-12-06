@@ -5,7 +5,12 @@ const {spawn,spawnSync,execFile} = require('node:child_process');
 const runFile = require('node:util').promisify(execFile);
 const {checkedCoverage:checkedCanadianTileCoverage}=require('./canada-water-tiles');
 
-const MAX_REQUEST_BYTES = 25 * 1024 ** 2;
+const {MAX_GPX_IMPORT_BYTES,GPX_IMPORT_SIZE_ERROR}=require('../tools/route-review/study-gpx.mjs');
+// Keep previously uploaded 25 MiB recordings readable. New uploads use a
+// decimal 25 MB file limit independent of JSON transport escaping.
+const LEGACY_RECORDING_BYTES = 25 * 1024 ** 2;
+const MAX_REQUEST_BYTES = 2*MAX_GPX_IMPORT_BYTES+32*1024;
+const {makeDemoCase,demoRecording,proof}=require('../lib/demo-study');
 const ID = /^study-[a-f0-9-]{36}$/;
 const GiB = 1024 ** 3;
 const error = (message, statusCode=400) => Object.assign(new Error(message), {statusCode});
@@ -162,7 +167,7 @@ function linkedSources(directory, entries=new Map()) {
   }
   return entries;
 }
-function validateRequest(value) {
+function validateRequest(value,{maxGpxBytes=MAX_GPX_IMPORT_BYTES}={}) {
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['title','gpx','endpoints','waypoints','marginMetres','bounds','demSource'].includes(k)))throw error('Invalid study request');
   const demSource=demChoice(value.demSource);
   if(typeof value.title!=='string'||!value.title.trim()||value.title.length>160)throw error('Give the study a name of up to 160 characters');
@@ -170,7 +175,9 @@ function validateRequest(value) {
   if(recording===endpoints)throw error('Provide either a GPX recording or start and end coordinates');
   const marginMetres=value.marginMetres??500;
   if(!Number.isInteger(marginMetres)||marginMetres<100||marginMetres>2000)throw error('Terrain margin must be 100–2,000 metres');
-  if(recording&&(typeof value.gpx!=='string'||!value.gpx.trim()||Buffer.byteLength(value.gpx)>MAX_REQUEST_BYTES))throw error('Provide a GPX file smaller than 25 MiB');
+  if(recording&&(typeof value.gpx!=='string'||!value.gpx.trim()))throw error('Provide a GPX recording.');
+  if(recording&&Buffer.byteLength(value.gpx)>maxGpxBytes)throw error(GPX_IMPORT_SIZE_ERROR,413);
+  if(recording&&/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value.gpx))throw error('Invalid GPX text encoding.');
   if(value.waypoints!==undefined&&(recording||!Array.isArray(value.waypoints)||value.waypoints.length>20||!value.waypoints.every(point)))throw error('Use up to 20 valid intermediate route points');
   if(endpoints) {
     const p=value.endpoints;
@@ -268,7 +275,7 @@ async function settleSavedWorker(directory) {
 }
 
 function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'prepare-route-study.py'),fetcherDir,studyCacheDir=path.join(path.dirname(studiesDir),'study-cache'),
-  maxRetainedBytes=20*GiB,minFreeBytes=5*GiB,maxStudies=50,onReady=()=>{},onDelete=()=>{},onStorageChanged=()=>{},runner=defaultRunner,retainSources=retainStudySources,
+  maxRetainedBytes=20*GiB,minFreeBytes=5*GiB,maxStudies=50,onReady=()=>{},onDelete=()=>{},onStorageChanged=()=>{},admitRawStudyBytes=()=>true,runner=defaultRunner,retainSources=retainStudySources,
   statfs=directory=>fs.statfsSync(directory),initialCaseCount=0,initialCaseIds=[],getCaseSnapshot=()=>null,maxCoverageJobs=200,onRelease=()=>{},setStudySources=()=>true}) {
   if(!Number.isSafeInteger(maxRetainedBytes)||maxRetainedBytes<1||!Number.isSafeInteger(minFreeBytes)||minFreeBytes<0)throw new Error('Invalid study storage limits');
   fs.mkdirSync(studiesDir,{recursive:true,mode:0o700});
@@ -296,6 +303,14 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   const deletions=new Map();
   const baseCount=()=>initialCaseIds.length?initialCaseIds.filter(id=>!deleted.has(id)).length:initialCaseCount;
   const jobDir=id=>path.join(root,id);
+  const retainedRawBytes=id=>{
+    const file=fs.lstatSync(path.join(jobDir(id),'original.gpx'),{throwIfNoEntry:false});
+    return file?.isFile()?file.size:0;
+  };
+  const checkRawAllowance=(owner,bytes)=>{
+    if(owner&&bytes&&!admitRawStudyBytes(owner,bytes))
+      throw error('Not enough storage for this GPX. Release study cache or delete an import before trying again.',507);
+  };
   const clean=value=>{
     let text=String(value||'').slice(0,1000);
     for(const secret of [root,basePack,workerScript,fetcherDir].filter(Boolean))text=text.split(secret).join('[local data]');
@@ -376,7 +391,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     if(job.kind==='recording'&&!fs.existsSync(raw)){
       const track=path.join(snapshot.directory,'full-route.json');
       const proof=current.files?.['full-route.json'];
-      if(!proof||fs.realpathSync(track)!==track||fs.statSync(track).size!==proof.bytes||proof.bytes>MAX_REQUEST_BYTES)throw error('The original recording could not be preserved. Cache was not released.',409);
+      if(!proof||fs.realpathSync(track)!==track||fs.statSync(track).size!==proof.bytes||proof.bytes>LEGACY_RECORDING_BYTES)throw error('The original recording could not be preserved. Cache was not released.',409);
       const data=fs.readFileSync(track);
       if(createHash('sha256').update(data).digest('hex')!==proof.sha256)throw error('The original recording could not be verified. Cache was not released.',409);
       const {points,gaps}=JSON.parse(data);
@@ -389,8 +404,12 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       }
       parts.push('</trkseg></trk></gpx>');
       const gpx=parts.join('');
-      if(Buffer.byteLength(gpx)>MAX_REQUEST_BYTES)throw error('The recovered recording is too large. Cache was not released.',409);
+      const bytes=Buffer.byteLength(gpx);
+      if(bytes>LEGACY_RECORDING_BYTES)throw error('The recovered recording is too large. Cache was not released.',409);
+      checkRawAllowance(job.owner,bytes);
+      guard(bytes);
       fs.writeFileSync(raw,gpx,{flag:'wx',mode:0o600});
+      job.rawGpxBytes=bytes;
     }
     if(job.kind==='endpoints'&&!(point(updated.endpoints?.start)&&point(updated.endpoints?.end)))throw error('The original endpoints could not be preserved. Cache was not released.',409);
     atomicJson(file,updated);
@@ -548,6 +567,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       if(request.id!==entry.name||status.id!==entry.name||!['recording','endpoints'].includes(request.kind))throw new Error('Invalid persisted study');
       const job={id:entry.name,title:request.title,kind:request.kind,owner:status.owner||null,state:status.state,phase:status.phase,message:status.message,createdAt:status.createdAt,updatedAt:status.updatedAt,waterRequired:status.waterRequired===true,...(typeof status.assetRevision==='string'&&ID.test(status.assetRevision)?{assetRevision:status.assetRevision}:{}),
         ...(request.mode==='coverage'?{mode:'coverage',targetCaseId:request.targetCaseId,sourceIdentity:request.sourceIdentity,fingerprint:status.fingerprint,...(request.refreshSources===true?{refreshSources:true}:{})}:{})};
+      if(job.owner&&job.kind==='recording'&&!job.targetCaseId)job.rawGpxBytes=retainedRawBytes(job.id);
       jobs.set(job.id,job);
       saved.push(job);
     }catch(e) {
@@ -579,7 +599,16 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     temporarilyHiddenStudies(username){return [...jobs.values()].filter(job=>job.owner===username&&!job.targetCaseId&&!deletedCase(job)
       &&(job.state==='released'||(job.assetRevision&&!job.published))).map(job=>job.id);},
     ownedStudies(username){return [...jobs.values()].filter(job=>job.owner===username&&!job.targetCaseId&&!deletedCase(job)).map(summary);},
-    restoreStudySources(){for(const job of jobs.values())if(job.owner&&!job.targetCaseId&&!deletedCase(job)&&!releasedStudy(job))setStudySources(job.id,sourceDescriptors(job.id,null,true),{restore:true});},
+    rawStudyUsage(username){
+      const studies=typeof username==='string'&&username?[...jobs.values()]
+        .filter(job=>job.owner===username&&!job.targetCaseId&&!deletedCase(job)&&job.rawGpxBytes>0)
+        .map(({id,rawGpxBytes:bytes})=>({id,bytes})):[];
+      return {usedBytes:studies.reduce((total,{bytes})=>total+bytes,0),studies};
+    },
+    restoreStudySources(){
+      const activeIds=new Set([...jobs.values()].filter(job=>!deletedCase(job)&&!releasedStudy(job)&&(job.published||(!job.targetCaseId&&job.owner))).map(logicalStudy));
+      for(const id of activeIds)setStudySources(id,sourceDescriptors(id,null,true),{restore:true});
+    },
     releaseCache(id,username){
       const job=jobs.get(id);
       if(!job||job.owner!==username||job.targetCaseId||deletedCase(job))throw error('Saved study not found',404);
@@ -599,34 +628,53 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       set(job,{state:'queued',phase:'queued',message:'Waiting to download terrain',waterRequired:true,assetRevision:"study-"+randomUUID()});
       queue.push(job.id);setImmediate(drain);return summary(job);
     },
-    copyPrepared(id,owner) {
+    copyPrepared(id,owner,{demo=null}={}) {
       if(closed)throw error('Study preparation is stopping',503);
       const source=getCaseSnapshot(id);
       if(!source||deleted.has(id))throw error('Prepared study not found',404);
       const c=source.case;
-      if(!c.files?.['hillshade.png']||!c.files?.['contours.mbtiles'])throw error('Wait for this study’s hillshade and contours to finish before saving a private copy.',409);
+      if(!c.files?.['hillshade.png']||!c.files?.['contours.mbtiles'])throw error('Wait for this study’s hillshade and contours to finish before making a copy.',409);
       if([...jobs.values()].filter(j=>j.mode!=='coverage'&&!deletedCase(j)).length+baseCount()>=maxStudies)throw error('This viewer supports up to 50 studies',409);
       const copyId=`study-${randomUUID()}`,directory=jobDir(copyId),output=path.join(directory,'output');
-      const names=Object.keys(c.files).filter(n=>/^[a-z0-9._-]+$/.test(n));
-      const copyBytes=names.reduce((sum,n)=>sum+(c.files[n]?.bytes||0),0);guard(copyBytes);
-      const now=nextCreatedAt(),kind=c.kind||'recording',copy={...c,id:copyId,kind,assetRevision:copyId,userStudy:true};
-      const job={id:copyId,title:c.title,kind,owner,state:'ready',phase:'ready',message:'Terrain ready',createdAt:now,updatedAt:now};
+      const {publicDemo:_publicDemo,...sourceCase}=c;
+      const copy=demo?makeDemoCase(c,copyId,demo.title):{...sourceCase,id:copyId,kind:c.kind||'recording',assetRevision:copyId,userStudy:true};
+      const names=Object.keys(copy.files).filter(n=>/^[a-z0-9._-]+$/.test(n));
+      const sourceAsset=name=>{
+        const from=path.join(source.directory,name);
+        if(fs.realpathSync(from)!==from||!fs.statSync(from).isFile())throw error('Invalid prepared study asset',409);
+        return from;
+      };
+      const snapshot=demo&&JSON.stringify(demo.snapshot);
+      if(snapshot)copy.demoSnapshot=proof(snapshot);else delete copy.demoSnapshot;
+      const originalProof=c.files?.['full-route.json'];
+      let recording;
+      if(demo&&copy.kind==='recording'){
+        const from=sourceAsset('full-route.json');
+        if(!originalProof||fs.statSync(from).size!==originalProof.bytes||originalProof.bytes>32*1024**2)throw error('Invalid prepared recording',409);
+        const bytes=fs.readFileSync(from);
+        if(proof(bytes).sha256!==originalProof.sha256)throw error('Prepared recording failed verification',409);
+        recording=demoRecording(JSON.parse(bytes),demo.title,c.fullPointCount);
+        for(const [name,data] of Object.entries(recording))copy.files[name]=proof(data);
+        copy.recorded.sourceSha256=copy.files['full-route.json'].sha256;
+      }
+      const copyBytes=Object.values(copy.files).reduce((sum,file)=>sum+(file?.bytes||0),0)+(snapshot?Buffer.byteLength(snapshot):0);
+      guard(copyBytes);
+      const now=nextCreatedAt(),kind=copy.kind,title=copy.title;
+      const job={id:copyId,title,kind,owner,state:'ready',phase:'ready',message:'Terrain ready',createdAt:now,updatedAt:now};
       try{
         fs.mkdirSync(path.join(output,copyId),{recursive:true,mode:0o700});
-        for(const name of names){
-          const from=path.join(source.directory,name);
-          if(fs.realpathSync(from)!==from||!fs.statSync(from).isFile())throw error('Invalid prepared study asset',409);
-          fs.copyFileSync(from,path.join(output,copyId,name),fs.constants.COPYFILE_FICLONE|fs.constants.COPYFILE_EXCL);
-        }
+        for(const name of names)fs.copyFileSync(sourceAsset(name),path.join(output,copyId,name),fs.constants.COPYFILE_FICLONE|fs.constants.COPYFILE_EXCL);
+        for(const [name,data] of Object.entries(recording??{}))fs.writeFileSync(path.join(output,copyId,name),data,{flag:'wx',mode:0o600});
+        if(snapshot)fs.writeFileSync(path.join(output,copyId,'demo-study.json'),snapshot,{flag:'wx',mode:0o600});
         atomicJson(path.join(output,'case.json'),copy);
-        atomicJson(path.join(directory,'request.json'),{id:copyId,title:c.title,kind});
+        atomicJson(path.join(directory,'request.json'),{id:copyId,title,kind});
         atomicJson(path.join(directory,'status.json'),job);
         jobs.set(copyId,job);publish(job,{restoring:true});onStorageChanged();return summary(job);
       }catch(e){jobs.delete(copyId);fs.rmSync(directory,{recursive:true,force:true});throw e;}
     },
     list(canRead=()=>true){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)&&canRead(j.targetCaseId||j.id)).map(summary),deletedCaseIds:[...deleted.keys()].filter(canRead),deletionCleanup:deletionCleanup(),
       fetchingConfigured:true,supportedFetchProviders:[...(fetcherDir?['qld','nsw']:[]),'canada-mrdem-30','mapterhorn'],reusePreparedTerrain:true,
-      limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxStudies:Math.max(0,maxStudies-baseCount()),maxRetainedBytes,minFreeBytes}};},
+      limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxGpxBytes:MAX_GPX_IMPORT_BYTES,maxStudies:Math.max(0,maxStudies-baseCount()),maxRetainedBytes,minFreeBytes}};},
     deletedCaseIds(){return [...deleted.keys()];},
     retryCleanup(value) {
       if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length)throw error('File cleanup expects an empty JSON object');
@@ -673,7 +721,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       const source=patchOnly?{title:previous.title,marginMetres:previous.marginMetres,...(previous.bounds?{bounds:previous.bounds}:{}),
         ...(previous.demSource?{demSource:previous.demSource}:{}),
         ...(previous.kind==='recording'?{gpx:fs.readFileSync(path.join(directory,'original.gpx'),'utf8')}:{endpoints:previous.endpoints,waypoints:previous.waypoints||[]}),...value}:value;
-      const input=validateRequest(source);if(input.kind!==previous.kind)throw error('Keep this study’s original route type');
+      const input=validateRequest(source,{maxGpxBytes:LEGACY_RECORDING_BYTES});if(input.kind!==previous.kind)throw error('Keep this study’s original route type');
       if(input.kind==='recording'&&input.gpx!==fs.readFileSync(path.join(directory,'original.gpx'),'utf8'))throw error('Keep the original GPX when revising its terrain box');
       if(input.kind==='recording'&&input.bounds)explicitBounds(input.bounds,draft.recording.points);
       guard();
@@ -699,14 +747,19 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       if(closed)throw error('Study preparation is stopping',503);
       const input=validateRequest(value);
       if([...jobs.values()].filter(j=>j.mode!=='coverage'&&!deletedCase(j)).length+baseCount()>=maxStudies)throw error('This viewer supports up to 50 studies',409);
-      guard(input.gpx?Buffer.byteLength(input.gpx):4096);
+      const rawGpxBytes=input.gpx?Buffer.byteLength(input.gpx):0;
+      checkRawAllowance(owner,rawGpxBytes);
+      guard(rawGpxBytes||4096);
       const id=`study-${randomUUID()}`,directory=jobDir(id),now=nextCreatedAt();
       fs.mkdirSync(directory,{mode:0o700});
       const {gpx,...request}=input;
-      if(gpx!==undefined)fs.writeFileSync(path.join(directory,'original.gpx'),gpx,{mode:0o600});
-      atomicJson(path.join(directory,'request.json'),{id,...request});
-      const job={id,title:input.title,kind:input.kind,owner,waterRequired:true,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
-      atomicJson(path.join(directory,'status.json'),job);jobs.set(id,job);queue.push(id);setImmediate(drain);
+      const job={id,title:input.title,kind:input.kind,owner,rawGpxBytes,waterRequired:true,state:'queued',phase:'queued',message:'Waiting for terrain preparation',createdAt:now,updatedAt:now};
+      try{
+        if(gpx!==undefined)fs.writeFileSync(path.join(directory,'original.gpx'),gpx,{mode:0o600,flag:'wx'});
+        atomicJson(path.join(directory,'request.json'),{id,...request});
+        atomicJson(path.join(directory,'status.json'),job);
+      }catch(error){fs.rmSync(directory,{recursive:true,force:true});throw error;}
+      jobs.set(id,job);queue.push(id);setImmediate(drain);
       return summary(job);
     },
     coverage(value) {
@@ -748,13 +801,13 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
   };
 }
 
-async function readStudyBody(req) {
+async function readStudyBody(req,{maxBytes=MAX_REQUEST_BYTES}={}) {
   if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']||''))throw error('Use application/json for study requests',415);
-  if(req.headers['content-length']!==undefined&&(!/^\d+$/.test(req.headers['content-length'])||Number(req.headers['content-length'])>MAX_REQUEST_BYTES))throw error('Study request exceeds 25 MiB',413);
+  if(req.headers['content-length']!==undefined&&(!/^\d+$/.test(req.headers['content-length'])||Number(req.headers['content-length'])>maxBytes))throw error('Study request exceeds its upload limit.',413);
   let size=0;const chunks=[];
   for await(const chunk of req) {
     size+=chunk.length;
-    if(size>MAX_REQUEST_BYTES)throw error('Study request exceeds 25 MiB',413);
+    if(size>maxBytes)throw error('Study request exceeds its upload limit.',413);
     chunks.push(chunk);
   }
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error('Invalid study JSON');}

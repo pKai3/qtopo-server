@@ -172,10 +172,17 @@ test('hillshade sources are available on the options while opacity retains the f
   control.set({hillshade:'global-vector',hillshadeOpacity:1});assert.equal(note.hidden,true);
   control.set({hillshade:'light',hillshadeOpacity:1});assert.equal(note.hidden,true);
   control.set({hillshade:'off'});assert.equal(note.hidden,true);
-  const main=documentFixture();attachOverlayControls(main.root,{value:{hillshade:'compute',hillshadeOpacity:1}});
-  const computedNote=main.root.children.find(node=>node.className==='overlay-subtitle');
-  assert.equal(computedNote.hidden,true);
-  assert.equal(main.find(node=>node.dataset.value==='compute').title,'Regional elevation data · raster fallback elsewhere');
+  const main=documentFixture(),mainControls=attachOverlayControls(main.root,{value:{hillshade:'compute',hillshadeOpacity:1}});
+  assert.equal(main.find(node=>node.dataset.value==='compute'),undefined);
+  assert.equal(mainControls.value.hillshade,'mapterhorn','old browsing links fall back to Mapterhorn');
+  assert.equal(main.find(node=>node.dataset.value==='mapterhorn').attributes['aria-pressed'],'true');
+  assert.equal(mainControls.value.hillshadeOpacity,1);
+  mainControls.setStudyMode(true);
+  assert.equal(main.find(node=>node.dataset.value==='compute').textContent,'Study DEM');
+  assert.equal(mainControls.value.hillshade,'compute');
+  mainControls.setStudyMode(false);
+  assert.equal(main.find(node=>node.dataset.value==='compute'),undefined);
+  assert.equal(mainControls.value.hillshade,'mapterhorn');
 });
 
 test('baked basemap shade hides additional shade controls without changing saved preference or other overlays',async()=>{
@@ -254,13 +261,13 @@ test('fresh and reset overlay controls keep Strava off while a saved on choice i
 
 test('routing and Map layers use the same linked heatmap controls and source version labels',async()=>{
   const {attachOverlayControls,attachHeatmapControls}=await import('../public/overlay-controls.mjs');
-  const sources=[{id:'global',name:'Strava Global Heatmap'},{id:'global-v20',name:'Strava Global Heatmap (v20)'},{id:'combined',name:'Global + personal heatmaps'}];
+  const sources=[{id:'global',name:'Strava Global Heatmap'},{id:'global-v20',name:'Strava Global heatmap (v20)'},{id:'combined',name:'Global + personal heatmaps'}];
   const map=documentFixture(),route=documentFixture();let mapControl,routeControl,changes=0;
   const share=value=>{changes++;mapControl.set(value);routeControl.set(value);};
   const options={study:true,heatmapSources:sources,value:{heatmap:true,heatmapView:'processed'},onChange:share};
   mapControl=attachOverlayControls(map.root,options);routeControl=attachHeatmapControls(route.root,options);
   const group=(f,label)=>f.find(node=>node.attributes['aria-label']===label);
-  assert.deepEqual(group(route,'Map Strava source').children.map(option=>option.textContent),['Strava Global Heatmap (v19)','Strava Global Heatmap (v20)','Global + personal heatmaps (v19)']);
+  assert.deepEqual(group(route,'Map Strava source').children.map(option=>option.textContent),['Global heatmap (v19)','Global heatmap (v20)','Global + personal heatmaps (v19)']);
   group(route,'Strava display').children[0].onclick();assert.equal(mapControl.value.heatmapView,'original');
   const source=group(map,'Map Strava source');source.value='global-v20';source.onchange();
   assert.equal(routeControl.value.heatmapSource,'global-v20');assert.equal(group(route,'Strava display').children[1].disabled,false);
@@ -272,4 +279,35 @@ test('routing and Map layers use the same linked heatmap controls and source ver
   group(map,'Strava activity group').children.find(button=>button.dataset.value==='off').onclick();
   assert.equal(routeControl.value.heatmap,false);assert.equal(routeControl.value.heatmapOpacity,.37);
   assert.deepEqual(routeControl.value,mapControl.value);
+});
+
+
+test('Strava palettes are full swatches with accessible names and a selected state',async()=>{
+  const {attachHeatmapPalette}=await import('../public/overlay-controls.mjs');
+  const {HEATMAP_COLORS}=await import('../public/heatmap-options.mjs');
+  const f=documentFixture(),changes=[];
+  attachHeatmapPalette(f.root,{value:'orange',onChange:value=>changes.push(value)});
+  assert.deepEqual(f.root.children.map(b=>b.attributes['aria-label']),HEATMAP_COLORS.map(p=>p.label));
+  assert.ok(f.root.children.every(b=>!b.textContent&&b.children[0].attributes['aria-hidden']==='true'));
+  assert.equal(f.root.children.find(b=>b.dataset.value==='orange').attributes['aria-pressed'],'true');
+  f.root.children.find(b=>b.dataset.value==='gray').onclick();
+  assert.deepEqual(changes,['gray']);
+  assert.equal(f.root.children.filter(b=>b.attributes['aria-pressed']==='true').length,1);
+});
+
+
+test('Strava uses a plain heading with its copy action inline in Map and Routing',async()=>{
+  const {attachOverlayControls,attachHeatmapControls}=await import('../public/overlay-controls.mjs');
+  for(const [attach,study] of [[attachOverlayControls,false],[attachOverlayControls,true],[attachHeatmapControls,true]]){
+    const f=documentFixture(),control=attach(f.root,{study});
+    const heading=f.find(node=>node.textContent==='Strava heatmap');
+    assert.equal(heading.tagName,'div');
+    assert.ok(f.root.children.includes(heading),'not inside a disclosure menu');
+    const copy=heading.children.find(node=>node.className==='overlay-copy');
+    assert.equal(copy.hidden,true,'no link to copy while heatmap is off');
+    control.set({heatmap:true,heatmapView:'original'});
+    assert.equal(copy.hidden,false);
+    assert.ok(copy.children.some(node=>node.title==='Copy Strava overlay URL'));
+    assert.ok(f.root.children.some(node=>node.attributes['aria-label']==='Strava activity group'));
+  }
 });

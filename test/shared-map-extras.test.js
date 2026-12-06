@@ -37,6 +37,43 @@ test('shared Map extras preserve route layers and restore baseline visibility wh
   panel.dispose();assert.equal(f.listeners.size,0);assert.equal(f.events.size,0);assert.equal(f.container.children.length,0);
 });
 
+test('Backroad overlays stay in the shared layer panel and ignore map-only basemap filters',async()=>{
+  const {createSharedMapExtras}=await import('../public/shared-map-extras.mjs');
+  const {attachBackroadStatus,BACKROAD_SOURCE}=await import('../public/backroad-status.mjs');
+  const f=fixture(),w=watches(),mapLayers=f.doc.createElement('div'),backroads=f.doc.createElement('div');
+  mapLayers.append(backroads,f.container);
+  f.map.getBounds=()=>({getWest:()=>-125,getEast:()=>-124,getSouth:()=>49,getNorth:()=>50});
+  f.map.getZoom=()=>12;
+  const create=f.doc.createElement;
+  f.doc.createElement=tag=>{const node=create(tag);node.style.setProperty=()=>{};return node;};
+  const instance=attachBackroadStatus(f.map,{container:backroads,enabled:true});
+  const dropdown=backroads.children[0],toggle=dropdown.children[1].children[0].children[0];
+  dropdown.open=true;toggle.checked=true;toggle.onchange();
+  f.map.addSource('qtopo-backroad-context-closures',{type:'vector'});
+  f.map.addLayer({id:'qtopo-backroad-context-closures-fill',source:'qtopo-backroad-context-closures','source-layer':'zones'});
+  const overlayIds=['qtopo-backroad-road','qtopo-backroad-context-closures-fill'];
+
+  const panel=createSharedMapExtras({...f,getView:()=>({mode:'vector'}),storage:{getItem:()=> '0'},watchRelief:w.watch,watchContours:w.watch});
+  panel.setEnabled(true);
+  const roads=f.find(el=>el.tagName==='label'&&el.children.includes('Roads')).children[0];
+  roads.checked=false;roads.onchange();
+  const roadSource=f.map.getSource(BACKROAD_SOURCE);
+  for(const enabled of [true,false,true,false]){
+    panel.setEnabled(enabled);
+    assert.equal(mapLayers.children[0],backroads);
+    assert.equal(backroads.children[0],dropdown);
+    assert.equal(backroads.hidden,false);
+    assert.equal(dropdown.open,true);
+    assert.equal(toggle.checked,true);
+    assert.equal(f.map.getSource(BACKROAD_SOURCE),roadSource);
+    for(const id of overlayIds)assert.notEqual(f.map.getLayoutProperty(id,'visibility'),'none',id);
+  }
+  instance.setEnabled(false);
+  assert.equal(backroads.hidden,true);
+  assert.equal(f.map.getSource(BACKROAD_SOURCE),undefined);
+  panel.dispose();
+});
+
 test('legacy regions, live copy and catalog publication use the same map with bounded lifetimes',async()=>{
   const {createSharedMapExtras}=await import('../public/shared-map-extras.mjs'),f=fixture(),w=watches(),copied=[],published=[];
   const panel=createSharedMapExtras({...f,storage:{getItem:()=> '0'},getView:()=>({mode:'vector',provider:'auto',liveURL:'https://map.example/live/{z}/{x}/{y}.png'}),copy:async url=>copied.push(url),onProfiles:profiles=>published.push(profiles),watchRelief:w.watch,watchContours:w.watch});
@@ -77,4 +114,17 @@ test('activity polling cancels hidden work and cannot spawn duplicate timers aft
   f.doc.hidden=true;f.events.get('visibilitychange')();assert.equal(timers.size,0);
   f.doc.hidden=false;f.events.get('visibilitychange')();assert.equal(requests.length,3);
   panel.dispose();assert.equal(requests[2].signal.aborted,true);requests[2].resolve(response());await tick();assert.equal(timers.size,0);
+});
+
+
+test('Server activity has a separate icon link that preserves the map tab',async()=>{
+  const {createSharedMapExtras}=await import('../public/shared-map-extras.mjs'),f=fixture(),w=watches();
+  const panel=createSharedMapExtras({...f,storage:{getItem:()=> '0'},watchRelief:w.watch,watchContours:w.watch});
+  const wrapper=f.find(el=>el.className==='map-status-access');
+  const [activity,link]=wrapper.children;
+  assert.equal(activity.children[0].textContent,'Server activity');
+  assert.equal(activity.open,false);assert.equal(link.tagName,'a');
+  assert.equal(link.href,'/status');assert.equal(link.target,'_blank');assert.equal(link.rel,'noopener');
+  assert.match(link.attributes['aria-label'],/server status/);
+  panel.dispose();
 });

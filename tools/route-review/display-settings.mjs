@@ -8,22 +8,3 @@ export function routingDisplaySettings({contours,overlays}={}) {
     overlays:{hillshade:'mapterhorn',hillshadeOpacity:0.6,...object(overlays)},
   };
 }
-
-// One automatic appearance per document. Map and Routing share the document;
-// a full load naturally gets a new instance without storing a preference.
-export function attachRoutingHelp({dialog,button,hasOtherDialog=()=>false}) {
-  let shown=false;
-  const open=()=>{
-    if(dialog.open||hasOtherDialog())return false;
-    dialog.showModal();
-    shown=true;
-    return true;
-  };
-  button.addEventListener('click',open);
-  dialog.addEventListener('keydown',event=>{
-    if(event.key==='Escape')event.stopPropagation(); // Keep native cancel.
-  });
-  return {
-    enter(mode) { return mode==='routing'&&!shown&&open(); },
-  };
-}

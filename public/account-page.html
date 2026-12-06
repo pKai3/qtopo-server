@@ -7,22 +7,45 @@
 <link rel="stylesheet" href="/status.css">
 <link rel="stylesheet" href="/navigation.css">
 <link rel="stylesheet" href="/account.css">
+<link rel="stylesheet" href="/account-projects.css">
 <script type="module" src="/navigation.mjs"></script>
 <script type="module" src="/account-page.mjs"></script>
 </head>
 <body>
 <main>
 <nav class="app-navigation page-navigation" aria-label="QTopo pages" data-load-navigation>
-<a href="/">Map</a><a id="routing-link" href="/routing/">Routing</a><a href="/status">Status</a><a href="/account/" aria-current="page">Account</a>
+<a href="/">Map</a><a id="routing-link" href="/routing/">Routing</a><a href="/account/" aria-current="page">Account</a><span class="project-nav" hidden><select aria-label="Active project" data-project-selector><option>Projects</option></select><span class="project-nav-status" role="status"></span></span>
 </nav>
 <header><div><a class="brand" href="/">QTopo <span>↗ Open map</span></a><h1>Your account</h1></div></header>
 <div class="account-content">
 <p id="account-notice" role="status" aria-live="polite">Checking sign-in…</p>
-<section class="panel" id="signed-in" hidden><h2 id="signed-in-title"></h2><p id="admin-role-badge" class="account-role" hidden>Administrator</p><p>You’re signed in on this device. Your saved routes and waypoints are not visible to other members. The site administrator can view and edit them, and can publish a separate map-only demo copy of a route.</p><a href="/">Open the map</a> <a id="admin-link" href="#admin" hidden>Manage accounts</a> <button id="sign-out" type="button">Sign out</button>
+<section class="panel" id="signed-in" hidden><h2 id="signed-in-title"></h2><p id="admin-role-badge" class="account-role" hidden>Administrator</p><p>You’re signed in on this device. Your saved routes and waypoints are not visible to other members. The site administrator can view and edit them, and can publish a separate map-only demo copy of a route.</p>
+<div class="account-toolbar" role="group" aria-label="Account actions">
+<button id="sign-out" class="account-toolbar-exit" type="button">Sign out</button>
+</div>
 <div class="study-storage-heading"><h3>Saved studies</h3><button type="button" id="account-refresh-studies" class="secondary">Refresh</button></div>
-<p id="account-storage-summary" aria-live="polite"></p><progress id="account-storage-meter" hidden aria-label="Saved-study cache usage"></progress>
-<p class="study-cache-explanation">This allowance covers cache protected by your studies, not ordinary browsing. Files shared between your studies count only once toward the total.</p>
+<p id="account-storage-summary" aria-live="polite"></p><progress id="account-storage-meter" hidden aria-label="Saved storage usage"></progress>
+<p class="study-cache-explanation">Your allowance covers imports, saved study files and protected terrain, not ordinary browsing. Shared terrain counts once toward your total.</p>
 <ul class="account-list" id="account-saved-studies"></ul>
+<details class="panel" id="account-routing-profiles" hidden>
+<summary>Saved routing profiles</summary>
+<p>Profiles are shared across your studies. Export a backup or import it from Routing.</p>
+<div class="account-actions">
+<button type="button" id="account-routing-profiles-export" class="secondary" disabled>Export all</button>
+<button type="button" id="account-routing-profiles-refresh" class="secondary">Refresh</button>
+</div>
+<p id="account-routing-profile-status" role="status"></p>
+<ul class="account-list" id="account-routing-profile-list"></ul>
+</details>
+<details class="panel" id="owner-recovery-email" hidden>
+<summary>Recovery email</summary>
+<p id="owner-recovery-status" role="status"></p>
+<form data-action="owner-recovery-email">
+<label>Recovery email address<input name="email" type="email" autocomplete="email" maxlength="200" required></label>
+<label>Current admin password<input name="currentPassword" type="password" autocomplete="current-password" maxlength="128" required></label>
+<button>Send verification link</button><p class="signup-privacy signup-status" role="status" hidden></p>
+</form>
+</details>
 <details class="panel" id="change-password"><summary>Change password</summary>
 <form data-action="password">
 <input name="accountUsername" type="text" autocomplete="username" hidden>
@@ -33,6 +56,7 @@
 </form>
 </details>
 </section>
+<section id="account-projects" aria-label="Projects" hidden></section>
 <section class="panel" id="admin" hidden aria-labelledby="admin-title">
 <div class="admin-heading"><h2 id="admin-title">Administration</h2><button id="admin-refresh" class="secondary" type="button">Refresh</button></div>
 <p id="admin-notice" role="status" class="admin-status"></p>
@@ -41,13 +65,38 @@
 <p>It expires in 48 hours. Send it privately to the person you intend to invite.</p>
 <button type="button" id="copy-invite">Copy invite link</button>
 </div>
+<div id="email-invite-panel">
+<h3>Invite by email</h3>
+<p id="email-invite-help">They’ll get a private link and choose their own username and password. The link expires in 48 hours.</p>
+<form id="email-invite" class="manual-invite" aria-describedby="email-invite-help" hidden>
+<label>Email address<input name="email" type="email" required maxlength="200" autocomplete="off"></label>
+<button>Send invite</button>
+</form>
+<p id="email-invite-unavailable" hidden>Email invitations are unavailable until mail is configured.</p>
+<ul id="admin-email-invites" class="account-list" aria-label="Outstanding email invitations"></ul>
+</div>
 <h3>Earlier signup requests</h3><ul id="admin-requests" class="account-list"></ul>
-<h3>Outstanding invitations</h3><ul id="admin-invites" class="account-list"></ul>
+<h3>Outstanding manual invitations</h3><ul id="admin-invites" class="account-list"></ul>
 <h3>Accounts</h3><ul id="admin-users" class="account-list"></ul>
+<section aria-labelledby="browse-cache-title">
+<div class="study-storage-heading"><h3 id="browse-cache-title">Browsing cache</h3><button id="admin-purge-cache" class="danger" type="button" aria-describedby="browse-cache-scope" disabled>Purge cache</button></div>
+<p id="admin-browsing-cache-usage" role="status">Checking cache usage…</p>
+<p id="browse-cache-scope">Removes unused map tiles cached on this server. In-use files, demo and saved-study caches, and account data are kept. Maps may load more slowly as tiles are downloaded again.</p>
+<p id="admin-purge-cache-status" role="status"></p>
+</section>
+<section aria-labelledby="demo-storage-title">
+<h3 id="demo-storage-title">Demo route storage</h3>
+<p id="admin-demo-storage-summary"></p>
+<ul id="admin-demo-storage" class="account-list"></ul>
+</section>
 <details class="panel" id="admin-library-tools">
-<summary>Manage saved routes and waypoints</summary>
+<summary>Manage account studies, routes and waypoints</summary>
 <label>Account<select id="admin-library-user"><option value="">Choose an account</option></select></label>
 <p class="admin-library-description">Changes to originals are visible to their account holder. Copies leave originals intact.</p>
+<h4>Routing studies</h4>
+<p id="admin-user-study-summary"></p>
+<ul id="admin-user-studies" class="account-list"></ul>
+<h4>GPX snapshots and standalone waypoints</h4>
 <ul id="admin-library" class="account-list"></ul>
 <figure id="admin-track-preview" hidden>
 <figcaption id="admin-track-preview-title"></figcaption>
@@ -70,10 +119,12 @@
 <h4>Published demo copies</h4><ul id="admin-library-demos" class="account-list"></ul>
 <h4>Recent administrator actions</h4><ul id="admin-library-log" class="account-list"></ul>
 </details>
+<details class="panel" id="manual-invite-tools"><summary>Create a manual invite link</summary>
 <form id="manual-invite" class="manual-invite">
-<label>Invite a username<input name="username" required minlength="3" maxlength="32" autocomplete="off" autocapitalize="none"></label>
-<button>Create invite</button>
+<label>Username<input name="username" required minlength="3" maxlength="32" autocomplete="off" autocapitalize="none"></label>
+<button>Create invite link</button>
 </form>
+</details>
 </section>
 <div id="guest" hidden>
 <section class="panel" id="sign-in"><h2>Sign in</h2>
@@ -82,11 +133,29 @@
 <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
 <button>Sign in</button>
 </form>
+<details id="forgot-password" hidden><summary>Forgot password?</summary>
+<p>Use the verified email address on your account. If your account does not have one, ask the site administrator for help.</p>
+<form data-action="forgot-password">
+<label>Email<input name="email" type="email" autocomplete="email" required maxlength="200"></label>
+<button>Send reset link</button>
+<p class="signup-privacy signup-status" role="status" hidden></p>
+</form>
+</details>
+</section>
+<section class="panel" id="reset-password" hidden><h2>Reset your password</h2>
+<p>Choose a new password. This signs the recovered account out on all devices.</p>
+<form data-action="reset-password">
+<label>New password <small>12–128 characters</small><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+<label>Confirm new password<input name="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+<button>Reset password</button>
+</form>
+<p><a href="/account/">Back to Account or request a new link</a></p>
 </section>
 <section class="panel" id="signup" hidden><h2>Create an account</h2><p>Save your routes, waypoints and studies. We’ll email you a link so you can verify your address and choose a username and password.</p>
 <form data-action="register">
 <label>Email<input name="email" type="email" autocomplete="email" required maxlength="200"></label>
 <button>Send verification link</button>
+<p class="signup-privacy signup-status" role="status" hidden></p>
 </form>
 <p class="signup-privacy">You can browse without an account. Your saved items are private to you and the site administrator. A route may be copied to the public demos without private notes or account details.</p>
 </section>

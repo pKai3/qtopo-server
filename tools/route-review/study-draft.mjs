@@ -22,6 +22,8 @@ export function draftRequest(points) {
   return {endpoints:{start:[...points[0]],end:[...points.at(-1)]},...(points.length>2?{waypoints:points.slice(1,-1).map(p=>[...p])}:{})};
 }
 import { isEndpointCase, sectionEndpoints, recordingParts } from './core.mjs';
+import {previewWaypointMove,waypointPositionChanged} from './waypoints.mjs';
+import {routeEnvelope} from './study-bounds.mjs';
 
 
 // An area edit carries the existing route selections to the coverage API.
@@ -39,10 +41,43 @@ export function studyAreaDraft(c,sections,recording) {
       if(!recording?.points)throw new Error('Wait for the original recording to load.');
       const lines=recordingParts(recording.points,recording.gaps||[],section.start,section.end).map(part=>part.map(p=>p.slice(0,2)));
       parts.push(...lines);requiredPoints.push(...recording.points.slice(section.start,section.end+1).map(p=>p.slice(0,2)),...waypoints);
-      segments.push({start:section.start,end:section.end,waypoints});
+      if(section.endpoints)requiredPoints.push(...Object.values(section.endpoints));
+      segments.push({start:section.start,end:section.end,waypoints,...(section.endpoints?{endpoints:structuredClone(section.endpoints)}:{})});
     }
   }
   return {caseId:c.id,title:c.title,points:parts.flat(),parts,requiredPoints,bounds:[...(c.requestedBounds||c.bounds)],
     demSource:c.demSource||(c.source?.id==='mapterhorn'?'mapterhorn':'auto'),
     sourceId:c.source?.id,nativeSpacingMetres:c.source?.nativeSpacingMetres||null,request:{caseId:c.id,segments,marginMetres:500}};
+}
+
+
+// Keep tentative stops out of the live review, account autosave and routing
+// inputs. Only the proposed area and its request see them before preparation.
+export function editableStudyArea(c,sections,recording,activeSectionId,apply) {
+  const index=sections.findIndex(s=>s.id===activeSectionId),active=sections[index],edited=new Map();
+  const base=studyAreaDraft(c,sections,recording);
+  if(!active?.waypoints.length)return base;
+  const savedSegments=base.request.segments;
+  const recorded=!isEndpointCase(c);
+  // Long GPX recordings can have hundreds of thousands of positions. Keep
+  // their linework stable and use the equivalent fixed envelope for live bounds.
+  const fixed=recorded?routeEnvelope(studyAreaDraft(c,sections.map(s=>s===active?{...s,waypoints:[]}:s),recording).requiredPoints):null;
+  const describe=()=>{
+    const waypoints=active.waypoints.map(w=>edited.get(w.id)||w);
+    const draft=recorded?{...base,requiredPoints:[fixed.slice(0,2),fixed.slice(2,4),...waypoints.map(w=>w.point)],
+      request:{...base.request,segments:savedSegments.map((s,i)=>i===index?{...s,waypoints:waypoints.map(w=>w.point.slice(0,2))}:s)}}
+      :studyAreaDraft(c,sections.map(s=>s===active?{...s,waypoints}:s),recording);
+    return {...draft,waypoints,savedSegments,moveWaypoint,applyWaypoints};
+  };
+  function moveWaypoint(id,point) {
+    const original=active?.waypoints.find(w=>w.id===id);
+    if(!original)return null;
+    const next=previewWaypointMove(original,point,recording,active);
+    if(!next)return null;
+    if(waypointPositionChanged(original,next))edited.set(id,next);
+    else edited.delete(id);
+    return describe();
+  }
+  function applyWaypoints() {if(edited.size)apply(activeSectionId,new Map(edited));}
+  return describe();
 }

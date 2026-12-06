@@ -7,8 +7,32 @@ body{--map-panel-top:calc(var(--map-toolbar-top) + var(--map-toolbar-height,150p
 .app-navigation :is(a,button){flex:1;text-align:center;text-decoration:none;color:#285b45;border-radius:6px;padding:10px 12px;white-space:nowrap}
 .app-navigation :is(a,button):hover{background:#edf2e8}.app-navigation a[aria-current=page]{background:#285b45;color:white}
 .app-navigation :is(a,button):focus-visible{outline:2px solid #285b45;outline-offset:1px}.app-navigation>[hidden]{display:none}
-.app-navigation:has(#saved-places:not([hidden])){width:380px}
-.app-navigation #saved-places{border:0;background:transparent;font:inherit;cursor:pointer}
-.app-navigation #saved-places:hover{background:#edf2e8}
+.app-navigation [data-account-trigger]{border:0;background:transparent;font:inherit;cursor:pointer}
+.app-navigation [data-account-trigger]:hover{background:#edf2e8}
 @media(max-width:460px){.app-navigation{gap:2px}.app-navigation :is(a,button){padding-inline:5px}}
 .page-navigation{position:fixed;top:var(--map-toolbar-top);left:14px;max-width:calc(100vw - 28px);margin:0;z-index:18}
+
+#account-dialog{box-sizing:border-box;width:min(1120px,calc(100% - 24px));height:min(800px,calc(100dvh - 24px));max-height:none;overflow:auto;padding:1rem;border:1px solid #cbd6c4;border-radius:12px;background:#fcfdf8;color:#26392f;box-shadow:0 15px 60px #263c3040;font:14px/1.4 system-ui,sans-serif}
+#account-dialog[open]{display:flex;flex-direction:column;gap:.5rem}
+#account-dialog::backdrop{background:#24392d66}
+.account-dialog-header{display:flex;align-items:center;justify-content:space-between;gap:.8rem}
+.account-dialog-header h2{margin:0;font-size:1.2rem}
+.account-dialog-header form,.account-dialog-tools p{margin:0}
+.account-dialog-tools p:empty,.account-dialog-tools:not(:has(>:not([hidden]):not(p),>p:not(:empty))){display:none}
+#account-dialog iframe{width:100%;min-height:7rem;flex:1;border:0}
+#account-dialog button{font:inherit;cursor:pointer}
+#account-dialog [hidden]{display:none!important}
+.account-dialog-tools details{margin:.4rem 0}
+.account-dialog-tools summary{cursor:pointer}
+
+/* A native, keyboard-accessible project menu; keep long names off the other tabs. */
+.app-navigation:has(.project-nav:not([hidden])){width:380px}
+.app-navigation .project-nav{position:relative;display:flex;align-items:center;flex:1.45 1 0;min-width:0}
+.app-navigation .project-nav[hidden]{display:none}
+.map-toolbar .app-navigation:has(.project-nav:not([hidden])) :is(a,[data-account-trigger]){flex:0 0 auto}
+.map-toolbar .app-navigation .project-nav{flex:1 1 auto}
+.project-nav select{width:100%;min-width:0;height:36px;padding:0 3px;border:1px solid #cbd6c4;border-radius:6px;background:#eef3e9;color:#285b45;font:inherit;cursor:pointer;text-overflow:ellipsis}
+.project-nav select:hover{background:#e6eee0}.project-nav select:focus-visible{outline:2px solid #285b45;outline-offset:1px}
+.project-nav select:disabled{opacity:.65;cursor:progress}
+.project-nav-status{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:370px){.app-navigation .project-nav{flex:1.3 1 0}.project-nav select{font-size:11px}}

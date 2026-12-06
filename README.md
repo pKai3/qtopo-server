@@ -588,8 +588,18 @@ copy member invitations, cancel outstanding invitations, and disable or reset
 member accounts. Member invitations are single-use and expire in 48 hours.
 Signed-in users can change their password on /account/. A successful change
 signs out all other sessions and cancels outstanding reset links.
+In **Administration → Invite by email**, enter the recipient’s address to
+send a private invite using the same SMTP setup as self-signup. They choose
+their own username and password. Email invites expire after 48 hours, work
+once, and can be cancelled until accepted. A manual username link remains
+available when you need to share an invite yourself.
+
 Only the owner sees the dashboard. To recover the owner account, use the same
 command with the existing owner username; ordinary invites cannot reset it.
+Once you are signed in as the administrator, open **Account → Recovery email**.
+Enter your current password and open the link while signed in as the
+administrator to verify the address automatically. Only that verified address can reset the owner password;
+the SMTP sender or owner notification address never configures recovery.
 
 On Unraid, run the CLI with the same UID/GID as the running app
 (docker exec --user UID:GID CONTAINER ...). Copy invitation links privately.
@@ -600,13 +610,22 @@ To enable self-signup, configure ACCOUNT_SMTP_HOST, ACCOUNT_SMTP_PORT,
 ACCOUNT_SMTP_USER, ACCOUNT_SMTP_PASS and ACCOUNT_SMTP_FROM in the container
 environment. The relay must support TLS. Use a send-only credential and verified
 sender. No inbound mail port is required. On **Account → Create an account**,
-users enter their email, open the one-hour verification link, then choose their
+users confirm their email address, open the one-hour verification link, then choose their
 username and password. Opening the link alone does not consume it; the form
 creates the account without administrator approval. Links are single-use and
-outbound verification mail is rate-limited. Without a relay, new accounts can
+the same address cannot receive a second link for five minutes. Without a relay, new accounts can
 still be created via owner-issued invitations.
 ACCOUNT_NOTIFICATION_EMAIL is optional and is only used to send owner
 notifications for the legacy signup-request flow.
+
+The same SMTP relay enables **Account → Sign in → Forgot password?** for
+active accounts with a verified email address. The reset link expires after
+an hour and works only once. Opening an email link doesn't change a password.
+Submitting a new password signs the recovered account out everywhere and
+leaves its saved data untouched. Manual invites and owner accounts without a
+verified email address still use administrator or owner-CLI recovery. Email
+addresses entered on the old signup-request form or in the server's notification
+settings do not verify ownership of any account.
 
 Signed-in users can open **Saved** on the map to place named waypoints, edit
 their notes, and show them as pins. In Routing, saved pins can be copied into
@@ -621,10 +640,11 @@ demo route without the owner’s private notes. Existing study demos remain
 separate. Password changes do not remove saved places.
 
 
-### Saved-study cache allowance
-On a server with accounts enabled, sign in to prepare or save a study. Browsing
-the map does not count against a personal allowance. A regular account may
-protect up to 5 GiB of study cache from the ordinary shared cache limit.
+### Account storage allowance
+Browsing the map does not count against the account allowance. A regular
+account has 5 GiB for protected study cache, saved study files, and saved project
+items including imports. Imported files can be up to 25 MB each
+(25,000,000 bytes); the allowance counts the data retained by QTopo.
 The administrator has no personal cap and can change the limit for any regular
 account in **Account → Administration**. Physical free-space and global study
 storage guards still apply. The same files used by multiple studies on one
@@ -634,7 +654,8 @@ limited. Unretained map tiles can still be fetched using the ordinary cache.
 
 **Account → Saved studies** shows total and per-study use. **Release cache**
 keeps the saved waypoints, settings and last stored completed GPX, but releases
-protected map tiles and removes that study’s prepared terrain. **Prepare
+protected map tiles and removes that study’s prepared terrain. Retained files,
+including an original study GPX, continue to count toward storage. **Prepare
 terrain** rebuilds the same study; already shared source files can be reused
 when available. A study needs a saved account copy before its cache can be
 released. Existing studies without a stored GPX need one completed calculation
@@ -656,12 +677,12 @@ mapped water-area sources are unchanged.
 
 ## Backroad conditions
 
-Map and Routing can show a display-only **Backroad conditions** layer from
+Map and Routing can show an optional **Backroad conditions** layer from
 [Service Road Atlas](https://backroadstatus.com/developer/docs/tiles.html).
 Set BACKROAD_STATUS_ENABLED=1 to offer this optional layer. QTopo fetches raw
 vector tiles on demand and caches them for an hour alongside its other map
 resources. The browser draws and styles the tiles from QTopo's own URL;
-there is no browser CORS dependency, bulk download, prefetch, or PNG conversion.
+there is no browser CORS dependency, bulk download, or PNG conversion.
 Gate, bridge, and other road feature symbols use the [Service Road Atlas sprite atlas](https://tiles.backroadstatus.com/sprite/backroadstatus@2x.json), with dot markers as a fallback if it is unavailable.
 The request bounds cover Canada; current upstream map coverage is BC, Alberta, and Yukon.
 Commercial use requires provider permission.
@@ -676,14 +697,23 @@ Backroad weekly imagery requires an eligible signed-in contributor; use the
 separate QTopo satellite controls. Full in-app road bulletins require a
 registered OAuth client and read consent, and are not yet fetched.
 
-Once an operator enables it, the layer still starts off on each page load.
-Turn it on in the map layer panel and zoom in on Canada (road lines from zoom 8,
-gate/bridge/impasse markers from zoom 11). Click for the source's last report
+Once an operator enables it, Backroad Status starts off for a new browser.
+Open **Map layers → Canada · Backroad conditions** or **Routing settings → Trails & activity → Backroad Status roads (Canada)**. Both controls share one saved switch.
+In Trails and Both modes, Canadian studies can add the provider's road lines as
+supplemental routing input. Fetches are limited to one study area. Explicitly
+impassable or closed Backroad segments are not added; this does not close an
+overlapping line from another source, replace the separate closure overlay, or
+verify access. Routing can follow continuous Backroad road edges through mapped
+water, tidal areas and wetlands, or beyond the slope limits, but not across a
+gap or onto nearby terrain. Satellite water and missing elevation still
+block ordinary routing. A mapped road is not proof of a safe crossing.
+If supplemental roads are unavailable, QTopo keeps routing with the basemap.
+Zoom in on Canada (road lines from zoom 8, gate/bridge/impasse markers from
+zoom 11). Click for the source's last report
 update and a link to the road, or to the atlas when a feature has no visible
 parent road. Unknown roads are dashed; unknown or unmarked does not mean
 passable. Tiles can lag the source site by up to 24 hours, and individual
-observations may be older. This layer does not affect route calculations,
-raster tiles, or Gaia exports.
+observations may be older. The display overlay does not change raster tiles or Gaia exports.
 
 ## Configuration
 
@@ -835,6 +865,8 @@ docker exec qtopo-server-latest node scripts/admin.js clear-cache --confirm
 docker exec qtopo-server-latest node scripts/admin.js status
 ```
 
+Signed-in site administrators can also use **Account → Administration → Purge cache** for the ordinary server browsing tile cache. This action is separate from the terminal command below: it skips pinned and in-use files and does not touch prepared studies, retained sources, styles, accounts or device caches. The page shows progress and the number and size of cache files removed.
+
 These commands use a Unix socket inside the container, in a directory accessible only to the server user and root (0700 directory, 0600 socket). It has no TCP port, proxy route, or browser API. Tests always target the same container. Ctrl+C during a test stops scheduling new requests; accepted requests finish normally. One local test can run at a time. A test continues if the terminal disconnects; `stop-test` stops it and `status` shows progress.
 
 Cache clearing pauses prefetch and new raster requests, drains accepted requests and complete metatiles, then removes rendered PNGs and sidecars only from `RASTER_DIR/v2`. Downloads, styles, user files and symlink targets are preserved. New raster requests receive temporary 503 responses with Retry-After. If workers cannot drain within five minutes, clearing fails without deleting files and normal serving resumes. Stop any local test before clearing. `--confirm` is mandatory. Gaia's saved tiles are unaffected.
@@ -903,13 +935,15 @@ Mapterhorn study acquisition uses `MAPTERHORN_DOWNLOAD_WORKERS` (default 8, rang
 
 Study storage checks account for requested write allowances between full size scans, refresh at least every five seconds when checked, and rescan before rejecting work near the retained-data limit. Free disk space is checked on every call. This avoids repeatedly walking every retained study for each basemap or terrain tile.
 
-The routing viewer's **Study DEM** hillshade slider remains 0–100%, scaled to a maximum image opacity of 70% (50% on the slider applies 35%).
+Calculated hillshade is only selectable as **Study DEM** in Routing. The browsing map uses Mapterhorn instead for old links that selected Compute. The Study DEM hillshade slider remains 0–100%, scaled to a maximum image opacity of 70% (50% on the slider applies 35%).
 
 Combined vector tiles are clipped in a bounded worker-thread pool, separate from HTTP handling and PNG render workers. `VECTOR_TRANSFORM_WORKERS` defaults to the lesser of 4 and available CPUs (range 1–16). The queue is limited to 128 requests and 64 MiB of inputs, with duplicate requests shared and a 32 MiB result cache. Equivalent display zooms share work and cached results. Each worker also has a 32 MiB budget for clipping geometry, preventing long pans from retaining an unbounded set of detailed coastlines. Status shows active and queued vector processing workers. Invalid geometry fails the tile request; it is never silently rendered across a regional boundary.
 
-The basemap **copy menu** offers Default with raster hillshade at 70%, vector hillshade at 70% of the overlay's 40% scale (28% strength), computed hillshade at 70%, or no hillshade. These external recipes preserve Default cartography. They are not extra live basemap choices; the viewer's Hillshade controls remain independent. The existing Default URL continues to use Light at 70%.
+The basemap **copy menu** offers Default with raster hillshade at 70%, vector hillshade at 70% of the overlay's 40% scale (28% strength), computed hillshade at 70%, Mapterhorn hillshade at the current slider setting, or no hillshade. These external recipes preserve Default cartography. They are not extra live basemap choices; the viewer's Hillshade controls remain independent. The existing Default URL continues to use Light at 70%.
 
-The computed copy uses `/ready/default-computed-hillshade/{z}/{x}/{y}.png` (or `/ready/default-computed-hillshade/{provider}/{z}/{x}/{y}.png` for a selected provider). It waits for obtainable regional terrain and uses the global Raster hillshade wherever no prepared DEM tile/package covers the area. The live viewer uses the same composite and replaces fallback shading as supported regional terrain finishes preparing. World and Victoria use Raster directly. Compute doubles only the prepared DEM shadow alpha, capped at 255, then applies the slider or the copy recipe's 70% opacity once. Coverage comes from package bounds and tile presence, so transparent, well-lit DEM pixels do not receive a second shade layer. Existing internal nodata holes remain unchanged because legacy PNGs do not distinguish them from unshaded terrain. Versioned source URLs invalidate older renderings without rebuilding retained DEMs or changing Study DEM shading.
+The computed copy uses `/ready/default-computed-hillshade/{z}/{x}/{y}.png` (or `/ready/default-computed-hillshade/{provider}/{z}/{x}/{y}.png` for a selected provider). It waits for obtainable regional terrain and uses the global Raster hillshade wherever no prepared DEM tile/package covers the area. The export doubles only the prepared DEM shadow alpha, capped at 255, then applies the copy recipe's 70% opacity once. Coverage comes from package bounds and tile presence, so transparent, well-lit DEM pixels do not receive a second shade layer. Existing internal nodata holes remain unchanged because legacy PNGs do not distinguish them from unshaded terrain. Versioned source URLs invalidate older renderings without rebuilding retained DEMs or changing Study DEM shading.
+
+The Mapterhorn copy uses `/export/mapterhorn/v1/{opacity}/{profile}/{z}/{x}/{y}.png`, including the selected provider before `{z}` for a fixed map source. It bakes [Mapterhorn terrain](https://mapterhorn.com/attribution) into the PNG beneath the labels, using the same DEM cache and opacity scale as the interactive map. At 70% the shadow, highlight and accent alpha is 40%; a new copy is needed after changing the slider. Automatic retains the same regional mix as the ordinary export. Maps with baked-in shading (raster sheets) do not offer this copy.
 
 Routing controls use **Map layers / Waypoints / Routing settings** tabs. Map layers lists Basemap, Contours, Hillshade and Strava, with Strava initially All/Orange and saved choices preserved. Grey outside terrain area is available while routing as well as while editing the download rectangle. Strava colour is set only in Map layers; routing preferences choose which data influences route costs.
 

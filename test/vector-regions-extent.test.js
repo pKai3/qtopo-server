@@ -20,10 +20,10 @@ function stripBox(feature,left,right) {
   }
   return points.reduce((b,p)=>[Math.min(b[0],p.x),Math.min(b[1],p.y),Math.max(b[2],p.x),Math.max(b[3],p.y)],[Infinity,Infinity,-Infinity,-Infinity]);
 }
-function simpleTile(extent,geometry=[9,0,0],type=1){
-  const field=(key,value)=>Buffer.concat([encode(key),encode(value)]);
-  return message(26,Buffer.concat([message(10,Buffer.from('test')),field(120,2),field(40,extent),message(18,Buffer.concat([field(24,type),message(34,Buffer.concat(geometry.map(encode)))]))]));
-}
+const field=(key,value)=>Buffer.concat([encode(key),encode(value)]);
+const feature=(type,geometry,id=1)=>message(18,Buffer.concat([field(8,id),field(24,type),message(34,Buffer.concat(geometry.map(encode)))]));
+const layer=(name,extent,...features)=>message(26,Buffer.concat([message(10,Buffer.from(name)),field(120,2),field(40,extent),...features]));
+const simpleTile=(extent,geometry=[9,0,0],type=1)=>layer('test',extent,feature(type,geometry));
 
 test('official NSW water tile retains its 2^26 coordinate scale and attributes through regional clipping',async()=>{
   assert.equal(source.length,372);assert.equal(createHash('sha256').update(source).digest('hex'),'f4d8594f71be93c5a7a5d57986a9e9df925d04f679d3c85df693ae7f18042857');
@@ -65,4 +65,29 @@ test('maximum supported extent still splits tiny boundary crossings at zoom22',a
     assert.equal(output.length,1);assert.equal(output.extent,2**30);
     assert.deepEqual(output.feature(0).loadGeometry()[0].map(p=>[p.x,p.y]),expected);
   }
+});
+
+test('Canada tiles retain water geometry, buffered labels and feature IDs despite the faraway origin label',async()=>{
+  const tile={z:13,x:1282,y:2736}, extent=524288;
+  const name='Waterbody50K/labels/(9-24)/label';
+  // Exact placeholder coordinates observed in the upstream BC tile, with
+  // independently authored neighbouring features to exercise pass-through.
+  const remote=feature(1,[9,2950692864,1426063360],101);
+  const local=feature(1,[9,8000,4000],102);
+  const buffered=feature(1,[9,1999,10000],103);
+  const water=layer('Waterbody50K',extent,feature(3,[9,20,20,26,80,0,0,80,79,0,15],104));
+  const wanted=Buffer.concat([layer(name,extent,local,buffered),water]);
+  const source=Buffer.concat([layer(name,extent,remote,local,buffered),water]);
+  for(const bytes of [source,gzipSync(source)]) {
+    const output=clipRegionTile(bytes,'canada',tile,{detailZoom:14});
+    assert.deepEqual(output,wanted);
+    const decoded=await decode(output);
+    assert.deepEqual([decoded.layers[name].feature(0).id,decoded.layers[name].feature(1).id],[102,103]);
+    assert.deepEqual(box(decoded.layers[name].feature(1)),[-1000,5000,-1000,5000]);
+    assert.equal(decoded.layers.Waterbody50K.feature(0).id,104);
+  }
+  assert.deepEqual(clipRegionTile(Buffer.concat([layer(name,extent,remote),water]),'canada',tile),water);
+  assert.throws(()=>clipRegionTile(layer(name,extent,feature(1,[9,2950692866,1426063360])),'canada',tile),/Invalid MVT coordinate/);
+  assert.throws(()=>clipRegionTile(layer(name,extent,feature(1,[9,2950692864,1426063360,9,0,0])),'canada',tile),/Invalid MVT coordinate/);
+  assert.throws(()=>clipRegionTile(layer('Waterbody50K',extent,feature(3,[9,2950692864,1426063360,18,10,10,9,0,15])),'canada',tile),/Invalid MVT coordinate/);
 });

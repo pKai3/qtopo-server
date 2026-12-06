@@ -4,6 +4,14 @@ export const MAPTERHORN_DEM = Object.freeze({
   encoding: 'terrarium', tileSize: 512, maxzoom: 16,
   attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Terrain: Mapterhorn & contributors</a>',
 });
+// Match the live overlay: its original 40% alpha is the 70% control setting.
+export function mapterhornHillshadePaint(opacity) {
+  const alpha=Number((opacity*(0.4/0.7)).toFixed(6));
+  return {'hillshade-illumination-anchor':'map','hillshade-exaggeration':0.5,
+    'hillshade-shadow-color':`rgba(0,0,0,${alpha})`,
+    'hillshade-highlight-color':`rgba(255,255,255,${alpha})`,
+    'hillshade-accent-color':`rgba(0,0,0,${alpha})`};
+}
 export const TERRAIN_SOURCE = 'mapterhorn-terrain';
 export const TERRAIN_MAX_VIEW_ZOOM = 15;
 
@@ -132,7 +140,9 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
     onAdd() {
       container = document.createElement('div'); container.className = 'maplibregl-ctrl maplibregl-ctrl-group map-terrain-control';
       button = document.createElement('button'); button.type = 'button'; button.onclick = toggle; container.append(button); sync();
-      map.dragRotate?.enable(); map.touchPitch?.enable();
+      // Circular mouse rotation flips direction above the canvas midpoint.
+      // Keep horizontal bearing consistent without changing vertical tilt.
+      map.dragRotate?.enable({around:'center',movement:'linear'}); map.touchPitch?.enable();
       map.on('movestart', moving); map.on('moveend', stopped);
       map.on('pitch', pitched); map.on('style.load', loaded); map.on('styledata', changed);
       // A prepared style can emit style.load before this control attaches.

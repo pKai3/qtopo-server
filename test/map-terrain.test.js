@@ -23,14 +23,15 @@ test('3D terrain survives style changes and toggles while tiles are loading',asy
 
 test('tilting automatically adds terrain and returning to flat releases it after the animation',async()=>{
   const {attachMapTerrain,TERRAIN_SOURCE}=await import('../public/map-terrain.mjs');
-  const listeners=new Map(),sources={};let terrain=null,pitch=0,button,animation,gestures=0;
+  const listeners=new Map(),sources={};let terrain=null,pitch=0,button,animation,touchPitchEnabled=false,rotation;
   const document={createElement:()=>({append(node){button=node;},setAttribute(k,v){this[k]=v;},remove(){}})};
   const map={isStyleLoaded:()=>true,getStyle:()=>({layers:[]}),getSource:id=>sources[id],
     addSource:(id,s)=>sources[id]=s,removeSource:id=>delete sources[id],getTerrain:()=>terrain,setTerrain:value=>terrain=value,
-    getPitch:()=>pitch,easeTo:value=>animation=value,dragRotate:{enable:()=>gestures++},touchPitch:{enable:()=>gestures++},
+    getPitch:()=>pitch,easeTo:value=>animation=value,dragRotate:{enable:options=>rotation=options},touchPitch:{enable:()=>touchPitchEnabled=true},
     on:(event,fn)=>listeners.set(event,fn),off:event=>listeners.delete(event),addControl:c=>c.onAdd(map)};
   const control=attachMapTerrain(map,{document,location:{search:'?terrain=off'},history:null,storage:null});
-  assert.equal(terrain,null);assert.equal(gestures,2,'tilt gestures work from a flat map');
+  assert.equal(terrain,null);assert.equal(touchPitchEnabled,true,'tilt gestures work from a flat map');
+  assert.deepEqual(rotation,{around:'center',movement:'linear'},'right drag must not reverse on opposite sides of the map');
   pitch=20;listeners.get('pitch')();assert.equal(terrain.source,TERRAIN_SOURCE);assert.equal(button['aria-pressed'],'true');
   button.onclick();assert.equal(animation.pitch,0);assert.equal(terrain.source,TERRAIN_SOURCE,'terrain stays under the map until it reaches flat');
   pitch=10;listeners.get('pitch')();assert.equal(terrain.source,TERRAIN_SOURCE);

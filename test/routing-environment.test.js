@@ -386,11 +386,11 @@ test('mapped and satellite water use the same soft curve, with absolute barriers
   }
 });
 
-test('mapped trails and included roads do not override satellite water, including where mapped water overlaps',async()=>{
+test('mapped trails, included roads and Backroad lines do not override satellite water',async()=>{
   const {createTerrainRouter}=await engine,s=scene();
   const water=polygons([rectangle(430,-620,470,-190)]),copernicus=satellite(x=>x>430&&x<470?[255,0,6,255]:[0,0,5,255]);
-  for(const kind of ['trail','road']) {
-    const trails={type:'FeatureCollection',features:[{type:'Feature',properties:{kind},geometry:{type:'LineString',coordinates:[s.start,s.end]}}]};
+  for(const properties of [{kind:'trail'},{kind:'road'},{kind:'road',source:'backroadstatus'}]) {
+    const trails={type:'FeatureCollection',features:[{type:'Feature',properties,geometry:{type:'LineString',coordinates:[s.start,s.end]}}]};
     const options={water,intermittentWater:water,copernicus,useCopernicusWater:true,trails,includeRoads:true};
     const score=weight=>createTerrainRouter(s.grid,s.buffer,{...options,weights:{...plain,copernicusWater:weight}}).scorePolyline({points:[s.start,s.end]});
     assert.equal(score(100).feasible,false);

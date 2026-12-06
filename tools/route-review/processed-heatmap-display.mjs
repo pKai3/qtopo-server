@@ -6,7 +6,7 @@ const SOURCE='strava-processed',PROTOCOL='qtopo-processed-heat',MAX_CACHE_BYTES=
 const aborted=()=>new DOMException('Processed heatmap changed','AbortError');
 // Analyse only requested tiles. Worker inputs contain a tile and its neighbours,
 // never a copy of the complete study. Duplicate requests share one pixel job.
-export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},makeWorker=()=>new Worker(new URL('./processed-heatmap-worker.mjs',import.meta.url),{type:'module'}),loadHeatmap=fetchHeatmap,fetchImpl=fetch,workers=Math.min(4,globalThis.navigator?.hardwareConcurrency||2),maxPending=128}={}) {
+export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},onLayerOrder=()=>{},makeWorker=()=>new Worker(new URL('./processed-heatmap-worker.mjs',import.meta.url),{type:'module'}),loadHeatmap=fetchHeatmap,fetchImpl=fetch,workers=Math.min(4,globalThis.navigator?.hardwareConcurrency||2),maxPending=128}={}) {
   workers=Math.max(1,Math.min(4,Math.floor(workers)||1));maxPending=Math.max(workers,Math.floor(maxPending)||128);
   let context=null,sequence=0,settings=null,visible=false,disposed=false,paused=false;
   const slots=[],queue=[],jobs=new Map(),requests=new Set(),cache=new Map();let cacheBytes=0,nextJob=0;
@@ -131,11 +131,13 @@ export function createProcessedHeatmapDisplay(map,maplibre,{onStatus=()=>{},make
     const before=style.layers.find(l=>l.type==='symbol'||l.id==='boundary')?.id;
     const url=`${PROTOCOL}://${c.id}/{z}/{x}/{y}/${settings.heatmapColor}.png`;
     if(map.getSource(SOURCE)&&style.sources[SOURCE]?.tiles?.[0]!==url)remove();
-    if(!map.getSource(SOURCE)) {
+    const added=!map.getSource(SOURCE);
+    if(added) {
       map.addSource(SOURCE,{type:'raster',tiles:[url],tileSize:512,maxzoom:15,...(c.mode==='processed'?{bounds:c.bounds}:{}),attribution:c.mode==='processed'?'Strava Heatmap · effective heat':'Strava Heatmap · road exclusion'});
       map.addLayer({id:SOURCE,type:'raster',source:SOURCE,paint:{'raster-opacity':settings.heatmapOpacity,'raster-fade-duration':0,'raster-resampling':'linear'}},before);
     }
     map.setPaintProperty(SOURCE,'raster-opacity',settings.heatmapOpacity);map.moveLayer?.(SOURCE,before);
+    onLayerOrder();
     onStatus(c.mode==='road-mask'?'':`Effective heat · ${{linear:'Linear',sqrt:'Square root','fourth-root':'Fourth root'}[c.strengthCurve]}`);
   }
   return {

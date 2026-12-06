@@ -142,3 +142,17 @@ test('signup HTML escapes the applicant and links only to the configured HTTPS a
   assert.match(msg.text,/https:\/\/maps\.example\/account\//);
   assert.ok(!signupMessage({...opts,publicUrl:'http://127.0.0.1:8797'}).html.includes('href='));
 });
+
+test('administrator invitation uses the configured QTopo origin and the invited address only',async()=>{
+  const {mailer,sent}=setup({PUBLIC_URL:'https://maps.example.test'},async()=>({accepted:['invitee@example.test']}));
+  const token='b'.repeat(43);
+  await mailer.sendInvitation({email:'invitee@example.test',token,publicUrl:'https://other.example.test'});
+  const msg=sent[0],url='https://maps.example.test/account/#verify='+token;
+  assert.deepEqual(msg.envelope.to,['invitee@example.test']);
+  assert.match(msg.subject,/invited to QTopo/);
+  assert.match(msg.text,/48 hours/);
+  assert.ok(msg.text.includes(url));
+  assert.ok(msg.html.includes('href="'+url+'"'));
+  assert.match(msg.html,/>Accept invitation<\/a>/);
+  assert.ok(!msg.html.includes('other.example.test'));
+});

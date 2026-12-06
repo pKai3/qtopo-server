@@ -47,6 +47,30 @@ class TemporaryTest(unittest.TestCase):
         self.case={'id':'test','title':'Test case','bounds':BOUNDS,'files':{},'source':{'url':'https://spatial-img.information.qld.gov.au/'}}
 
 
+class ClippedWaterTests(unittest.TestCase):
+    def test_post_clip_does_not_drop_a_line_or_point_in_the_requested_area(self):
+        bounds=[0,0,1,1]
+        invalid=[
+            {'type':'Point','coordinates':[.5,.5]},
+            {'type':'LineString','coordinates':[[0,0],[1,1]]},
+            {'type':'LineString','coordinates':[[1,.25],[1,2]]},
+            {'type':'MultiLineString','coordinates':[[[1,0],[1,1]],[[0,.5],[1,.5]]]},
+            {'type':'MultiPoint','coordinates':[[0,0],[.5,.5]]},
+            {'type':'GeometryCollection','geometries':[]},
+            {'type':'GeometryCollection','geometries':[FEATURE['geometry'],{'type':'Point','coordinates':[.5,.5]}]},
+            None,
+        ]
+        for geometry in invalid:
+            with self.subTest(geometry=geometry),self.assertRaises(water.WaterError):
+                water.clipped_water_area({'type':'FeatureCollection','features':[{**FEATURE,'geometry':geometry}]},bounds)
+
+    def test_source_validation_remains_polygon_only(self):
+        for geometry in ({'type':'LineString','coordinates':[[1,0],[1,1]]},
+                         {'type':'GeometryCollection','geometries':[FEATURE['geometry']]}):
+            with self.subTest(geometry=geometry),self.assertRaisesRegex(water.WaterError,'complete polygon'):
+                water.validate_collection({'type':'FeatureCollection','features':[{**FEATURE,'geometry':geometry}]})
+
+
 class QueryTests(unittest.TestCase):
     def fetch(self,ids=None,count=None,features=None,after=None,final_count=None,metadata=None):
         ids=[7] if ids is None else ids
@@ -356,10 +380,13 @@ class CanadianTileIntegrationTests(TemporaryTest):
 
     def test_complete_adjacent_tiles_preserve_island_and_reuse_checksums(self):
         bounds,serve,calls=self.source();self.case['bounds']=bounds;events=[]
-        def progress(*args,**values):events.append(copy.deepcopy(values))
+        def progress(phase,message,**values):events.append({'phase':phase,'message':message,**copy.deepcopy(values)})
         with patch.object(water.urllib.request,'urlopen',side_effect=serve):
             updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None,progress=progress)
         self.assertEqual(len(calls),3)
+        self.assertEqual({e['message'] for e in events if e['phase']=='water-processing' and e['message'].startswith('Checking ')},
+                         {'Checking basemap features…'})
+        self.assertIn('Canada Topographic',updated['water']['title'])
         proof=updated['water']['tileCoverage'];self.assertEqual(len(proof['tiles']),2)
         chunks=[event['chunks'] for event in events if event.get('chunks')]
         self.assertEqual([chunk['state'] for chunk in chunks[0]],['queued','queued'])
@@ -510,6 +537,28 @@ class CanadianTileIntegrationTests(TemporaryTest):
 
 @unittest.skipUnless(shutil.which('ogr2ogr'),'GDAL CLI topology and clipping fixtures')
 class IntegrationTests(TemporaryTest):
+    def test_clip_excludes_boundary_only_contacts_and_keeps_mixed_water_area_and_holes(self):
+        cover=[[.1,.1],[.4,.1],[.4,.4],[.1,.4],[.1,.1]]
+        hole=[[.2,.2],[.2,.3],[.3,.3],[.3,.2],[.2,.2]]
+        edge=[[1,0],[2,0],[2,1],[1,1],[1,0]]
+        corner=[[1,1],[2,1],[2,2],[1,2],[1,1]]
+        features=[
+            {'type':'Feature','properties':{'kind':'mixed'},'geometry':{'type':'MultiPolygon','coordinates':[[cover,hole],[edge]]}},
+            {'type':'Feature','properties':{'kind':'edge'},'geometry':{'type':'Polygon','coordinates':[edge]}},
+            {'type':'Feature','properties':{'kind':'corner'},'geometry':{'type':'Polygon','coordinates':[corner]}},
+        ]
+        source=self.root/'touching.geojson';output=self.root/'area.geojson'
+        source.write_text(json.dumps({'type':'FeatureCollection','features':features}))
+        self.assertEqual(water.clip_collection(source,output,[0,0,1,1]),(1,10))
+        result=json.loads(output.read_text())['features']
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0]['properties']['kind'],'mixed')
+        geometry=result[0]['geometry']
+        rings=geometry['coordinates'][0] if geometry['type']=='MultiPolygon' else geometry['coordinates']
+        self.assertEqual(len(rings),2)
+        self.assertEqual(set(map(tuple,rings[0])),set(map(tuple,cover)))
+        self.assertEqual(set(map(tuple,rings[1])),set(map(tuple,hole)))
+
     def test_remote_self_intersection_can_be_cropped_without_repairing_inside_water_or_island(self):
         ring=[[-1,-1],[3,-1],[3,3],[2,2],[3,2],[2,3],[-1,3],[-1,-1]]
         island=[[.2,.2],[.2,.4],[.4,.4],[.4,.2],[.2,.2]]
@@ -539,13 +588,15 @@ class IntegrationTests(TemporaryTest):
             return Response({'type':'FeatureCollection','features':features})
         return serve
 
-    def ensure(self,features=None):
+    def ensure(self,features=None,progress=lambda *args,**kwargs:None):
         with patch.dict(water.PROVIDERS,{'qld':PROVIDER}),patch.object(water.urllib.request,'urlopen',side_effect=self.service(features)):
-            return water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+            return water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None,progress=progress)
 
     def test_real_gdal_clip_keeps_multiple_polygons_and_island_hole(self):
-        before=copy.deepcopy(self.case)
-        updated=self.ensure()
+        before=copy.deepcopy(self.case);events=[]
+        updated=self.ensure(progress=lambda phase,message,**values:events.append((phase,message)))
+        self.assertIn(('water-processing','Checking basemap features…'),events)
+        self.assertEqual(updated['water']['title'],PROVIDER['title'])
         self.assertEqual(self.case,before)
         collection=json.loads((self.output/'water.geojson').read_text())
         parts=collection['features'][0]['geometry']['coordinates']

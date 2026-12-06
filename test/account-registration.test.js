@@ -79,14 +79,17 @@ test('registration HTTP is scanner-safe, CSRF-guarded and uses the established s
   assert.deepEqual(await session(),{enabled:true,registrationEnabled:true,username:null});
   assert.equal((await post('register',{email:'opener@example.test'},'https://external.example.test')).status,403);
   assert.equal((await post('register',{email:'opener@example.test,another@example.test'})).status,400);
-  const reply=await post('register',{email:'Opener@example.test'});
+  assert.equal((await post('register',{email:'opener@example.test'})).status,400);
+  assert.equal(sent.length,0);
+  const reply=await post('register',{email:'Opener@example.test',confirm:true});
   assert.equal(reply.status,202);
   const pending=await reply.json();
+  assert.equal(pending.resendAfterSeconds,300);
   assert.ok(!JSON.stringify(pending).includes('opener@example.test'));
   assert.equal(sent[0].email,'opener@example.test');
   assert.ok(!JSON.stringify(pending).includes(sent[0].token));
   assert.equal((await post('login',{username:'newmapper',password})).status,401);
-  assert.deepEqual(await post('register',{email:'opener@example.test'}).then(r=>r.json()),pending);
+  assert.deepEqual(await post('register',{email:'opener@EXAMPLE.test',confirm:true}).then(r=>r.json()),pending);
   assert.equal(sent.length,1);
   assert.equal((await fetch(base+'verify-registration?token='+sent[0].token)).status,405);
   const body={token:sent[0].token,username:'newmapper',password};
@@ -99,6 +102,73 @@ test('registration HTTP is scanner-safe, CSRF-guarded and uses the established s
   const signedIn=await fetch(base+'session',{headers:{Cookie:cookie.split(';')[0]}}).then(r=>r.json());
   assert.equal(signedIn.username,'newmapper');
   assert.equal((await post('verify-registration',body)).status,400);
-  assert.deepEqual(await post('register',{email:'opener@example.test'}).then(r=>r.json()),pending);
+  assert.deepEqual(await post('register',{email:'opener@EXAMPLE.test',confirm:true}).then(r=>r.json()),pending);
   assert.equal(sent.length,1);
+});
+
+test('email invitations expire after 48 hours and can be cancelled across restarts',async t=>{
+  let now=Date.now();
+  const dir=directory(t), config={now:()=>now};
+  let store=createAccounts(dir,config);
+  try{
+    const first=store.beginEmailInvite('Friendly@example.test');
+    assert.equal(first.email,'friendly@example.test');
+    assert.equal(first.expires,now+48*3600000);
+    assert.equal(store.beginEmailInvite(first.email).status,409);
+    store.close();
+    store=createAccounts(dir,config);
+    assert.deepEqual(store.overview().emailInvites.map(r=>({...r})),[{email:first.email,expires:first.expires}]);
+    store.cancelEmailInvite(first.email);
+    assert.equal(await store.verifyRegistration(first.token,'friendly',password),null);
+    const second=store.beginEmailInvite(first.email);
+    assert.notEqual(second.token,first.token);
+    store.discardEmailInvite(first.token);
+    assert.equal(store.overview().emailInvites.length,1);
+    now+=48*3600000;
+    assert.equal(await store.verifyRegistration(second.token,'friendly',password),null);
+  }finally{store.close();}
+});
+
+test('only the owner can send email invitations and a successful recipient chooses their username',async t=>{
+  const origin='http://127.0.0.1:8797',sent=[];
+  let fail=true;
+  const dataDir=directory(t),store=createAccounts(dataDir);
+  const owner=await store.accept(store.ownerInvite('mapadmin'),password);
+  const member=await store.accept(store.invite('otheruser'),password);
+  t.after(()=>store.close());
+  const http=createAccountHttp({publicUrl:origin,dataDir},{mailer:{
+    async sendInvitation(mail){sent.push(mail);if(fail)throw new Error('SMTP details must stay private');},
+  }});
+  const app=express();app.use('/api/account',http.router);
+  const listener=await new Promise(resolve=>{const l=app.listen(0,'127.0.0.1',()=>resolve(l));});
+  t.after(async()=>{listener.closeAllConnections();await new Promise(r=>listener.close(r));http.close();});
+  const base='http://127.0.0.1:'+listener.address().port+'/api/account/';
+  const cookie=s=>({Cookie:'qtopo_local_session='+s.token});
+  const post=(route,body,s,from=origin)=>fetch(base+route,{method:'POST',headers:{Origin:from,'Content-Type':'application/json',...(s?cookie(s):{})},body:JSON.stringify(body)});
+  const email='Invitee@example.test';
+  assert.equal((await post('admin/invite-email',{email})).status,401);
+  assert.equal((await post('admin/invite-email',{email},member)).status,403);
+  assert.equal((await post('admin/invite-email',{email},owner,'https://elsewhere.example.test')).status,403);
+  assert.equal((await post('admin/invite-email',{email:'alice@example.test,bob@example.test'},owner)).status,400);
+  assert.equal(sent.length,0);
+  const failure=await post('admin/invite-email',{email},owner);
+  assert.equal(failure.status,502);
+  assert.doesNotMatch(await failure.text(),/SMTP details/);
+  assert.equal(store.overview().emailInvites.length,0);
+  assert.equal(await store.verifyRegistration(sent[0].token,'faileduser',password),null);
+  fail=false;
+  const success=await post('admin/invite-email',{email},owner);
+  assert.equal(success.status,201);
+  assert.deepEqual(await success.json(),{email:'invitee@example.test',expires:sent[1].expires});
+  assert.equal((await post('admin/invite-email',{email},owner)).status,409);
+  assert.equal(sent.length,2);
+  const invite={token:sent[1].token,username:'chosenname',password};
+  assert.equal((await fetch(base+'verify-registration?token='+invite.token)).status,405);
+  const accepted=await post('verify-registration',invite);
+  assert.equal(accepted.status,200);
+  assert.deepEqual(await accepted.json(),{username:'chosenname'});
+  assert.match(accepted.headers.get('set-cookie'),/HttpOnly/i);
+  assert.equal((await post('verify-registration',invite)).status,400);
+  assert.equal((await post('admin/invite-email',{email},owner)).status,409);
+  assert.equal(store.overview().emailInvites.length,0);
 });

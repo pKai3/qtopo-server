@@ -7,10 +7,6 @@
 .case-section #case-detail { margin:5px 0 0; }
 #map-panel>.attempt-section { border-bottom:0; }
 .case-section .study-case-actions { margin:2px 0 0;gap:12px; }
-.study-case-menu { position:relative;font-size:11px; }
-.study-case-menu>summary { cursor:pointer;color:#246348; }
-.study-case-menu-content { position:absolute;right:0;top:100%;width:240px;padding:12px;z-index:12;background:#fff;border:1px solid #cbd7c1;border-radius:8px;box-shadow:0 4px 16px #19362b25;display:flex;flex-wrap:wrap;gap:8px; }
-.study-case-menu-content .fine { margin:0; }
 .sidebar-panel>.sections-section:first-child,.sidebar-panel>.routing-tab-content:first-child,.sidebar-panel>.layers-section.compact-panel:first-child { padding-top:0; }
 #sidebar-panel-layers label[for="routing-map-source"] { margin-top:0; }
 .routing-profiles { padding:0;border-bottom:0; }
@@ -47,13 +43,23 @@
   #map-panel .case-picker button { min-height:32px; }
 }
 
-.routing-evidence-key .evidence-key-detail { display:grid;grid-template-columns:12px 1fr; }
-.evidence-key-detail small { grid-column:1 / -1; }
+.routing-evidence-key .evidence-info { display:inline-grid;place-items:center;min-width:24px;min-height:24px;padding:0;background:none;border:0;color:var(--green);font-size:14px;line-height:1; }
+.routing-evidence-key .evidence-info:hover { background:#e5eee4; }
+.routing-evidence-key .routing-evidence-note { color:#596e5d; }
+.evidence-tooltip { position:fixed;inset:auto;margin:0;padding:.6rem .75rem;max-width:min(290px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;background:#fffffe;color:#21382e;border:1px solid #cbd7c1;border-radius:8px;box-shadow:0 4px 16px #19362b25;font-size:12px;line-height:1.45; }
+.evidence-tooltip:not(:popover-open) { display:none; }
 
 #routing-activity-controls,#routing-slope-controls { grid-column:1/-1; }
 #routing-activity-controls { margin:0 0 4px;padding:0;border:0; }
-#routing-activity-controls .fine { margin:5px 0 0; }
+#routing-backroad-control { grid-column:1/-1;min-width:0; }
+.consideration-activity-columns { grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:start; }
+.consideration-activity-column { display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0; }
+.consideration-activity-column>.consideration-card { grid-column:1; }
+@media(max-width:480px) { .consideration-activity-columns { grid-template-columns:minmax(0,1fr); } }
 #routing-heatmap-display.map-overlay-controls { margin:0; }
+#routing-heatmap-display .overlay-segments { flex-wrap:wrap; }
+#routing-heatmap-display .overlay-segments button { flex:1 0 32%;white-space:normal; }
+#heatmap-strength-curve { min-width:0;padding:5px 6px;font-size:11px; }
 #routing-slope-controls { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px; }
 #routing-slope-controls>.weight-row { margin:0;align-content:start; }
 #routing-slope-controls input[type=range] { accent-color:var(--green); }
@@ -73,7 +79,8 @@
 .consideration-heatmap-advanced { grid-column:1/-1;min-width:0;margin-top:2px;padding-top:8px;border-top:1px solid #d8e1d1; }
 .consideration-heatmap-advanced>summary { cursor:pointer;font-size:11px; }
 .consideration-heatmap-advanced[open]>summary { margin-bottom:8px; }
-.consideration-heatmap-options { display:grid;gap:10px;min-width:0; }
+.consideration-heatmap-options { display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:10px;min-width:0; }
+.consideration-heatmap-options>* { grid-column:1/-1;min-width:0; }
 .consideration-heatmap-options>.consideration-card { padding:0;border:0;background:none; }
 .consideration-heatmap-options .fine { margin:5px 0 0;font-size:10px; }
 .consideration-heatmap-options .overlay-heading { font-size:11px; }
@@ -83,6 +90,7 @@
 .route-status.warning { background:#fff5e9;border-color:#c98146; }
 #route-status-warning { display:block;margin-top:4px;color:#96501c; }
 #route-status-warning[hidden] { display:none; }
+.swatch.blocked { background:#d21e29; }
 .swatch.anchor-escape { background:none;border-top:3px dashed #c76516; }
 .swatch.override { background:none;border-top:3px dashed #a34268; }
 .swatch.pending { background:none;border-top:3px dashed #8426d4; }

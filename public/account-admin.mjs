@@ -1,11 +1,14 @@
+import { refreshActiveStudyStorage } from './account-study-storage.mjs';
+import { MAX_PROJECT_IMPORT_BYTES } from './project-import.mjs';
 const panel = document.querySelector('#admin');
-const nav = document.querySelector('#admin-link');
 const badge = document.querySelector('#admin-role-badge');
 const notice = document.querySelector('#admin-notice');
 const inviteBox = document.querySelector('#new-invite');
 const inviteLink = document.querySelector('#invite-link');
 const manualForm = document.querySelector('#manual-invite');
-const lists = ['requests','invites','users','library','library-demos','library-log'];
+const emailForm = document.querySelector('#email-invite');
+const emailUnavailable = document.querySelector('#email-invite-unavailable');
+const lists = ['email-invites','requests','invites','users','demo-storage','user-studies','library','library-demos','library-log'];
 const libraryTools=document.querySelector('#admin-library-tools');
 const libraryUser=document.querySelector('#admin-library-user');
 const libraryEdit=document.querySelector('#admin-library-edit');
@@ -13,7 +16,12 @@ const trackEdit=document.querySelector('#admin-library-track');
 const preview=document.querySelector('#admin-track-preview');
 const outline=document.querySelector('#admin-track-outline');
 const previewTitle=document.querySelector('#admin-track-preview-title');
-let original=null, originalTrack=null;
+const purgeButton=document.querySelector('#admin-purge-cache');
+const purgeStatus=document.querySelector('#admin-purge-cache-status');
+const browsingUsage=document.querySelector('#admin-browsing-cache-usage');
+let purgePoll;
+
+let original=null, originalTrack=null, studyPoll=null;
 let generation = 0, active = false, busy = false, users = [], invites = [];
 
 const announce = (text, error = false) => {
@@ -36,10 +44,12 @@ async function request(action = '', body) {
   if (!resp.ok) throw new Error(data.error || 'Could not update accounts.');
   return data;
 }
-function row(primary, description, actions) {
+function row(primary, description, actions, href) {
   const item = element('li', '', 'account-row');
   const label = element('div', '', 'account-person');
-  label.append(element('strong', primary), element('small', description));
+  const title=element(href?'a':'strong',primary);
+  if(href)title.href=href;
+  label.append(title,element('small',description));
   const controls = element('div', '', 'account-actions');
   for (const [name, fn, style] of actions) {
     const button = element('button', name, style);
@@ -64,21 +74,86 @@ async function run(fn) {
 }
 const GiB=1024**3;
 const quotaNumber=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
+function storageSize(bytes){
+  const [divisor,unit]=bytes>=GiB?[GiB,'GiB']:bytes>=1024**2?[1024**2,'MiB']:bytes>=1024?[1024,'KiB']:[1,'B'];
+  return quotaNumber.format(bytes/divisor)+' '+unit;
+}
+function renderBrowsingUsage(usage){
+  if(!usage){browsingUsage.textContent='Browsing cache usage unavailable.';return;}
+  const limit=usage.limitBytes===null?'No size limit':storageSize(usage.limitBytes)+' allotment';
+  if(usage.usedBytes===null){
+    browsingUsage.textContent=(usage.phase==='scanning'?'Measuring cache usage…':'Browsing cache usage unavailable.')+' '+limit+'.';return;
+  }
+  const total=usage.limitBytes===null?`${storageSize(usage.usedBytes)} used · No size limit`:`${storageSize(usage.usedBytes)} used of ${storageSize(usage.limitBytes)}`;
+  const note=usage.phase==='scanning'?' · Updating…':usage.phase==='unavailable'?' · Last measured; update unavailable':'';
+  browsingUsage.textContent=total+' · '+storageSize(usage.purgeableBytes)+' eligible for purge at last check · '+storageSize(usage.protectedBytes)+' study-protected (outside allotment)'+note;
+}
+function renderCachePurge(data,valid) {
+  if(!valid())return;
+  clearTimeout(purgePoll);
+  renderBrowsingUsage(data.usage);
+  const pending=data.phase==='queued'||data.phase==='running';
+  purgeButton.disabled=pending||data.phase==='unavailable'||(data.usage?.phase==='scanning'&&data.usage.usedBytes===null);
+  const report=`${quotaNumber.format(data.removed||0)} files removed (${storageSize(data.bytes||0)})`;
+  purgeStatus.textContent=data.phase==='queued'?'Cache purge queued. Active tiles and study files are protected.'
+    :data.phase==='running'?'Purging browsing tiles… '+report+'.'
+    :data.phase==='done'?report+'.'
+    :data.phase==='error'||data.phase==='stopped'?'Purge did not finish. '+report+'.'
+    :data.phase==='unavailable'?'Browsing cache purge is unavailable.':'';
+  if(pending||data.usage?.phase==='scanning')purgePoll=setTimeout(()=>void refreshCachePurge(valid),2000);
+}
+async function refreshCachePurge(valid) {
+  try{renderCachePurge(await request('cache/purge'),valid);}
+  catch{
+    if(!valid())return;
+    purgeButton.disabled=true;
+    renderBrowsingUsage(null);
+    purgeStatus.textContent='Could not check the cache purge. Use Refresh to try again.';
+  }
+}
+purgeButton.addEventListener('click',()=>run(async valid=>{
+  if(!window.confirm('Purge unused browsing tiles? Demo and saved-study caches, active files and account data will be kept. Map tiles removed from the server may need to download again.'))return;
+  purgeButton.disabled=true;
+  try{renderCachePurge(await request('cache/purge',{confirm:'purge-browsing-cache'}),valid);}
+  catch(error){
+    if(valid())await refreshCachePurge(valid);
+    throw error;
+  }
+}));
+async function refreshDemoStorage(valid){
+  const summary=document.querySelector('#admin-demo-storage-summary');
+  try{
+    const data=await request('demo-storage');
+    if(!valid())return;
+    summary.textContent=storageSize(data.usedBytes)+' protected cache across demos. Shared files count once in this total.';
+    render('demo-storage',data.items.map(demo=>row(demo.title,storageSize(demo.bytes)+' protected cache · '+storageSize(demo.preparedBytes)+' current prepared data',demo.publishedCopy?[['Unpublish',()=>removeStudyDemo(demo),'danger']]:[],'/routing/?openCase='+encodeURIComponent(demo.id))),'No prepared demo routes.');
+  }catch{
+    if(!valid())return;
+    summary.textContent='Could not load demo route storage.';
+    list('demo-storage').replaceChildren();
+  }
+}
+
 function editStudyLimit(user){
   const storage=user.studyStorage;
   if(!storage)return;
-  const value=window.prompt('Saved-study cache limit for '+user.username+' (GiB). Enter 0 for no protected cache, or leave blank to restore the 5 GiB default.',
+  const value=window.prompt('Saved storage limit for '+user.username+' (GiB). Enter 0 for no saved storage, or leave blank to restore the 5 GiB default.',
     storage.overrideBytes===null?'':String(storage.overrideBytes/GiB));
   if(value===null)return;
   const limitGiB=value.trim()===''?null:Number(value);
   if(limitGiB!==null&&(!Number.isFinite(limitGiB)||limitGiB<0||!Number.isSafeInteger(Math.round(limitGiB*GiB))))return announce('Enter a non-negative limit in GiB.',true);
-  change('study-cache-limit',{username:user.username,limitGiB},'Saved-study cache limit updated.');
+  change('study-cache-limit',{username:user.username,limitGiB},'Saved storage limit updated.');
 }
 async function refresh(valid) {
   const data = await request();
   if (!valid()) return;
   users = data.users;
   invites = data.invites;
+  emailForm.hidden = !data.emailInvitesEnabled;
+  emailUnavailable.hidden = !!data.emailInvitesEnabled;
+  render('email-invites', (data.emailInvites||[]).map(i => row(i.email, 'Email invite · expires ' + time(i.expires), [
+    ['Cancel invite', () => change('cancel-email-invite', {email:i.email}, 'Email invite cancelled.'), 'secondary']
+  ])), 'No outstanding email invites.');
   const selected=libraryUser.value;
   libraryUser.replaceChildren(element('option','Choose an account'));
   libraryUser.firstElementChild.value='';
@@ -97,9 +172,9 @@ async function refresh(valid) {
   render('invites', invites.map(i => row(i.username, 'Expires ' + time(i.expires), [
     ['Cancel invite', () => change('cancel', {username:i.username}, 'Invite cancelled.'), 'secondary']
   ])), 'No outstanding invites.');
-  render('users', users.map(u => row(u.username, u.admin ? 'Administrator · Unlimited study cache' : (u.disabled?'Disabled':'Active')+(u.studyStorage?' · '+quotaNumber.format(u.studyStorage.limitBytes/GiB)+' GiB study cache':''),
+  render('users', users.map(u => row(u.username, u.admin ? 'Administrator · Unlimited saved storage' : (u.disabled?'Disabled':'Active')+(u.studyStorage?' · '+quotaNumber.format(u.studyStorage.limitBytes/GiB)+' GiB saved storage':''),
     u.admin ? [] : [
-      ['Set cache limit',()=>editStudyLimit(u),'secondary'],
+      ['Set storage limit',()=>editStudyLimit(u),'secondary'],
       [u.disabled ? 'Reinvite' : 'Reset password', () => issue(u.username), 'secondary'],
       ...(!u.disabled ? [['Disable', () => {
         if (window.confirm('Disable ' + u.username + ' and sign them out?'))
@@ -107,6 +182,7 @@ async function refresh(valid) {
       }, 'danger']] : [])
     ]
   )), 'No accounts yet.');
+  await Promise.all([refreshDemoStorage(valid),refreshCachePurge(valid)]);
 }
 const routePath=(username,id='')=>'library/'+encodeURIComponent(username)+(id?'/'+encodeURIComponent(id):'');
 const locationLabel=p=>p?p[1].toFixed(5)+', '+p[0].toFixed(5):'';
@@ -197,15 +273,90 @@ function removeDemo(item){
     await refreshLibrary(valid);
   });
 }
+function changeStudy(username,study,action){
+  const prompt=action==='delete'
+    ?'Permanently delete “'+study.name+'” from '+username+'’s account, including its waypoints, saved GPX and terrain? This cannot be undone.'
+    :action==='release'
+      ?'Release the terrain and cache for “'+study.name+'” in '+username+'’s account? Their waypoints and saved GPX will stay.'
+      :'Prepare terrain for “'+study.name+'” using '+username+'’s study allowance?';
+  if(!window.confirm(prompt))return;
+  run(async valid=>{
+    const result=await request('study-'+action,{username,caseId:study.caseId,confirm:true});
+    if(!valid())return;
+    announce(action==='delete'?(result.pending?'Study removed; file cleanup is still running.':'Study deleted.')
+      :action==='release'?'Terrain cache released.':'Terrain preparation queued.');
+    await refreshLibrary(valid);
+    if(valid())await refreshActiveStudyStorage(username);
+  });
+}
+function deleteRouteSnapshot(username,item){
+  if(!window.confirm('Permanently delete the GPX snapshot “'+item.name+'” from '+username+'’s account? Any routing study or published demo copy stays.'))return;
+  change('library-delete-route',{username,id:item.id,expectedUpdated:item.updated,confirm:true},'GPX snapshot deleted.');
+}
+function copyStudyDemo(username,study){
+  const name=window.prompt('Public study title (do not include private details)','Demo study');
+  if(!name?.trim())return;
+  if(!window.confirm('Publish an independent public copy? Anyone can open it in Routing and see the terrain area, route geometry, drawings, waypoints and coordinates, and routing settings. Original names, notes and GPX metadata are omitted. The original study stays unchanged.'))return;
+  run(async valid=>{
+    await request('study-demo-copy',{username,id:study.id,name:name.trim(),expectedUpdated:study.updated,confirmPublic:true});
+    if(!valid())return;
+    await Promise.all([refreshDemoStorage(valid),refreshLibrary(valid)]);
+    if(valid())announce('Public routing study published. The original stays unchanged.');
+  });
+}
+function removeStudyDemo(demo){
+  if(!window.confirm('Unpublish “'+demo.title+'”? This removes only the public routing study copy. Existing private copies and the original stay unchanged.'))return;
+  run(async valid=>{
+    await request('study-demo-remove',{id:demo.id,confirmRemove:true});
+    if(!valid())return;
+    await Promise.all([refreshDemoStorage(valid),refreshLibrary(valid)]);
+    if(valid())announce('Public study unpublished. The original stays unchanged.');
+  });
+}
+function adminStudyLink(username,study){
+  const owner=encodeURIComponent(username);
+  const id=encodeURIComponent(study.id||'');
+  if(study.id&&(study.routingReady||study.state===undefined))return '/routing/?savedStudy='+id+'&studyOwner='+owner;
+  if(study.id&&study.hasGpx)return '/?viewRoute=study&route='+id+'&owner='+owner;
+  if(study.routingReady)return '/routing/?openCase='+encodeURIComponent(study.caseId);
+  return null;
+}
+function renderAdminStudies(username,storage){
+  clearTimeout(studyPoll);
+  document.querySelector('#admin-user-study-summary').textContent=username
+    ?storageSize(storage.usedBytes)+' saved storage · '+(storage.limitBytes===null?'Unlimited':storageSize(storage.limitBytes)+' allowance'):'';
+  render('user-studies',storage.items.map(study=>row(study.name,storageSize(study.bytes)+' saved storage'+
+    (study.state==='released'?' · terrain released':study.state==='queued'||study.state==='running'?' · preparing terrain':study.state==='error'?' · preparation failed':''),[
+      ...((study.state==='released'||(study.state==='error'&&!study.routingReady))?[['Prepare terrain',()=>changeStudy(username,study,'rebuild')]]:
+        study.id&&(study.routingReady||study.state===undefined)&&study.state!=='running'?[['Release cache',()=>changeStudy(username,study,'release'),'secondary']]:[]),
+      ...(study.id&&study.routingReady?[['Copy study to demos',()=>copyStudyDemo(username,study)]]:[]),
+      ['Delete study',()=>changeStudy(username,study,'delete'),'danger'],
+    ],adminStudyLink(username,study))),username?'No routing studies.':'Choose an account to see its routing studies.');
+  if(username&&storage.items.some(s=>s.state==='queued'||s.state==='running')){
+    const current=generation;
+    studyPoll=setTimeout(async()=>{
+      const stillSelected=()=>active&&generation===current&&libraryTools.open&&libraryUser.value===username;
+      if(!stillSelected())return;
+      try{
+        const next=await request('study-storage/'+encodeURIComponent(username));
+        if(stillSelected())renderAdminStudies(username,next);
+      }catch{
+        if(stillSelected())document.querySelector('#admin-user-study-summary').textContent='Could not refresh terrain status. Use Refresh to try again.';
+      }
+    },4000);
+  }
+}
 async function refreshLibrary(valid){
   const username=libraryUser.value;
-  const [library,log,publicResponse]=await Promise.all([
+  const [library,log,publicResponse,storage]=await Promise.all([
     username?request(routePath(username)):Promise.resolve({items:[]}),
     request('library-log'),
-    fetch('/api/account/demos',{cache:'no-store'})
+    fetch('/api/account/demos',{cache:'no-store'}),
+    username?request('study-storage/'+encodeURIComponent(username)):Promise.resolve({items:[]})
   ]);
   const demos=publicResponse.ok?await publicResponse.json():{items:[]};
   if(!valid()||libraryUser.value!==username)return;
+  renderAdminStudies(username,storage);
   render('library',library.items.map(item=>row(item.name,describe(item),[
     ['Edit original',()=>showEditor(username,item),'secondary'],
     ...(item.kind==='route'?[
@@ -213,16 +364,17 @@ async function refreshLibrary(valid){
       ['Download original GPX',()=>downloadTrack(username,item),'secondary'],
       ['Replace original track',()=>showEditor(username,item,true),'secondary'],
       ['Copy to demos',()=>copyItem(username,item,true)],
+      ['Delete GPX snapshot',()=>deleteRouteSnapshot(username,item),'danger'],
     ]:[['Show on map',()=>{
       const p=item.point;
-      if(p)location.assign('/?view='+[p[0],p[1],15,0,0].join(','));
+      if(p)window.top.location.assign('/?view='+[p[0],p[1],15,0,0].join(','));
     },'secondary']]),
-    ['Copy to my Saved',()=>copyItem(username,item,false),'secondary'],
-  ])),username?'This account has no saved items.':'Choose an account to inspect its routes and waypoints.');
-  render('library-demos',demos.items.map(item=>row(item.name,'Public demo copy · '+time(item.updated),[['Unpublish',()=>removeDemo(item),'danger']])), 'No newly published demo copies.');
+    ['Copy to my projects',()=>copyItem(username,item,false),'secondary'],
+  ],item.kind==='route'?'/?viewRoute=member&route='+encodeURIComponent(item.id)+'&owner='+encodeURIComponent(username):null)),username?'No standalone waypoints or GPX snapshots. Routing studies are listed separately.':'Choose an account to inspect its routes and waypoints.');
+  render('library-demos',demos.items.map(item=>row(item.name,'Public demo copy · '+time(item.updated),[['Unpublish',()=>removeDemo(item),'danger']],'/?viewRoute=demo&route='+encodeURIComponent(item.id))), 'No newly published demo copies.');
   render('library-log',log.items.map(entry=>row(entry.action,entry.actor+' → '+entry.username+' · '+time(entry.updated),[])),'No administrator changes recorded.');
 }
-libraryTools.addEventListener('toggle',()=>{if(libraryTools.open)run(refreshLibrary);});
+libraryTools.addEventListener('toggle',()=>{if(libraryTools.open)run(refreshLibrary);else clearTimeout(studyPoll);});
 libraryUser.addEventListener('change',()=>{
   hideEditor(libraryEdit);hideEditor(trackEdit);clearPreview();
   if(busy){libraryUser.value=libraryUser.dataset.confirmed||'';return;}
@@ -255,7 +407,7 @@ trackEdit.addEventListener('submit',event=>{
   event.preventDefault();
   if(!originalTrack)return;
   const {username,item}=originalTrack,file=trackEdit.elements.track.files[0];
-  if(!file||file.size>2*1024*1024){announce('Choose a GPX file below 2 MiB.',true);return;}
+  if(!file||file.size>MAX_PROJECT_IMPORT_BYTES){announce('Choose a GPX file up to 25 MB.',true);return;}
   if(!window.confirm('Replace the original saved track geometry for '+username+'? This does not change their route name or notes.'))return;
   run(async valid=>{
     const gpx=await file.text();
@@ -295,6 +447,24 @@ function change(action, body, done) {
     await refresh(valid);
   });
 }
+emailForm.addEventListener('submit',event=>{
+  event.preventDefault();
+  const email = new FormData(emailForm).get('email');
+  run(async valid=>{
+    const button = emailForm.querySelector('button');
+    button.disabled = true;
+    try{
+      const data = await request('invite-email',{email});
+      if(!valid())return;
+      emailForm.reset();
+      announce('Invitation sent to '+data.email+'.');
+      try{await refresh(valid);}
+      catch{if(valid())announce('Invitation sent to '+data.email+'. Refresh to update the list.');}
+    }finally{
+      if(valid())button.disabled = false;
+    }
+  });
+});
 manualForm.addEventListener('submit',event=>{
   event.preventDefault();
   issue(new FormData(manualForm).get('username'));
@@ -309,19 +479,27 @@ document.querySelector('#copy-invite').addEventListener('click',async()=>{
 });
 inviteLink.addEventListener('focus',()=>inviteLink.select());
 export function showAccountAdmin(isOwner) {
+  clearTimeout(studyPoll);clearTimeout(purgePoll);
   generation++;
   active = isOwner;
   busy = false;
   panel.removeAttribute('aria-busy');
-  panel.hidden = nav.hidden = badge.hidden = !isOwner;
+  panel.hidden = badge.hidden = !isOwner;
   clearInvite();
   announce('');
   manualForm.reset();
+  document.querySelector('#manual-invite-tools').open=false;
+  emailForm.reset();
+  emailForm.hidden=emailUnavailable.hidden=true;
+  emailForm.querySelector('button').disabled=false;
   hideEditor(libraryEdit);hideEditor(trackEdit);clearPreview();
   libraryTools.open=false;
   libraryUser.value='';libraryUser.dataset.confirmed='';
   users = [];
   invites = [];
+  purgeButton.disabled=true;purgeStatus.textContent='';browsingUsage.textContent='Checking cache usage…';
+  document.querySelector('#admin-demo-storage-summary').textContent='';
+  document.querySelector('#admin-user-study-summary').textContent='';
   for (const id of lists) list(id).replaceChildren();
   if (isOwner) run(refresh);
 }

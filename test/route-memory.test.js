@@ -90,3 +90,21 @@ test('resource admission changes reuse completed route results instead of changi
   const completed=queue.result('s'),held=reservation();queue.update({...f,memoryReservation:held.value});await tick();
   assert.equal(queue.result('s'),completed);assert.equal(workers.length,1);held.release();
 });
+
+test('fallback mode reserves extra memory and is sent in sequential and parallel route requests',async t=>{
+  const {createAttemptQueue,routeWorkerPlan}=await attemptsModule;
+  const f=fixture(),options={...f,bufferBytes:f.buffer.byteLength,sharedBuffer:true,sharedMemory:true,taskCount:4,maxWorkers:4};
+  assert.ok(routeWorkerPlan({...options,allowConstraintFallback:true}).perWorkerBytes>routeWorkerPlan(options).perWorkerBytes);
+  for(const sharedMemory of [false,true]){
+    const workers=[];
+    const queue=createAttemptQueue({delay:0,sharedMemory,maxWorkers:2,onUpdate(){},makeWorker(){const w=mockWorker();workers.push(w);return w;}});
+    t.after(()=>queue.reset());
+    queue.update({...f,allowConstraintFallback:true,sections:[{...f.sections[0],waypoints:[[152.005,-28.005]]}]});
+    await tick();
+    assert.ok(workers.length);
+    for(const worker of workers)worker.onmessage({data:{type:'ready',assumptions:{}}});
+    const messages=workers.flatMap(worker=>worker.messages).filter(message=>message.type==='route');
+    assert.ok(messages.length);assert.ok(messages.every(message=>message.allowConstraintFallback===true));
+    queue.reset();
+  }
+});

@@ -15,7 +15,7 @@ const isShared = buffer => typeof SharedArrayBuffer !== 'undefined' && buffer in
 // The DEM and native-cell slope memo are shared; search arrays and heaps are
 // private to each router. This is a conservative admission estimate, not a
 // claim about browser memory availability. Never copy a large DEM per leg.
-export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, heatmapBytes = 0, copernicusBytes = 0, streamBytes = 0, intermittentWaterBytes = 0, reservedBytes = 0, retainedBytes = 0,
+export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCount = 1, settings = {}, allowConstraintFallback = false, heatmapBytes = 0, copernicusBytes = 0, streamBytes = 0, intermittentWaterBytes = 0, reservedBytes = 0, retainedBytes = 0,
   sharedMemory = typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true,
   maxWorkers = Math.min(4, globalThis.navigator?.hardwareConcurrency || 2),
   memoryBudgetBytes = Math.min(2048 * MiB, (globalThis.navigator?.deviceMemory || 8) * 1024 * MiB * 0.3)} = {}) {
@@ -33,7 +33,7 @@ export function routeWorkerPlan({grid, bufferBytes, sharedBuffer = false, taskCo
   // reserve and a one-byte direction memo per heat pixel.
   const heatCommitment=settings.useHeatmap&&(settings.weights?.leaveHeatmap??100)>0;
   const roadMaskBytes=settings.useHeatmap&&settings.heatmapExcludeRoads?heatmapRoadExclusionBytes(heatmapBytes):0;
-  const baseWorkerBytes = Math.min(nodes,DENSE_SEARCH_NODES) * 192 + 32 * MiB + SWITCHBACK_CACHE_BYTES + heatmapBytes * (heatCommitment?4:3) + roadMaskBytes + copernicusBytes + (settings.useStreamCrossings?streamBytes:0) + (settings.useIntermittentWater!==false?intermittentWaterBytes:0);
+  const baseWorkerBytes = Math.min(nodes,DENSE_SEARCH_NODES) * (192+(allowConstraintFallback?16:0)) + 32 * MiB + SWITCHBACK_CACHE_BYTES + heatmapBytes * (heatCommitment?4:3) + roadMaskBytes + copernicusBytes + (settings.useStreamCrossings?streamBytes:0) + (settings.useIntermittentWater!==false?intermittentWaterBytes:0);
   reservedBytes=Number.isFinite(reservedBytes)?Math.max(0,reservedBytes):0;
   retainedBytes=Number.isFinite(retainedBytes)?Math.max(0,retainedBytes):0;
   let maxHeatStates=heatCommitment?heatStateLimit(nodes,settings.maxHeatStates):0;
@@ -97,7 +97,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     if (Boolean(result.overrides?.length) !== straight || mergeRouteLegResults({start:anchors[index], end:anchors[index + 1]}, [result]).status !== 'ok') return;
     const key = legKey(job, index), bytes = key.length * 2 + result.points.length * 128
       + (result.travelSegments?.length || 0) * 128 + JSON.stringify(result.assumptions ?? null).length * 2
-      + JSON.stringify(result.anchorEscapes??[]).length*2+JSON.stringify(result.warnings??[]).length*2+4096;
+      + JSON.stringify(result.blockedSegments??[]).length*2+JSON.stringify(result.anchorEscapes??[]).length*2+JSON.stringify(result.warnings??[]).length*2+4096;
     if (bytes > LEG_CACHE_BYTES) return;
     if (legCache.has(key)) { legCacheBytes -= legCache.get(key).bytes; legCache.delete(key); }
     legCache.set(key, {result:structuredClone(result), bytes}); legCacheBytes += bytes;
@@ -128,7 +128,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
     active.completedLegs=Array((job.waypoints?.length||0)+1);
     active.provisionalLegs=Array(active.completedLegs.length);active.streamSearch=liveSearchPreview;
     pending.set(job.key, {status:'running',completedLegs:active.completedLegs,provisionalLegs:active.provisionalLegs}); onUpdate();
-    worker.postMessage({type:'route', requestId:job.key, start:job.start, end:job.end, waypoints:job.waypoints, straightLegs:job.straightLegs,streamLegs:true,streamSearch:active.streamSearch});
+    worker.postMessage({type:'route', requestId:job.key, start:job.start, end:job.end, waypoints:job.waypoints, straightLegs:job.straightLegs,allowConstraintFallback:plan.allowConstraintFallback===true,streamLegs:true,streamSearch:active.streamSearch});
   }
   function validLeg(job,index,result) {
     const anchors=[job.start,...(job.waypoints||[]),job.end],points=result?.points;
@@ -223,7 +223,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       const {section, index} = task;
       section.assumptions ||= slot.assumptions;
       slot.worker.postMessage({type:'route', requestId:task.id, start:section.anchors[index], end:section.anchors[index + 1],
-        waypoints:[], straightLegs:[section.straightLegs[index]],
+        waypoints:[], straightLegs:[section.straightLegs[index]],allowConstraintFallback:plan.allowConstraintFallback===true,
         ...(section.shared ? {sharedBudget:section.budget} : {remainingExpandedNodes:section.budgetView[1] - section.budgetView[0]}),streamSearch:task.streamSearch});
     }
     for (const section of sections) publishProgress(section);
@@ -307,7 +307,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       if (!taskCount) return startLegs(generation, {workers:0, shared:false});
       const reservation=plan.memoryReservation;
       const reservedBytes=!ignoreReservation&&reservation?.active!==false&&typeof reservation?.until?.then==='function'?reservation.bytes:0;
-      const admission = routeWorkerPlan({grid:plan.grid, bufferBytes:plan.buffer.byteLength, sharedBuffer:isShared(plan.buffer),
+      const admission = routeWorkerPlan({allowConstraintFallback:plan.allowConstraintFallback,grid:plan.grid, bufferBytes:plan.buffer.byteLength, sharedBuffer:isShared(plan.buffer),
         taskCount, settings:plan.settings, intermittentWaterBytes:intermittentWaterInputBytes(routingPreferenceData(plan,plan.settings).intermittentWater), streamBytes:streamInputBytes(routingPreferenceData(plan,plan.settings).streams),
         // Reserve the bounded cache's possible growth while workers run, not
         // just the legs retained before this generation started.
@@ -341,7 +341,7 @@ export function createAttemptQueue({makeWorker, onUpdate, delay = 300, maxWorker
       const dataKey = value.dataKey ?? JSON.stringify([value.grid, value.water ?? null]);
       const inputs = routingPreferenceData(value, value.settings);
       if(inputs.streams!==streamCounterInput){streamCounter=null;streamCounterInput=null;}
-      const scope = JSON.stringify([value.caseId, dataKey, value.grid, value.settings, inputId(value.buffer), inputId(value.water), inputId(inputs.trails),
+      const scope = JSON.stringify([value.caseId, dataKey, value.grid, value.settings,value.allowConstraintFallback===true, inputId(value.buffer), inputId(value.water), inputId(inputs.trails),
         inputId(inputs.heatmap), inputId(inputs.heatmap?.data), inputs.heatmap && [inputs.heatmap.source, inputs.heatmap.revision, inputs.heatmap.activity],
         inputId(inputs.intermittentWater),inputId(inputs.streams),inputId(inputs.glaciers),inputId(inputs.vegetation),inputId(inputs.copernicus),inputs.copernicus?.provenance,
         inputs.copernicus?.tiles?.map(tile=>[tile.z,tile.x,tile.y,inputId(tile.pixels)])]);

@@ -126,7 +126,7 @@ test('preparation retains failed studies and retries until all terrain and displ
   for(const state of ['queued','running','error'])assert.equal(studyNeedsAttention({state:'ready',routingReady:true,display:{contours:{state}}}),true);
 });
 
-async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async()=>{},onCoverageRequest,onCreateRequest,onReady=async()=>{}}={}) {
+async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async()=>{},onCoverageRequest,onCreateRequest,onReady=async()=>{},confirmDelete=()=>true}={}) {
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
   const elements=new Map(),requests=[],deleted=[],opened=[],ended=[],observed=[],coverageReady=[],preparations=[],scheduled=[];
@@ -148,7 +148,7 @@ async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async(
     if(getOverride){const get=getOverride;getOverride=null;return get();}
     return response(structuredClone(list));
   };
-  const editor=createStudyEditor({onDelete:id=>deleted.push(id),onReady:async id=>{opened.push(id);await onReady(id);},onDraftEnd:async opts=>{ended.push(opts);await onDraftEnd(opts);},
+  const editor=createStudyEditor({confirmDelete,onDelete:id=>deleted.push(id),onReady:async id=>{opened.push(id);await onReady(id);},onDraftEnd:async opts=>{ended.push(opts);await onDraftEnd(opts);},
     onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>{coverageReady.push(job);await onCoverageReady(job);},onPreparation:job=>preparations.push(job)});
   try{await editor.start();await run({editor,$,elements,requests,deleted,opened,ended,observed,coverageReady,preparations,scheduled,
     setList:value=>{list={...list,...value};},setDeletion:value=>{deletion=value;},nextGet:fn=>{getOverride=fn;},response});}
@@ -166,6 +166,60 @@ test('leaving preparation keeps its background job without reopening it when it 
     await editor.start();assert.deepEqual(opened,[],'a completed background job cannot steal the selected study');
     assert.equal($('new-study').disabled,false);
   });
+});
+
+test('New accepts and focuses draft inputs before jobs or map style finish loading',async()=>{
+  const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
+  const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
+  const controls=new Map(),drafts=[],focused=[],writes=[];
+  const element=()=>({dataset:{},children:[],value:'',files:[],hidden:true,append(...children){this.children.push(...children);},
+    replaceChildren(...children){this.children=children;},setAttribute(){},focus(){focused.push(this);},reset(){}});
+  const $=id=>{if(!controls.has(id))controls.set(id,element());return controls.get(id);};
+  global.document={getElementById:$,createElement:element};global.setTimeout=()=>1;global.clearTimeout=()=>{};
+  let completeJobs,rejectMap;
+  global.fetch=(_url,options)=>{
+    if(options?.body){writes.push(JSON.parse(options.body));throw Error('No terrain request before readiness');}
+    return new Promise(resolve=>{completeJobs=()=>resolve({ok:true,json:async()=>({enabled:true,supportedFetchProviders:['mapterhorn'],jobs:[]})});});
+  };
+  try{
+    let starts=0;
+    const editor=createStudyEditor({onReady(){},onDraftChange:points=>drafts.push(structuredClone(points)),
+      onDraftStart:()=>++starts===1?new Promise((_resolve,reject)=>{rejectMap=reject;}):Promise.resolve()});
+    const jobs=editor.start();
+    assert.equal($('new-study').disabled,false,'initial jobs request is unresolved');
+    $('new-study').onclick();
+    assert.equal($('study-editor').hidden,false);
+    assert.deepEqual(focused,[$('study-title')]);
+    editor.pick([152,-28]);editor.pick([152.01,-28.01]);
+    assert.deepEqual(drafts.at(-1),[[152,-28],[152.01,-28.01]],'unfinished style never blocks editing geometry');
+    assert.equal($('create-study').disabled,true,'cannot submit without confirmed terrain support');
+    await $('study-form').onsubmit({preventDefault(){}});assert.deepEqual(writes,[]);
+    completeJobs();await jobs;
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
+    assert.equal($('create-study').disabled,false);
+    await editor.close({restore:false});$('new-study').onclick();
+    rejectMap(new Error('Stale style failure'));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal($('study-error').hidden,true);
+    assert.equal(editor.active,true,'a stale style cannot close or annotate a newer draft');
+  }finally{for(const [key,value]of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}}
+});
+
+test('New replaces visible preparation immediately without waiting or stealing the newer draft',async()=>{
+  let completePrevious;
+  await deletionEditor(async({editor,$,opened,ended,setList})=>{
+    editor.open();editor.pick([152,-28]);editor.pick([152.01,-28.01]);$('study-title').value='First';
+    $('study-dem-source').value='auto';$('study-dem-source').onchange();
+    await $('study-form').onsubmit({preventDefault(){}});assert.equal(editor.previewing,true);
+    $('new-study').onclick();
+    assert.equal(editor.active,true);
+    assert.equal($('study-editor').hidden,false);
+    assert.deepEqual(ended.at(-1),{restore:false,replacing:true});
+    editor.pick([153,-28]);assert.match($('study-start').value,/153/);
+    setList({jobs:[{id:'new-study',caseId:'new-study',state:'ready',title:'First',routingReady:true}]});
+    completePrevious();await editor.start();
+    assert.deepEqual(opened,[]);assert.match($('study-start').value,/153/);
+  },{onDraftEnd:opts=>opts.replacing?new Promise(resolve=>{completePrevious=resolve;}):Promise.resolve()});
 });
 
 test('new studies require an explicit elevation choice and send Mapterhorn to preparation',async()=>{
@@ -446,25 +500,44 @@ test('the explicit Cancel action is distinguished from closing a draft to select
 
 test('a retained-map draft adds and cleans up editing geometry without rebuilding loaded sources or camera',async()=>{
   const {createStudyMap,PICK_CURSOR}=await import('../tools/route-review/study-map.mjs');
-  const savedDocument=global.document,markers=[],canvas={style:{}};
+  const savedDocument=global.document,markers=[],canvas={style:{}},listeners=new Map(),restored=[];
   global.document={createElement:()=>({setAttribute(){},addEventListener(){}})};
   class Marker {constructor(){markers.push(this);}setLngLat(point){this.point=point;return this;}addTo(){return this;}on(){return this;}remove(){this.removed=true;}}
   try {
     const originalBase={type:'vector',tiles:['/base/{z}/{x}/{y}.pbf']},originalSatellite={type:'raster',tiles:['/sat/{z}/{x}/{y}.png']};
     const style={version:8,sources:{'study-base-world':originalBase,satellite:originalSatellite},layers:[{id:'study-base-land',source:'study-base-world',type:'fill'},{id:'satellite',source:'satellite',type:'raster'}]};
-    const sources=new Map(Object.entries(style.sources)),camera={lng:152,lat:-28},map={
-      on(){},getStyle:()=>style,getCenter:()=>camera,getZoom:()=>14,getCanvas:()=>canvas,getSource:id=>sources.get(id),getLayer:id=>style.layers.find(layer=>layer.id===id),
+    const sources=new Map(Object.entries(style.sources)),camera={lng:-123,lat:50},map={
+      on(event,callback){listeners.set(event,callback);},getStyle:()=>assert.fail('Retaining the map must not serialize its sources'),
+      getCenter:()=>camera,getZoom:()=>14,getBearing:()=>21,getPitch:()=>26,getCanvas:()=>canvas,
+      getSource:id=>sources.get(id),getLayer:id=>style.layers.find(layer=>layer.id===id),
       addSource(id,value){style.sources[id]=value;sources.set(id,{setData(){}});},addLayer(layer){style.layers.push(layer);},
-      setStyle(){assert.fail('Opening an empty draft must not rebuild the map');},jumpTo(){assert.fail('Returning to Map must not move the camera');},
+      setStyle(){assert.fail('Opening an empty draft must not rebuild the map');},jumpTo(camera){restored.push(camera);},
     };
     const editor=createStudyMap({map,Marker,onError:message=>assert.fail(message),getSource:()=> 'auto',loadBasemap:()=>assert.fail('No redundant basemap fetch on mode switch')});
     await editor.begin(true,{preserveMap:true});
+    listeners.get('moveend')();
     editor.update([[152,-28],[152.01,-28.01]],{picking:true,bounds:[151.99,-28.02,152.02,-27.99],boundsEditing:true});
     assert.equal(markers.length,10,'two route markers and eight bounds handles');assert.equal(canvas.style.cursor,PICK_CURSOR);
     await editor.end({restore:false});assert.ok(markers.every(marker=>marker.removed));assert.equal(canvas.style.cursor,'');
     await editor.begin(true,{preserveMap:true});
     assert.equal(sources.get('study-base-world'),originalBase);assert.equal(sources.get('satellite'),originalSatellite);
     assert.equal(style.layers.filter(layer=>layer.id==='study-draft-line').length,1);
-    assert.equal(map.getCenter(),camera);assert.ok(sources.has('study-draft'));await editor.end({restore:false});
+    assert.equal(map.getCenter(),camera);assert.ok(sources.has('study-draft'));assert.deepEqual(restored,[]);
+    await editor.end({restore:true});
+    assert.deepEqual(restored,[{center:camera,zoom:14,bearing:21,pitch:26}]);
   }finally{if(savedDocument===undefined)delete global.document;else global.document=savedDocument;}
+});
+
+test('declining the named permanent deletion sends no request and leaves the draft open',async()=>{
+  const prompts=[];
+  await deletionEditor(async({editor,requests,deleted})=>{
+    await editor.open();
+    const before=requests.length;
+    assert.deepEqual(await editor.deleteCase('case-a','East ridge'),{cancelled:true});
+    assert.equal(requests.length,before);
+    assert.deepEqual(deleted,[]);
+    assert.equal(editor.active,true);
+    assert.match(prompts[0],/Permanently delete “East ridge”/);
+    assert.match(prompts[0],/cannot be undone/);
+  },{confirmDelete:message=>{prompts.push(message);return false;}});
 });

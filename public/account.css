@@ -1,4 +1,4 @@
-.account-content{max-width:860px}
+.account-content{max-width:1080px}
 #account-notice{min-height:1.5em;color:#315846}
 #account-notice[data-error=true]{color:#9a3228}
 #guest:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:start}
@@ -8,7 +8,14 @@ button{justify-self:start;border:0;background:#285840;color:white;border-radius:
 button:disabled{opacity:.6;cursor:wait}main a{color:#285840}a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #6695ab;outline-offset:3px}
 @media(max-width:580px){#guest:not([hidden]){grid-template-columns:1fr}}
 #verify-registration{grid-column:1/-1;max-width:38rem}#verify-registration small{font-weight:400;color:#466454}
+.signup-status{margin:0;overflow-wrap:anywhere}
 .signup-privacy{margin:1rem 0 0;color:#466454;font-size:.9rem;line-height:1.5}
+
+
+.account-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem .65rem;margin-top:1rem}
+.account-toolbar-exit{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:.4rem .8rem;border:1px solid #c0d0c5;border-radius:.4rem;font-weight:650;line-height:1.3;text-decoration:none}
+.account-toolbar-exit{background:transparent;color:#33483e}
+.account-toolbar-exit:hover{background:#dbe8df;border-color:#91ab9a}
 
 #change-password{margin-top:1rem}#admin{margin-top:1rem}.admin-heading,.account-row,.account-actions{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
 .admin-heading,.account-row{justify-content:space-between}.admin-heading h2{margin:0}
@@ -17,8 +24,8 @@ button:disabled{opacity:.6;cursor:wait}main a{color:#285840}a:focus-visible,butt
 .account-list{list-style:none;padding:0;margin:0}.account-list li{padding:.65rem 0;border-bottom:1px solid #e0e9e2}
 .account-person{min-width:0;overflow-wrap:anywhere}.account-person small{display:block;color:#466454}
 button.secondary{background:#e7eee8;color:#244b38}button.danger{background:#f8e9e7;color:#892d23}
-.manual-invite{grid-template-columns:minmax(0,1fr) auto;align-items:end}
-@media(max-width:480px){.manual-invite{grid-template-columns:1fr}}
+.manual-invite:not([hidden]){grid-template-columns:minmax(0,1fr) auto;align-items:end}
+@media(max-width:480px){.manual-invite:not([hidden]){grid-template-columns:1fr}}
 
 #admin-library-tools{margin-top:1rem}#admin-library-tools summary{margin-bottom:.8rem}
 #admin-library-tools form:not([hidden]){display:grid;border:1px solid #bacbc1;border-radius:.5rem;padding:1rem}
@@ -39,3 +46,21 @@ button.secondary{background:#e7eee8;color:#244b38}button.danger{background:#f8e9
 #account-storage-meter{width:100%;height:.65rem;accent-color:#397952}
 .study-cache-explanation{font-size:.88rem;opacity:.75}
 #account-saved-studies .account-actions a{font-size:.9rem}
+
+#email-invite-panel{margin:1.05rem 0 1.3rem}
+#email-invite-panel h3{margin-bottom:.35rem}
+#email-invite-help{margin-top:0}
+#admin-email-invites:not(:empty),#manual-invite-tools{margin-top:1rem}
+#email-invite[hidden]{display:none}
+
+.account-content form[hidden]{display:none}
+
+/* One account page, both as a standalone page and inside the map dialog. */
+.account-embedded main{margin:0;width:100%;max-width:none;padding:0 .7rem 1rem}
+.account-embedded main>nav,.account-embedded main>header{display:none}
+.account-embedded .account-content{max-width:none}
+.account-embedded #account-notice{margin:.25rem 0 .6rem}
+.account-embedded #account-notice:empty{display:none}
+
+.project-open{display:inline-flex;align-items:center;justify-content:center;padding:.45rem .65rem;border-radius:6px;background:#e7eee8;color:#244b38;text-decoration:none;font:inherit;font-weight:600}
+.project-open:hover{background:#d8e7dc}.project-open:focus-visible{outline:2px solid #248860;outline-offset:2px}

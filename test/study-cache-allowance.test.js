@@ -148,3 +148,28 @@ test('a release recorded before an unclean restart cannot leave stale protected 
   assert.equal(reopened.has(file), false);
   assert.equal(reopened.usage('alice').usedBytes, 0);
 });
+
+test('demo cache usage is separate, deduplicated and recovered after restarting', async t => {
+  const f=await setup(t);
+  f.owners.set('second-demo',null);
+  let pins=await f.open();
+  const tile=await f.file('shared-demo',6), bonus=await f.file('bonus-demo',4);
+  await pins.pin('demo',tile);
+  await pins.pin('second-demo',tile);
+  await pins.pin('second-demo',bonus);
+  await pins.pin('first',tile);
+  pins.setStudySources('demo',[{key:'7:2',bytes:21}]);
+  pins.setStudySources('second-demo',[{key:'7:2',bytes:21}]);
+  const ids=['demo','second-demo','first','missing','demo'];
+  const expected={usedBytes:31,studies:[{id:'demo',bytes:27},{id:'second-demo',bytes:31}]};
+  assert.deepEqual(pins.publicUsage(ids),expected);
+  assert.equal(pins.usage('alice').usedBytes,6);
+  pins.close();
+  pins=await f.open();
+  assert.equal(pins.publicUsage(ids).usedBytes,10);
+  pins.setStudySources('demo',[{key:'7:2',bytes:21}],{restore:true});
+  pins.setStudySources('second-demo',[{key:'7:2',bytes:21}],{restore:true});
+  assert.deepEqual(pins.publicUsage(ids),expected);
+  pins.clearStudy('second-demo');
+  assert.equal(pins.publicUsage(ids).usedBytes,27);
+});

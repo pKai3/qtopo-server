@@ -5,6 +5,7 @@ const path = require('node:path');
 const { pipeline } = require('node:stream');
 const { createHash, randomBytes } = require('node:crypto');
 const {createStudyJobs,readStudyBody} = require('./route-study-jobs');
+const {sanitizeDemoSnapshot}=require('../lib/demo-study');
 const {maxCells} = require('../tools/route-review/limits.json');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -19,7 +20,7 @@ function hashFile(file) {
 }
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, studyIdentity=()=>null, requireStudyAccount=false, onStudyDeleted = () => {}, onStudyReleased = () => {}, onStorageChanged = () => {}, setStudySources=()=>true }) {
+  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, studyIdentity=()=>null, studyFolders=()=>null, requireStudyAccount=false, onStudyDeleted = () => {}, onStudyReleased = () => {}, onStorageChanged = () => {}, setStudySources=()=>true, admitRawStudyBytes=()=>true }) {
   if(initializeEmpty) {
     fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
     const target=path.join(dataDir,'manifest.json');
@@ -68,8 +69,12 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
   add('/asset-checksum.mjs', path.join(ROOT, 'tools/route-review'), 'asset-checksum.mjs');
   add('/map-navigation.mjs', path.join(ROOT, 'public'), 'map-navigation.mjs');
+  add('/site-tour.mjs', path.join(ROOT, 'public'), 'site-tour.mjs');
+  add('/backroad-routing.mjs', path.join(ROOT, 'public'), 'backroad-routing.mjs');
+  add('/startup-map-location.mjs',path.join(ROOT,'public'),'startup-map-location.mjs');
   add('/map-globe.mjs', path.join(ROOT, 'public'), 'map-globe.mjs');
   add('/study-cache.mjs', path.join(ROOT, 'public'), 'study-cache.mjs');
+  add('/project-import.mjs', path.join(ROOT, 'public'), 'project-import.mjs');
   for (const name of ['sha2.js', '_md.js', '_u64.js', 'utils.js']) add(`/vendor/hashes/${name}`, path.join(ROOT, 'node_modules/@noble/hashes'), name);
   for(const ext of ['json','png'])add('/backroadstatus-sprites@2x.'+ext,path.join(ROOT,'public'),'backroadstatus-sprites@2x.'+ext);
   add('/fonts/Open Sans Regular,Arial Unicode MS Regular/0-255.pbf', fontDir, 'Open Sans Regular,Arial Unicode MS Regular/0-255.pbf');
@@ -82,7 +87,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   add('/map-terrain.mjs',path.join(ROOT,'public'),'map-terrain.mjs');
   for(const name of ['study-draft.mjs','study-elevation.mjs','study-map.mjs','study-context.mjs','trails.mjs','streams.mjs','intermittent-water.mjs','mapped-polygons.mjs','vegetation.mjs','heatmap.mjs','heatmap-area.mjs','heatmap-strength.mjs','heatmap-roads.mjs','heatmap-following.mjs','routing-mode.mjs','study-bounds.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   for(const name of ['processed-heatmap.mjs','processed-heatmap-worker.mjs','processed-heatmap-display.mjs','recorded-score.mjs','recorded-score-worker.mjs','heat-state-index.mjs','route-storage.mjs','route-edge-cache.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
-  for(const name of ['shared-map-extras.mjs','shared-map-extras.css','contour-status.mjs','map-search.mjs','map-shell.mjs','map-shell.css','map-attribution.mjs','map-toolbar.mjs','navigation.css','preview.mjs','map-overlays.mjs','satellite-acquisition.mjs','scene-classification-legend.mjs','satellite-environment.mjs','routing-input.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css','backroad-status.mjs','backroad-context.mjs','account-nav.mjs','copy-icon.mjs','vector-hillshade.json'])add(`/${name}`,path.join(ROOT,'public'),name);
+  for(const name of ['shared-map-extras.mjs','shared-map-extras.css','contour-status.mjs','map-search.mjs','map-shell.mjs','map-shell.css','map-attribution.mjs','map-toolbar.mjs','navigation.css','preview.mjs','map-overlays.mjs','satellite-acquisition.mjs','scene-classification-legend.mjs','satellite-environment.mjs','routing-input.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css','backroad-status.mjs','backroad-context.mjs','account-nav.mjs','guest-projects.mjs','copy-icon.mjs','vector-hillshade.json'])add(`/${name}`,path.join(ROOT,'public'),name);
   add('/assets/icons/favicon.ico',path.join(ROOT,'assets/icons'),'favicon.ico');
   const ids = new Set();
   function registerCase(c, root, strict=false, replace=false) {
@@ -92,7 +97,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       const base=fs.realpathSync(root),file=fs.realpathSync(path.join(base,c.id,name));
       if(!file.startsWith(base+path.sep)||!fs.statSync(file).isFile())throw new Error('Review assets must remain within their directory');
       if(strict) {
-        const proof=c.files?.[name];
+        const proof=name==='demo-study.json'?c.demoSnapshot:c.files?.[name];
         if(!proof||!Number.isSafeInteger(proof.bytes)||proof.bytes<1||fs.statSync(file).size!==proof.bytes
           ||!(/^[a-f0-9]{64}$/).test(proof.sha256)||checkedHash(file)!==proof.sha256)throw new Error('Prepared study asset checksum mismatch');
       }
@@ -123,6 +128,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           return Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) < 85.051129
             && p[0] >= c.bounds[0] && p[0] <= c.bounds[2] && p[1] >= c.bounds[1] && p[1] <= c.bounds[3];
         }))) throw new Error('Invalid endpoint case anchors or coverage bounds');
+    if(c.publicDemo)asset('demo-study.json');
     if(c.water!==undefined) {
       if(c.water?.file!=='water.geojson'||!c.files?.['water.geojson'])throw new Error('Invalid mapped water asset');
       const waterFile=asset('water.geojson');
@@ -171,7 +177,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     for(const [key,value]of tileDatabases)if(key===id||key.startsWith(`${id}@`)){removed.add(value);tileDatabases.delete(key);}
     for(const value of removed)if(![...tileDatabases.values()].includes(value))value.db.close();
   }
-  const studies=studiesDir?createStudyJobs({studiesDir,studyCacheDir,onStorageChanged,basePack:dataRoot,workerScript,fetcherDir,maxRetainedBytes,minFreeBytes,runner:studyRunner,statfs:studyStatfs,initialCaseCount:manifest.cases.length,
+  const studies=studiesDir?createStudyJobs({studiesDir,studyCacheDir,onStorageChanged,admitRawStudyBytes,basePack:dataRoot,workerScript,fetcherDir,maxRetainedBytes,minFreeBytes,runner:studyRunner,statfs:studyStatfs,initialCaseCount:manifest.cases.length,
     initialCaseIds,
     getCaseSnapshot(id){const c=manifest.cases.find(c=>c.id===id);return c?{case:structuredClone(c),directory:caseDirectories.get(id)}:null;},
     onDelete(id) {unregisterStudy(id);onStudyDeleted(id);},
@@ -215,10 +221,13 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           if(match&&match[2]==='/draft'&&['GET','HEAD'].includes(req.method))return json(200,studies.draft(match[1]));
           if(req.method!=='POST')return json(405,{error:'Method not allowed'});
           if(req.headers.origin!==origin.origin)return json(403,{error:'Study changes require the same origin'});
-          const body=await readStudyBody(req);
-          if(body?.caseId&&!mayRead(body.caseId))return json(404,{error:'Study not found'});
           if(requireStudyAccount&&url.pathname==='/api/studies'&&!identity?.username)
             return json(401,{error:'Sign in to prepare a saved study. You can browse the map without an account.'});
+          const maxBytes=url.pathname==='/api/studies'?undefined:match?.[2]==='/revise'?25*1024**2:64*1024;
+          const body=await readStudyBody(req,{maxBytes});
+          if(body?.caseId&&!mayRead(body.caseId))return json(404,{error:'Study not found'});
+          const target=match?.[1]||body?.caseId;
+          if(target&&manifest.cases.some(c=>c.id===target&&c.publicDemo))return json(403,{error:'Public demo studies are read-only. Save a private copy before editing terrain.'});
           if(requireStudyAccount&&url.pathname!=='/api/studies'&&!identity?.admin){
             const id=match?.[1]||body?.caseId;
             if(url.pathname==='/api/studies/cleanup'||(id&&!studies.ownerOf(id)))
@@ -260,7 +269,32 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         } catch(error) { return fail(error.status||502,'Could not load terrain tile'); }
         finally { scope.close(); }
       }
-      if(url.pathname==='/data/manifest.json')return json(200,{...manifest,cases:manifest.cases.filter(c=>mayRead(c.id)),deletedCaseIds:studies?[...new Set([...studies.deletedCaseIds().filter(mayRead),...(identity?.username?studies.temporarilyHiddenStudies(identity.username):[])])]:[],application:{qtopo:embedded}});
+      if(url.pathname==='/data/manifest.json') {
+        const cases=manifest.cases.filter(c=>mayRead(c.id));
+        const demoCaseIds=[],ownCaseIds=[];
+        for(const c of cases) {
+          const owner=studies?.ownerOf(c.id);
+          if(!owner)demoCaseIds.push(c.id);
+          else if(owner===identity?.username)ownCaseIds.push(c.id);
+        }
+        // Restorable caches aren't permanent deletions. Keep the distinction
+        // so this same Routing page can open the newly prepared revision.
+        const unavailableCaseIds=identity?.username&&studies?studies.temporarilyHiddenStudies(identity.username):[];
+        const releasedStudies=identity?.username&&studies?studies.ownedStudies(identity.username)
+          .filter(job=>job.state==='released').map(({id,title})=>({id,title})):[];
+        const privateIds=[...ownCaseIds,...releasedStudies.map(c=>c.id)];
+        const projects=embedded&&identity?.username&&privateIds.length?studyFolders(identity.username):null;
+        let projectGroups;
+        if(projects){
+          const membership=new Map(projects.studies.map(({caseId,projectId})=>[caseId,projectId]));
+          const folders=new Map(projects.folders.map(({id,name})=>[id,{name,caseIds:[]}]));
+          for(const id of privateIds)(folders.get(membership.get(id))||folders.get(projects.defaultId))?.caseIds.push(id);
+          projectGroups=[folders.get(projects.defaultId),...[...folders].filter(([id])=>id!==projects.defaultId).map(([,group])=>group)]
+            .filter(group=>group?.caseIds.length);
+        }
+        return json(200,{...manifest,cases,deletedCaseIds:studies?.deletedCaseIds().filter(mayRead)||[],
+          unavailableCaseIds,application:{qtopo:embedded},...(embedded?{studyPicker:{demoCaseIds,ownCaseIds,releasedStudies,...(projectGroups?.length?{projectGroups}:{})}}:{})});
+      }
       const tile = /^\/data\/([a-z0-9-]+)(?:\/revisions\/([a-z0-9-]+))?\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
       if (tile) {
         const db = tileDatabases.get(tile[2]?`${tile[1]}@${tile[2]}`:tile[1]), z=Number(tile[3]), x=Number(tile[4]), y=Number(tile[5]);
@@ -297,7 +331,28 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   };
   const cacheStudyIds = () => [...new Set([...ids, ...(studies?.cacheStudyIds() || [])])];
   return {handle,canReadStudy,ownerOfStudy:id=>studies?.ownerOf(id)??null,
+    demoStudies(){return manifest.cases.filter(c=>!studies?.ownerOf(c.id)).map(c=>{
+      const directory=caseDirectories.get(c.id);
+      const names=['elevation.f32','hillshade.png','contours.mbtiles','contours.geojson','recorded.geojson','full-route.json','water.geojson','glaciers.geojson','demo-study.json'];
+      const preparedBytes=names.reduce((total,name)=>{
+        const file=fs.lstatSync(path.join(directory,name),{throwIfNoEntry:false});
+        return total+(file?.isFile()?file.size:0);
+      },0);
+      return {id:c.id,title:c.title,preparedBytes,...(c.publicDemo?{publishedCopy:true}:{})};
+    });},
+    copyStudyToDemo(id,owner,title,snapshot){
+      const c=manifest.cases.find(item=>item.id===id);
+      if(!studies||studies.ownerOf(id)!==owner||!c)throw Object.assign(new Error('Prepare this saved study’s terrain in Administration before copying it to demos.'),{statusCode:409});
+      const clean=sanitizeDemoSnapshot(snapshot,c,manifest.datasetId);
+      const demo=studies.copyPrepared(id,null,{demo:{title,snapshot:clean}});
+      return {id:demo.caseId,title:demo.title};
+    },
+    removeStudyDemo(id){
+      if(!manifest.cases.some(c=>c.id===id&&c.publicDemo===true))throw Object.assign(new Error('Published study demo not found.'),{statusCode:404});
+      return studies.remove({caseId:id});
+    },
     ownedStudies:username=>studies?.ownedStudies(username)??[],
+    rawStudyUsage:username=>studies?.rawStudyUsage(username)??{usedBytes:0,studies:[]},
     restoreStudySources:()=>studies?.restoreStudySources(),
     deleteOwnedStudy(id,username){return studies.ownerOf(id)===username?studies.remove({caseId:id}):Promise.reject(Object.assign(new Error('Saved study not found.'),{statusCode:404}));},
     releaseOwnedStudy(id,username){return studies.releaseCache(id,username);},

@@ -8,7 +8,7 @@ export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={
   element.setAttribute('role','group');element.setAttribute('aria-label','Strava colour');
   element.replaceChildren(...HEATMAP_COLORS.map(item=>{
     const button=element.ownerDocument.createElement('button'),swatch=element.ownerDocument.createElement('i');
-    button.type='button';button.dataset.value=item.id;button.textContent=item.label;
+    button.type='button';button.dataset.value=item.id;button.title=item.label;button.setAttribute('aria-label',item.label);
     swatch.className='palette-swatch';swatch.style.background=item.swatch;swatch.setAttribute('aria-hidden','true');button.prepend(swatch);
     button.onclick=()=>{sync(item.id);onChange(item.id);};return button;
   }));
@@ -16,15 +16,16 @@ export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={
   sync(value);return {set:sync};
 }
 
-export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Compute'}],study=false,heatmapOnly=false}={}) {
+export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Study DEM'}],study=false,heatmapOnly=false}={}) {
   const doc=element.ownerDocument;let settings=overlaySettings(value),hillshadeIncluded=false,sources=[],imagerySources=satelliteSources,acquisitionInfo=null,acquisitionRecipe='',refreshingLayers=false;
+  const displaySettings=()=>!study&&!heatmapOnly&&settings.hillshade==='compute'?{...settings,hillshade:'mapterhorn'}:settings;
   const node=(tag,className,text)=>{const el=doc.createElement(tag);if(className)el.className=className;if(text)el.textContent=text;return el;};
   element.classList.add('map-overlay-controls');
   function segments(label,items,key,onSelect) {
     const group=node('div','overlay-segments');group.setAttribute('role','group');group.setAttribute('aria-label',label);
     for(const item of items){const button=node('button','',item.label);button.type='button';button.dataset.value=item.id;
       if(item.swatch){const swatch=node('i','palette-swatch');swatch.style.background=item.swatch;swatch.setAttribute('aria-hidden','true');button.prepend(swatch);}
-      button.onclick=()=>{if(button.disabled)return;if(onSelect)onSelect(item.id);else settings[key]=item.id;changed();};group.append(button);
+      button.onclick=()=>{if(button.disabled)return;const intent=onSelect?onSelect(item.id):(settings[key]=item.id,undefined);changed(intent);};group.append(button);
     }return group;
   }
   function opacity(label,key) {
@@ -36,7 +37,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     const row=node('div','overlay-copy'),button=copyIcon(node('button'),label),status=node('span'),fallback=node('input');
     button.type='button';status.setAttribute('role','status');fallback.type='text';fallback.readOnly=true;fallback.hidden=true;fallback.setAttribute('aria-label',`${label} value`);
     button.onclick=async()=>{
-      const url=overlayTileURL(kind,settings,doc.defaultView.location.origin);if(!url)return;
+      const url=overlayTileURL(kind,displaySettings(),doc.defaultView.location.origin);if(!url)return;
       fallback.hidden=true;status.textContent='';
       try{await doc.defaultView.navigator.clipboard.writeText(url);status.textContent='Copied';}
       catch{fallback.value=url;fallback.hidden=false;fallback.focus();fallback.select();status.textContent='Select and copy';}
@@ -82,8 +83,11 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   cloud.oninput=()=>{cloudOutput.value=`${cloud.value}%`;};cloud.onchange=()=>{settings.copernicusCloudCover=Number(cloud.value);changed();};
   cloudLabel.append(cloudCaption,cloud,cloudOutput);copernicusOptions.append(layerRow,refreshError,dates,dateError,cloudLabel);
   const shadeTitle=node('div','overlay-heading','Hillshade'),shade=segments('Hillshade',hillshadeModes,'hillshade');
-  const shadeDescriptions={off:'No hillshade','global-vector':'Esri vector hillshade',light:'Esri World Hillshade',mapterhorn:'Mapterhorn elevation · live hillshade',compute:study?'Study DEM hillshade':'Regional elevation data · raster fallback elsewhere'};
+  const shadeDescriptions={off:'No hillshade','global-vector':'Esri vector hillshade',light:'Esri World Hillshade',mapterhorn:'Mapterhorn elevation · live hillshade',compute:'Study DEM hillshade'};
   for(const button of shade.children)button.title=shadeDescriptions[button.dataset.value]||button.textContent;
+  const shadeButtons=[...shade.children];
+  const syncShadeModes=()=>shade.replaceChildren(...shadeButtons.filter(button=>study||button.dataset.value!=='compute'));
+  syncShadeModes();
   const shadeOpacity=opacity('Hillshade opacity','hillshadeOpacity');
   const shadeCopy=copyURL('hillshade','Copy hillshade overlay URL');shadeTitle.append(shadeCopy.row);
   const heatLabel=node('div','overlay-heading','Strava heatmap');
@@ -91,7 +95,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   const sourceLabel=node('label','heatmap-source','Map source'),source=node('select');source.setAttribute('aria-label','Map Strava source');sourceLabel.append(source);
   source.onchange=()=>{const selected=sources.find(s=>s.id===source.value);if(!selected)return;settings.heatmapSource=selected.id;settings.heatmapRevision=selected.revision||'';changed();};
   const groups=segments('Strava activity group',[{id:'off',label:'Off'},...HEATMAP_GROUPS],null,id=>{
-    settings.heatmap=id!=='off';if(settings.heatmap)settings.heatmapActivity=id;
+    settings.heatmap=id!=='off';if(settings.heatmap)settings.heatmapActivity=id;return {heatmapGroup:id};
   });
   const activity=node('select');activity.setAttribute('aria-label','Strava activity');
   const aggregate=node('optgroup');aggregate.label='Activity groups';
@@ -108,8 +112,9 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   const heatView=segments('Strava display',[{id:'original',label:'Original'},{id:'processed',label:'Processed'}],'heatmapView');
   const heatStatus=node('small','overlay-subtitle');heatStatus.setAttribute('role','status');
   heatOptions.append(sourceLabel,activity);if(study)heatOptions.append(heatView,heatStatus);heatOptions.append(colors,heatOpacity.row);
+  const heatControls=[heatLabel,groups,heatOptions];
   const shadeNote=node('small','overlay-subtitle');
-  element.replaceChildren(...(heatmapOnly?[heatLabel,groups,heatOptions]:[satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,sceneKey,shadeTitle,shade,shadeOpacity.row,shadeNote,heatLabel,groups,heatOptions]));
+  element.replaceChildren(...(heatmapOnly?heatControls:[satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,sceneKey,shadeTitle,shade,shadeOpacity.row,shadeNote,...heatControls]));
   function syncRefresh(){const pending=refreshingLayers||!!imagerySources.find(source=>source.id==='copernicus')?.pending;refreshLayers.disabled=pending;refreshLayers.setAttribute('aria-busy',String(pending));}
   function syncAcquisition(){acquisitionNote.hidden=settings.satellite!=='copernicus'||!acquisitionInfo;acquisitionNote.textContent=acquisitionNote.hidden?'':satelliteAcquisitionText(acquisitionInfo);}
   function sync({preserveDraft=false}={}) {
@@ -146,10 +151,16 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     const selected=sources.find(s=>s.id===settings.heatmapSource);
     if(selected)settings.heatmapRevision=selected.revision||'';
     const choices=selected?sources:[...sources,{id:settings.heatmapSource,name:`Unavailable source (${settings.heatmapSource})`}];
-    source.replaceChildren(...choices.map(s=>{const name=s.name||s.id,label=['global','combined'].includes(s.id)&&!(/\bv19\b/i.test(name))?`${name} (v19)`:name,option=node('option','',label);option.value=s.id;return option;}));
+    source.replaceChildren(...choices.map(s=>{
+      const name=s.name||s.id;
+      const label=s.id==='global'?'Global heatmap (v19)':s.id==='global-v20'?'Global heatmap (v20)':
+        s.id==='combined'&&!(/\bv19\b/i.test(name))?`${name} (v19)`:name;
+      const option=node('option','',label);option.value=s.id;return option;
+    }));
     source.value=settings.heatmapSource;sourceLabel.hidden=sources.length<=1&&!!selected;
     const activityGroup=settings.heatmap?HEATMAP_ACTIVITIES.find(a=>a.id===settings.heatmapActivity)?.group:'off';
-    for(const [group,value]of [[shade,settings.hillshade],[groups,activityGroup]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
+    const hillshade=displaySettings().hillshade;
+    for(const [group,value]of [[shade,hillshade],[groups,activityGroup]])for(const button of group.children)button.setAttribute('aria-pressed',String(button.dataset.value===value));
     palette.set(settings.heatmapColor);
     for(const button of heatView.children){button.setAttribute('aria-pressed',String(button.dataset.value===settings.heatmapView));button.disabled=false;button.title=button.dataset.value==='processed'?'Effective heat with the selected strength curve applied.':'Original heatmap tiles.';}
     heatStatus.hidden=!study||!heatStatus.textContent;
@@ -157,13 +168,13 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     shade.hidden=hillshadeIncluded;
     for(const button of shade.children)button.disabled=hillshadeIncluded;
     shadeOpacity.input.disabled=hillshadeIncluded;
-    shadeOpacity.row.hidden=hillshadeIncluded||settings.hillshade==='off';
-    shadeCopy.row.hidden=hillshadeIncluded||settings.hillshade==='off'||settings.hillshade==='mapterhorn'||(study&&settings.hillshade==='compute');heatCopy.row.hidden=!settings.heatmap||(study&&settings.heatmapView==='processed');shadeCopy.reset();heatCopy.reset();
+    shadeOpacity.row.hidden=hillshadeIncluded||hillshade==='off';
+    shadeCopy.row.hidden=hillshadeIncluded||hillshade==='off'||hillshade==='mapterhorn'||hillshade==='compute';heatCopy.row.hidden=!settings.heatmap||(study&&settings.heatmapView==='processed');shadeCopy.reset();heatCopy.reset();
     shadeNote.hidden=!hillshadeIncluded;
     shadeNote.textContent=hillshadeIncluded?'Hillshade included in basemap':'';
     for(const [control,key]of [[satelliteOpacity,'satelliteOpacity'],[shadeOpacity,'hillshadeOpacity'],[heatOpacity,'heatmapOpacity']]){control.input.value=Math.round(settings[key]*100);control.output.value=`${control.input.value}%`;}
   }
-  function changed(){sync();onChange({...settings});}
+  function changed(intent){sync();onChange({...displaySettings()},intent);}
   function setHeatmapSources(value) {
     sources=(value||[]).filter(s=>isHeatmapSource(s.id));
     if(!sources.some(s=>s.id==='global'))sources=[{id:'global',name:'Global heatmap',revision:''},...sources];
@@ -171,12 +182,10 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   }
   function setStudyMode(value) {
     const next=!!value;if(next===study)return;study=next;
-    shadeDescriptions.compute=study?'Study DEM hillshade':'Regional elevation data · raster fallback elsewhere';
-    const button=[...shade.children].find(button=>button.dataset.value==='compute');
-    if(button){button.textContent=study?'Study DEM':'Compute';button.title=shadeDescriptions.compute;}
+    syncShadeModes();
     sync({preserveDraft:true});
   }
-  setHeatmapSources(heatmapSources);return {setStudyMode,get value(){return {...settings};},set(value){settings=overlaySettings(value);sync();},setHeatmapSources,setSatelliteSources(value){imagerySources=value||[];sync({preserveDraft:true});},setSatelliteAcquisition(info){acquisitionInfo=info;syncAcquisition();},setHillshadeIncluded(value){const next=!!value;if(next===hillshadeIncluded)return;hillshadeIncluded=next;sync();},setHeatmapStatus(text){heatStatus.textContent=text;heatStatus.hidden=!study||!text;}};
+  setHeatmapSources(heatmapSources);return {setStudyMode,get value(){return {...displaySettings()};},set(value){settings=overlaySettings(value);sync();},setHeatmapSources,setSatelliteSources(value){imagerySources=value||[];sync({preserveDraft:true});},setSatelliteAcquisition(info){acquisitionInfo=info;syncAcquisition();},setHillshadeIncluded(value){const next=!!value;if(next===hillshadeIncluded)return;hillshadeIncluded=next;sync();},setHeatmapStatus(text){heatStatus.textContent=text;heatStatus.hidden=!study||!text;}};
 }
 
 // Routing and Map layers mount exactly the same Strava controls and behavior.

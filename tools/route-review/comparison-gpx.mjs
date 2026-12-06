@@ -1,6 +1,7 @@
 import {automaticStudyBounds, studyBoundsFeature, validStudyBounds} from './study-bounds.mjs';
+import {MAX_GPX_IMPORT_BYTES,GPX_IMPORT_SIZE_ERROR} from './study-gpx.mjs';
 
-export const COMPARISON_GPX_MAX_BYTES = 24 * 1024 ** 2;
+export const COMPARISON_GPX_MAX_BYTES = MAX_GPX_IMPORT_BYTES;
 export const COMPARISON_GPX_MAX_POINTS = 50_000;
 const LAT_LIMIT = 85.051129;
 const validPoint = point => Array.isArray(point) && point.length === 2 &&
@@ -39,7 +40,7 @@ function assertSegments(segments) {
 export function parseComparisonGpx(text, {parseXml = source => new DOMParser().parseFromString(source, 'application/xml')} = {}) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('Choose a GPX file with track or route coordinates.');
   if (text.length > COMPARISON_GPX_MAX_BYTES || new TextEncoder().encode(text).byteLength > COMPARISON_GPX_MAX_BYTES)
-    throw new Error('GPX files can be up to 24 MiB.');
+    throw new Error(GPX_IMPORT_SIZE_ERROR);
   // Disallow DTDs before invoking any XML parser: uploads are untrusted.
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(text)) throw new Error('Invalid GPX file: document types and external entities are not supported.');
   const doc = parseXml(text);

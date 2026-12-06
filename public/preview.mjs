@@ -142,6 +142,13 @@ export function computedHillshadeCopyURL(profile,provider={id:'auto'}) {
     :profile?.rasterComputeHillshadeProvider?.replace('{provider}',encodeURIComponent(provider.id));
 }
 
+export function mapterhornHillshadeCopyURL(profile,provider={id:'auto'},opacity) {
+  if(provider.type==='raster'||!Number.isFinite(opacity)||opacity<0||opacity>1)return undefined;
+  const template=provider.id==='auto'?profile?.rasterMapterhornHillshade
+    :profile?.rasterMapterhornHillshadeProvider?.replace('{provider}',encodeURIComponent(provider.id));
+  return template?.replace('{opacity}',String(Math.round(opacity*100)));
+}
+
 // Tile zoom can round up before the camera reaches z6, especially during
 // the globe transition. Use the camera threshold shared with the style, not
 // native tile zoom, to decide whether World should leave regional holes.

@@ -69,7 +69,7 @@ export function attachNavigationShortcuts({
   return ()=>document.removeEventListener?.('keydown',keydown);
 }
 
-export function attachMapNavigation(map,{document=globalThis.document,location=globalThis.location,window=globalThis.window,history=globalThis.history,onNavigate,onError=()=>{}}={}) {
+export function attachMapNavigation(map,{document=globalThis.document,location=globalThis.location,window=globalThis.window,history=globalThis.history,onNavigate,onError=()=>{},writeMapAddress=!!onNavigate,mayWriteCamera=()=>true}={}) {
   const links=[...document.querySelectorAll('.app-navigation a')].filter(link=>{
     const url=new URL(link.href,location.href);
     return url.origin===location.origin&&['/','/routing/'].includes(url.pathname);
@@ -78,10 +78,15 @@ export function attachMapNavigation(map,{document=globalThis.document,location=g
   let stopped=false,pending=Promise.resolve();
   const target=(next,newStudy)=>{
     const url=new URL(location.href);url.pathname=next==='map'?'/':'/routing/';
+    url.searchParams.delete('account');
+    if(!mayWriteCamera()){
+      if(newStudy&&next==='routing')url.searchParams.set('new','1');else url.searchParams.delete('new');
+      return url.pathname+url.search;
+    }
     return mapNavigationURL(map,url.href,{location,newStudy});
   };
   const update=()=>{
-    if(onNavigate)history.replaceState(history.state,'',mapNavigationURL(map,location.href,{location,newStudy:new URL(location.href).searchParams.get('new')==='1'}));
+    if(writeMapAddress&&mayWriteCamera())history.replaceState(history.state,'',mapNavigationURL(map,location.href,{location,newStudy:new URL(location.href).searchParams.get('new')==='1'}));
     for(const link of links){
       const next=new URL(link.href,location.href).pathname==='/'?'map':'routing';
       link.href=target(next,mode()==='map'&&next==='routing');

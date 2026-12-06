@@ -138,3 +138,26 @@ test('intermittent margin pixels use their own polygon geometry and buffer witho
     assert.equal(alpha,expected?175:0,'displayed margin matches routing barrier at this pixel');
   }
 });
+
+test('legend explanations use stable, accessible info buttons and only live status remains inline',async()=>{
+  const {renderRoutingEvidenceKey}=await import('../tools/route-review/routing-evidence-display.mjs');
+  const doc={createElement(tag){
+    return {tag,style:{},attrs:{},children:[],setAttribute(name,value){this.attrs[name]=value;},
+      addEventListener(){},append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;}};
+  }};
+  const key=doc.createElement('div');key.ownerDocument=doc;
+  const status={entries:[{label:'Satellite vegetation · estimated',color:'#308030',pattern:'estimated-vegetation',detail:'An explanation about NDVI.'}],
+    message:'Satellite inputs loading…',detail:'Uncoloured means low signal or no data.'};
+  renderRoutingEvidenceKey(key,status);
+  assert.equal(key.hidden,false);
+  const [first,summary,loading]=key.children;
+  assert.equal(first.children[1],status.entries[0].label);
+  const [, , info,tip]=first.children;
+  assert.equal(info.tag,'button');assert.equal(info.title,status.entries[0].detail);
+  assert.equal(info.attrs.popovertarget,tip.id);assert.equal(info.attrs['aria-describedby'],tip.id);
+  assert.equal(tip.attrs.popover,'auto');assert.equal(tip.textContent,status.entries[0].detail);
+  assert.equal(summary.children[0],'Routing evidence');assert.equal(summary.children[2].textContent,status.detail);
+  assert.equal(loading.textContent,status.message);
+  renderRoutingEvidenceKey(key,structuredClone(status));assert.equal(key.children[0],first);
+  renderRoutingEvidenceKey(key,{});assert.equal(key.hidden,true);assert.deepEqual(key.children,[]);
+});

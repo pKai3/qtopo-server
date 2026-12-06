@@ -802,11 +802,14 @@ test('a whole saved study is a durable, private, independently editable copy of 
   const app=express(),server=await new Promise(resolve=>{const l=app.listen(0,'127.0.0.1',()=>resolve(l));});
   const origin='http://127.0.0.1:'+server.address().port;
   const api=createAccountHttp({dataDir:accountDir,publicUrl:origin},{studies:()=>review});
-  const opts={dataDir:base,studiesDir,vendorDir,minFreeBytes:0,statfs:ampleDisk,embedded:true,studyIdentity:api.studyIdentity};
+  const opts={dataDir:base,studiesDir,vendorDir,minFreeBytes:0,statfs:ampleDisk,embedded:true,studyFolders:api.studyFolders,studyIdentity:req=>{
+    const identity=api.studyIdentity(req);
+    return req.headers['x-fixture-admin']==='yes'?{...identity,admin:true}:identity;
+  }};
   let review=createReviewHandler(opts);
   app.use('/api/account',api.router);app.use('/routing',(req,res)=>review.handle(req,res));
   t.after(async()=>{review.close();api.close();server.closeAllConnections();await new Promise(r=>server.close(r));});
-  const get=(url,user)=>fetch(origin+url,{headers:user?{Cookie:'qtopo_local_session='+user.token}:{}});
+  const get=(url,user,admin=false)=>fetch(origin+url,{headers:user?{Cookie:'qtopo_local_session='+user.token,...(admin?{'x-fixture-admin':'yes'}:{})}:{}});
   const post=(url,user,value)=>fetch(origin+url,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'qtopo_local_session='+user.token},body:JSON.stringify(value)});
   const {emptyReview}=await import('../tools/route-review/core.mjs');
   const original=emptyReview({version:2,datasetId,cases:[c]}),entry=original.cases.demo;
@@ -828,6 +831,15 @@ test('a whole saved study is a durable, private, independently editable copy of 
   const manifest=async user=>(await(await get('/routing/data/manifest.json',user)).json()).cases.map(x=>x.id);
   assert.deepEqual(await manifest(),['demo']);assert.deepEqual(await manifest(bob),['demo']);
   assert.deepEqual(await manifest(alice),['demo',item.caseId]);
+  const picker=async(user,admin)=>(await(await get('/routing/data/manifest.json',user,admin)).json()).studyPicker;
+  assert.deepEqual(await picker(),{demoCaseIds:['demo'],ownCaseIds:[],releasedStudies:[]});
+  assert.deepEqual(await picker(bob),await picker());
+  assert.deepEqual(await picker(bob,true),await picker(),'administrator-readable studies do not appear under My studies or Demo routes');
+  assert.deepEqual(await picker(alice),{demoCaseIds:['demo'],ownCaseIds:[item.caseId],releasedStudies:[],projectGroups:[{name:'Default',caseIds:[item.caseId]}]});
+  const {project}=await post('/api/account/projects/create',alice,{name:'Glaciers'}).then(r=>r.json());
+  assert.equal((await post('/api/account/projects/move',alice,{kind:'study',id:item.id,projectId:project.id})).status,200);
+  assert.deepEqual((await picker(alice)).projectGroups,[{name:'Glaciers',caseIds:[item.caseId]}]);
+  assert.equal((await picker(bob,true)).projectGroups,undefined);
   const asset='/routing/data/'+item.caseId+'/elevation.f32';
   assert.equal((await get(asset,alice)).status,200);assert.equal((await get(asset,bob)).status,404);
   assert.equal((await get('/routing/api/studies/'+item.caseId,bob)).status,404);
@@ -839,13 +851,25 @@ test('a whole saved study is a durable, private, independently editable copy of 
   assert.equal(view.snapshot.entry.recordedNotes,'private notes');
   assert.equal(view.snapshot.entry.segments[0].waypoints.length,1);
   assert.equal(view.snapshot.routing.latticeSpacingMetres,8);
-  const update={...input,id:item.id,caseId:item.caseId,expectedUpdated:item.updated,snapshot:{...input.snapshot,entry:{...entry,recordedNotes:'edited from another browser'}}};
+  const update={...input,name:'Renamed traverse',id:item.id,caseId:item.caseId,expectedUpdated:item.updated,snapshot:{...input.snapshot,entry:{...entry,recordedNotes:'edited from another browser'}}};
   assert.equal((await post('/api/account/studies/save',alice,update)).status,200);
   assert.equal((await post('/api/account/studies/save',alice,update)).status,409);
   review.close();review=createReviewHandler(opts);
   assert.deepEqual(await manifest(bob),['demo']);
   assert.deepEqual(await manifest(alice),['demo',item.caseId]);
-  assert.equal((await(await get(endpoint,alice)).json()).item.snapshot.entry.recordedNotes,'edited from another browser');
+  const renamed=(await(await get(endpoint,alice)).json()).item;
+  assert.equal(renamed.name,'Renamed traverse');
+  assert.equal(renamed.caseId,item.caseId);
+  assert.equal(renamed.snapshot.entry.recordedNotes,'edited from another browser');
+  assert.deepEqual((await picker(alice)).projectGroups,[{name:'Glaciers',caseIds:[item.caseId]}]);
+  const release=await post('/api/account/study-storage/release',alice,{caseId:item.caseId,confirm:true});
+  assert.equal(release.status,200);
+  const released=(await(await get('/routing/data/manifest.json',alice)).json());
+  assert.deepEqual(released.cases.map(c=>c.id),['demo']);
+  assert.deepEqual(released.deletedCaseIds,[]);
+  assert.deepEqual(released.unavailableCaseIds,[item.caseId]);
+  assert.deepEqual(released.studyPicker,{demoCaseIds:['demo'],ownCaseIds:[],releasedStudies:[{id:item.caseId,title:c.title}],projectGroups:[{name:'Glaciers',caseIds:[item.caseId]}]});
+  assert.deepEqual(await picker(bob,true),await picker(),'released private studies are not grouped for other accounts either');
 });
 
 test('releasing a private study removes cached sources but preserves its original data and study ID across restart',async t=>{
@@ -866,11 +890,13 @@ test('releasing a private study removes cached sources but preserves its origina
   let jobs=createStudyJobs(opts);
   t.after(()=>jobs.close());
   const {id}=jobs.create({title:'Archived route',gpx},'member');
+  const originalUsage={usedBytes:Buffer.byteLength(gpx),studies:[{id,bytes:Buffer.byteLength(gpx)}]};
   await until(()=>jobs.get(id).state==='ready');
   assert.equal(cached.at(-1).files[0].bytes,12);
   assert.equal(publications,1);
   assert.throws(()=>jobs.releaseCache(id,'someone-else'),/not found/);
   assert.equal(jobs.releaseCache(id,'member').state,'released');
+  assert.deepEqual(jobs.rawStudyUsage('member'),originalUsage,'retained original still counts after release');
   assert.equal(releases,1);
   assert.equal(jobs.isLiveCacheStudy(id),false);
   assert.equal(await fs.readFile(path.join(root,id,'original.gpx'),'utf8'),gpx);
@@ -878,6 +904,7 @@ test('releasing a private study removes cached sources but preserves its origina
   await assert.rejects(fs.access(path.join(root,id,'output')),{code:'ENOENT'});
   await jobs.close();jobs=createStudyJobs(opts);
   assert.equal(jobs.get(id).state,'released');
+  assert.deepEqual(jobs.rawStudyUsage('member'),originalUsage,'released original remains metered after restart');
   assert.equal(publications,1,'startup must not recompute released studies');
   jobs.rebuildCache(id,'member');
   await until(()=>jobs.get(id).state==='ready');

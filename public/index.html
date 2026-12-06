@@ -22,7 +22,7 @@
     <nav class="app-navigation" aria-label="QTopo pages">
       <a href="/" aria-current="page">Map</a>
       <a id="routing-link" href="/routing/" title="Create and review bushbash routes">Routing</a>
-      <a href="/status">Status</a><a href="/account/" hidden data-account-link>Sign in</a>
+      <button type="button" data-account-trigger="standalone" aria-haspopup="dialog" aria-controls="account-dialog" hidden>Account</button><span class="project-nav" hidden><select aria-label="Active project" data-project-selector><option>Projects</option></select><span class="project-nav-status" role="status"></span></span>
     </nav>
     <div id="map-search-shell" class="map-search-shell">
       <form id="map-search" class="map-search-panel" role="search">
@@ -53,7 +53,7 @@
         </div>
         <label for="provider">Map source</label><select id="provider" aria-label="Map source"></select>
         <p id="provider-note" class="hint" hidden></p>
-        <div class="basemap-heading"><label for="profile">Basemap</label><details class="basemap-copy-menu"><summary id="copy-basemap-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="copy-url" type="button">Copy basemap URL</button><button id="copy-vector-shade-url" type="button" hidden>Copy with vector hillshade</button><button id="copy-computed-shade-url" type="button" hidden>Copy with computed hillshade</button><button id="copy-unshaded-url" type="button" hidden>Copy without hillshade</button></div></details></div>
+        <div class="basemap-heading"><label for="profile">Basemap</label><details class="basemap-copy-menu"><summary id="copy-basemap-menu" title="Copy basemap URL" aria-label="Copy basemap URL"></summary><div class="basemap-copy-options"><button id="copy-url" type="button">Copy basemap URL</button><button id="copy-vector-shade-url" type="button" hidden>Copy with vector hillshade</button><button id="copy-computed-shade-url" type="button" hidden>Copy with computed hillshade</button><button id="copy-mapterhorn-shade-url" type="button" hidden>Copy with Mapterhorn hillshade</button><button id="copy-unshaded-url" type="button" hidden>Copy without hillshade</button></div></details></div>
         <select id="profile" aria-label="Basemap"></select>
         <div id="map-overlays" role="group" aria-label="Overlays"></div>
         <div id="relief-status" class="hint relief-status" hidden></div>
@@ -67,6 +67,7 @@
         <p id="status" role="status" aria-live="polite">Loading maps…</p>
       </div>
     </details>
+    <div class="map-status-access">
     <details id="map-activity" class="map-activity" open>
       <summary>Server activity</summary>
       <div class="map-activity-content">
@@ -92,8 +93,30 @@
         <p id="map-activity-message" role="status">Connecting…</p>
       </div>
     </details>
+    <a class="map-status-link" href="/status" target="_blank" rel="noopener" title="Open server status" aria-label="Open server status (new tab)">↗</a>
+    </div>
   </aside>
   </div>
   <div id="coordinates" aria-live="off"></div>
+<dialog id="account-dialog" aria-labelledby="account-dialog-title">
+  <header class="account-dialog-header"><h2 id="account-dialog-title">Account</h2><form method="dialog"><button autofocus>Close</button></form></header>
+  <iframe title="QTopo account and project folders" referrerpolicy="no-referrer"></iframe>
+</dialog>
+  <dialog id="routing-help" class="site-tour" aria-labelledby="routing-help-title">
+    <header class="site-tour-header"><h2 id="routing-help-title">QTopo controls tour</h2><small data-tour-progress aria-live="polite"></small></header>
+    <section data-tour-step>
+      <h3 tabindex="-1">Explore the map</h3>
+      <dl>
+        <dt>Search</dt><dd>Find a place or jump to coordinates. Press <kbd>Tab</kbd> from the map to focus Search.</dd>
+        <dt>Pan and zoom</dt><dd>Drag the map to pan. Scroll or pinch to zoom.</dd>
+        <dt>Map layers</dt><dd>Change the basemap or show contours, hillshade, or imagery. Use the map-panel button for more space.</dd>
+        <dt>Account</dt><dd>Open your account and saved projects when accounts are enabled.</dd>
+      </dl>
+    </section>
+    <footer class="site-tour-footer">
+      <label><input type="checkbox" data-tour-hide> Don’t show next time</label>
+      <div class="site-tour-actions"><button type="button" data-tour-skip autofocus>Skip tour</button><button type="button" data-tour-back>Back</button><button type="button" class="primary" data-tour-next>Next</button></div>
+    </footer>
+  </dialog>
 </body>
 </html>

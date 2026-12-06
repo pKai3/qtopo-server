@@ -9,12 +9,25 @@ async function harness({storage}={}) {
   class Element {
     constructor(tag){this.tagName=tag;this.children=[];this.ownerDocument=document;this.attributes={};this.classList={toggle(){}};}
     set id(value){this._id=value;nodes.set(value,this);}get id(){return this._id;}
-    append(...children){this.children.push(...children);}replaceChildren(...children){this.children=children;}
+    append(...children){
+      for(const child of children){
+        if(typeof child==='object'){
+          if(child.parentNode)child.parentNode.children=child.parentNode.children.filter(old=>old!==child);
+          child.parentNode=this;
+        }
+        this.children.push(child);
+      }
+    }
+    replaceChildren(...children){this.children=[];this.append(...children);}
+    querySelector(selector){return this.children.filter(child=>typeof child==='object').map(child=>`#${child.id}`===selector?child:child.querySelector(selector)).find(Boolean)??null;}
     setAttribute(key,value){this.attributes[key]=value;}setCustomValidity(value){this.validity=value;}
   }
   let settings=routingSettings(),availability={glaciers:{available:true},satellite:{available:true}},display={};
   const container=new Element('div'),changes=[],displayChanges=[],errors=[];
-  const controls=createRoutingConsiderations(container,{storage,onChange(value){settings=routingSettings(value);changes.push(settings);controls.update(settings,availability,display);},onDisplayChange(key,value){display={...display,[key]:value};displayChanges.push({key,value});controls.update(settings,availability,display);},onError:message=>errors.push(message)});
+  const mode=new Element('div'),backroads=new Element('div'),heatmapDisplay=new Element('div');
+  mode.id='routing-activity-controls';backroads.id='routing-backroad-control';heatmapDisplay.id='routing-heatmap-options';
+  mode.append(backroads,heatmapDisplay);
+  const controls=createRoutingConsiderations(container,{storage,sections:{activity:[mode]},onChange(value){settings=routingSettings(value);changes.push(settings);controls.update(settings,availability,display);},onDisplayChange(key,value){display={...display,[key]:value};displayChanges.push({key,value});controls.update(settings,availability,display);},onError:message=>errors.push(message)});
   controls.update(settings,availability,display);
   return {nodes,container,changes,displayChanges,errors,get settings(){return settings;},
     update(value,available=availability,visible=display){settings=routingSettings(value);availability=available;display=visible;controls.update(settings,availability,display);},
@@ -36,7 +49,7 @@ test('considerations switch the engine sources and mode shortcuts while preservi
   assert.equal(h.settings.weights.trailCost,.2);assert.equal(h.settings.weights.glaciers,1);
 });
 
-test('routing factors are grouped ahead of activity details without losing existing controls',async()=>{
+test('routing controls keep mode above separate trail and Strava columns without losing existing controls',async()=>{
   const h=await harness(),groups=h.container.children.filter(node=>node.className==='consideration-group');
   assert.deepEqual(groups.map(node=>node.children[0].textContent),['Water & glaciers','Vegetation','Trails & activity','Terrain']);
   const descendants=node=>[node,...(node.children||[]).flatMap(child=>typeof child==='object'?descendants(child):[])];
@@ -46,8 +59,25 @@ test('routing factors are grouped ahead of activity details without losing exist
   assert.ok(vegetation.has('consider-copernicusVegetation'));
   for(const id of ['consider-trailCost','consider-heatmapCost','consider-leaveTrail','consider-leaveHeatmap','consider-heatmapCenter'])assert.ok(activity.has(id),id);
   assert.ok(terrain.has('weight-distance'));assert.ok(terrain.has('consider-ascent'));
-  const details=groups[2].children.find(node=>node.tagName==='details');
-  assert.ok(details);assert.notEqual(details.open,true);assert.ok(groupIds(details).has('consider-leaveTrail'));
+  const mode=h.nodes.get('routing-activity-controls'),columns=groups[2].children[1].children[1];
+  assert.equal(groups[2].children[1].children[0],mode);
+  assert.deepEqual(columns.children.map(node=>node.id),['consideration-activity-trails','consideration-activity-strava']);
+  const [trails,strava]=columns.children.map(groupIds);
+  for(const id of ['consider-trailCost','consider-leaveTrail','consider-includeRoads','consider-trailVegetationPercent','routing-backroad-control']){
+    assert.ok(trails.has(id),id);assert.ok(!strava.has(id),id);
+  }
+  for(const id of ['consider-heatmapCost','consider-leaveHeatmap','consider-heatmapCenter','consider-heatmapGradualExit','consider-heatmapExcludeRoads','heatmap-strength-curve','routing-heatmap-options']){
+    assert.ok(strava.has(id),id);assert.ok(!trails.has(id),id);
+  }
+  const backroadRow=h.nodes.get('routing-backroad-control');
+  const includeRoads=h.nodes.get('consider-includeRoads').parentNode;
+  assert.equal(backroadRow.parentNode,includeRoads.parentNode);
+  assert.equal(backroadRow.parentNode.children.indexOf(backroadRow),includeRoads.parentNode.children.indexOf(includeRoads)+1);
+  assert.equal(mode.querySelector('#routing-backroad-control'),null);
+  assert.equal(mode.querySelector('#routing-heatmap-options'),null);
+  const displayDetails=h.nodes.get('routing-heatmap-options').parentNode;
+  assert.equal(displayDetails.hidden,true);
+  h.toggle('consider-heatmapCost',true);assert.equal(displayDetails.hidden,false);
   const {WEIGHT_FIELDS}=await import('../tools/route-review/routing-config.mjs');
   for(const field of WEIGHT_FIELDS)assert.ok(h.nodes.has(`weight-${field.key}`),field.key);
 });
@@ -253,26 +283,30 @@ test('gradual exits and optional refunds use settings changes without altering t
 });
 
 test('strength curve and drop controls change routing settings independently and retain disabled choices',async()=>{
-  const h=await harness(),button=value=>h.nodes.get(`heatmap-curve-${value}`),drop=h.nodes.get('consider-heatmapDrop');
-  assert.equal(button('linear').attributes['aria-pressed'],'true');assert.equal(button('sqrt').disabled,true);
-  button('sqrt').onclick();assert.equal(h.changes.length,0,'disabled curves cannot change routing');
+  const h=await harness(),curve=h.nodes.get('heatmap-strength-curve'),drop=h.nodes.get('consider-heatmapDrop');
+  assert.equal(curve.tagName,'select');
+  assert.deepEqual(curve.children.map(({value})=>value),['linear','sqrt','fourth-root']);
+  assert.equal(curve.value,'linear');assert.equal(curve.disabled,true);
+  h.input(curve.id,'sqrt');assert.equal(h.changes.length,0,'disabled curves cannot change routing');
   assert.equal(drop.checked,false);assert.equal(drop.disabled,true);assert.equal(h.nodes.get('weight-heatmapDrop').value,200);
   h.toggle('consider-heatmapCost',true);
   const preserved={...h.settings},weights={...h.settings.weights};
-  button('sqrt').onclick();assert.equal(h.settings.heatmapStrengthCurve,'sqrt');assert.equal(button('sqrt').attributes['aria-pressed'],'true');
-  button('fourth-root').onclick();assert.equal(h.settings.heatmapStrengthCurve,'fourth-root');assert.deepEqual(h.settings.weights,weights);
+  h.input(curve.id,'sqrt');assert.equal(h.settings.heatmapStrengthCurve,'sqrt');assert.equal(curve.value,'sqrt');
+  h.input(curve.id,'fourth-root');assert.equal(h.settings.heatmapStrengthCurve,'fourth-root');assert.deepEqual(h.settings.weights,weights);
   for(const key of ['heatmapProcessing','heatmapSource','heatmapAreaIntegration','heatmapGradualExit','heatmapExitRefund','maxSlopeDegrees','maxRouteSlopeDegrees'])assert.equal(h.settings[key],preserved[key],key);
   h.toggle('consider-heatmapDrop',true);assert.equal(h.settings.heatmapStrengthDrop,true);assert.equal(h.nodes.get('weight-heatmapDrop').disabled,false);
   h.input('weight-slider-heatmapDrop','425');assert.equal(h.settings.weights.heatmapDrop,425);assert.equal(h.nodes.get('weight-heatmapDrop').value,425);
   h.toggle('consider-heatmapDrop',false);assert.equal(h.settings.weights.heatmapDrop,425);assert.equal(h.nodes.get('weight-heatmapDrop').disabled,true);
   h.toggle('consider-heatmapDrop',true);assert.equal(h.settings.weights.heatmapDrop,425);
   const valid=h.settings;h.input('weight-heatmapDrop','-1');assert.equal(h.settings,valid);assert.equal(h.errors.length,1);
-  h.toggle('consider-heatmapCost',false);assert.equal(button('fourth-root').disabled,true);assert.equal(drop.disabled,true);assert.equal(h.settings.heatmapStrengthDrop,true);
-  h.toggle('consider-heatmapCost',true);assert.equal(button('fourth-root').disabled,false);assert.equal(drop.checked,true);assert.equal(h.settings.weights.heatmapDrop,425);
+  h.toggle('consider-heatmapCost',false);assert.equal(curve.disabled,true);assert.equal(drop.disabled,true);assert.equal(h.settings.heatmapStrengthDrop,true);
+  h.toggle('consider-heatmapCost',true);assert.equal(curve.disabled,false);assert.equal(curve.value,'fourth-root');assert.equal(drop.checked,true);assert.equal(h.settings.weights.heatmapDrop,425);
   assert.equal(h.displayChanges.length,0,'trial controls never emit display-only changes');
   assert.equal(h.changes.length,9,'each successful edit takes the existing route settings callback');
-  const mountedButton=button('linear');h.update({...h.settings,heatmapStrengthCurve:'linear'});assert.equal(button('linear'),mountedButton,'render updates retain mounted controls');
-  assert.equal(button('linear').attributes['aria-pressed'],'true');
+  h.update({...h.settings,heatmapStrengthCurve:'linear'});assert.equal(h.nodes.get(curve.id),curve,'render updates retain mounted controls');
+  assert.equal(curve.value,'linear');
+  h.input(curve.id,'linear');h.input(curve.id,'invalid');
+  assert.equal(h.changes.length,9,'unchanged or invalid curve selections cannot recalculate');
 });
 
 test('road heat exclusion is opt-in, preserves its buffer, and is independent of trail and road routing',async()=>{
@@ -304,4 +338,15 @@ test('mapped water, wetlands, streams and glaciers are grouped before satellite 
     ?card.textContent:card.children.find(child=>child.type==='number'&&child.id?.startsWith('weight-'))?.id),[
     'weight-water','weight-intermittentWater','weight-streamCrossings','weight-glaciers','Satellite','weight-copernicusWater','weight-copernicusSnow',
   ]);
+});
+
+
+test('the Strava eye cannot hide heat the active router is using',async()=>{
+  const h=await harness();
+  const eye=h.nodes.get('consider-show-heatmap');
+  h.toggle('consider-heatmapCost',true);
+  h.update(h.settings,{}, {heatmap:false,heatmapRequired:true});
+  assert.equal(eye.checked,true);
+  assert.equal(eye.disabled,true);
+  assert.match(eye.parentNode.title,/Switch Strava off/);
 });
