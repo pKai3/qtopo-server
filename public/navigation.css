@@ -21,7 +21,6 @@ body{--map-panel-top:calc(var(--map-toolbar-top) + var(--map-toolbar-height,150p
 .account-dialog-tools p:empty,.account-dialog-tools:not(:has(>:not([hidden]):not(p),>p:not(:empty))){display:none}
 #account-dialog iframe{width:100%;min-height:7rem;flex:1;border:0}
 #account-dialog button{font:inherit;cursor:pointer}
-#saved-private-controls{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}
 #account-dialog [hidden]{display:none!important}
 .account-dialog-tools details{margin:.4rem 0}
 .account-dialog-tools summary{cursor:pointer}

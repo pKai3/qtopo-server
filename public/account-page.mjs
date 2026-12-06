@@ -22,6 +22,10 @@ if(embedded){
       showRoute:(id,mode)=>item(mode==='study'?'study':'route',id),
       showGuestStudy:id=>item('guest-study',id),
       onChanged:()=>notifyParent('changed'),
+      pickWaypoint:()=>notifyParent('map-tool',{action:'add-waypoint'}),
+      showPins:params.get('showPins')!=='0',
+      setShowPins:checked=>notifyParent('map-tool',{action:'show-waypoints',checked}),
+      ...(params.get('saveStudy')==='1'?{saveStudy:()=>notifyParent('map-tool',{action:'save-study'})}:{}),
       ...(params.get('addStop')==='1'?{onAddStop:id=>item('stop',id)}:{}),
     });
     for(const name of ['pointerdown','keydown','input','wheel'])document.addEventListener(name,event=>{
