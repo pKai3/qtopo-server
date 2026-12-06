@@ -2,18 +2,32 @@ import { showAccountAdmin } from './account-admin.mjs';
 import { showStudyStorage } from './account-study-storage.mjs';
 import * as projectModule from './account-projects.mjs';
 import { accountMessage } from './account-nav.mjs';
+import { createGuestProjectsClient } from './guest-projects.mjs';
 const embedded=location.pathname.replace(/\/$/,'')==='/account/embed'&&window.parent!==window;
+let guestClient=null;
 const notifyParent=(type,details)=>{if(embedded)window.parent.postMessage(accountMessage(type,details),location.origin);};
 if(embedded){
   document.body.classList.add('account-embedded');
   const item=(action,id)=>notifyParent('item',{action,id});
   const params=new URLSearchParams(location.search);
-  if(params.get('map')==='1')projectModule.setProjectMapActions({
-    showWaypoint:id=>item('waypoint',id),
-    showRoute:(id,mode)=>item(mode==='study'?'study':'route',id),
-    onChanged:()=>notifyParent('changed'),
-    ...(params.get('addStop')==='1'?{onAddStop:id=>item('stop',id)}:{}),
-  });
+  if(params.get('map')==='1'){
+    guestClient=createGuestProjectsClient({
+      send:request=>notifyParent('guest-request',{request}),
+      listen:receive=>window.addEventListener('message',event=>{
+        if(event.source===window.parent&&event.origin===location.origin&&event.data?.bridge==='qtopo-account'&&event.data.type==='guest-result')receive(event.data.response);
+      }),
+    });
+    projectModule.setProjectMapActions({
+      showWaypoint:id=>item('waypoint',id),
+      showRoute:(id,mode)=>item(mode==='study'?'study':'route',id),
+      showGuestStudy:id=>item('guest-study',id),
+      onChanged:()=>notifyParent('changed'),
+      ...(params.get('addStop')==='1'?{onAddStop:id=>item('stop',id)}:{}),
+    });
+    for(const name of ['pointerdown','keydown','input','wheel'])document.addEventListener(name,event=>{
+      if(event.isTrusted&&!document.hidden)notifyParent('guest-activity');
+    },{capture:true,passive:true});
+  }
   // Fragments and downloads stay here; linked maps and routing studies open on the main screen.
   document.addEventListener('click',event=>{
     const link=event.target.closest?.('a[href]');
@@ -53,7 +67,7 @@ const update=(username,admin=false)=>{
   signInPanel.hidden=invitePanel.hidden=verifying;
   showAccountAdmin(!!username && admin === true);
   void showStudyStorage(username);
-  projectModule.showProjects(username);
+  projectModule.showProjects(username,{guestClient:verifying?null:guestClient});
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
 };
 for(const form of document.querySelectorAll('[data-action]')){
