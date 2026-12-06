@@ -19,6 +19,14 @@ export function routingOverlaySettings(overlays,settings) {
   const heatmapView=settings.heatmapSource==='global-v20'?(overlays.heatmapView==='processed'?'processed':'original'):heatmapProcessingForSource(settings.heatmapSource,settings.heatmapProcessing??'processed');
   return {...overlays,heatmap:settings.useHeatmap===true,heatmapSource:settings.heatmapSource,heatmapRevision:settings.heatmapRevision,heatmapActivity:settings.heatmapActivity,heatmapView};
 }
+export function visibleRoutingHeatmap(overlays,routing,mode) {
+  if(mode==='map'||routing?.useHeatmap!==true)return overlays;
+  const desired=routingOverlaySettings(overlays,routing);
+  // The active route may not rely on invisible evidence, including a
+  // previously saved opacity of zero.
+  desired.heatmapOpacity=overlays.heatmapOpacity===0 ? .05 : overlays.heatmapOpacity;
+  return desired;
+}
 export function routingTrailRequest(settings={}) {
   const roadExclusion=settings.useHeatmap===true&&settings.heatmapExcludeRoads===true;
   const includeRoads=settings.includeRoads===true||roadExclusion;

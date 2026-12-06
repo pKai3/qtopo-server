@@ -259,8 +259,10 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
       number.disabled=slider.disabled=!enabled||!!unavailable;row.hidden=!enabled;
     }
     for(const {toggle,label,key,flag} of displays) {
-      toggle.checked=display[key]!==false;toggle.disabled=settings[flag]!==true;
-      label.title=toggle.disabled?'Enable this routing consideration to show it on the map.':'Changes map visibility only; the route is unchanged.';
+      const required=key==='heatmap'&&display.heatmapRequired===true;
+      toggle.checked=required||display[key]!==false;toggle.disabled=required||settings[flag]!==true;
+      label.title=required?'Shown while routing uses this heatmap. Switch Strava off to hide it.':
+        toggle.disabled?'Enable this routing consideration to show it on the map.':'Changes map visibility only; the route is unchanged.';
     }
     plots.refresh();
   }

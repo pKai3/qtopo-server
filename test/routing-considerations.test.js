@@ -339,3 +339,14 @@ test('mapped water, wetlands, streams and glaciers are grouped before satellite 
     'weight-water','weight-intermittentWater','weight-streamCrossings','weight-glaciers','Satellite','weight-copernicusWater','weight-copernicusSnow',
   ]);
 });
+
+
+test('the Strava eye cannot hide heat the active router is using',async()=>{
+  const h=await harness();
+  const eye=h.nodes.get('consider-show-heatmap');
+  h.toggle('consider-heatmapCost',true);
+  h.update(h.settings,{}, {heatmap:false,heatmapRequired:true});
+  assert.equal(eye.checked,true);
+  assert.equal(eye.disabled,true);
+  assert.match(eye.parentNode.title,/Switch Strava off/);
+});

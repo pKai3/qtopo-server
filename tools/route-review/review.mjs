@@ -37,7 +37,7 @@ import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarn
 import {createPendingRouteAnimation,createBlockedRouteAnimation} from './pending-route.mjs';
 import { SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
 import {renderCostRows,createCostComparison} from './cost-breakdown.mjs';
-import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData, routingTrailRequest, routingEvidenceRequests } from './routing-mode.mjs';
+import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, visibleRoutingHeatmap, routingPreferenceData, routingTrailRequest, routingEvidenceRequests } from './routing-mode.mjs';
 import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, routeAttemptProfile, createElevationChart } from './profile.mjs';
@@ -1067,7 +1067,8 @@ function renderWaterDetails() {
   if(c.water)$('water-source-link').href=c.water.metadataUrl;
 }
 function syncRoutingOverlayVisibility() {
-  for(const id of ['strava-heatmap','strava-processed'])if(map?.getLayer(id)){const visibility=state.applicationMode==='map'||evidenceDisplay.all!==false?'visible':'none';if(map.getLayoutProperty(id,'visibility')!==visibility)map.setLayoutProperty(id,'visibility',visibility);}
+  const required=state.applicationMode!=='map'&&state.review?.routing?.useHeatmap===true;
+  for(const id of ['strava-heatmap','strava-processed'])if(map?.getLayer(id)){const visibility=state.applicationMode==='map'||required||evidenceDisplay.all!==false?'visible':'none';if(map.getLayoutProperty(id,'visibility')!==visibility)map.setLayoutProperty(id,'visibility',visibility);}
 }
 function syncRoutingEvidence() {
   if(state.applicationMode==='map'||studyEditor.previewing)return;
@@ -1104,6 +1105,8 @@ function routingOverlayChanged(value,{heatmapGroup}={}) {
   const heatDisabled=routing?.useHeatmap===true&&heatmapGroup==='off';
   if(heatChanged||heatDisabled){
     state.review.routing=routingSettings({...routing,heatmapSource:value.heatmapSource,heatmapRevision:value.heatmapRevision,heatmapActivity:value.heatmapActivity,heatmapProcessing,...(heatDisabled?{useHeatmap:false}:{})});
+    const selected=comparisonModel()?.routes.find(r=>r.id===selectedComparisonId());
+    if(selected)selected.settings=structuredClone(state.review.routing);
     save();
   }
   if(state.review)renderWeightControls();
@@ -1234,7 +1237,8 @@ function applyLayers() {
 }
 async function applyMapOverlays() {
   if(!map?.getStyle()||!overlays||!overlayControls)return;
-  const settings=basemapDisplayOverlays(routingBasemapProvider(),overlayControls.value),local=settings.hillshade==='compute'&&state.applicationMode!=='map';
+  const settings=basemapDisplayOverlays(routingBasemapProvider(),visibleRoutingHeatmap(overlayControls.value,state.review?.routing,state.applicationMode));
+  const local=settings.hillshade==='compute'&&state.applicationMode!=='map';
   if(map.getLayer('relief')){map.setLayoutProperty('relief','visibility',local?'visible':'none');map.setPaintProperty('relief','raster-opacity',settings.hillshadeOpacity*.7);}
   const processed=settings.heatmapView==='processed',routing=state.review?.routing;
   const roadFilter=state.ready&&state.c&&routing?.useHeatmap&&routing.heatmapExcludeRoads?{bufferMetres:routing.heatmapRoadBufferMetres,roads:state.data?.trailsStatus==='ready'&&state.data.trailsKey===routingTrailRequest(routing).key?state.data.trails:null}:null;
@@ -1803,7 +1807,8 @@ function renderWeightControls() {
     try{localStorage.setItem('qtopo-routing-evidence-display',JSON.stringify(evidenceDisplay));}catch{}
     renderWeightControls();syncRoutingEvidence();
   }});
-  considerationControls.update(state.review.routing,routingConsiderationAvailability(),{...evidenceDisplay,heatmap:overlayControls?.value.heatmap===true});
+  considerationControls.update(state.review.routing,routingConsiderationAvailability(),{...evidenceDisplay,
+    heatmap:overlayControls?.value.heatmap===true,heatmapRequired:state.applicationMode!=='map'&&state.review.routing.useHeatmap});
   const requested=state.review.routing.latticeSpacingMetres;
   $('search-grid').value=requested??'';
   $('search-grid-auto').disabled=requested===null;
@@ -1820,6 +1825,13 @@ function renderRoutingHeatmapSources() {
   const settings=state.review.routing,sources=overlayCatalog?.heatmapSources||[{id:'global',name:'Global heatmap',revision:''}];
   const selected=sources.find(source=>source.id===settings.heatmapSource);
   if(selected)settings.heatmapRevision=selected.revision||'';
+  const current=overlayControls.value;
+  const linked=visibleRoutingHeatmap(current,settings,state.applicationMode);
+  if(linked!==current&&['heatmap','heatmapOpacity','heatmapSource','heatmapRevision','heatmapActivity','heatmapView'].some(key=>linked[key]!==current[key])){
+    overlayControls.set(linked);
+    try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(overlayControls.value));}catch{}
+    void applyMapOverlays();
+  }
   const value={...routingOverlaySettings(overlayControls.value,settings),heatmap:overlayControls.value.heatmap};
   routingHeatmapControls??=attachHeatmapControls($('routing-heatmap-display'),{value,heatmapSources:sources,study:true,onChange:routingHeatmapChanged});
   routingHeatmapControls.setHeatmapSources(sources);routingHeatmapControls.set(value);
@@ -2178,7 +2190,8 @@ function routingHeatmapChanged(value,intent) {
   overlayControls.set(value);routingOverlayChanged(overlayControls.value,intent);
 }
 function showRoutingHeatmap(visible=overlayControls.value.heatmap) {
-  overlayControls.set({...routingOverlaySettings(overlayControls.value,state.review.routing),heatmap:visible});
+  const display={...routingOverlaySettings(overlayControls.value,state.review.routing),heatmap:visible};
+  overlayControls.set(visibleRoutingHeatmap(display,state.review.routing,state.applicationMode));
   routingHeatmapControls?.set(overlayControls.value);
   try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(overlayControls.value));}catch{}
   void applyMapOverlays();

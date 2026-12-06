@@ -83,3 +83,18 @@ test('switching Original and Processed replaces an in-flight solver without refe
   workers[1].onmessage({data:{type:'result',requestId:current.requestId,status:'ok',points:[current.start,current.end]}});
   assert.equal(queue.result('s').requestId,current.requestId);
 });
+
+
+test('Strava routing restores hidden or zero-opacity heat while map-only viewing stays independent',async()=>{
+  const {visibleRoutingHeatmap}=await import('../tools/route-review/routing-mode.mjs');
+  const base={heatmap:false,heatmapOpacity:0,heatmapColor:'purple',heatmapActivity:'all'};
+  const route={useHeatmap:true,heatmapSource:'global-v20',heatmapActivity:'foot',heatmapProcessing:'original'};
+  const restored=visibleRoutingHeatmap(base,route,'routing');
+  assert.equal(restored.heatmap,true);
+  assert.ok(restored.heatmapOpacity>0);
+  assert.equal(restored.heatmapActivity,'foot');
+  assert.equal(restored.heatmapColor,'purple');
+  assert.equal(visibleRoutingHeatmap(base,route,'map'),base);
+  assert.equal(visibleRoutingHeatmap(base,{...route,useHeatmap:false},'routing'),base);
+  assert.equal(visibleRoutingHeatmap({...base,heatmapOpacity:.7},route,'routing').heatmapOpacity,.7);
+});

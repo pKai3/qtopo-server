@@ -201,16 +201,16 @@ test('a completed DEM uses the latest basemap even when choices change during st
 test('shared routing heatmap controls recalculate only input changes and preserve display styling',async()=>{
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
   const {excludeUnavailableConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
-  const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
+  const {routingOverlaySettings,visibleRoutingHeatmap}=await import('../tools/route-review/routing-mode.mjs');
   const {heatmapInputKey,heatmapProcessingForSource,overlaySettings}=await import('../public/heatmap-options.mjs');
   const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{});return controls.get(id);};
   const state={ready:true,review:{routing:routingSettings({...routingSettings(),useHeatmap:true})}},revision='a'.repeat(24);
-  const overlayControls={value:overlaySettings({heatmap:true,heatmapActivity:'all',heatmapColor:'orange',heatmapOpacity:.4,heatmapView:'processed'}),set(value){this.value=overlaySettings(value);}};
+  const overlayControls={value:overlaySettings({heatmap:false,heatmapActivity:'all',heatmapColor:'orange',heatmapOpacity:.4,heatmapView:'processed'}),set(value){this.value=overlaySettings(value);}};
   let saves=0,recalculations=0,paints=0,sharedControl,sharedChange,renderSources;
   const overlayCatalog={heatmapSources:[{id:'global',name:'Global heatmap',revision:''},{id:'combined',name:'Global + personal heatmaps',revision:'b'.repeat(24)},{id:'personal',name:'Personal heatmap',revision}]};
   const f=functions(['applyRoutingSettings','showRoutingHeatmap','renderRoutingHeatmapSources','routingHeatmapChanged','routingOverlayChanged'],{
     excludeUnavailableConsiderations,routingConsiderationAvailability:()=>({}),heatmapInputKey,heatmapProcessingForSource,
-    evidenceDisplay:{},$,state,routingSettings,routingOverlaySettings,overlayControls,overlayCatalog,
+    evidenceDisplay:{},$,state,routingSettings,routingOverlaySettings,visibleRoutingHeatmap,overlayControls,overlayCatalog,
     attachHeatmapControls(_element,options){sharedChange=options.onChange;sharedControl={value:options.value,set(value){this.value=value;},setHeatmapSources(sources){this.sources=sources;}};return sharedControl;},
     document:{addEventListener(){}},localStorage:{setItem(){}},renderWeightControls(){renderSources();},renderAttempts(){},
     copernicusInputSettings:()=>({}),satelliteRoutingEnabled:()=>false,environmentSelectionKey:'{}',renderRoutingEnvironmentStatus(){},
@@ -218,12 +218,15 @@ test('shared routing heatmap controls recalculate only input changes and preserv
   });
   renderSources=f.renderRoutingHeatmapSources;renderSources();
   assert.equal(sharedControl.sources,overlayCatalog.heatmapSources);
+  assert.equal(sharedControl.value.heatmap,true,'a restored routing setting turns an old hidden overlay back on');
+  assert.equal(recalculations,0,'restoring map visibility does not reroute');
   for(const patch of [{heatmapSource:'personal',heatmapRevision:revision},{heatmapSource:'combined',heatmapRevision:'b'.repeat(24)},{heatmapActivity:'sport_Hike'},{heatmapView:'original'}])sharedChange({...sharedControl.value,...patch});
   assert.equal(state.review.routing.heatmapSource,'combined');assert.equal(state.review.routing.heatmapActivity,'sport_Hike');assert.equal(state.review.routing.heatmapProcessing,'original');
-  assert.equal(saves,4);assert.equal(recalculations,4);assert.equal(paints,4);
+  assert.equal(saves,4);assert.equal(recalculations,4);assert.equal(paints,5);
   sharedChange({...sharedControl.value,heatmapColor:'gray',heatmapOpacity:.7,heatmap:false});
   assert.equal(recalculations,4,'color, opacity and visibility never recalculate');assert.equal(saves,4);
   assert.equal(overlayControls.value.heatmapColor,'gray');assert.equal(overlayControls.value.heatmapOpacity,.7);assert.equal(state.review.routing.useHeatmap,true);
+  assert.equal(overlayControls.value.heatmap,true);
   overlayControls.set({...overlayControls.value,heatmapView:'processed'});f.routingOverlayChanged(overlayControls.value);
   assert.equal(sharedControl.value.heatmapView,'processed','Map layers updates the routing control');assert.equal(recalculations,5);
   $('routing-heatmap-integration').onchange({target:{checked:true}});
@@ -580,7 +583,7 @@ test('successful study deletion removes only its browser work and cached assets,
   const deletedStudyIds=new Set(),cache=new Map([['removed@one',{shade:'blob:one'}],['removed@two',{shade:'blob:two'}],['kept@one',{shade:'blob:keep'}]]);
   const values=new Map([['qtopo-study-context:removed','old'],['qtopo-study-context:kept','keep'],['qtopo-review-last-case','removed'],['routing-preferences','keep']]);
   const localStorage={getItem:key=>values.get(key),removeItem:key=>values.delete(key)},revoked=[],stopped=[];let saved=0;
-  const {removeStudyFromBrowser,applyStudyDeletions}=functions(['forgetStudy','applyStudyDeletions','removeStudyFromBrowser'],{state,cache,deletedStudyIds,localStorage,
+  const {removeStudyFromBrowser,applyStudyDeletions}=functions(['forgetStudy','applyStudyDeletions','removeStudyFromBrowser'],{state,cache,deletedStudyIds,demoCopies:new Map(),localStorage,
     URL:{revokeObjectURL:url=>revoked.push(url)},draftReturnId:'removed',draftReturnReady:true,abort:{abort:()=>stopped.push('load')},coverage:{deactivate:()=>stopped.push('coverage')},attempts:{reset:()=>stopped.push('route')},recordedScores:{reset:()=>stopped.push('recorded-score')},waypointReorder:{cancel(){}},studyContextView:{clear(){}},
     processedHeatmap:{update:(_settings,context)=>{assert.deepEqual(context,{});stopped.push('processed');}},overlayControls:{value:{}},
     profileMarkers:[{remove:()=>stopped.push('profile')}],$:()=>({}),renderCaseOptions(){},save(){saved++;}});
@@ -688,7 +691,7 @@ test('Study DEM hillshade falls back during preparation and returns to the saved
 test('road heat exclusion uses routing roads in both views and never reveals the unmasked underlay',async()=>{
   const {heatmapInputKey}=await import('../public/heatmap-options.mjs');
   const {basemapDisplayOverlays}=await import('../public/preview.mjs');
-  const routing={useHeatmap:true,useTrails:false,heatmapExcludeRoads:true,heatmapRoadBufferMetres:30};
+  const routing={useHeatmap:true,useTrails:false,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'run',heatmapProcessing:'original',heatmapExcludeRoads:true,heatmapRoadBufferMetres:30};
   const roads={type:'FeatureCollection',features:[]},heat={data:new Uint8Array(1)};
   const overlayControls={value:{heatmap:true,heatmapSource:'global',heatmapActivity:'run',heatmapView:'original',heatmapColor:'hot',heatmapOpacity:1}};
   const state={ready:true,c:makeCase(),review:{routing},data:{trailsStatus:'ready',trailsKey:routeInputHelpers.routingTrailRequest(routing).key,trails:roads,
@@ -698,11 +701,11 @@ test('road heat exclusion uses routing roads in both views and never reveals the
     map:{getStyle:()=>({}),getLayer:()=>null},overlayCatalog:null,routingBasemapProvider:()=>({id:'auto'}),notice:message=>assert.fail(message),
     processedHeatmap:{update:(value,options)=>displays.push({value,options})},overlays:{update:async value=>overlays.push(value)}});
   for(const view of ['original','processed']) {
-    overlayControls.value.heatmapView=view;await applyMapOverlays();
+    overlayControls.value.heatmapView=view;routing.heatmapProcessing=view;await applyMapOverlays();
     assert.equal(displays.at(-1).options.heat,heat);assert.equal(displays.at(-1).options.roadFilter.roads,roads);
     assert.equal(displays.at(-1).options.roadFilter.bufferMetres,30);assert.equal(overlays.at(-1).heatmap,false);
   }
-  state.data.trailsStatus='loading';overlayControls.value.heatmapView='original';await applyMapOverlays();
+  state.data.trailsStatus='loading';overlayControls.value.heatmapView='original';routing.heatmapProcessing='original';await applyMapOverlays();
   assert.equal(displays.at(-1).options.roadFilter.roads,null);assert.equal(overlays.at(-1).heatmap,false,'pending roads cannot flash unfiltered heat');
   state.data.trailsStatus='ready';state.data.trailsKey='obsolete';await applyMapOverlays();
   assert.equal(displays.at(-1).options.roadFilter.roads,null,'roads from another input cannot mask the current heat');
@@ -863,7 +866,7 @@ test('Map layers shares Strava inputs with routing while display-only edits do n
   const {copernicusInputSettings,satelliteRoutingEnabled}=await import('../public/routing-input.mjs');
   const state={ready:true,review:{routing:routingSettings({...routingSettings(),useHeatmap:true})}};
   let saves=0,searches=0,draws=0;
-  const {routingOverlayChanged}=functions(['routingOverlayChanged'],{state,heatmapInputKey,heatmapProcessingForSource,routingSettings,copernicusInputSettings,satelliteRoutingEnabled,
+  const {routingOverlayChanged}=functions(['routingOverlayChanged','comparisonModel'],{state,heatmapInputKey,heatmapProcessingForSource,routingSettings,copernicusInputSettings,satelliteRoutingEnabled,
     environmentSelectionKey:JSON.stringify(copernicusInputSettings({})),localStorage:{setItem(){}},save(){saves++;},renderWeightControls(){},renderRoutingEnvironmentStatus(){},
     applyMapOverlays(){draws++;},updateAttempts(){searches++;},renderAttempts(){}});
   const display={heatmap:false,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapOpacity:.4,heatmapView:'processed'};
@@ -893,11 +896,11 @@ test('Map layers shares Strava inputs with routing while display-only edits do n
 test('reenabling a routing consideration shows its evidence again without changing its saved weight',async()=>{
   const {excludeUnavailableConsiderations}=await import('../tools/route-review/routing-considerations.mjs');
   const {routingSettings}=await import('../tools/route-review/routing-config.mjs');
-  const {routingOverlaySettings}=await import('../tools/route-review/routing-mode.mjs');
+  const {routingOverlaySettings,visibleRoutingHeatmap}=await import('../tools/route-review/routing-mode.mjs');
   const state={review:{routing:routingSettings({...routingSettings(),useTrails:false})}},evidenceDisplay={satelliteWater:false,vegetation:false,trails:false};
   const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{});return controls.get(id);};
   const overlayControls={value:{heatmap:false},set(value){this.value=value;}};
-  const {applyRoutingSettings}=functions(['applyRoutingSettings','showRoutingHeatmap'],{state,evidenceDisplay,$,routingSettings,routingOverlaySettings,overlayControls,
+  const {applyRoutingSettings}=functions(['applyRoutingSettings','showRoutingHeatmap'],{state,evidenceDisplay,$,routingSettings,routingOverlaySettings,visibleRoutingHeatmap,overlayControls,
     excludeUnavailableConsiderations,routingConsiderationAvailability:()=>({}),
     localStorage:{setItem(){}},document:{addEventListener(){}},save(){},renderWeightControls(){},renderAttempts(){},updateAttempts(){},applyMapOverlays(){}});
   applyRoutingSettings({...state.review.routing,useCopernicusWater:true,useVegetation:true,useTrails:true});
@@ -974,12 +977,15 @@ test('navigation bypasses study fitting while explicit study selection still fit
   assert.doesNotMatch(draft,/set(?:Min|Max)Zoom\(/,'starting a draft must not clamp the inherited camera');
 });
 
-test('the master eye changes only heatmap visibility and restores existing sources',()=>{
+test('the master eye cannot hide heat an active route uses and still restores display-only heat',()=>{
   const layers=new Map([['strava-heatmap',{visibility:'visible'}],['strava-processed',{visibility:'visible'}]]),evidenceDisplay={all:false},changes=[];
   const map={getLayer:id=>layers.get(id),getLayoutProperty:(id,key)=>layers.get(id)[key],setLayoutProperty(id,key,value){changes.push(id);layers.get(id)[key]=value;}};
-  const {syncRoutingOverlayVisibility}=functions(['syncRoutingOverlayVisibility'],{map,evidenceDisplay});
+  const state={applicationMode:'routing',review:{routing:{useHeatmap:false}}};
+  const {syncRoutingOverlayVisibility}=functions(['syncRoutingOverlayVisibility'],{map,state,evidenceDisplay});
   syncRoutingOverlayVisibility();assert.ok([...layers.values()].every(l=>l.visibility==='none'));
   syncRoutingOverlayVisibility();assert.equal(changes.length,2,'unchanged visibility cannot restart rendering');
+  state.review.routing.useHeatmap=true;syncRoutingOverlayVisibility();assert.ok([...layers.values()].every(l=>l.visibility==='visible'));
+  state.review.routing.useHeatmap=false;syncRoutingOverlayVisibility();assert.ok([...layers.values()].every(l=>l.visibility==='none'));
   evidenceDisplay.all=true;syncRoutingOverlayVisibility();assert.ok([...layers.values()].every(l=>l.visibility==='visible'));
 });
 
