@@ -54,61 +54,71 @@ const passwordPanel=document.querySelector('#change-password');
 const passwordForm=passwordPanel.querySelector('form');
 const signup=document.querySelector('#signup'),verification=document.querySelector('#verify-registration');
 const invitePanel=document.querySelector('#invite'),signInPanel=document.querySelector('#sign-in');
+const forgotPanel=document.querySelector('#forgot-password'),resetPanel=document.querySelector('#reset-password');
 const fragment=new URLSearchParams(location.hash.slice(1));
-const invite=fragment.get('invite'),verify=fragment.get('verify');
-let verificationToken=verify&&/^[A-Za-z0-9_-]{43}$/.test(verify)?verify:null,registrationEnabled=false;
-if(fragment.has('invite')||fragment.has('verify'))history.replaceState(null,'',location.pathname+location.search);
-if(invite&&!verificationToken){
+const invite=fragment.get('invite'),verify=fragment.get('verify'),reset=fragment.get('reset');
+const linkToken=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{43}$/.test(value)?value:null;
+let verificationToken=linkToken(verify),resetToken=linkToken(reset),registrationEnabled=false,passwordResetEnabled=false;
+if(fragment.has('invite')||fragment.has('verify')||fragment.has('reset'))history.replaceState(null,'',location.pathname+location.search);
+if(invite&&!verificationToken&&!resetToken){
   invitePanel.open=true;
   invitePanel.querySelector('[name=token]').value=invite.slice(0,43);
 }
 const update=(username,admin=false)=>{
-  const verifying=!!verificationToken;
-  if(verifying){username=null;admin=false;}
+  const resetting=!!resetToken,verifying=!resetting&&!!verificationToken,recovering=resetting||verifying;
+  if(recovering){username=null;admin=false;}
   passwordForm.reset();
   passwordPanel.open=false;
   passwordForm.elements.accountUsername.value=username||'';
   signedIn.hidden=!username;guest.hidden=!!username;
-  signup.hidden=verifying||!registrationEnabled;
+  signup.hidden=recovering||!registrationEnabled;
   verification.hidden=!verifying;
-  signInPanel.hidden=invitePanel.hidden=verifying;
+  resetPanel.hidden=!resetting;
+  forgotPanel.hidden=!passwordResetEnabled;
+  signInPanel.hidden=invitePanel.hidden=recovering;
   showAccountAdmin(!!username && admin === true);
   void showStudyStorage(username);
   profileLibrary.setUser(username||null);
-  projectModule.showProjects(username,{guestClient:verifying?null:guestClient});
+  projectModule.showProjects(username,{guestClient:recovering?null:guestClient});
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
   if(!embedded)notifyProjectNavigation();
 };
-const signupForm=signup.querySelector('form');
-const signupEmail=signupForm.elements.email;
-const signupButton=signupForm.querySelector('button');
-const signupStatus=signupForm.querySelector('.signup-status');
-const signupRequests=new Map();
-let signupSending=false,signupTimer;
-const signupAddress=()=>signupEmail.value.trim().toLowerCase();
-function updateSignupCooldown(){
-  clearTimeout(signupTimer);
-  const now=Date.now();
-  for(const [address,request] of signupRequests)if(request.until<=now)signupRequests.delete(address);
-  const request=signupRequests.get(signupAddress());
-  signupButton.disabled=signupSending||!!request;
-  signupStatus.hidden=!request;
-  if(!request){signupStatus.textContent='';return;}
-  const remaining=request.until-now;
-  const minutes=Math.ceil(remaining/60000);
-  const text=request.message+' You can try again in '+(minutes===1?'one minute or less':minutes+' minutes')+'.';
-  if(signupStatus.textContent!==text)signupStatus.textContent=text;
-  signupTimer=setTimeout(updateSignupCooldown,(remaining-1)%60000+1);
+function mailRequestForm(panel){
+  const form=panel.querySelector('form'),email=form.elements.email,button=form.querySelector('button'),status=form.querySelector('.signup-status');
+  const requests=new Map();
+  let sending=false,timer;
+  const address=()=>email.value.trim().toLowerCase();
+  function update(){
+    clearTimeout(timer);
+    const now=Date.now();
+    for(const [key,request] of requests)if(request.until<=now)requests.delete(key);
+    const request=requests.get(address());
+    button.disabled=sending||!!request;status.hidden=!request;
+    if(!request){status.textContent='';return;}
+    const remaining=request.until-now,minutes=Math.ceil(remaining/60000);
+    const text=request.message+' You can try again in '+(minutes===1?'one minute or less':minutes+' minutes')+'.';
+    if(status.textContent!==text)status.textContent=text;
+    timer=setTimeout(update,(remaining-1)%60000+1);
+  }
+  email.addEventListener('input',update);
+  return {sending(value){sending=value;update();},sent(value,data){
+    const cooldown=Number(data.resendAfterSeconds)||300;
+    requests.set(value.toLowerCase(),{message:data.message,until:Date.now()+cooldown*1000});
+    message(address()===value.toLowerCase()?'':data.message);
+    update();
+  }};
 }
-signupEmail.addEventListener('input',updateSignupCooldown);
+const mailForms={'register':mailRequestForm(signup),'forgot-password':mailRequestForm(forgotPanel)};
 for(const form of document.querySelectorAll('[data-action]')){
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     const button=form.querySelector('button'),action=form.dataset.action,body=Object.fromEntries(new FormData(form));
     if(button.disabled)return;
-    if(action==='register'){
-      if(!window.confirm('Send a QTopo verification link to '+body.email.trim()+'?'))return;
-      signupSending=true;
+    const mail=mailForms[action];
+    if(mail){
+      const kind=action==='register'?'verification':'password reset';
+      if(!window.confirm('Send a QTopo '+kind+' link to '+body.email.trim()+'?'))return;
+      mail.sending(true);
       body.confirm=true;
     }
     button.disabled=true;
@@ -121,27 +131,26 @@ for(const form of document.querySelectorAll('[data-action]')){
         delete body.confirmPassword;
         delete body.accountUsername;
       }
-      if(action==='verify-registration'){
+      if(action==='verify-registration'||action==='reset-password'){
         if(body.password!==body.confirmPassword)throw new Error('Passwords do not match.');
         delete body.confirmPassword;
-        body.token=verificationToken;
+        body.token=action==='reset-password'?resetToken:verificationToken;
       }
       const res=await fetch('/api/account/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       const data=await res.json();
       if(!res.ok)throw new Error(data.error||'Could not complete the request.');
-      if(action==='register'){
-        const cooldown=Number(data.resendAfterSeconds)||300;
-        signupRequests.set(body.email.toLowerCase(),{message:data.message,until:Date.now()+cooldown*1000});
-        message(signupAddress()===body.email.toLowerCase()?'':data.message);
-      }else {
+      if(mail)mail.sent(body.email,data);
+      else {
         form.reset();
         if(action==='verify-registration')verificationToken=null;
+        if(action==='reset-password'){resetToken=null;verificationToken=null;}
         update(data.username,data.admin);
         if(action!=='password')notifyParent('session');
-        message(action==='password'?'Password changed. Other devices were signed out.':action==='verify-registration'?'Email verified. Your account is ready.':'Signed in.');
+        message(action==='password'?'Password changed. Other devices were signed out.':action==='verify-registration'?'Email verified. Your account is ready.':
+          action==='reset-password'?'Password reset. You can sign in to that account with the new password.':'Signed in.');
       }
     }catch(err){message(err.message||'Could not connect to QTopo.',true);}
-    finally{if(action==='register'){signupSending=false;updateSignupCooldown();}else button.disabled=false;}
+    finally{if(mail)mail.sending(false);else button.disabled=false;}
   });
 }
 document.querySelector('#sign-out').addEventListener('click',async event=>{
@@ -157,7 +166,9 @@ try{
   if(!res.ok||!data.enabled)message('Accounts are not enabled on this QTopo server.',true);
   else {
     registrationEnabled=data.registrationEnabled===true;
+    passwordResetEnabled=data.passwordResetEnabled===true;
     update(data.username,data.admin);
-    message(fragment.has('verify')&&!verificationToken?'This verification link is invalid. Request a new link below.':'',fragment.has('verify')&&!verificationToken);
+    const invalid=fragment.has('reset')&&!resetToken?'reset':fragment.has('verify')&&!verificationToken?'verification':'';
+    message(invalid?'This '+invalid+' link is invalid. Request a new link below.':'',!!invalid);
   }
 }catch{message('Account service unavailable.',true);}

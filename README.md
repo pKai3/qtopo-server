@@ -614,6 +614,15 @@ still be created via owner-issued invitations.
 ACCOUNT_NOTIFICATION_EMAIL is optional and is only used to send owner
 notifications for the legacy signup-request flow.
 
+The same SMTP relay enables **Account → Sign in → Forgot password?** for
+active accounts with a verified email address. The reset link expires after
+an hour and works only once. Opening an email link doesn't change a password.
+Submitting a new password signs the recovered account out everywhere and
+leaves its saved data untouched. Manual invites and owner accounts without a
+verified email address still use administrator or owner-CLI recovery. Email
+addresses entered on the old signup-request form or in the server's notification
+settings do not verify ownership of any account.
+
 Signed-in users can open **Saved** on the map to place named waypoints, edit
 their notes, and show them as pins. In Routing, saved pins can be copied into
 the selected section as independent required stops; edits do not propagate back

@@ -124,6 +124,23 @@
 <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
 <button>Sign in</button>
 </form>
+<details id="forgot-password" hidden><summary>Forgot password?</summary>
+<p>Use the verified email address on your account. If your account does not have one, ask the site administrator for help.</p>
+<form data-action="forgot-password">
+<label>Email<input name="email" type="email" autocomplete="email" required maxlength="200"></label>
+<button>Send reset link</button>
+<p class="signup-privacy signup-status" role="status" hidden></p>
+</form>
+</details>
+</section>
+<section class="panel" id="reset-password" hidden><h2>Reset your password</h2>
+<p>Choose a new password. This signs the recovered account out on all devices.</p>
+<form data-action="reset-password">
+<label>New password <small>12–128 characters</small><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+<label>Confirm new password<input name="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+<button>Reset password</button>
+</form>
+<p><a href="/account/">Back to Account or request a new link</a></p>
 </section>
 <section class="panel" id="signup" hidden><h2>Create an account</h2><p>Save your routes, waypoints and studies. We’ll email you a link so you can verify your address and choose a username and password.</p>
 <form data-action="register">
