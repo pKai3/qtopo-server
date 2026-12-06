@@ -165,7 +165,7 @@ const studyEditor=createStudyEditor({onReady:openPreparedStudy,
   confirmRefresh:message=>askStudyAction({title:'Refresh basemap tiles?',message,action:'Refresh tiles'}),
   onCoverageJobs:jobs=>{renderDisplayProgress(jobs);return coverage.observe(jobs);},onCoverageReady:job=>coverage.refresh(job),onLibraryChange:refreshLibrary,onDelete:removeStudyFromBrowser,onEditArea:editStudyArea,
   onDraftStart:beginStudyDraft,onPreparation:renderStudyPreparation,onDraftEnd:endStudyDraft,
-  onDraftChange:(points,options)=>studyMap?.update(points,options),
+  onDraftChange:(points,options)=>studyMap?.update(points,options),onTerrainCoverage:data=>studyMap?.coverage(data),
 });
 function syncApplicationLayers() {
   studyCacheTracker?.sync();
@@ -176,7 +176,7 @@ function syncApplicationLayers() {
   for(const id of map.getLayersOrder()) {
     const layer=map.getLayer(id);
     if(!layer)continue;
-    const drafting=['study-draft','study-bounds','study-downloads'].includes(layer.source);
+    const drafting=['study-draft','study-bounds','study-downloads','study-coverage'].includes(layer.source);
     const routing=routingModeSources.has(layer.source)||layer.id.startsWith('routing-evidence-');
     const terrain=['relief','contours','contour-labels'].includes(layer.id);
     if(!drafting&&!routing&&!terrain)continue;

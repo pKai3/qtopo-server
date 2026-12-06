@@ -544,6 +544,18 @@ private study inputs or provider data.
 In Routing, open the source study and choose **Export study**. On the other server, sign in and choose **New → Import study backup**, then confirm an existing or new destination project. After confirmation the map opens the imported study’s area and shows terrain preparation progress, then opens its route editor automatically. The file contains the editable routes, stops, alternatives, notes and routing settings, plus the source track with its segment gaps if present. It does not contain downloaded terrain, saved route results, or other studies. The destination prepares terrain under a new study ID. Legacy review files are not accepted. Routing profile JSONs can be loaded from **Saved routing profiles → Import profiles**.
 
 
+### Preview terrain coverage
+
+In **Terrain area & source**, choose an elevation dataset to draw the provider's
+published coverage inside the proposed area, before downloading a DEM. **Coverage
+layer** switches the preview independently of the selected acquisition dataset.
+Mapterhorn source footprints, Queensland and NSW survey coverage, and Canada's
+MRDEM and HRDEM can be inspected where applicable. MRDEM shows a coarse catalogue
+extent; the Canadian HRDEM preview is for **Validate**, not a switch to HRDEM for
+whole-study preparation. Footprints can overlap or have holes. The preview is not
+a guarantee about a specific output pixel, and an unavailable provider catalogue
+does not block preparation.
+
 ### Validate and refine a Mapterhorn route
 
 Prepare a study with **Mapterhorn**, then calculate a route. **Validate** downloads

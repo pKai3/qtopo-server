@@ -64,3 +64,12 @@ test('resolution comparison is available before choosing within the defined regi
     assert.deepEqual(byId.mapterhorn.links,[{name:'Coverage',url:'https://mapterhorn.com/coverage/'},{name:'Source attribution',url:'https://mapterhorn.com/attribution/'}]);
   }
 });
+
+test('coverage preview lets users compare providers without changing the study dataset',async()=>{
+  const {studyCoverageLayers,studyElevationPlan,coverageColor,coveragePaint}=await import('../tools/route-review/study-elevation.mjs');
+  const bounds=[-123.15,49.69,-123.1,49.71];
+  assert.deepEqual(studyCoverageLayers(bounds,'canada-mrdem-30').map(v=>v.id),['mapterhorn','canada-mrdem-30','canada-hrdem']);
+  assert.equal(studyElevationPlan(bounds,'auto',['canada-mrdem-30','mapterhorn']).id,'canada-mrdem-30');
+  assert.notEqual(coverageColor(.5),coverageColor(1));
+  assert.ok(coveragePaint().includes(coverageColor(.5)));
+});

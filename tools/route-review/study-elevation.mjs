@@ -22,6 +22,30 @@ export function mapterhornCoverageURL(bounds) {
   if(valid(bounds))url.searchParams.set('bbox',bounds.map(value=>value.toFixed(6)).join(','));
   return url.href;
 }
+export const COVERAGE_PALETTE=[0,'#8a8893',.5,'#2e9c40',1,'#058d7f',2,'#287bd3',5,'#7a56c3',10,'#d28a2e',30,'#a7a69a'];
+export function coverageColor(spacing){
+  if(!Number.isFinite(spacing)||spacing<=0)return COVERAGE_PALETTE[1];
+  for(let i=2;i<COVERAGE_PALETTE.length;i+=2)if(spacing<=COVERAGE_PALETTE[i])return COVERAGE_PALETTE[i+1];
+  return COVERAGE_PALETTE.at(-1);
+}
+export function coveragePaint(){
+  const expr=['step',['coalesce',['get','spacing'],0],COVERAGE_PALETTE[1]];
+  for(let i=2;i<COVERAGE_PALETTE.length;i+=2)expr.push(COVERAGE_PALETTE[i-2]+.00001,COVERAGE_PALETTE[i+1]);
+  return expr;
+}
+const coverageLayers={
+  mapterhorn:{label:'Mapterhorn',bounds:[-180,-85,180,85]},
+  qld:{label:'Queensland LiDAR',bounds:[130,-32,164,-8],url:'https://spatial.information.qld.gov.au/arcgis/home/item.html?id=8863f9b61f44461ab03f064b2006f5a7'},
+  nsw:{label:'NSW 5 m DEM',bounds:[140,-38,155,-27],url:'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_5M_Elevation/ImageServer'},
+  'canada-mrdem-30':{label:'Canada MRDEM30',bounds:[-142,41,-52,84],url:'https://open.canada.ca/data/en/dataset/18752265-bda3-498c-a4ba-9dfe68cb98da'},
+  'canada-hrdem':{label:'Canada HRDEM · Validate',bounds:[-142,41,-52,84],url:'https://open.canada.ca/data/en/dataset/957782bf-847c-4644-a757-e383c0057995'},
+};
+export function studyCoverageLayers(bounds,provider){
+  if(!bounds||!provider)return [];
+  return Object.entries(coverageLayers).filter(([id,layer])=>id===provider||bounds[0]<layer.bounds[2]&&bounds[2]>layer.bounds[0]&&bounds[1]<layer.bounds[3]&&bounds[3]>layer.bounds[1])
+    .map(([id,layer])=>({id,...layer}));
+}
+
 export function mapterhornCoverageSummary({sources=[],finerPercent,grid}={}) {
   const format=(value,digits=1)=>value.toLocaleString(undefined,{maximumFractionDigits:digits});
   const percent=value=>value<=0?'0%':value<1?'<1%':value>=99.95?'100%':value>99?'>99%':format(value)+'%';

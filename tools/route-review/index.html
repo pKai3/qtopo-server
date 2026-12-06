@@ -73,6 +73,8 @@
           <label class="study-field">Elevation dataset<select id="study-dem-source" required disabled aria-describedby="study-dem-plan study-dem-links study-dem-grid" title="Automatic uses regional elevation where available, then Mapterhorn. Mapterhorn's underlying resolution varies by location."><option value="" disabled selected>Set route bounds first</option></select></label>
           <p id="study-dem-plan" class="fine" role="status">Set route bounds first.</p>
           <div id="study-mapterhorn-preview" class="fine" hidden>
+            <label class="study-field">Coverage layer<select id="study-coverage-layer"></select></label>
+            <label class="compact-check"><input id="study-coverage-visible" type="checkbox" checked>Show coverage on map</label>
             <a id="study-mapterhorn-coverage-link" target="_blank" rel="noopener noreferrer">Open coverage map ↗</a>
             <p id="study-mapterhorn-coverage-status" role="status"></p>
             <ul id="study-mapterhorn-coverage-sources" hidden></ul>

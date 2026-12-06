@@ -9,6 +9,7 @@ const {createCorridorChecks, MAX_BODY_BYTES: MAX_CORRIDOR_BODY} = require('./rou
 const {sanitizeDemoSnapshot}=require('../lib/demo-study');
 const {maxCells} = require('../tools/route-review/limits.json');
 const {createMapterhornCoverage}=require('../lib/mapterhorn-coverage');
+const {createRegionalDemCoverage}=require('../lib/regional-dem-coverage');
 
 const ROOT = path.resolve(__dirname, '..');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
@@ -35,6 +36,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   }
   const dataRoot = fs.realpathSync(dataDir);
   const mapterhornCoverage=createMapterhornCoverage({fetchImpl:coverageFetch});
+  const regionalDemCoverage=createRegionalDemCoverage({fetchImpl:coverageFetch});
   let terrainCache, terrainStorage, terrainTiles, terrainFiles;
   function standaloneTerrain() {
     if (!terrainTiles) {
@@ -250,9 +252,13 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           return send(error.statusCode||500,{type:'error',error:error.statusCode?error.message:'Could not check route terrain.'});
         }finally{res.off('close',close);}
       }
+      if(url.pathname==='/api/terrain/regional-coverage'&&readOnly) {
+        try {return json(200,await regionalDemCoverage(url.searchParams.get('provider'),url.searchParams.get('bounds')));}
+        catch(error){return error instanceof RangeError?json(400,{error:error.message}):json(502,{error:'Regional coverage could not be checked. Try again or open the provider map.'});}
+      }
       if(url.pathname==='/api/terrain/mapterhorn-coverage'&&readOnly) {
         try {
-          return json(200,await mapterhornCoverage(url.searchParams.get('bounds')));
+          return json(200,await mapterhornCoverage(url.searchParams.get('bounds'),{includeGeometry:url.searchParams.get('map')==='1'}));
         }catch(error) {
           return error instanceof RangeError?json(400,{error:error.message}):
             json(502,{error:'Could not check Mapterhorn coverage. Open the coverage map or retry.'});
