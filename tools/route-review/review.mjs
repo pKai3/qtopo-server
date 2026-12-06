@@ -333,7 +333,7 @@ function removeStudyFromBrowser(id) {
   const selected=state.c?.id===id;
   state.manifest=applyStudyDeletions({...state.manifest,deletedCaseIds:[...(state.manifest.deletedCaseIds||[]),id]});
   if(selected&&state.applicationMode==='routing'&&!studyEditor.previewing){
-    // Show the cleared study immediately, retaining the already visible basemap.
+    // Clear the study while retaining the already loaded basemap.
     showEmptyStudy({retainBasemap:true,alreadyCleared:true});
   }else renderCaseOptions();
   saveDeletedReviewWhenIdle();
@@ -441,7 +441,12 @@ function showEmptyStudy({initialMap,retainBasemap=false,alreadyCleared=false}={}
   document.body.classList.toggle('empty-study',state.emptyStudyShown);$('empty-studies').hidden=false;
   renderCaseOptions();renderEmptyStudyMessage();
   $('case-detail').textContent='';
-  if(retainBasemap){syncApplicationLayers();return;}
+  if(retainBasemap){
+    document.title='QTopo · Routing';
+    syncApplicationLayers();
+    syncStudyContours(map,false);
+    return;
+  }
   if(initialMap){readout(map.getCenter());if(initialMap.error)notice(initialMap.error,true);return;}
   const generation=state.generation,selection=overlayGeneration;
   map.setStyle(composeDraftStyle(null,map.getStyle()),{diff:true});notice('');

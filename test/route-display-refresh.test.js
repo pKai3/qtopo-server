@@ -610,18 +610,28 @@ test('deleting the selected study chooses a remaining case or empty view while a
   assert.deepEqual(selected,['kept','other'],'a successful deletion can still fall back from its local manifest if the refresh fails');
 });
 
-test('empty routing view keeps the loaded basemap across deletion and library reconciliation',async()=>{
+test('study deletion restores unclipped basemap contours without reloading the map',async()=>{
+  const {syncStudyContours}=await import('../tools/route-review/study-map.mjs');
+  const full='study-base-contours',outside=full+'-outside-study';
+  const layersById={
+    [full]:{id:full,metadata:{'qtopo:study-contour':true,'qtopo:base-visibility':'visible'}},
+    [outside]:{id:outside,metadata:{'qtopo:study-contour':true,'qtopo:base-visibility':'visible','qtopo:outside-contour':true}},
+  };
+  const visibility={[full]:'none',[outside]:'visible'};
   const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{});return controls.get(id);};
   const state={c:null,ready:false,applicationMode:'routing',manifest:{application:{qtopo:true},cases:[]},generation:4};
   let layers=0,options=0,manifestRefreshes=0;
   const {showEmptyStudy,refreshLibrary}=functions(['showEmptyStudy','refreshLibrary','renderEmptyStudyMessage'],{
     state,$,studyContextView:{clear:()=>assert.fail('already cleared')},renderStudyLoading(){},studyMap:{setOutside(){}},
     document:{body:{classList:{toggle(){}}}},visibleCases:()=>state.manifest.cases,
-    renderCaseOptions(){options++;},syncApplicationLayers(){layers++;},refreshManifest:async()=>{manifestRefreshes++;},
-    map:{getStyle:()=>assert.fail('Do not serialize the live map style'),setStyle:()=>assert.fail('Do not replace the live basemap')},
+    renderCaseOptions(){options++;},syncApplicationLayers(){layers++;},refreshManifest:async()=>{manifestRefreshes++;},syncStudyContours,
+    map:{getStyle:()=>assert.fail('Do not serialize the live map style'),setStyle:()=>assert.fail('Do not replace the live basemap'),
+      getLayersOrder:()=>Object.keys(layersById),getLayer:id=>layersById[id],
+      getLayoutProperty:id=>visibility[id],setLayoutProperty:(id,key,value)=>{assert.equal(key,'visibility');visibility[id]=value;}},
   });
   showEmptyStudy({retainBasemap:true,alreadyCleared:true});
   assert.equal(state.generation,4);
+  assert.deepEqual(visibility,{[full]:'visible',[outside]:'none'});
   assert.equal(layers,1);assert.equal(options,1);
   assert.match($('empty-studies').textContent,/No studies/);
   state.manifest.cases=[{id:'remaining'}];
