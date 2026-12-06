@@ -596,6 +596,10 @@ available when you need to share an invite yourself.
 
 Only the owner sees the dashboard. To recover the owner account, use the same
 command with the existing owner username; ordinary invites cannot reset it.
+Once you are signed in as the administrator, open **Account → Recovery email**.
+Enter your current password and verify the link while signed in as the
+administrator. Only that verified address can reset the owner password;
+the SMTP sender or owner notification address never configures recovery.
 
 On Unraid, run the CLI with the same UID/GID as the running app
 (docker exec --user UID:GID CONTAINER ...). Copy invitation links privately.

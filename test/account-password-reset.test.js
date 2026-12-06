@@ -98,11 +98,12 @@ test('per-address and global reset request limits persist across restart and exp
   }finally{store.close();}
 });
 
-async function fixture(t,{mailer}={}){
+async function fixture(t,{mailer,includeOwner=false}={}){
   const dataDir=directory(t),origin='http://127.0.0.1:8797',seed=createAccounts(dataDir);
   const sessions=await Promise.all([
     verified(seed),verified(seed,'other@example.test','another'),verified(seed,'third@example.test','third'),
   ]);
+  if(includeOwner)sessions.push(await seed.accept(seed.ownerInvite('admin'),original));
   seed.close();
   const http=createAccountHttp({publicUrl:origin,dataDir},{mailer}),app=express();
   app.use('/api/account',http.router);
@@ -168,4 +169,34 @@ test('SMTP reset email sends only to the verified recipient with the configured 
   assert.doesNotMatch(captured[0].text,/not-qtopo|admin@example/);
   await assert.rejects(mailer.sendPasswordReset({email:addr,token:'bad-token'}),/Could not send QTopo password reset email/);
   assert.equal(captured.length,1);
+});
+
+
+test('administrator verifies an address using their password and session, then can reset by email',async t=>{
+  const email='owner-recovery@example.test',sent=[],reset=[];
+  const {request,sessions}=await fixture(t,{includeOwner:true,mailer:{
+    async sendOwnerVerification(link){sent.push(link);},
+    async sendPasswordReset(link){reset.push(link);},
+  }});
+  const admin=sessions.at(-1),member=sessions[0],body={email,currentPassword:original,confirm:true};
+  assert.equal((await request('owner-recovery-email',body,{session:member})).status,403);
+  assert.equal((await request('owner-recovery-email',body,{session:admin,source:'https://other.test'})).status,403);
+  assert.equal((await request('owner-recovery-email',{...body,currentPassword:replacement},{session:admin})).status,403);
+  assert.equal((await request('owner-recovery-email',{...body,email:addr},{session:admin})).status,409);
+  assert.equal((await request('owner-recovery-email',body,{session:admin})).status,202);
+  assert.deepEqual(await request('owner-recovery-email',null,{session:admin}).then(r=>r.json()),{email:null,enabled:true});
+  assert.equal((await request('owner-recovery-email',body,{session:admin})).status,429);
+  assert.equal(sent.length,1);assert.equal(sent[0].email,email);
+  assert.equal((await request('owner-recovery-verify?token='+sent[0].token)).status,405);
+  const proof={token:sent[0].token};
+  assert.equal((await request('owner-recovery-verify',proof,{session:member})).status,403);
+  assert.equal((await request('owner-recovery-verify',proof,{session:admin})).status,200);
+  assert.equal((await request('owner-recovery-verify',proof,{session:admin})).status,400);
+  assert.deepEqual(await request('owner-recovery-email',null,{session:admin}).then(r=>r.json()),{email,enabled:true});
+  assert.equal((await request('forgot-password',{email,confirm:true})).status,202);
+  assert.equal(reset.length,1);assert.equal(reset[0].email,email);
+  assert.equal((await request('reset-password',{token:reset[0].token,password:replacement})).status,200);
+  assert.equal((await request('session',null,{session:admin}).then(r=>r.json())).username,null);
+  const login=await request('login',{username:'admin',password:replacement});
+  assert.deepEqual(await login.json(),{username:'admin',admin:true});
 });

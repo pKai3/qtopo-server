@@ -37,6 +37,20 @@
 <p id="account-routing-profile-status" role="status"></p>
 <ul class="account-list" id="account-routing-profile-list"></ul>
 </details>
+<details class="panel" id="owner-recovery-email" hidden>
+<summary>Recovery email</summary>
+<p id="owner-recovery-status" role="status"></p>
+<form data-action="owner-recovery-email">
+<label>Recovery email address<input name="email" type="email" autocomplete="email" maxlength="200" required></label>
+<label>Current admin password<input name="currentPassword" type="password" autocomplete="current-password" maxlength="128" required></label>
+<button>Send verification link</button><p class="signup-privacy signup-status" role="status" hidden></p>
+</form>
+<form data-action="owner-recovery-verify" hidden>
+<p>Confirm the recovery email from the link you opened. It will be used to reset the administrator’s password.</p>
+<button>Confirm recovery email</button>
+<button type="button" class="secondary" id="owner-recovery-cancel">Request a different link</button>
+</form>
+</details>
 <details class="panel" id="change-password"><summary>Change password</summary>
 <form data-action="password">
 <input name="accountUsername" type="text" autocomplete="username" hidden>
