@@ -52,6 +52,7 @@ import {attachMapShell,COMPACT_MAP_QUERY} from './map-shell.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
 import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
+import {createStartupMapLocation} from './startup-map-location.mjs';
 import {attachMapCoordinates,setCoordinateReadout} from '../map-coordinates.mjs';
 import {createSatelliteCursor} from '../satellite-environment.mjs';
 import {attachMapTerrain} from '../map-terrain.mjs';
@@ -2355,6 +2356,7 @@ function preferredRoutingStudyId() {
 
 async function start() {
   const initialParams=new URLSearchParams(location.search);
+  const startupLocation=createStartupMapLocation();
   state.applicationMode=location.pathname==='/'&&document.body.dataset.sharedMap==='true'?'map':'routing';
   state.mapView=initialParams.get('mode')==='raster'?'raster':'vector';
   state.newStudyFromMap=initialParams.get('new')==='1';
@@ -2484,7 +2486,15 @@ async function start() {
   map.on('remove',()=>studyCacheTracker.dispose());
   backroads=attachBackroadStatus(map,{container:$('backroad-status'),Popup:maplibregl.Popup,enabled:overlayCatalog?.backroadStatus?.enabled,beforeLayer:()=>['boundary','study-draft'].find(id=>map.getLayer(id))});
   const mapReady=new Promise(resolve=>map.once('load',resolve));
-  applicationNavigation=attachMapNavigation(map,{onNavigate:({mode,newStudy})=>setApplicationMode(mode,{newStudy}),onError:error=>notice(error.message,true)});
+  applicationNavigation=attachMapNavigation(map,{mayWriteCamera:startupLocation.mayWriteCamera,onNavigate:({mode,newStudy})=>{
+    if(mode!=='map')startupLocation.cancel();
+    return setApplicationMode(mode,{newStudy});
+  },onError:error=>notice(error.message,true)});
+  if(state.applicationMode==='map'){
+    startupLocation.attach(map,{isBrowsing:()=>state.applicationMode==='map'&&location.pathname==='/'});
+    $('routing-map-source').addEventListener('change',startupLocation.cameraInput);
+    map.once('remove',()=>$('routing-map-source').removeEventListener('change',startupLocation.cameraInput));
+  }
   attachRegionalTileRefresh(map);
   pendingRouteAnimation=createPendingRouteAnimation({map,isVisible:()=>state.applicationMode!=='map'&&state.ready&&!studyEditor.previewing&&$('show-attempts').checked&&(layerOpacities['show-attempts']?.value??1)>0});
   let heatmapNotice='';
@@ -2535,6 +2545,7 @@ async function start() {
     onGeometry:renderLoadingProfile,
   });
   attachMapSearch({map,Marker:maplibregl.Marker,lookup:createPlaceSearch({countryCode:null}),onChoose:result=>{
+    startupLocation.cameraInput();
     studyEditor.chooseSearch(result);
     // Drafts expose an explicit “Add search result” action in the editor.
     if(!studyEditor.active)routingLayout.beginMapInteraction();

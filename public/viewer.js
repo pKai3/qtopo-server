@@ -12,6 +12,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
 import { createSatelliteCursor } from './satellite-environment.mjs';
 import { updateNavigation } from './navigation.mjs';
 import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
+import {createStartupMapLocation} from './startup-map-location.mjs';
 import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
 import {copyIcon} from './copy-icon.mjs';
 import {attachMapShell} from './map-shell.mjs';
@@ -26,6 +27,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
   attachMapToolbar($('map-toolbar'));
   const shell=attachMapShell({panel:'#map-panel',toggle:'#map-panel-toggle',fullscreen:'#map-fullscreen-toggle',storageKey:'qtopo-viewer-panel',onResize:()=>activeMap?.resize()});
   const params = new URLSearchParams(location.search);
+  const startupLocation=createStartupMapLocation();
   for(const [id,label]of [['copy-basemap-menu','Copy basemap URL'],['copy-live-url','Copy live hillshade URL']])copyIcon($(id),label);
   const groups = {
     Contours: /contour/i, Roads: /road|busway/i, Trails: /trail|path|aggregatedway/i,
@@ -84,7 +86,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     }
     // Resolve the actual camera after MapLibre restores the shared URL hash.
     // Start empty so automatic vector mode never briefly requests PNG tiles.
-    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, ...navigationCamera(), hash: true, maxZoom:24,minZoom:0, attributionControl:false,
+    const map = new maplibregl.Map({ container: 'map', style: { version: 8, sources: {}, layers: [] }, center: provider.center, zoom: provider.zoom, ...navigationCamera(), hash: !startupLocation.enabled, maxZoom:24,minZoom:0, attributionControl:false,
       transformRequest(url,type) {
         if(type!=='Tile')return {url};
         const regional=regionalTileURL(url,map.getZoom());
@@ -109,7 +111,8 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     map.addControl(createGlobeControl(),'bottom-right');
     const backroads=attachBackroadStatus(map,{container:$('backroad-status'),Popup:maplibregl.Popup,enabled:catalog.backroadStatus?.enabled});
     map.on('click',event=>backroads.click(event));
-    attachMapNavigation(map);
+    attachMapNavigation(map,{writeMapAddress:startupLocation.enabled,mayWriteCamera:startupLocation.mayWriteCamera});
+    startupLocation.attach(map);
     map.on('remove',()=>satelliteWatcher?.stop());
     attachRegionalTileRefresh(map);
     let heatmapNotice='';
@@ -131,7 +134,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
     map.addControl(collapsedAttributionControl(maplibregl.AttributionControl), 'bottom-left');
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');
-    attachMapSearch({ map, Marker: maplibregl.Marker,lookup:createPlaceSearch({countryCode:null}),onChoose:()=>{if(shell.isPhone)shell.close();} });
+    attachMapSearch({ map, Marker: maplibregl.Marker,lookup:createPlaceSearch({countryCode:null}),onChoose:()=>{startupLocation.cameraInput();if(shell.isPhone)shell.close();} });
     const visibility = Object.fromEntries(Object.keys(groups).map(k => [k, true]));
     for (const name of Object.keys(groups)) {
       const label = document.createElement('label'); label.className = 'check';
@@ -168,9 +171,10 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       $('layers').disabled = raster || profile.overlay;
       $('layers').style.opacity = raster || profile.overlay ? '0.45' : '1';
       $('status').textContent = ''; $('status').className = '';
-      overlaysToParams(params,overlayControls.value);
-      params.set('profile', profile.id); params.set('provider', provider.id); params.set('mode', $('mode').value);
-      history.replaceState(null, '', '/?' + params.toString() + location.hash);
+      const currentParams=new URLSearchParams(location.search);
+      overlaysToParams(currentParams,overlayControls.value);
+      currentParams.set('profile', profile.id); currentParams.set('provider', provider.id); currentParams.set('mode', $('mode').value);
+      history.replaceState(history.state, '', '/?' + currentParams.toString() + location.hash);
     }
     async function showRegions() {
       if (!selection || !map.isStyleLoaded()) return;
@@ -232,6 +236,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       if(provider.id==='auto')void switchStyle();else void applyOverlays();
     });
     $('provider').addEventListener('change', () => {
+      startupLocation.cameraInput();
       provider = catalog.providers.find(p => p.id === $('provider').value);
       applyBasemapRegionView(map,provider,{recenter:true});void switchStyle();
     });
