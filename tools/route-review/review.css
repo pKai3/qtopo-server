@@ -423,7 +423,10 @@ button.routing-layer-guide-info:hover { background:#e4eddf; }
 .route-recenter-control.maplibregl-ctrl-group button{display:grid;place-items:center;color:#285b45}
 .creating-study .route-recenter-control,.preparing-study .route-recenter-control{display:none}
 
-.route-corridor-controls { margin-block: .45rem; }
-.route-corridor-controls .edit-actions { gap: .35rem; align-items: center; flex-wrap: wrap; }
-.route-corridor-controls label { display: inline-flex; gap: .3em; align-items: center; }
-.route-corridor-controls small:not(:empty) { display: block; margin-top: .35rem; }
+.route-status-actions,.route-corridor-actions { display:flex; align-items:center; justify-content:flex-end; gap:5px; flex-wrap:wrap; }
+.route-status-actions { margin-left:auto; }
+.route-corridor-controls:not([hidden]) { display:contents; }
+.route-corridor-actions label:not([hidden]) { display:inline-flex; }
+.route-status-actions :is(select,button) { height:42px; min-height:42px; box-sizing:border-box; padding:6px 9px; font-size:12px; white-space:nowrap; }
+#route-corridor-status { flex:1 0 100%; padding:5px 8px; border-radius:6px; background:#fffffff2; }
+#route-corridor-status:empty { display:none; }

@@ -286,19 +286,23 @@
     </aside>
     <div class="map-shell">
       <div class="route-hud" id="route-hud">
-      <div id="route-status" class="route-status" role="status" aria-live="polite" hidden><div class="route-status-copy sr-only"><span id="route-status-message"></span><small id="route-status-warning" hidden></small><div id="route-search-progress" hidden><progress id="route-search-bar" aria-label="Route search budget used" aria-describedby="route-search-detail"></progress><small id="route-search-detail"></small></div></div><button id="export-attempt" type="button" class="primary" disabled><span id="route-status-spinner" class="preparation-spinner" aria-hidden="true" hidden></span>Export route GPX</button><button id="route-status-retry" class="text-button" hidden>Retry</button></div>
-      <div id="route-corridor-controls" class="route-corridor-controls" hidden>
-        <div class="edit-actions">
-          <label title="Distance on each side of the preview route">Corridor <select id="route-corridor-width">
-            <option value="50">±50 m</option><option value="100" selected>±100 m</option><option value="150">±150 m</option>
-          </select></label>
-          <label id="route-corridor-source-control" hidden>Check with <select id="route-corridor-source">
-            <option value="auto" selected>Automatic</option><option value="direct">Direct Canadian LiDAR</option>
-          </select></label>
-          <button id="route-validate" type="button" title="Check this route against direct high-resolution elevation. Does not change the line.">Validate</button>
-          <button id="route-refine" type="button" hidden title="Find a better line around flagged slopes inside the checked corridor.">Refine</button>
-          <button id="route-refine-keep" type="button" hidden>Keep for comparison</button>
-          <button id="route-corridor-cancel" type="button" hidden>Cancel</button>
+      <div id="route-status" class="route-status" role="status" aria-live="polite" hidden><div class="route-status-copy sr-only"><span id="route-status-message"></span><small id="route-status-warning" hidden></small><div id="route-search-progress" hidden><progress id="route-search-bar" aria-label="Route search budget used" aria-describedby="route-search-detail"></progress><small id="route-search-detail"></small></div></div>
+        <div class="route-status-actions">
+          <div id="route-corridor-controls" class="route-corridor-controls" hidden>
+            <div class="route-corridor-actions">
+              <label title="Distance on each side of the preview route"><select id="route-corridor-width" aria-label="Corridor width">
+                <option value="50">±50 m</option><option value="100" selected>±100 m</option><option value="150">±150 m</option>
+              </select></label>
+              <label id="route-corridor-source-control" hidden><select id="route-corridor-source" aria-label="Terrain check source">
+                <option value="auto" selected>Automatic</option><option value="direct">Direct Canadian LiDAR</option>
+              </select></label>
+              <button id="route-validate" type="button" title="Check this route against direct high-resolution elevation. Does not change the line.">Validate</button>
+              <button id="route-refine" type="button" hidden title="Find a better line around flagged slopes inside the checked corridor.">Refine</button>
+              <button id="route-refine-keep" type="button" hidden>Keep for comparison</button>
+              <button id="route-corridor-cancel" type="button" hidden>Cancel</button>
+            </div>
+          </div>
+          <button id="export-attempt" type="button" class="primary" disabled><span id="route-status-spinner" class="preparation-spinner" aria-hidden="true" hidden></span>Export route GPX</button><button id="route-status-retry" class="text-button" hidden>Retry</button>
         </div>
         <small id="route-corridor-status" class="fine" role="status" aria-live="polite"></small>
       </div>
