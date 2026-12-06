@@ -9,6 +9,9 @@ test('DEM coverage viewport clips local feeds and splits dateline views',async()
   const qld={id:'qld',bounds:[130,-32,164,-8]};
   assert.deepEqual(coverageViewportWindows([120,-35,150,-20],qld),[[130,-32,150,-20]]);
   assert.deepEqual(coverageViewportWindows([-137,48,-123,59],qld),[]);
+  assert.deepEqual(coverageViewportWindows([151,-28,152,-27],qld,1.5),[[150.75,-28.25,152.25,-26.75]]);
+  assert.deepEqual(coverageViewportWindows([130,-32,131,-31],qld,1.5),[[130,-32,131.25,-30.75]]);
+  assert.deepEqual(coverageViewportWindows([178,-40,180,-38],global,1.5),[[177.5,-40.5,180,-37.5],[-180,-40.5,-179.5,-37.5]]);
   const fine={id:'hrdem',resolutionMetres:2},base={id:'glo30',resolutionMetres:30};
   assert.deepEqual(coverageLegendRows([{sources:[base,fine]},{sources:[fine]}]),[fine,base]);
 });
@@ -43,6 +46,9 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   assert.match(calls[0],/\/api\/terrain\/mapterhorn-coverage\?.*map=1/);
   assert.deepEqual(source.data.features,[feature]);assert.equal(legend.children[0].children[1],'Copernicus GLO-30');
   assert.deepEqual(layers,[['dem-coverage-browser-fill','places'],['dem-coverage-browser-outline','places']]);
+  assert.equal(new URL(calls[0],'http://localhost').searchParams.get('bounds'),'150.75,-28.25,152.25,-26.75');
+  viewport=[151.2,-28,152.2,-27];events.moveend();await settled();
+  assert.equal(calls.length,1,'a small pan stays inside the preloaded margin');
   viewport=[152,-28,153,-27];events.moveend();await settled();assert.equal(calls.length,2);
   suspended=true;mounted.sync();assert.equal(source.data.features.length,0);assert.equal(status.hidden,true);
   suspended=false;mounted.sync();

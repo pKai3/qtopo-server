@@ -5,14 +5,17 @@ const OVERLAY='dem-coverage-browser';
 const MAX_LATITUDE=85.051128;
 const VIEW_PROVIDERS=studyCoverageLayers([-180,-85,180,85],'mapterhorn');
 const MAX_CACHED_VIEWS=12;
+const REQUEST_VIEW_SCALE=1.5;
 const covers=(a,b)=>a[0]<=b[0]&&a[1]<=b[1]&&a[2]>=b[2]&&a[3]>=b[3];
 const empty=()=>({type:'FeatureCollection',features:[]});
 const roundOut=(value,fn)=>fn(value*1e5)/1e5;
 const intersects=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
 
-export function coverageViewportWindows(bounds,provider) {
-  const [w,s,e,n]=bounds;
-  if(!bounds.every(Number.isFinite)||w>=e||s>=n)return [];
+export function coverageViewportWindows(bounds,provider,scale=1) {
+  if(!bounds.every(Number.isFinite)||bounds[0]>=bounds[2]||bounds[1]>=bounds[3])return [];
+  const [westEdge,southEdge,eastEdge,northEdge]=bounds;
+  const dx=(eastEdge-westEdge)*(scale-1)/2,dy=(northEdge-southEdge)*(scale-1)/2;
+  const [w,s,e,n]=[westEdge-dx,southEdge-dy,eastEdge+dx,northEdge+dy];
   const south=Math.max(-MAX_LATITUDE,roundOut(s,Math.floor)),north=Math.min(MAX_LATITUDE,roundOut(n,Math.ceil));
   if(north<=south)return [];
   const width=e-w,west=((w+180)%360+360)%360-180;
@@ -93,7 +96,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     const overview=visibleWindows.some(b=>b[2]-b[0]>overviewSpan||b[3]-b[1]>overviewSpan);
     // Draw one cached, generalized regional layer instead of issuing many
     // detailed footprint requests for the visible tiles at statewide zooms.
-    const windows=overview?[provider.bounds]:visibleWindows;
+    const windows=overview?[provider.bounds]:visibleWindows.length?coverageViewportWindows(viewport,provider,REQUEST_VIEW_SCALE):[];
     sourceLink.href=next==='mapterhorn'?mapterhornCoverageURL(windows[0]):provider.url;
     const key=JSON.stringify([next,overview,windows]);
     if(!force&&key===lastKey)return;
@@ -106,7 +109,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       return;
     }
     const exact=cachedViews.get(key);
-    const {complete,fallback}=cachedCandidate(next,windows,overview);
+    const {complete,fallback}=cachedCandidate(next,overview?windows:visibleWindows,overview);
     const hit=exact?.expires>Date.now()?exact:complete;
     if(hit&&!force){
       cachedViews.delete(hit.key);cachedViews.set(hit.key,hit);
