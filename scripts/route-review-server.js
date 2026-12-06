@@ -5,6 +5,7 @@ const path = require('node:path');
 const { pipeline } = require('node:stream');
 const { createHash, randomBytes } = require('node:crypto');
 const {createStudyJobs,readStudyBody} = require('./route-study-jobs');
+const {sanitizeDemoSnapshot}=require('../lib/demo-study');
 const {maxCells} = require('../tools/route-review/limits.json');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -92,7 +93,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
       const base=fs.realpathSync(root),file=fs.realpathSync(path.join(base,c.id,name));
       if(!file.startsWith(base+path.sep)||!fs.statSync(file).isFile())throw new Error('Review assets must remain within their directory');
       if(strict) {
-        const proof=c.files?.[name];
+        const proof=name==='demo-study.json'?c.demoSnapshot:c.files?.[name];
         if(!proof||!Number.isSafeInteger(proof.bytes)||proof.bytes<1||fs.statSync(file).size!==proof.bytes
           ||!(/^[a-f0-9]{64}$/).test(proof.sha256)||checkedHash(file)!==proof.sha256)throw new Error('Prepared study asset checksum mismatch');
       }
@@ -123,6 +124,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           return Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) < 85.051129
             && p[0] >= c.bounds[0] && p[0] <= c.bounds[2] && p[1] >= c.bounds[1] && p[1] <= c.bounds[3];
         }))) throw new Error('Invalid endpoint case anchors or coverage bounds');
+    if(c.publicDemo)asset('demo-study.json');
     if(c.water!==undefined) {
       if(c.water?.file!=='water.geojson'||!c.files?.['water.geojson'])throw new Error('Invalid mapped water asset');
       const waterFile=asset('water.geojson');
@@ -219,6 +221,8 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           if(body?.caseId&&!mayRead(body.caseId))return json(404,{error:'Study not found'});
           if(requireStudyAccount&&url.pathname==='/api/studies'&&!identity?.username)
             return json(401,{error:'Sign in to prepare a saved study. You can browse the map without an account.'});
+          const target=match?.[1]||body?.caseId;
+          if(target&&manifest.cases.some(c=>c.id===target&&c.publicDemo))return json(403,{error:'Public demo studies are read-only. Save a private copy before editing terrain.'});
           if(requireStudyAccount&&url.pathname!=='/api/studies'&&!identity?.admin){
             const id=match?.[1]||body?.caseId;
             if(url.pathname==='/api/studies/cleanup'||(id&&!studies.ownerOf(id)))
@@ -314,13 +318,24 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   return {handle,canReadStudy,ownerOfStudy:id=>studies?.ownerOf(id)??null,
     demoStudies(){return manifest.cases.filter(c=>!studies?.ownerOf(c.id)).map(c=>{
       const directory=caseDirectories.get(c.id);
-      const names=['elevation.f32','hillshade.png','contours.mbtiles','contours.geojson','recorded.geojson','full-route.json','water.geojson','glaciers.geojson'];
+      const names=['elevation.f32','hillshade.png','contours.mbtiles','contours.geojson','recorded.geojson','full-route.json','water.geojson','glaciers.geojson','demo-study.json'];
       const preparedBytes=names.reduce((total,name)=>{
         const file=fs.lstatSync(path.join(directory,name),{throwIfNoEntry:false});
         return total+(file?.isFile()?file.size:0);
       },0);
-      return {id:c.id,title:c.title,preparedBytes};
+      return {id:c.id,title:c.title,preparedBytes,...(c.publicDemo?{publishedCopy:true}:{})};
     });},
+    copyStudyToDemo(id,owner,title,snapshot){
+      const c=manifest.cases.find(item=>item.id===id);
+      if(!studies||studies.ownerOf(id)!==owner||!c)throw Object.assign(new Error('Prepare this saved study’s terrain in Administration before copying it to demos.'),{statusCode:409});
+      const clean=sanitizeDemoSnapshot(snapshot,c,manifest.datasetId);
+      const demo=studies.copyPrepared(id,null,{demo:{title,snapshot:clean}});
+      return {id:demo.caseId,title:demo.title};
+    },
+    removeStudyDemo(id){
+      if(!manifest.cases.some(c=>c.id===id&&c.publicDemo===true))throw Object.assign(new Error('Published study demo not found.'),{statusCode:404});
+      return studies.remove({caseId:id});
+    },
     ownedStudies:username=>studies?.ownedStudies(username)??[],
     restoreStudySources:()=>studies?.restoreStudySources(),
     deleteOwnedStudy(id,username){return studies.ownerOf(id)===username?studies.remove({caseId:id}):Promise.reject(Object.assign(new Error('Saved study not found.'),{statusCode:404}));},

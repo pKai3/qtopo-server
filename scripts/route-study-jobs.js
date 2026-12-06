@@ -6,6 +6,7 @@ const runFile = require('node:util').promisify(execFile);
 const {checkedCoverage:checkedCanadianTileCoverage}=require('./canada-water-tiles');
 
 const MAX_REQUEST_BYTES = 25 * 1024 ** 2;
+const {makeDemoCase,demoRecording,proof}=require('../lib/demo-study');
 const ID = /^study-[a-f0-9-]{36}$/;
 const GiB = 1024 ** 3;
 const error = (message, statusCode=400) => Object.assign(new Error(message), {statusCode});
@@ -602,27 +603,46 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       set(job,{state:'queued',phase:'queued',message:'Waiting to download terrain',waterRequired:true,assetRevision:"study-"+randomUUID()});
       queue.push(job.id);setImmediate(drain);return summary(job);
     },
-    copyPrepared(id,owner) {
+    copyPrepared(id,owner,{demo=null}={}) {
       if(closed)throw error('Study preparation is stopping',503);
       const source=getCaseSnapshot(id);
       if(!source||deleted.has(id))throw error('Prepared study not found',404);
       const c=source.case;
-      if(!c.files?.['hillshade.png']||!c.files?.['contours.mbtiles'])throw error('Wait for this study’s hillshade and contours to finish before saving a private copy.',409);
+      if(!c.files?.['hillshade.png']||!c.files?.['contours.mbtiles'])throw error('Wait for this study’s hillshade and contours to finish before making a copy.',409);
       if([...jobs.values()].filter(j=>j.mode!=='coverage'&&!deletedCase(j)).length+baseCount()>=maxStudies)throw error('This viewer supports up to 50 studies',409);
       const copyId=`study-${randomUUID()}`,directory=jobDir(copyId),output=path.join(directory,'output');
-      const names=Object.keys(c.files).filter(n=>/^[a-z0-9._-]+$/.test(n));
-      const copyBytes=names.reduce((sum,n)=>sum+(c.files[n]?.bytes||0),0);guard(copyBytes);
-      const now=nextCreatedAt(),kind=c.kind||'recording',copy={...c,id:copyId,kind,assetRevision:copyId,userStudy:true};
-      const job={id:copyId,title:c.title,kind,owner,state:'ready',phase:'ready',message:'Terrain ready',createdAt:now,updatedAt:now};
+      const {publicDemo:_publicDemo,...sourceCase}=c;
+      const copy=demo?makeDemoCase(c,copyId,demo.title):{...sourceCase,id:copyId,kind:c.kind||'recording',assetRevision:copyId,userStudy:true};
+      const names=Object.keys(copy.files).filter(n=>/^[a-z0-9._-]+$/.test(n));
+      const sourceAsset=name=>{
+        const from=path.join(source.directory,name);
+        if(fs.realpathSync(from)!==from||!fs.statSync(from).isFile())throw error('Invalid prepared study asset',409);
+        return from;
+      };
+      const snapshot=demo&&JSON.stringify(demo.snapshot);
+      if(snapshot)copy.demoSnapshot=proof(snapshot);else delete copy.demoSnapshot;
+      const originalProof=c.files?.['full-route.json'];
+      let recording;
+      if(demo&&copy.kind==='recording'){
+        const from=sourceAsset('full-route.json');
+        if(!originalProof||fs.statSync(from).size!==originalProof.bytes||originalProof.bytes>32*1024**2)throw error('Invalid prepared recording',409);
+        const bytes=fs.readFileSync(from);
+        if(proof(bytes).sha256!==originalProof.sha256)throw error('Prepared recording failed verification',409);
+        recording=demoRecording(JSON.parse(bytes),demo.title,c.fullPointCount);
+        for(const [name,data] of Object.entries(recording))copy.files[name]=proof(data);
+        copy.recorded.sourceSha256=copy.files['full-route.json'].sha256;
+      }
+      const copyBytes=Object.values(copy.files).reduce((sum,file)=>sum+(file?.bytes||0),0)+(snapshot?Buffer.byteLength(snapshot):0);
+      guard(copyBytes);
+      const now=nextCreatedAt(),kind=copy.kind,title=copy.title;
+      const job={id:copyId,title,kind,owner,state:'ready',phase:'ready',message:'Terrain ready',createdAt:now,updatedAt:now};
       try{
         fs.mkdirSync(path.join(output,copyId),{recursive:true,mode:0o700});
-        for(const name of names){
-          const from=path.join(source.directory,name);
-          if(fs.realpathSync(from)!==from||!fs.statSync(from).isFile())throw error('Invalid prepared study asset',409);
-          fs.copyFileSync(from,path.join(output,copyId,name),fs.constants.COPYFILE_FICLONE|fs.constants.COPYFILE_EXCL);
-        }
+        for(const name of names)fs.copyFileSync(sourceAsset(name),path.join(output,copyId,name),fs.constants.COPYFILE_FICLONE|fs.constants.COPYFILE_EXCL);
+        for(const [name,data] of Object.entries(recording??{}))fs.writeFileSync(path.join(output,copyId,name),data,{flag:'wx',mode:0o600});
+        if(snapshot)fs.writeFileSync(path.join(output,copyId,'demo-study.json'),snapshot,{flag:'wx',mode:0o600});
         atomicJson(path.join(output,'case.json'),copy);
-        atomicJson(path.join(directory,'request.json'),{id:copyId,title:c.title,kind});
+        atomicJson(path.join(directory,'request.json'),{id:copyId,title,kind});
         atomicJson(path.join(directory,'status.json'),job);
         jobs.set(copyId,job);publish(job,{restoring:true});onStorageChanged();return summary(job);
       }catch(e){jobs.delete(copyId);fs.rmSync(directory,{recursive:true,force:true});throw e;}

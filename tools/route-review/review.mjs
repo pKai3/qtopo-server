@@ -93,7 +93,7 @@ const mapToolbar=attachMapToolbar($('map-toolbar'));
 routingLayout=attachRoutingLayout({shell:mapShell,panel:$('map-panel'),
   profile:$('elevation-panel'),profileToggle:$('elevation-panel-toggle'),media:matchMedia(COMPACT_MAP_QUERY),onResize:()=>map?.resize()});
 const coverage=createCoverageCoordinator({
-  prepare:request=>{if(state.c?.id===foreignStudyCaseId)throw new Error('This is a preview. Prepare terrain from Administration.');return studyEditor.prepareCoverage(request);},retry:id=>studyEditor.retryCoverage(id),
+  prepare:request=>{if(state.c?.publicDemo)throw new Error('Save a private copy before expanding this demo’s terrain.');if(state.c?.id===foreignStudyCaseId)throw new Error('This is a preview. Prepare terrain from Administration.');return studyEditor.prepareCoverage(request);},retry:id=>studyEditor.retryCoverage(id),
   onReady:job=>refreshManifest(job),
   onChange:()=>{if(state.ready){updateAttempts();renderAttemptGeometry();renderAttempts();}},
 });
@@ -270,7 +270,7 @@ function renderCaseOptions() {
     group.label=label;group.append(...studies.map(c=>option(c.id,c.title)));return group;
   })]:options()));
   draft.value='';$('draft-study-picker').hidden=!(groups?groups.length:cases.length);
-  picker.disabled=!cases.length;$('delete-study').disabled=!current||!!preparing||current===foreignStudyCaseId;$('edit-study-area').disabled=!current||!!preparing||current===foreignStudyCaseId;
+  picker.disabled=!cases.length;$('delete-study').disabled=!current||!!preparing||current===foreignStudyCaseId||!!state.c?.publicDemo;$('edit-study-area').disabled=!current||!!preparing||current===foreignStudyCaseId||!!state.c?.publicDemo;
 }
 async function switchStudy(id) {
   accountAutosave.flush();
@@ -289,6 +289,7 @@ async function switchStudy(id) {
   await selectCase(id);
 }
 async function editStudyArea(id=$('case-select').value) {
+  if(state.manifest.cases.some(c=>c.id===id&&c.publicDemo))return notice('Save a private copy before editing this demo’s terrain.',true);
   if(id===foreignStudyCaseId)return notice('This is a preview. Manage terrain from Administration.',true);
   if(studyEditor.active)return notice('Finish or cancel the current draft before editing another terrain area.',true);
   if(studyEditor.previewing)await studyEditor.close();
@@ -432,7 +433,7 @@ function save() {
   if(foreignStudyCaseId)return; // A preview never persists another account’s private snapshot locally.
   try {
     localStorage.setItem(storageKey, JSON.stringify(state.review));
-    if(!accountUser){$('save-state').textContent = 'Saved in this browser';$('save-state').classList.remove('error');}
+    if(!accountUser){$('save-state').textContent = state.c?.publicDemo?'Public demo · sign in to save your own copy':'Saved in this browser';$('save-state').classList.remove('error');}
   } catch {
     $('save-state').textContent = 'Save failed — export a backup';
     $('save-state').classList.add('error');
@@ -641,6 +642,7 @@ function addImportedComparison(parsed,snapshot){
 }
 async function prepareComparisonBounds(bounds,snapshot){
   if(!state.ready||state.c.id!==snapshot.id)throw new Error('The active study changed.');
+  if(state.c.publicDemo)throw new Error('Save a private copy before expanding this demo’s terrain.');
   if(state.c.id===foreignStudyCaseId)throw new Error('This is a preview. Prepare terrain from Administration.');
   const draft=studyAreaDraft(state.c,currentEntry().segments,state.data.recording);
   const requested=await studyEditor.prepareCoverage({...draft.request,bounds,demSource:state.c.demSource||draft.request.demSource||'auto'});
@@ -1318,6 +1320,17 @@ async function selectCase(id,{preserveCamera=false}={}) {
   await waitForStudyLoadingPaint();
   if(generation!==state.generation)return;
   const saved=accountStudies.get(id);
+  let demoView=null;
+  if(c.publicDemo&&!saved){
+    try{
+      const response=await fetch(reviewPath(`${caseAssetBase(c)}/demo-study.json`),{cache:'no-store',signal:abort.signal});
+      if(!response.ok)throw new Error('Could not load this public demo study. Try again.');
+      const snapshot=await response.json();
+      if(generation!==state.generation)return;
+      state.review=validateReview({...state.review,routing:snapshot.routing,cases:{...state.review.cases,[id]:snapshot.entry}},state.manifest);
+      demoView=snapshot.view;
+    }catch(error){if(error.name!=='AbortError'&&generation===state.generation)renderStudyLoading(error.message,true);return;}
+  }
   if(saved&&openedAccountStudy?.caseId!==id&&!accountAutosave.has(id)){
     try{
       const response=await fetch('/api/account/studies/'+encodeURIComponent(saved.id),{cache:'no-store',signal:abort.signal});
@@ -1345,8 +1358,8 @@ async function selectCase(id,{preserveCamera=false}={}) {
     if (generation !== state.generation) return;
     if(state.manifest.cases.find(item=>item.id===id)?.assetRevision!==c.assetRevision)return selectCase(id,{preserveCamera});
     state.c = c; state.data = data; state.selected=defaultSelection();
-    if(openedAccountStudy?.caseId===c.id&&openedAccountStudy.snapshot?.view?.selected){
-      const choice=openedAccountStudy.snapshot.view.selected;
+    const choice=demoView?.selected||(openedAccountStudy?.caseId===c.id&&openedAccountStudy.snapshot?.view?.selected);
+    if(choice){
       if(choice==='recorded'||currentEntry().routes.some(r=>r.id===choice)||currentEntry().segments.some(s=>'section:'+s.id===choice)
         ||currentEntry().comparison?.routes.some(r=>r.id===choice))state.selected=choice;
     }
@@ -1362,7 +1375,7 @@ async function selectCase(id,{preserveCamera=false}={}) {
     notice('');renderCaseDetails(c,data);
     const initial=currentStudySnapshot();if(initial)studyBaselines.set(c.id,studyFingerprint(initial.snapshot));
     applyLayers(); updateAttempts(); renderRoutes();void refreshDisplay(c);context.end();renderStudyLoading();
-    if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=c.id===foreignStudyCaseId?'Viewing another account’s saved study. Edits are not saved.':accountStudies.has(c.id)?'Saved to your account':'Edits save automatically';$('save-state').classList.remove('error');}
+    if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=c.id===foreignStudyCaseId?'Viewing another account’s saved study. Edits are not saved.':accountStudies.has(c.id)?'Saved to your account':c.publicDemo?'Public demo · edits save to your own copy':'Edits save automatically';$('save-state').classList.remove('error');}
     try { localStorage.setItem('qtopo-review-last-case'+(accountUser?':'+accountUser:''), c.id); } catch { /* Optional preference. */ }
   } catch (error) {
     if (error.name !== 'AbortError' && generation === state.generation) renderStudyLoading(error.message,true);
@@ -1848,7 +1861,7 @@ function renderRoutes() {
 $('case-select').onchange = $('draft-case-select').onchange = e => switchStudy(e.target.value).catch(error=>notice(error.message,true));
 $('edit-study-area').onclick=()=>editStudyArea().catch(error=>notice(error.message,true));
 $('delete-study').onclick=async()=>{
-  const id=$('case-select').value;if(!id||id===foreignStudyCaseId)return;
+  const id=$('case-select').value;if(!id||id===foreignStudyCaseId||state.c?.publicDemo)return;
   $('delete-study').disabled=true;
   try{const result=await studyEditor.deleteCase(id);notice(result.pending?'Study removed. File cleanup will finish after current preparation.':'Study deleted.',false,true);}
   catch(error){notice(error.message,true);}

@@ -112,7 +112,7 @@ async function refreshDemoStorage(valid){
     const data=await request('demo-storage');
     if(!valid())return;
     summary.textContent=storageSize(data.usedBytes)+' protected cache across demos. Shared files count once in this total.';
-    render('demo-storage',data.items.map(demo=>row(demo.title,storageSize(demo.bytes)+' protected cache · '+storageSize(demo.preparedBytes)+' current prepared data',[],'/routing/?openCase='+encodeURIComponent(demo.id))),'No prepared demo routes.');
+    render('demo-storage',data.items.map(demo=>row(demo.title,storageSize(demo.bytes)+' protected cache · '+storageSize(demo.preparedBytes)+' current prepared data',demo.publishedCopy?[['Unpublish',()=>removeStudyDemo(demo),'danger']]:[],'/routing/?openCase='+encodeURIComponent(demo.id))),'No prepared demo routes.');
   }catch{
     if(!valid())return;
     summary.textContent='Could not load demo route storage.';
@@ -279,6 +279,26 @@ function deleteRouteSnapshot(username,item){
   if(!window.confirm('Permanently delete the GPX snapshot “'+item.name+'” from '+username+'’s account? Any routing study or published demo copy stays.'))return;
   change('library-delete-route',{username,id:item.id,expectedUpdated:item.updated,confirm:true},'GPX snapshot deleted.');
 }
+function copyStudyDemo(username,study){
+  const name=window.prompt('Public study title (do not include private details)','Demo study');
+  if(!name?.trim())return;
+  if(!window.confirm('Publish an independent public copy? Anyone can open it in Routing and see the terrain area, route geometry, drawings, waypoints and coordinates, and routing settings. Original names, notes and GPX metadata are omitted. The original study stays unchanged.'))return;
+  run(async valid=>{
+    await request('study-demo-copy',{username,id:study.id,name:name.trim(),expectedUpdated:study.updated,confirmPublic:true});
+    if(!valid())return;
+    await Promise.all([refreshDemoStorage(valid),refreshLibrary(valid)]);
+    if(valid())announce('Public routing study published. The original stays unchanged.');
+  });
+}
+function removeStudyDemo(demo){
+  if(!window.confirm('Unpublish “'+demo.title+'”? This removes only the public routing study copy. Existing private copies and the original stay unchanged.'))return;
+  run(async valid=>{
+    await request('study-demo-remove',{id:demo.id,confirmRemove:true});
+    if(!valid())return;
+    await Promise.all([refreshDemoStorage(valid),refreshLibrary(valid)]);
+    if(valid())announce('Public study unpublished. The original stays unchanged.');
+  });
+}
 function adminStudyLink(username,study){
   const owner=encodeURIComponent(username);
   const id=encodeURIComponent(study.id||'');
@@ -295,6 +315,7 @@ function renderAdminStudies(username,storage){
     (study.state==='released'?' · terrain released':study.state==='queued'||study.state==='running'?' · preparing terrain':study.state==='error'?' · preparation failed':''),[
       ...((study.state==='released'||(study.state==='error'&&!study.routingReady))?[['Prepare terrain',()=>changeStudy(username,study,'rebuild')]]:
         study.id&&(study.routingReady||study.state===undefined)&&study.state!=='running'?[['Release cache',()=>changeStudy(username,study,'release'),'secondary']]:[]),
+      ...(study.id&&study.routingReady?[['Copy study to demos',()=>copyStudyDemo(username,study)]]:[]),
       ['Delete study',()=>changeStudy(username,study,'delete'),'danger'],
     ],adminStudyLink(username,study))),username?'No routing studies.':'Choose an account to see its routing studies.');
   if(username&&storage.items.some(s=>s.state==='queued'||s.state==='running')){
