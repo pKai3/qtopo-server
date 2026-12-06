@@ -1454,9 +1454,25 @@ function fit() { fitBounds(displayedStudyBounds(state.c)); }
 function fitSection() {
   const s=section(),attempt=s&&attempts.result(s.id);
   const anchors=s?Object.values(sectionEndpoints(state.c,s,state.data.recording)):[];
-  const points=[...selectedPoints(),...anchors,...(s?.waypoints.map(w=>w.point)||[]),...(attempt?.status==='ok'?attempt.points:[])];
-  if(!points.length)return;
+  const imported=comparisonModel()?.routes.find(r=>r.id===state.selected&&r.kind==='imported');
+  const points=imported?imported.geometry.flat():[...selectedPoints(),...anchors,...(s?.waypoints.map(w=>w.point)||[]),...(attempt?.status==='ok'?attempt.points:[])];
+  if(!points.length)return false;
   fitBounds(points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]));
+  return true;
+}
+function recenterRoute() {
+  if(state.applicationMode!=='routing'||!state.ready||!state.c||studyEditor.previewing)return;
+  if(mapShell.isPhone)routingLayout.beginMapInteraction();
+  if(!fitSection())fit();
+}
+function createRouteRecenterControl() {
+  const group=document.createElement('div');
+  group.id='route-recenter-control';group.className='maplibregl-ctrl maplibregl-ctrl-group route-recenter-control';group.hidden=true;
+  const button=document.createElement('button');
+  button.type='button';button.title='Recenter route';button.setAttribute('aria-label',button.title);
+  button.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><circle cx="12" cy="12" r="3"/></svg>';
+  button.onclick=recenterRoute;group.append(button);
+  return {onAdd:()=>group,onRemove:()=>group.remove()};
 }
 function renderContourIntervals(c) {
   const intervals=contourIntervals(c),saved=Object.hasOwn(contourPreferences.intervals,c.id)?contourPreferences.intervals[c.id]:'auto';
@@ -1522,6 +1538,8 @@ function syncStudyLoadingMap() {
   const busy=!!state.studyLoading&&state.applicationMode!=='map';
   const surface=$('map');
   surface.inert=busy;surface.setAttribute('aria-busy',String(busy));
+  const recenter=$('route-recenter-control');
+  if(recenter)recenter.hidden=busy||!state.ready||!state.c||state.applicationMode!=='routing';
   for(const id of ['map-search-shell','map-fullscreen-toggle','elevation-panel-toggle'])$(id).inert=busy;
 }
 function renderStudyLoading(message='',failed=false) {
@@ -2968,6 +2986,8 @@ async function start() {
   map.addControl(new maplibregl.ScaleControl({maxWidth:110,unit:'metric'}),'bottom-right');
   attachMapTerrain(map,{position:'bottom-right'});
   map.addControl(createGlobeControl(),'bottom-right');
+  map.addControl(createRouteRecenterControl(),'bottom-right');
+  syncStudyLoadingMap();
   map.addControl(new maplibregl.NavigationControl({visualizePitch:true}),'bottom-right');
   map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true},trackUserLocation:true}),'bottom-right');
   map.addControl(collapsedAttributionControl(maplibregl.AttributionControl,{onTour:routingHelp.open}),'bottom-left');

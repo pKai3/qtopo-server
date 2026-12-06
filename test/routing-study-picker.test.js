@@ -104,7 +104,12 @@ test('the loading scrim blocks map focus and releases it on completion, error an
   assert.equal($('study-loading').hidden,false);assert.equal($('study-loading').classList.loading,false);
   assert.equal($('map').inert,false);assert.equal($('study-loading-spinner').hidden,true);
   assert.equal($('study-loading-retry').hidden,false);
+  assert.equal($('route-recenter-control').hidden,true,'do not show a fit control for a failed study');
+  state.ready=true;
   renderStudyLoading();assert.equal($('study-loading').hidden,true);assert.equal($('map')['aria-busy'],'false');
+  assert.equal($('route-recenter-control').hidden,false,'the map keeps a fit control after the scrim disappears');
+  state.applicationMode='map';syncStudyLoadingMap();
+  assert.equal($('route-recenter-control').hidden,true);
 });
 
 test('actual terrain loading waits for the loading indicator to paint',async()=>{
@@ -129,4 +134,22 @@ test('rename is available for an owned or temporary saved study, never a demo or
   state.c={id:'temp',publicDemo:true};assert.equal(setup(null).canRenameStudy(),true);
   assert.equal(setup(null).studyDisplayName(state.c),'Temporary name');
   state.preparingStudy={id:'new'};assert.equal(setup(null).canRenameStudy(),false);
+});
+
+test('recenter frames the selected route without changing the selection',()=>{
+  const state={applicationMode:'routing',ready:true,c:{id:'study'},data:{},selected:'imported'};
+  const fitted=[],layout=[];
+  const studyEditor={previewing:false};
+  const {recenterRoute}=views(['fitSection','recenterRoute'],{state,studyEditor,mapShell:{isPhone:true},routingLayout:{beginMapInteraction:()=>layout.push('map')},
+    fit:()=>fitted.push('terrain'),fitBounds:b=>fitted.push(b),section:()=>null,
+    selectedPoints:()=>[[99,99],[100,100]],
+    comparisonModel:()=>({routes:[{id:'imported',kind:'imported',geometry:[[[1,2],[4,5]],[[2,1],[5,3]]]}]})});
+  recenterRoute();
+  assert.deepEqual(fitted,[[1,1,5,5]]);
+  assert.equal(state.selected,'imported');
+  assert.deepEqual(layout,['map']);
+  state.selected='recorded';recenterRoute();
+  assert.deepEqual(fitted.at(-1),[99,99,100,100]);
+  studyEditor.previewing=true;recenterRoute();
+  assert.equal(fitted.length,2,'do not recenter a different study during terrain edits');
 });

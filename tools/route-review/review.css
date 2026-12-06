@@ -419,3 +419,6 @@ button.routing-layer-guide-info:hover { background:#e4eddf; }
 
 /* Preparation history is a library overview, not another study’s controls. */
 .routing-page:not(.empty-study):not(.preparing-study) #study-jobs { display:none; }
+
+.route-recenter-control.maplibregl-ctrl-group button{display:grid;place-items:center;color:#285b45}
+.creating-study .route-recenter-control,.preparing-study .route-recenter-control{display:none}
