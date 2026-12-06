@@ -59,7 +59,7 @@ import {attachMapTerrain} from '../map-terrain.mjs';
 import {createGlobeControl} from '../map-globe.mjs';
 import {attachRoutingLayout,attachRoutingFooter,routingFitPadding} from './routing-layout.mjs';
 import {routingDisplaySettings} from './display-settings.mjs';
-import {createRoutingEvidenceDisplay,evidenceDisplaySettings} from './routing-evidence-display.mjs';
+import {createRoutingEvidenceDisplay,evidenceDisplaySettings,renderRoutingEvidenceKey} from './routing-evidence-display.mjs';
 import {createRoutingConsiderations,excludeUnavailableConsiderations} from './routing-considerations.mjs';
 import {loadCopernicusInput,releaseCopernicusInput,satelliteRoutingEnabled,copernicusInputSettings} from './routing-input.mjs';
 
@@ -1013,11 +1013,8 @@ function syncRoutingEvidence() {
     water:state.data.water,intermittentWater:state.data.intermittentWaterStatus==='ready'?state.data.intermittentWater:null,glaciers:state.data.glaciers,trails:state.data.trailsStatus==='ready'?state.data.trails:null,streams:state.data.streamsStatus==='ready'?state.data.streams:null,vegetation:state.data.vegetationStatus==='ready'?state.data.vegetation:null,copernicus:state.data.copernicusStatus==='ready'?state.data.copernicus:null,
     settings:state.review.routing,display:evidenceDisplay}:null);
 }
-function renderEvidenceKey({entries=[],message=''}) {
-  const key=$('routing-evidence-key');key.hidden=!entries.length;
-  key.replaceChildren(...entries.map(entry=>{const item=document.createElement('span'),swatch=document.createElement('i');
-    swatch.style.background=entry.color;if(entry.pattern==='estimated-vegetation')swatch.className='estimated-vegetation-key';swatch.setAttribute('aria-hidden','true');item.append(swatch,entry.label);if(entry.detail){const detail=document.createElement('small');detail.textContent=entry.detail;item.append(detail);item.className='evidence-key-detail';}return item;}));
-  if(message&&entries.length){const note=document.createElement('small');note.textContent=message;key.append(note);}
+function renderEvidenceKey(status) {
+  renderRoutingEvidenceKey($('routing-evidence-key'),status);
 }
 function renderRoutingEnvironmentStatus() {
   syncRoutingEvidence();

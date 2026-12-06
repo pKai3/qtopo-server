@@ -24,6 +24,52 @@ const displayKey={waterMargin:'water',intermittentWaterMargin:'intermittentWater
 const marginKey={waterMargin:'waterBufferMeters',intermittentWaterMargin:'intermittentWaterBufferMeters'};
 const rasterOrder=['satelliteVegetation','satelliteVegetationEstimated','satelliteSnow','waterMargin','intermittentWaterMargin','satelliteWater'];
 
+const renderedEvidenceKeys=new WeakMap();
+export function renderRoutingEvidenceKey(key,{entries=[],message='',detail=''}={},doc=key.ownerDocument) {
+  const signature=JSON.stringify([entries,message,detail]);
+  if(renderedEvidenceKeys.get(key)===signature)return;
+  renderedEvidenceKeys.set(key,signature);
+  key.hidden=!(entries.length||message);
+  function tip(row,id,label,text){
+    if(!text)return;
+    const button=doc.createElement('button'),bubble=doc.createElement('div');
+    button.type='button';button.className='evidence-info';button.textContent='ⓘ';
+    button.title=text;
+    button.setAttribute('aria-label','Explain '+label);
+    button.setAttribute('aria-describedby',id);
+    button.setAttribute('popovertarget',id);
+    bubble.id=id;bubble.className='evidence-tooltip';bubble.textContent=text;
+    bubble.setAttribute('popover','auto');bubble.setAttribute('role','tooltip');
+    bubble.addEventListener('beforetoggle',event=>{
+      if(event.newState!=='open')return;
+      const box=button.getBoundingClientRect();
+      const {innerWidth,innerHeight}=doc.defaultView;
+      bubble.style.left=Math.max(8,box.right-Math.min(290,innerWidth-16))+'px';
+      const below=box.bottom+8;
+      bubble.style.top=below+150<innerHeight?below+'px':'auto';
+      bubble.style.bottom=below+150<innerHeight?'auto':Math.max(8,innerHeight-box.top+8)+'px';
+    });
+    row.append(button,bubble);
+  }
+  const rows=entries.map((entry,index)=>{
+    const row=doc.createElement('span'),swatch=doc.createElement('i');
+    swatch.style.background=entry.color;
+    if(entry.pattern==='estimated-vegetation')swatch.className='estimated-vegetation-key';
+    swatch.setAttribute('aria-hidden','true');
+    row.append(swatch,entry.label);
+    tip(row,'routing-evidence-help-'+index,entry.label,entry.detail);
+    return row;
+  });
+  if(detail&&entries.length){
+    const row=doc.createElement('span');row.className='routing-evidence-note';row.append('Routing evidence');
+    tip(row,'routing-evidence-help-summary','routing evidence',detail);rows.push(row);
+  }
+  if(message){
+    const note=doc.createElement('small');note.textContent=message;rows.push(note);
+  }
+  key.replaceChildren(...rows);
+}
+
 export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new URL('./routing-evidence-worker.mjs',import.meta.url),{type:'module'}),urls=URL,onStatus=()=>{}}={}) {
   let context=null,worker=null,result=null,disposed=false,generation=0,buildKey='',input=null,intermittentInput=null,waiting=false,error='';
   const images=new Map();
@@ -61,8 +107,13 @@ export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new 
     const needsSatellite=(s.useCopernicusWater&&d.satelliteWater)||(s.useCopernicusVegetation&&d.satelliteVegetation)||(s.useCopernicusSnow&&d.satelliteSnow);
     const hasRaster=Object.keys(flag).some(key=>visible(key)&&(!marginKey[key]||s[marginKey[key]]>0));
     const margins=(s.useWater&&d.water&&s.waterBufferMeters>0)||(s.useIntermittentWater&&d.intermittentWater&&s.intermittentWaterBufferMeters>0)||(s.useCopernicusWater&&d.satelliteWater&&s.satelliteWaterBufferMeters>0);
-    const message=error&&hasRaster?`Evidence overlay unavailable: ${error}`:needsSatellite&&!context.copernicus?'Satellite routing inputs are loading or unavailable.':waiting&&hasRaster?'Routing inputs ready · drawing overlays…':hasRaster&&result?`Routing evidence${margins?' · lighter blue shows margins':''}${result.downsampled?` · display sampled at ${Math.round(result.sampleSpacingMeters)} m`:''}. Uncoloured: low signal, ${showsEstimate?'remaining ':''}cloud or shadow, missing data or masked snow/ice.`:'';
-    onStatus({entries,message});
+    const message=error&&hasRaster?`Evidence overlay unavailable: ${error}`:needsSatellite&&!context.copernicus?'Satellite routing inputs are loading or unavailable.':waiting&&hasRaster?'Routing inputs ready · drawing overlays…':'';
+    const detail=hasRaster&&result?[
+      margins?'Lighter blue shows margins.':'',
+      result.downsampled?`Display sampled at ${Math.round(result.sampleSpacingMeters)} m.`:'',
+      `Uncoloured: low signal, ${showsEstimate?'remaining ':''}cloud or shadow, missing data or masked snow/ice.`,
+    ].filter(Boolean).join(' '):'';
+    onStatus({entries,message,detail});
     map.fire?.('overlayreadout');
   }
   function sync() {
