@@ -116,6 +116,9 @@ async function openGuestStudy(id){
 }
 function clearGuestRouting(expired=false){
   const previous=state.c?.id;
+  // Repainting controls can call save() while applying available settings.
+  // Mark the route unready before it can re-register the discarded draft.
+  state.ready=false;
   guestLoadedDemos.clear();guestBaselines.clear();guestStudyState.clear();
   state.histories.clear();state.redoHistories?.clear();
   pendingStudyExports.clear();state.review=emptyReview(state.manifest);
@@ -123,6 +126,7 @@ function clearGuestRouting(expired=false){
   if(expired){
     for(const data of cache.values()){releaseCopernicusInput(data);URL.revokeObjectURL(data.shade);}
     cache.clear();
+    if(overlayControls)processedHeatmap?.update(overlayControls.value,{});
     if(exportUrl){URL.revokeObjectURL(exportUrl);exportUrl=null;}
     $('export-content').value='';$('import-content').value='';
     if(studyEditor.previewing)void studyEditor.close({restore:false});

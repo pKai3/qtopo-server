@@ -1,5 +1,7 @@
 export const GUEST_CACHE_BYTES=1024**3;
 export const GUEST_TERRAIN_CACHE_BYTES=256*1024**2;
+// The processed routing overlay owns a separate cache of up to 32 MiB.
+const GUEST_PROCESSED_DISPLAY_BYTES=32*1024**2;
 const folderId='guest-default';
 const idOk=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 const visibleText=(value,maximum)=>{
@@ -13,7 +15,7 @@ const encoder=new TextEncoder();
 
 export function createGuestProjectsStore({
   validateTrack=()=>true,onResetStudies=()=>{},onExpire=()=>{},
-  maxBytes=GUEST_CACHE_BYTES-GUEST_TERRAIN_CACHE_BYTES,now=Date.now,schedule=setTimeout,cancel=clearTimeout,
+  maxBytes=GUEST_CACHE_BYTES-GUEST_TERRAIN_CACHE_BYTES-GUEST_PROCESSED_DISPLAY_BYTES,now=Date.now,schedule=setTimeout,cancel=clearTimeout,
 }={}){
   // A store belongs to one live document, never a cookie, browser database,
   // network endpoint, or a session ID. A fresh document always starts empty.
