@@ -328,8 +328,13 @@ function applyStudyDeletions(manifest) {
   return {...manifest,cases:manifest.cases.filter(c=>!deletedStudyIds.has(c.id)),deletedCaseIds:[...deletedStudyIds]};
 }
 function removeStudyFromBrowser(id) {
+  const selected=state.c?.id===id;
   state.manifest=applyStudyDeletions({...state.manifest,deletedCaseIds:[...(state.manifest.deletedCaseIds||[]),id]});
-  renderCaseOptions();save();
+  if(selected&&state.applicationMode==='routing'&&!studyEditor.previewing){
+    // Show the cleared study immediately, retaining the already visible basemap.
+    showEmptyStudy({initialMap:{}});syncApplicationLayers();
+  }else renderCaseOptions();
+  save();
 }
 function visibleCases() {return state.manifest.cases;}
 function renderCaseOptions() {

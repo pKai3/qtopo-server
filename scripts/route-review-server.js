@@ -209,16 +209,21 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           || ((!embedded||!readOnly)&&foreignOrigin)) return fail(403, 'Review requests must use the same origin');
       const url = new URL(req.url, origin),identity=studyIdentity(req);
       const mayRead=id=>canReadStudy(id,identity);
+      const mayReadPreparation=job=>!embedded||identity?.admin===true||!!studies.ownerOf(job.caseId||job.id)
+        ||(job.state!=='error'&&!Object.values(job.display||{}).some(layer=>layer?.state==='error'));
       const dataCase=/^\/data\/([a-z0-9-]+)\//.exec(decodeURIComponent(url.pathname));
       if(dataCase&&!mayRead(dataCase[1]))return fail(404,'Not found');
       if(url.pathname==='/api/studies'||url.pathname.startsWith('/api/studies/')) {
         try {
           if(!studies)return json(req.method==='GET'||req.method==='HEAD'?200:503,{enabled:false,jobs:[],message:'Study creation is not configured'});
-          if(url.pathname==='/api/studies'&&['GET','HEAD'].includes(req.method))return json(200,studies.list(mayRead));
+          if(url.pathname==='/api/studies'&&readOnly){
+            const result=studies.list(mayRead);
+            return json(200,{...result,jobs:result.jobs.filter(mayReadPreparation)});
+          }
           const match=/^\/api\/studies\/(study-[a-f0-9-]{36})(\/(?:retry|draft|revise|portable-review))?$/.exec(url.pathname);
           if(match&&!mayRead(match[1]))return json(404,{error:'Study not found'});
-          if(match&&!match[2]&&['GET','HEAD'].includes(req.method))return json(200,studies.get(match[1]));
-          if(match&&match[2]==='/draft'&&['GET','HEAD'].includes(req.method))return json(200,studies.draft(match[1]));
+          if(match&&embedded&&!identity?.admin&&!studies.ownerOf(match[1])&&!mayReadPreparation(studies.get(match[1])))return json(404,{error:'Study not found'});
+          if(match&&readOnly&&(!match[2]||match[2]==='/draft'))return json(200,match[2]?studies.draft(match[1]):studies.get(match[1]));
           if(match&&match[2]==='/portable-review'&&readOnly){
             if(requireStudyAccount&&studies.ownerOf(match[1])!==identity?.username)return json(404,{error:'Study not found'});
             return json(200,studies.portableReview(match[1],manifest.cases.find(c=>c.id===match[1])));
@@ -241,11 +246,8 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
             const result=studies.retryCleanup(body);return json(result.deletionCleanup.pending?202:200,result);
           }
           if(url.pathname==='/api/studies/delete') {
-            let timer;
-            try {
-              const result=await Promise.race([studies.remove(body),new Promise(resolve=>{timer=setTimeout(()=>resolve({id:body.caseId,deleted:true,permanent:true,pending:true}),1000);})]);
-              return json(result.pending?202:200,result);
-            }finally{clearTimeout(timer);}
+            const result=studies.beginRemoval(body);
+            return json(result.pending?202:200,result);
           }
           if(url.pathname==='/api/studies/restore')return json(410,{error:'Study deletion is permanent; restore is unavailable'});
           if(url.pathname==='/api/studies'){
@@ -370,7 +372,10 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     ownedStudies:username=>studies?.ownedStudies(username)??[],
     rawStudyUsage:username=>studies?.rawStudyUsage(username)??{usedBytes:0,studies:[]},
     restoreStudySources:()=>studies?.restoreStudySources(),
-    deleteOwnedStudy(id,username){return studies.ownerOf(id)===username?studies.remove({caseId:id}):Promise.reject(Object.assign(new Error('Saved study not found.'),{statusCode:404}));},
+    deleteOwnedStudy(id,username,{background=false}={}){
+      if(studies.ownerOf(id)!==username)return Promise.reject(Object.assign(new Error('Saved study not found.'),{statusCode:404}));
+      return background?studies.beginRemoval({caseId:id}):studies.remove({caseId:id});
+    },
     releaseOwnedStudy(id,username){return studies.releaseCache(id,username);},
     rebuildOwnedStudy(id,username){return studies.rebuildCache(id,username);},
     accountStudy(id,identity,{copy=false}={}) {

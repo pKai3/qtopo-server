@@ -584,7 +584,7 @@ test('successful study deletion removes only its browser work and cached assets,
   const values=new Map([['qtopo-study-context:removed','old'],['qtopo-study-context:kept','keep'],['qtopo-review-last-case','removed'],['routing-preferences','keep']]);
   const localStorage={getItem:key=>values.get(key),removeItem:key=>values.delete(key)},revoked=[],stopped=[];let saved=0;
   const {removeStudyFromBrowser,applyStudyDeletions}=functions(['forgetStudy','applyStudyDeletions','removeStudyFromBrowser'],{state,cache,deletedStudyIds,demoCopies:new Map(),localStorage,
-    URL:{revokeObjectURL:url=>revoked.push(url)},draftReturnId:'removed',draftReturnReady:true,abort:{abort:()=>stopped.push('load')},coverage:{deactivate:()=>stopped.push('coverage')},attempts:{reset:()=>stopped.push('route')},recordedScores:{reset:()=>stopped.push('recorded-score')},waypointReorder:{cancel(){}},studyContextView:{clear(){}},
+    costComparison:{forget(){}},releaseCopernicusInput(){},URL:{revokeObjectURL:url=>revoked.push(url)},draftReturnId:'removed',draftReturnReady:true,abort:{abort:()=>stopped.push('load')},coverage:{deactivate:()=>stopped.push('coverage')},attempts:{reset:()=>stopped.push('route')},recordedScores:{reset:()=>stopped.push('recorded-score')},waypointReorder:{cancel(){}},studyContextView:{clear(){}},
     processedHeatmap:{update:(_settings,context)=>{assert.deepEqual(context,{});stopped.push('processed');}},overlayControls:{value:{}},
     profileMarkers:[{remove:()=>stopped.push('profile')}],$:()=>({}),renderCaseOptions(){},save(){saved++;}});
   removeStudyFromBrowser('removed');

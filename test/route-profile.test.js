@@ -154,6 +154,10 @@ test('terrain preparation labels are shared across providers without hiding erro
   assert.equal(studyProgress({phase:'request',state:'running',message:'Reading GPX recording…'}).label,'Reading GPX recording…');
   assert.equal(studyProgress({phase:'loading',state:'running',message:'Opening study…'}).label,'Opening study…');
   assert.equal(studyProgress({phase:'water-processing',state:'error',message:'Incomplete Canadian basemap water proof'}).label,'Incomplete Canadian basemap water proof');
+  assert.equal(studyProgress({state:'error',message:'Canadian basemap water validation failed: Canadian basemap area exceeds 16384 coverage cells; use a smaller terrain box'}).label,
+    'Terrain area is too large for basemap feature checks. Use a smaller terrain box.');
+  assert.equal(studyProgress({state:'error',message:'Canadian basemap water validation failed: Features unavailable'}).label,
+    'Basemap feature validation failed: Features unavailable');
   assert.equal(studyProgress({phase:'unexpected',state:'running',message:'Arbitrary provider progress'}).label,'Preparing terrain…');
 });
 

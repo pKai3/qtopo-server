@@ -416,3 +416,6 @@ button.routing-layer-guide-info:hover { background:#e4eddf; }
 :is(#edit-study-area,#close-study,#save-drawn-gpx,#export-gpx).text-button:not(:disabled):hover{
   border-color:#8ba68f;background:#f0f5ed;text-decoration:none;
 }
+
+/* Preparation history is a library overview, not another study’s controls. */
+.routing-page:not(.empty-study):not(.preparing-study) #study-jobs { display:none; }
