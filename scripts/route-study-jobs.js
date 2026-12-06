@@ -579,7 +579,10 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     temporarilyHiddenStudies(username){return [...jobs.values()].filter(job=>job.owner===username&&!job.targetCaseId&&!deletedCase(job)
       &&(job.state==='released'||(job.assetRevision&&!job.published))).map(job=>job.id);},
     ownedStudies(username){return [...jobs.values()].filter(job=>job.owner===username&&!job.targetCaseId&&!deletedCase(job)).map(summary);},
-    restoreStudySources(){for(const job of jobs.values())if(job.owner&&!job.targetCaseId&&!deletedCase(job)&&!releasedStudy(job))setStudySources(job.id,sourceDescriptors(job.id,null,true),{restore:true});},
+    restoreStudySources(){
+      const activeIds=new Set([...jobs.values()].filter(job=>!deletedCase(job)&&!releasedStudy(job)&&(job.published||(!job.targetCaseId&&job.owner))).map(logicalStudy));
+      for(const id of activeIds)setStudySources(id,sourceDescriptors(id,null,true),{restore:true});
+    },
     releaseCache(id,username){
       const job=jobs.get(id);
       if(!job||job.owner!==username||job.targetCaseId||deletedCase(job))throw error('Saved study not found',404);

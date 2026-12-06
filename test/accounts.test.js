@@ -221,3 +221,54 @@ test('saved route snapshots and waypoint pins are private to each authenticated 
   assert.equal((await post('/remove',{id:route.id},member)).status,200);
   assert.equal((await get('/'+route.id,member)).status,404);
 });
+
+test('demo cache usage is available only to the account administrator',async t=>{
+  const dataDir=directory(t),origin='http://127.0.0.1:8797';
+  const store=createAccounts(dataDir);
+  const member=await store.accept(store.invite('mapper'),'member test password');
+  const owner=await store.accept(store.ownerInvite('brogan-test'),'owner test password');
+  store.close();
+  const demo={id:'jacobsen',title:'Jacobsen Glacier Access',preparedBytes:2048};
+  const http=createAccountHttp({publicUrl:origin,dataDir},{
+    studies:()=>({demoStudies:()=>[demo]}),
+    cachePins:()=>({publicUsage(ids){assert.deepEqual(ids,['jacobsen']);return {usedBytes:128,studies:[{id:'jacobsen',bytes:128}]};}}),
+  });
+  const app=express();app.use('/api/account',http.router);
+  const listener=await new Promise(resolve=>{const l=app.listen(0,'127.0.0.1',()=>resolve(l));});
+  t.after(async()=>{listener.closeAllConnections();await new Promise(r=>listener.close(r));http.close();});
+  const url='http://127.0.0.1:'+listener.address().port+'/api/account/admin/demo-storage';
+  const get=s=>fetch(url,{headers:s?{Cookie:'qtopo_local_session='+s.token}:{}});
+  assert.equal((await get()).status,401);
+  assert.equal((await get(member)).status,403);
+  const response=await get(owner);
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('Cache-Control'),'no-store');
+  assert.deepEqual(await response.json(),{usedBytes:128,items:[{...demo,bytes:128}]});
+});
+
+test('admin GPX deletion confirms owner and revision without deleting a public demo copy',async t=>{
+  const dataDir=directory(t),origin='http://127.0.0.1:8797';
+  const store=createAccounts(dataDir);
+  const member=await store.accept(store.invite('mapper'),'member test password');
+  const owner=await store.accept(store.ownerInvite('brogan-test'),'owner test password');
+  const gpx='<?xml version="1.0"?><gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg><trkpt lat="-28" lon="152"/><trkpt lat="-29" lon="152"/></trkseg></trk></gpx>';
+  const route=store.library.save('mapper',{kind:'route',name:'Route',gpx}).item;
+  const demo=store.library.copyToDemo('brogan-test','mapper',{id:route.id,expectedUpdated:route.updated,name:'Demo route',confirmPublic:true}).item;
+  assert.ok(demo);
+  const waypoint=store.library.save('mapper',{kind:'waypoint',name:'Camp',point:[152,-28]}).item;
+  const http=createAccountHttp({publicUrl:origin,dataDir});
+  const app=express();app.use('/api/account',http.router);
+  const listener=await new Promise(resolve=>{const l=app.listen(0,'127.0.0.1',()=>resolve(l));});
+  t.after(async()=>{listener.closeAllConnections();await new Promise(r=>listener.close(r));http.close();store.close();});
+  const url='http://127.0.0.1:'+listener.address().port+'/api/account/admin/library-delete-route';
+  const post=(s,overrides={})=>fetch(url,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'qtopo_local_session='+s.token},body:JSON.stringify({username:'mapper',id:route.id,expectedUpdated:route.updated,confirm:true,...overrides})});
+  assert.equal((await post(member)).status,403);
+  assert.equal((await post(owner,{username:'brogan-test'})).status,404);
+  assert.equal((await post(owner,{confirm:false})).status,400);
+  assert.equal((await post(owner,{expectedUpdated:route.updated-1})).status,409);
+  assert.equal((await post(owner,{id:waypoint.id,expectedUpdated:waypoint.updated})).status,404);
+  assert.equal((await post(owner)).status,200);
+  assert.equal(store.library.get('mapper',route.id),null);
+  assert.ok(store.library.getDemo(demo.id));
+  assert.equal(store.library.adminHistory()[0].action,'GPX snapshot deleted');
+});

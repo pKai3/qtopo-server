@@ -69,3 +69,7 @@ export async function showStudyStorage(username,{quiet=false}={}){
 }
 const quotaSize=bytes=>number.format(bytes/gib)+' GiB';
 document.querySelector('#account-refresh-studies')?.addEventListener('click',()=>showStudyStorage(activeUser,{quiet:true}));
+
+export async function refreshActiveStudyStorage(username){
+  if(activeUser===username)await showStudyStorage(username,{quiet:true});
+}

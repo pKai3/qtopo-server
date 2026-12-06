@@ -20,8 +20,6 @@
 <p id="account-notice" role="status" aria-live="polite">Checking sign-in…</p>
 <section class="panel" id="signed-in" hidden><h2 id="signed-in-title"></h2><p id="admin-role-badge" class="account-role" hidden>Administrator</p><p>You’re signed in on this device. Your saved routes and waypoints are not visible to other members. The site administrator can view and edit them, and can publish a separate map-only demo copy of a route.</p>
 <div class="account-toolbar" role="group" aria-label="Account actions">
-<a class="account-toolbar-link" href="/">Open map</a>
-<a class="account-toolbar-link" id="admin-link" href="#admin" hidden>Manage accounts</a>
 <button id="sign-out" class="account-toolbar-exit" type="button">Sign out</button>
 </div>
 <div class="study-storage-heading"><h3>Saved studies</h3><button type="button" id="account-refresh-studies" class="secondary">Refresh</button></div>
@@ -59,10 +57,19 @@
 <h3>Earlier signup requests</h3><ul id="admin-requests" class="account-list"></ul>
 <h3>Outstanding manual invitations</h3><ul id="admin-invites" class="account-list"></ul>
 <h3>Accounts</h3><ul id="admin-users" class="account-list"></ul>
+<section aria-labelledby="demo-storage-title">
+<h3 id="demo-storage-title">Demo route storage</h3>
+<p id="admin-demo-storage-summary"></p>
+<ul id="admin-demo-storage" class="account-list"></ul>
+</section>
 <details class="panel" id="admin-library-tools">
-<summary>Manage saved routes and waypoints</summary>
+<summary>Manage account studies, routes and waypoints</summary>
 <label>Account<select id="admin-library-user"><option value="">Choose an account</option></select></label>
 <p class="admin-library-description">Changes to originals are visible to their account holder. Copies leave originals intact.</p>
+<h4>Routing studies</h4>
+<p id="admin-user-study-summary"></p>
+<ul id="admin-user-studies" class="account-list"></ul>
+<h4>GPX snapshots and standalone waypoints</h4>
 <ul id="admin-library" class="account-list"></ul>
 <figure id="admin-track-preview" hidden>
 <figcaption id="admin-track-preview-title"></figcaption>

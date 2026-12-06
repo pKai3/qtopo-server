@@ -297,6 +297,15 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   };
   const cacheStudyIds = () => [...new Set([...ids, ...(studies?.cacheStudyIds() || [])])];
   return {handle,canReadStudy,ownerOfStudy:id=>studies?.ownerOf(id)??null,
+    demoStudies(){return manifest.cases.filter(c=>!studies?.ownerOf(c.id)).map(c=>{
+      const directory=caseDirectories.get(c.id);
+      const names=['elevation.f32','hillshade.png','contours.mbtiles','contours.geojson','recorded.geojson','full-route.json','water.geojson','glaciers.geojson'];
+      const preparedBytes=names.reduce((total,name)=>{
+        const file=fs.lstatSync(path.join(directory,name),{throwIfNoEntry:false});
+        return total+(file?.isFile()?file.size:0);
+      },0);
+      return {id:c.id,title:c.title,preparedBytes};
+    });},
     ownedStudies:username=>studies?.ownedStudies(username)??[],
     restoreStudySources:()=>studies?.restoreStudySources(),
     deleteOwnedStudy(id,username){return studies.ownerOf(id)===username?studies.remove({caseId:id}):Promise.reject(Object.assign(new Error('Saved study not found.'),{statusCode:404}));},
