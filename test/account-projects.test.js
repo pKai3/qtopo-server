@@ -5,6 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const os=require('node:os');
 const express=require('express');
+const {DatabaseSync}=require('node:sqlite');
 const {createAccounts}=require('../lib/accounts');
 const {createAccountHttp}=require('../lib/account-http');
 const {emptyReview}=require('../tools/route-review/core.mjs');
@@ -12,6 +13,9 @@ const {emptyReview}=require('../tools/route-review/core.mjs');
 const password='example project folder passphrase only';
 const gpx='<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>imported references</name><trkseg><trkpt lat="-28" lon="152"/><trkpt lat="-28.01" lon="152.01"/></trkseg></trk></gpx>';
 const coordinate=[152,-28],end=[152.01,-28.01];
+const studyGpx='<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="QTopo terrain review" xmlns="http://www.topografix.com/GPX/1/1">'+
+  '<metadata><desc>Test archive</desc></metadata><trk><name>Fixture</name><desc>Test</desc><trkseg>\n'+
+  '<trkpt lat="-28" lon="152"></trkpt>\n<trkpt lat="-28.01" lon="152.01"></trkpt>\n</trkseg></trk></gpx>\n';
 function directory(t){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'qtopo-projects-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -27,7 +31,7 @@ function saveStudy(accounts,username='alice'){
   const caseId='study-00000000-0000-0000-0000-000000000001';
   const pack={datasetId:'c'.repeat(64),case:{id:caseId,kind:'endpoints',endpoints:{start:coordinate,end}}};
   const review=emptyReview({datasetId:pack.datasetId,cases:[pack.case]});
-  return accounts.studies.save(username,{caseId,name:'Route study',
+  return accounts.studies.save(username,{caseId,name:'Route study',gpx:studyGpx,
     snapshot:{entry:review.cases[caseId],routing:review.routing}},()=>pack).item;
 }
 
@@ -40,17 +44,24 @@ test('folders persist a mixture of saved waypoints, drawn/imported GPX, and stud
   const study=saveStudy(accounts);
   assert.ok(study);
   const projects=accounts.projects;
+  const defaultProject=projects.list('alice').projects[0];
+  assert.equal(defaultProject.name,'Default');
+  assert.equal(defaultProject.isDefault,true);
+  assert.equal(projects.list('alice').activeId,defaultProject.id);
+  assert.ok(projects.list('alice').items.every(item=>item.projectId===defaultProject.id));
   assert.equal(projects.create('alice','').status,400);
   assert.equal(projects.create('alice','unwanted\u0000control').status,400);
   const rid=projects.create('alice','  Ridge project  ').project.id;
   assert.equal(projects.create('alice','ridge project').status,409);
   const alt=projects.create('alice','Alternative').project.id;
   assert.equal(projects.rename('alice',alt,'RIDGE PROJECT').status,409);
+  assert.equal(projects.list('alice').activeId,alt);
+  assert.equal(projects.rename('alice',defaultProject.id,'Other').status,409);
   const rows=[{kind:'waypoint',id:waypoint.id},{kind:'route',id:drawing.id},{kind:'route',id:imported.id},{kind:'study',id:study.id}];
   for(const row of rows)assert.deepEqual(projects.move('alice',{...row,projectId:rid}),{ok:true});
   assert.deepEqual(projects.move('alice',{kind:'route',id:imported.id,projectId:alt}),{ok:true});
   assert.equal(projects.list('alice').items.find(r=>r.id===imported.id).projectId,alt);
-  assert.deepEqual(projects.move('alice',{kind:'route',id:imported.id,projectId:null}),{ok:true});
+  assert.equal(projects.move('alice',{kind:'route',id:imported.id,projectId:null}).status,400);
   assert.deepEqual(projects.move('alice',{kind:'route',id:imported.id,projectId:rid}),{ok:true});
   assert.equal(projects.rename('alice',rid,'Foothills').project.name,'Foothills');
   assert.equal(projects.list('alice').items.length,4);
@@ -62,8 +73,11 @@ test('folders persist a mixture of saved waypoints, drawn/imported GPX, and stud
   try{
     assert.equal(reopen.projects.list('alice').projects.find(p=>p.id===rid).name,'Foothills');
     assert.equal(reopen.projects.list('alice').items.filter(r=>r.projectId===rid).length,4);
-    assert.deepEqual(reopen.projects.remove('alice',rid),{ok:true});
-    assert.ok(reopen.projects.list('alice').items.every(r=>r.projectId===null));
+    assert.equal(reopen.projects.list('alice').activeId,alt);
+    assert.deepEqual(reopen.projects.activate('alice',rid),{ok:true,activeId:rid});
+    const latest=reopen.library.save('alice',{kind:'waypoint',name:'New waypoint',point:end}).item;
+    assert.equal(reopen.projects.list('alice').items.find(r=>r.id===latest.id).projectId,rid);
+    assert.equal(reopen.projects.list('alice').defaultId,defaultProject.id);
     assert.equal(reopen.library.get('alice',drawing.id).gpx,gpx);
     assert.equal(reopen.studies.get('alice',study.id).id,study.id);
     assert.deepEqual(reopen.projects.move('alice',{kind:'study',id:study.id,projectId:alt}),{ok:true});
@@ -87,19 +101,66 @@ test('users cannot move, enumerate, rename, or remove folders or items owned by 
     assert.equal(accounts.projects.move('alice',{kind:'waypoint',id:item.id,projectId:theirs.id}).status,404);
     assert.equal(accounts.projects.move('alice',{kind:'waypoint',id:bobItem.id,projectId:mine.id}).status,404);
     assert.equal(accounts.projects.rename('alice',theirs.id,'No').status,404);
-    assert.equal(accounts.projects.remove('alice',theirs.id).status,404);
+    const theirsToken=accounts.projects.list('bob').projects.find(p=>p.id===theirs.id).removalToken;
+    assert.equal(accounts.projects.reviewRemoval('alice',theirs.id,theirsToken).status,404);
+    assert.equal(accounts.projects.activate('alice',theirs.id).status,404);
     assert.ok(!JSON.stringify(accounts.projects.list('owner')).includes(item.id));
-    assert.equal(accounts.projects.list('alice').items[0].projectId,null);
+    assert.equal(accounts.projects.list('alice').items[0].projectId,mine.id);
     assert.equal(accounts.projects.list('bob').items[0].id,bobItem.id);
   }finally{accounts.close();}
 });
 
-test('project HTTP endpoints enforce session and request origin and keep folder deletion non-destructive',async t=>{
+test('older accounts receive a Default with all unassigned items while preserving folders and assignments',async t=>{
+  const dir=directory(t), accounts=createAccounts(dir);
+  await members(accounts);
+  const {defaultId:aliceDefault}=accounts.projects.list('alice');
+  const ridge=accounts.projects.create('alice','Ridge').project;
+  const filed=accounts.library.save('alice',{kind:'waypoint',name:'Cairn',point:coordinate}).item;
+  const loose=accounts.library.save('alice',{kind:'route',name:'Old GPX',gpx}).item;
+  const study=saveStudy(accounts);
+  const bobPoint=accounts.library.save('bob',{kind:'waypoint',name:'Other',point:end}).item;
+  accounts.close();
+  // Reproduce the previous schema: folders existed, but membership was
+  // optional and there was no Default/active state.
+  const legacy=new DatabaseSync(path.join(dir,'accounts','accounts.sqlite'));
+  for(const trigger of ['user_created','library_added','study_added'])legacy.exec('DROP TRIGGER account_project_'+trigger);
+  legacy.exec('DROP TABLE account_project_preferences');
+  const unfile=legacy.prepare('DELETE FROM account_project_items WHERE item_id=?');
+  for(const item of [loose,study,bobPoint])unfile.run(item.id);
+  legacy.prepare('DELETE FROM account_projects WHERE username=?').run('bob');
+  legacy.close();
+  const reopen=createAccounts(dir);
+  try{
+    const alice=reopen.projects.list('alice');
+    const bob=reopen.projects.list('bob');
+    assert.equal(alice.defaultId,aliceDefault,'adopt existing Default');
+    assert.equal(alice.activeId,aliceDefault);
+    assert.equal(alice.items.find(item=>item.id===filed.id).projectId,ridge.id);
+    for(const item of [loose,study])assert.equal(alice.items.find(row=>row.id===item.id).projectId,aliceDefault);
+    assert.equal(reopen.library.get('alice',loose.id).gpx,gpx);
+    assert.notEqual(bob.defaultId,aliceDefault);
+    assert.equal(bob.items[0].projectId,bob.defaultId);
+    assert.equal(reopen.projects.list('owner').projects[0].name,'Default');
+  }finally{reopen.close();}
+});
+
+test('only current confirmed folder contents are deleted, including studies; Default is emptied and active',async t=>{
   const dir=directory(t),seed=createAccounts(dir),origin='http://127.0.0.1:8797';
   const {alice,bob}=await members(seed);
-  const route=seed.library.save('alice',{kind:'route',name:'Import',gpx}).item;
+  const defaultItem=seed.library.save('alice',{kind:'waypoint',name:'Original Default item',point:coordinate}).item;
+  const projectWithStudy=seed.projects.create('alice','Study project').project;
+  const study=saveStudy(seed);
+  const sketch=seed.library.save('alice',{kind:'route',name:'Drawn',gpx}).item;
+  const demo=seed.library.copyToDemo('owner','alice',{id:sketch.id,name:'Independent demo',expectedUpdated:sketch.updated,confirmPublic:true}).item;
+  const other=seed.library.save('bob',{kind:'route',name:'Bob import',gpx}).item;
   seed.close();
-  const http=createAccountHttp({publicUrl:origin,dataDir:dir});
+  const studyCalls=[];
+  let ownerOfStudy=()=>null;
+  let deleteStudy;
+  const http=createAccountHttp({publicUrl:origin,dataDir:dir},{studies:()=>({
+    ownerOfStudy:id=>ownerOfStudy(id),
+    deleteOwnedStudy:(id,username)=>deleteStudy(id,username),
+  })});
   const app=express();
   app.use('/api/account',http.router);
   const listener=await new Promise(resolve=>{const server=app.listen(0,'127.0.0.1',()=>resolve(server));});
@@ -111,21 +172,78 @@ test('project HTTP endpoints enforce session and request origin and keep folder 
       ...(options.account?{'X-QTopo-Account':options.account}:{})},
     ...(body?{method:'POST',body:JSON.stringify(body)}:{}),
   });
+  const list=session=>request('projects',session).then(res=>res.json());
+  const remove=(id,token,session=alice)=>request('projects/remove',session,{id,token,confirm:true});
+  const project=(model,id)=>model.projects.find(p=>p.id===id);
   assert.equal((await request('projects')).status,401);
   assert.equal((await request('projects',alice,null,{account:'bob'})).status,409);
   assert.equal((await request('projects/create',alice,{name:'bad'},{origin:'https://outside.example.test'})).status,403);
-  const created=await request('projects/create',alice,{name:'Spring project'});
+  assert.equal((await request('projects',alice)).headers.get('Cache-Control'),'no-store');
+  let state=await list(alice);
+  const defaultId=state.defaultId,givenToken=project(state,projectWithStudy.id).removalToken;
+  assert.equal((await remove(projectWithStudy.id,givenToken,bob)).status,404);
+  assert.equal((await request('projects/remove',alice,{id:projectWithStudy.id,token:givenToken})).status,400);
+  assert.equal((await remove(projectWithStudy.id,givenToken)).status,409,'must verify all study ownership first');
+  assert.equal((await request('library/'+sketch.id,alice)).status,200);
+  assert.equal((await request('study-storage/'+study.id+'/route.gpx',alice)).status,200);
+  const extra=await request('library/save',alice,{kind:'waypoint',name:'Added later',point:end}).then(res=>res.json());
+  assert.equal((await remove(projectWithStudy.id,givenToken)).status,409,'stale snapshot rejected');
+  assert.deepEqual(studyCalls,[]);
+  state=await list(alice);
+  assert.equal(state.items.find(i=>i.id===extra.item.id).projectId,projectWithStudy.id);
+  ownerOfStudy=id=>id===study.caseId?'alice':null;
+  deleteStudy=async(id,username)=>{
+    studyCalls.push([id,username]);http.removeStudy(id);
+    return {deleted:true,permanent:true,pending:false};
+  };
+  assert.equal((await remove(projectWithStudy.id,project(state,projectWithStudy.id).removalToken)).status,200);
+  assert.deepEqual(studyCalls,[[study.caseId,'alice']]);
+  state=await list(alice);
+  assert.equal(state.projects.length,1);
+  assert.equal(state.activeId,defaultId);
+  assert.deepEqual(state.items.map(i=>i.id),[defaultItem.id]);
+  assert.equal((await request('library/'+sketch.id,alice)).status,404);
+  assert.equal((await request('study-storage/'+study.id+'/route.gpx',alice)).status,404);
+  assert.equal((await request('demos/'+demo.id)).status,200);
+  assert.deepEqual((await list(bob)).items.map(i=>i.id),[other.id]);
+
+  const created=await request('projects/create',alice,{name:'Survivor'});
   assert.equal(created.status,201);
-  const {project}=await created.json();
-  const payload={kind:'route',id:route.id,projectId:project.id};
-  assert.equal((await request('projects/move',bob,payload)).status,404);
-  assert.equal((await request('projects/move',alice,payload)).status,200);
-  const listed=await request('projects',alice);
-  assert.equal(listed.headers.get('Cache-Control'),'no-store');
-  assert.equal((await listed.json()).items[0].projectId,project.id);
-  assert.equal((await request('projects',bob).then(r=>r.json())).items.length,0);
-  assert.equal((await request('projects/remove',alice,{id:project.id})).status,400);
-  assert.equal((await request('projects/remove',alice,{id:project.id,confirm:true})).status,200);
-  assert.equal((await request('projects',alice).then(r=>r.json())).items[0].projectId,null);
-  assert.equal((await request('library/'+route.id,alice).then(r=>r.json())).item.gpx,gpx);
+  const {project:survivor}=await created.json();
+  const kept=await request('library/save',alice,{kind:'route',name:'Keep',gpx}).then(res=>res.json());
+  const defaultToken=project(await list(alice),defaultId).removalToken;
+  const reset=await remove(defaultId,defaultToken);
+  assert.equal(reset.status,200);
+  assert.equal((await reset.json()).reset,true);
+  state=await list(alice);
+  assert.equal(state.defaultId,defaultId);
+  assert.equal(state.activeId,defaultId);
+  assert.deepEqual(state.items.map(i=>[i.id,i.projectId]),[[kept.item.id,survivor.id]]);
+  assert.equal((await request('library/'+defaultItem.id,alice)).status,404);
+  assert.equal((await remove(defaultId,defaultToken)).status,409,'reset invalidates old confirmation');
+});
+
+
+test('adding or editing items while confirmed study cleanup runs prevents unrelated deletion',async t=>{
+  const accounts=createAccounts(directory(t));
+  try{
+    await members(accounts);
+    const project=accounts.projects.create('alice','Alpine').project;
+    const track=accounts.library.save('alice',{kind:'route',name:'GPX',gpx}).item;
+    const study=saveStudy(accounts);
+    const folder=accounts.projects.list('alice').projects.find(p=>p.id===project.id);
+    const review=accounts.projects.reviewRemoval('alice',folder.id,folder.removalToken);
+    accounts.studies.removeCase(study.caseId);
+    const point=accounts.library.save('alice',{kind:'waypoint',name:'New',point:coordinate}).item;
+    assert.equal(accounts.projects.finishRemoval('alice',review).status,409);
+    assert.equal(accounts.projects.list('alice').activeId,project.id);
+    assert.equal(accounts.library.get('alice',track.id).gpx,gpx);
+    assert.deepEqual(accounts.library.get('alice',point.id).point,coordinate);
+    const current=accounts.projects.list('alice').projects.find(p=>p.id===project.id);
+    const second=accounts.projects.reviewRemoval('alice',current.id,current.removalToken);
+    const edited=accounts.library.save('alice',{id:track.id,kind:'route',name:'New title'}).item;
+    assert.ok(edited.updated>track.updated);
+    assert.equal(accounts.projects.finishRemoval('alice',second).status,409);
+    assert.equal(accounts.library.get('alice',track.id).name,'New title');
+  }finally{accounts.close();}
 });

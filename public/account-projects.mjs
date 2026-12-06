@@ -1,8 +1,11 @@
+import { refreshActiveStudyStorage } from './account-study-storage.mjs';
+
 const root=document.querySelector('#account-projects');
 const api='/api/account/projects';
 const typeLabel={waypoint:'Waypoint',route:'GPX route',study:'Routing study'};
 const maxGpxBytes=2*1024**2;
-let username=null,epoch=0,selected='',busy=false,model,controls;
+let username=null,epoch=0,busy=false,model,controls;
+const selected=()=>model?.projects.find(project=>project.id===model.activeId);
 
 function el(tag,text,className){
   const node=document.createElement(tag);
@@ -52,7 +55,6 @@ async function reload(account,valid){
   ]);
   if(!valid())return;
   model={...projects,studyState:new Map(storage?.items?.map(item=>[item.id,item])||[])};
-  if(selected&&!model.projects.some(p=>p.id===selected))selected='';
   render();
 }
 function safeFilename(name){return name.replace(/[^\p{L}\p{N}_. -]/gu,'_').trim().slice(0,120)||'route';}
@@ -89,24 +91,23 @@ function row(item){
   if(href)title.append(link(item.name,href));
   else title.textContent=item.name;
   main.append(title,el('small',detail));
-  if(model.projects.length){
+  if(model.projects.length>1){
     const move=el('form',null,'project-move');
     const target=el('select');
     target.setAttribute('aria-label','Move '+item.name+' to project folder');
-    target.append(option('Unfiled',''),...model.projects.map(p=>option(p.name,p.id)));
-    target.value=item.projectId||'';
+    target.append(option('Move to…',''),...model.projects.filter(p=>p.id!==item.projectId).map(p=>option(p.name,p.id)));
     const submit=button('Move',{type:'submit',className:'secondary'});
     submit.disabled=true;
-    target.addEventListener('change',()=>{submit.disabled=target.value===(item.projectId||'');});
+    target.addEventListener('change',()=>{submit.disabled=!target.value;});
     move.onsubmit=event=>{
       event.preventDefault();
-      const id=target.value||null;
-      if((id||'')===(item.projectId||''))return;
-      const name=id?model.projects.find(p=>p.id===id)?.name:'Unfiled';
+      const id=target.value;
+      if(!id)return;
+      const name=model.projects.find(p=>p.id===id)?.name;
       action(async(account,valid)=>{
         await projectAction('move',{id:item.id,kind:item.kind,projectId:id},account);
         await reload(account,valid);
-        if(valid()){say('Moved '+item.name+' to '+name+'.');controls.folder.focus();}
+        if(valid()){say('Moved '+item.name+' to '+name+'.');focusFolder();}
       });
     };
     move.append(target,submit);
@@ -115,88 +116,144 @@ function row(item){
   li.append(main,tools);
   return li;
 }
+function folderIcon(open){
+  const ns='http://www.w3.org/2000/svg';
+  const svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('aria-hidden','true');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('width','20');svg.setAttribute('height','20');
+  const outline=document.createElementNS(ns,'path');
+  outline.setAttribute('d',open?'M3 17V6h6l2 2h10v3 M2 19l3-8h17l-3 8z':'M3 19V6h6l2 2h10v11z');
+  outline.setAttribute('fill','none');outline.setAttribute('stroke','currentColor');outline.setAttribute('stroke-width','1.65');
+  outline.setAttribute('stroke-linejoin','round');outline.setAttribute('stroke-linecap','round');
+  svg.append(outline);return svg;
+}
+function focusFolder(){controls.folders.querySelector('[aria-current="true"]')?.focus();}
 function render(){
-  const {folder,foldersBar,items,importHint,rename}=controls;
-  folder.replaceChildren(option('Unfiled',''),...model.projects.map(p=>option(p.name,p.id)));
-  folder.value=selected;
-  const project=model.projects.find(p=>p.id===selected);
+  const {folders,foldersBar,items,folderName,importHint,rename,startRename}=controls;
+  const project=selected();
+  const counts=new Map();
+  for(const item of model.items)counts.set(item.projectId,(counts.get(item.projectId)||0)+1);
+  folders.replaceChildren(...model.projects.map(folder=>{
+    const li=el('li');
+    const active=folder.id===model.activeId;
+    const count=counts.get(folder.id)||0;
+    const entry=button('',{className:'project-folder',click:()=>selectProject(folder.id)});
+    entry.setAttribute('aria-label',folder.name+', '+count+(count===1?' item':' items'));
+    if(active)entry.setAttribute('aria-current','true');
+    entry.append(folderIcon(active),el('span',folder.name,'project-folder-name'),el('small',String(count),'project-folder-count'));
+    li.append(entry);return li;
+  }));
+  folderName.textContent=project?.name||'Projects';
   foldersBar.hidden=!project;
+  startRename.hidden=project?.isDefault===true;
   rename.hidden=true;
-  const selectedItems=model.items.filter(item=>(item.projectId||'')===selected);
+  const selectedItems=model.items.filter(item=>item.projectId===project?.id);
   items.replaceChildren(...(selectedItems.length?selectedItems.map(row):[
-    el('li',selected?'This project is empty. Open Unfiled or another project to move saved items here.':'No unfiled items. Save a waypoint or routing study on the map, or import a GPX file below.'),
+    el('li','This folder is empty. Save a waypoint, GPX route or routing study, or move an item here from another folder.','project-empty'),
   ]));
-  importHint.textContent=project?'This GPX will be added to '+project.name+'.':'This GPX will be saved in Unfiled.';
+  importHint.textContent='The track will be saved in '+(project?.name||'the active project')+'.';
 }
 function nameField(){
   const input=el('input');input.type='text';input.required=true;input.maxLength=100;
   input.autocomplete='off';return input;
 }
 function selectProject(id){
-  selected=id;render();controls.folder.focus();
+  if(id===model?.activeId)return;
+  action(async(account,valid)=>{
+    await projectAction('activate',{id},account);
+    await reload(account,valid);
+    if(valid()){say('');focusFolder();}
+  });
 }
 function formRow(){return el('form',null,'project-form-row');}
 function setup(){
   const panel=el('details',null,'account-project-panel');
   const heading=el('summary','Projects');
-  const info=el('p','Keep saved waypoints, GPX routes and routing studies together. Moving an item doesn’t change its contents.');
+  const info=el('p','New waypoints, GPX routes and routing studies go into the folder you select here.');
   const status=el('p',null,'project-status');
   status.setAttribute('role','status');
   const create=formRow(),name=nameField();
+  create.hidden=true;
+  const showCreate=button('New folder',{className:'secondary',click:()=>{
+    create.hidden=false;showCreate.hidden=true;name.focus();
+  }});
   const createButton=button('Create folder',{type:'submit'});
-  create.append(label('New project folder',name),createButton);
+  create.append(label('Folder name',name),createButton,button('Cancel',{className:'secondary',click:()=>{
+    create.hidden=true;showCreate.hidden=false;showCreate.focus();
+  }}));
   create.onsubmit=event=>{
     event.preventDefault();
     const requested=name.value.trim();
     action(async(account,valid)=>{
       const {project}=await projectAction('create',{name:requested},account);
       if(!valid())return;
-      name.value='';selected=project.id;
+      name.value='';create.hidden=true;showCreate.hidden=false;
       await reload(account,valid);
-      if(valid()){say('Created '+project.name+'.');controls.folder.focus();}
+      if(valid()){say('Created '+project.name+'.');focusFolder();}
     });
   };
-  const browse=el('div',null,'project-folder-bar'),folder=el('select');
+  const rail=el('nav',null,'project-sidebar');rail.setAttribute('aria-label','Project folders');
+  const folders=el('ul',null,'project-folders');
+  rail.append(showCreate,create,folders);
+  const folderName=el('h3');
+  const headingBar=el('header',null,'project-folder-bar');
+  headingBar.append(folderName);
   const foldersBar=el('div',null,'project-folder-actions');
   const rename=formRow(),newName=nameField();
   rename.hidden=true;
   const startRename=button('Rename',{className:'secondary',click:()=>{
-    newName.value=model.projects.find(p=>p.id===selected)?.name||'';
+    newName.value=selected()?.name||'';
     rename.hidden=false;newName.focus();newName.select();
   }});
   rename.append(label('Rename folder',newName),button('Save name',{type:'submit'}),
     button('Cancel',{className:'secondary',click:()=>{rename.hidden=true;startRename.focus();}}));
   rename.onsubmit=event=>{
     event.preventDefault();
-    const id=selected,name=newName.value.trim();
+    const id=selected()?.id,name=newName.value.trim();
     action(async(account,valid)=>{
       const {project}=await projectAction('rename',{id,name},account);
       await reload(account,valid);
-      if(valid()){say('Renamed to '+project.name+'.');controls.folder.focus();}
+      if(valid()){say('Renamed to '+project.name+'.');focusFolder();}
     });
   };
   foldersBar.append(startRename,button('Delete folder',{className:'danger',click:()=>{
-    const project=model.projects.find(p=>p.id===selected);
-    if(!project||!window.confirm('Delete the folder “'+project.name+'”? Its saved items will move to Unfiled, not be deleted.'))return;
+    const project=selected();
+    if(!project||!project.removalToken)return;
+    const contents=model.items.filter(item=>item.projectId===project.id);
+    const counts=[['waypoint','waypoint'],['route','GPX route'],['study','routing study']].map(([kind,label])=>{
+      const count=contents.filter(item=>item.kind===kind).length;
+      return count+' '+label+(count===1?'':'s');
+    });
+    if(!window.confirm('Permanently delete the folder “'+project.name+'” and everything in it?\n\n'+
+      counts.join(', ')+'.\n\n'+(project.isDefault?'An empty Default folder will be active. ':'')+'This cannot be undone.'))return;
     action(async(account,valid)=>{
-      await projectAction('remove',{id:project.id,confirm:true},account);
+      let result;
+      try{
+        result=await projectAction('remove',{id:project.id,confirm:true,token:project.removalToken},account);
+      }finally{
+        if(valid()){
+          await reload(account,valid);
+          void refreshActiveStudyStorage(account);
+        }
+      }
       if(!valid())return;
-      selected='';
-      await reload(account,valid);
-      if(valid()){say('Folder deleted. Its items are now Unfiled.');controls.folder.focus();}
+      const message=result.reset?'Default folder reset and active.':'Folder and its items deleted.';
+      const cleanup=result.cleanup==='pending'?' Study file cleanup is still running.':
+        result.cleanup==='failed'?' Some study files still need cleanup.':'';
+      say(message+cleanup,result.cleanup==='failed');
+      focusFolder();
     });
   }}));
-  folder.addEventListener('change',()=>selectProject(folder.value));
-  browse.append(label('View folder',folder),foldersBar);
+  headingBar.append(foldersBar);
   const items=el('ul',null,'account-list project-items');
-  const importTitle=el('h4','Import a GPX file');
   const importHint=el('p',null,'project-hint');
   const importForm=formRow(),file=el('input');
   file.type='file';file.accept='.gpx,application/gpx+xml';file.required=true;
   importForm.append(label('GPX track (up to 2 MiB)',file),button('Import GPX',{type:'submit',className:'secondary'}));
   importForm.onsubmit=event=>{
     event.preventDefault();
-    const picked=file.files[0],target=selected;
+    const picked=file.files[0],target=selected()?.id;
     if(!picked||!picked.size||picked.size>maxGpxBytes)return say('Choose a GPX track no larger than 2 MiB.',true);
     action(async(account,valid)=>{
       const gpx=await picked.text();
@@ -210,8 +267,12 @@ function setup(){
           await projectAction('move',{id:item.id,kind:'route',projectId:target},account);
         }catch{
           if(!valid())return;
-          selected='';await reload(account,valid);
-          if(valid())say('GPX saved in Unfiled. Could not move it to the selected folder.',true);
+          await reload(account,valid);
+          if(valid()){
+            const projectId=model.items.find(row=>row.id===item.id)?.projectId;
+            const folder=model.projects.find(p=>p.id===projectId)?.name;
+            say(folder?'GPX saved in '+folder+'. Could not move it to the selected folder.':'GPX saved, but the selected folder is no longer available.',true);
+          }
           return;
         }
       }
@@ -221,7 +282,13 @@ function setup(){
   };
   const content=el('div',null,'project-content');
   content.hidden=true;
-  content.append(create,browse,rename,items,importTitle,importHint,importForm);
+  const pane=el('section',null,'project-item-pane');
+  folderName.id='active-project-heading';
+  pane.setAttribute('aria-labelledby',folderName.id);
+  const importPanel=el('details',null,'project-import');
+  importPanel.append(el('summary','Import GPX'),importHint,importForm);
+  pane.append(headingBar,rename,items,importPanel);
+  content.append(rail,pane);
   panel.append(heading,info,status,content);
   panel.addEventListener('toggle',()=>{
     if(panel.open)action(async(account,valid)=>{
@@ -231,17 +298,15 @@ function setup(){
     });
   });
   root.append(panel);
-  return {panel,status,folder,foldersBar,items,importHint,rename};
+  return {panel,status,folders,foldersBar,folderName,items,importHint,rename,startRename};
 }
 
 export function showProjects(account){
   if(!root||username===account)return;
-  epoch++;username=account;selected='';model=undefined;busy=false;controls=undefined;
+  epoch++;username=account;model=undefined;busy=false;controls=undefined;
   root.hidden=!account;root.replaceChildren();
   if(!account)return;
   controls=setup();
-  if(location.hash==='#account-projects'){
-    controls.panel.open=true;
-    root.scrollIntoView({block:'start'});
-  }
+  controls.panel.open=true;
+  if(location.hash==='#account-projects')root.scrollIntoView({block:'start'});
 }
