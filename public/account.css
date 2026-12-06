@@ -1,4 +1,4 @@
-.account-content{max-width:860px}
+.account-content{max-width:1080px}
 #account-notice{min-height:1.5em;color:#315846}
 #account-notice[data-error=true]{color:#9a3228}
 #guest:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:start}
@@ -8,6 +8,7 @@ button{justify-self:start;border:0;background:#285840;color:white;border-radius:
 button:disabled{opacity:.6;cursor:wait}main a{color:#285840}a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #6695ab;outline-offset:3px}
 @media(max-width:580px){#guest:not([hidden]){grid-template-columns:1fr}}
 #verify-registration{grid-column:1/-1;max-width:38rem}#verify-registration small{font-weight:400;color:#466454}
+.signup-status{margin:0;overflow-wrap:anywhere}
 .signup-privacy{margin:1rem 0 0;color:#466454;font-size:.9rem;line-height:1.5}
 
 

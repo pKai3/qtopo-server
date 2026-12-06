@@ -24,8 +24,8 @@
 <button id="sign-out" class="account-toolbar-exit" type="button">Sign out</button>
 </div>
 <div class="study-storage-heading"><h3>Saved studies</h3><button type="button" id="account-refresh-studies" class="secondary">Refresh</button></div>
-<p id="account-storage-summary" aria-live="polite"></p><progress id="account-storage-meter" hidden aria-label="Saved-study cache usage"></progress>
-<p class="study-cache-explanation">This allowance covers cache protected by your studies, not ordinary browsing. Files shared between your studies count only once toward the total.</p>
+<p id="account-storage-summary" aria-live="polite"></p><progress id="account-storage-meter" hidden aria-label="Saved storage usage"></progress>
+<p class="study-cache-explanation">Your allowance covers imports, saved study files and protected terrain, not ordinary browsing. Shared terrain counts once toward your total.</p>
 <ul class="account-list" id="account-saved-studies"></ul>
 <details class="panel" id="change-password"><summary>Change password</summary>
 <form data-action="password">
@@ -119,6 +119,7 @@
 <form data-action="register">
 <label>Email<input name="email" type="email" autocomplete="email" required maxlength="200"></label>
 <button>Send verification link</button>
+<p class="signup-privacy signup-status" role="status" hidden></p>
 </form>
 <p class="signup-privacy">You can browse without an account. Your saved items are private to you and the site administrator. A route may be copied to the public demos without private notes or account details.</p>
 </section>

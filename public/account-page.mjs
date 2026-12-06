@@ -76,10 +76,39 @@ const update=(username,admin=false)=>{
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
   if(!embedded)notifyProjectNavigation();
 };
+const signupForm=signup.querySelector('form');
+const signupEmail=signupForm.elements.email;
+const signupButton=signupForm.querySelector('button');
+const signupStatus=signupForm.querySelector('.signup-status');
+const signupRequests=new Map();
+let signupSending=false,signupTimer;
+const signupAddress=()=>signupEmail.value.trim().toLowerCase();
+function updateSignupCooldown(){
+  clearTimeout(signupTimer);
+  const now=Date.now();
+  for(const [address,request] of signupRequests)if(request.until<=now)signupRequests.delete(address);
+  const request=signupRequests.get(signupAddress());
+  signupButton.disabled=signupSending||!!request;
+  signupStatus.hidden=!request;
+  if(!request){signupStatus.textContent='';return;}
+  const remaining=request.until-now;
+  const minutes=Math.ceil(remaining/60000);
+  const text=request.message+' You can try again in '+(minutes===1?'one minute or less':minutes+' minutes')+'.';
+  if(signupStatus.textContent!==text)signupStatus.textContent=text;
+  signupTimer=setTimeout(updateSignupCooldown,(remaining-1)%60000+1);
+}
+signupEmail.addEventListener('input',updateSignupCooldown);
 for(const form of document.querySelectorAll('[data-action]')){
   form.addEventListener('submit',async event=>{
-    event.preventDefault();const button=form.querySelector('button');button.disabled=true;
-    const action=form.dataset.action,body=Object.fromEntries(new FormData(form));
+    event.preventDefault();
+    const button=form.querySelector('button'),action=form.dataset.action,body=Object.fromEntries(new FormData(form));
+    if(button.disabled)return;
+    if(action==='register'){
+      if(!window.confirm('Send a QTopo verification link to '+body.email.trim()+'?'))return;
+      signupSending=true;
+      body.confirm=true;
+    }
+    button.disabled=true;
     if(body.username)body.username=body.username.trim();
     if(body.email)body.email=body.email.trim();
     if(body.token)body.token=body.token.trim();
@@ -97,16 +126,19 @@ for(const form of document.querySelectorAll('[data-action]')){
       const res=await fetch('/api/account/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       const data=await res.json();
       if(!res.ok)throw new Error(data.error||'Could not complete the request.');
-      form.reset();
-      if(action==='register')message(data.message);
-      else {
+      if(action==='register'){
+        const cooldown=Number(data.resendAfterSeconds)||300;
+        signupRequests.set(body.email.toLowerCase(),{message:data.message,until:Date.now()+cooldown*1000});
+        message(signupAddress()===body.email.toLowerCase()?'':data.message);
+      }else {
+        form.reset();
         if(action==='verify-registration')verificationToken=null;
         update(data.username,data.admin);
         if(action!=='password')notifyParent('session');
         message(action==='password'?'Password changed. Other devices were signed out.':action==='verify-registration'?'Email verified. Your account is ready.':'Signed in.');
       }
     }catch(err){message(err.message||'Could not connect to QTopo.',true);}
-    finally{button.disabled=false;}
+    finally{if(action==='register'){signupSending=false;updateSignupCooldown();}else button.disabled=false;}
   });
 }
 document.querySelector('#sign-out').addEventListener('click',async event=>{

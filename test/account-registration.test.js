@@ -79,14 +79,17 @@ test('registration HTTP is scanner-safe, CSRF-guarded and uses the established s
   assert.deepEqual(await session(),{enabled:true,registrationEnabled:true,username:null});
   assert.equal((await post('register',{email:'opener@example.test'},'https://external.example.test')).status,403);
   assert.equal((await post('register',{email:'opener@example.test,another@example.test'})).status,400);
-  const reply=await post('register',{email:'Opener@example.test'});
+  assert.equal((await post('register',{email:'opener@example.test'})).status,400);
+  assert.equal(sent.length,0);
+  const reply=await post('register',{email:'Opener@example.test',confirm:true});
   assert.equal(reply.status,202);
   const pending=await reply.json();
+  assert.equal(pending.resendAfterSeconds,300);
   assert.ok(!JSON.stringify(pending).includes('opener@example.test'));
   assert.equal(sent[0].email,'opener@example.test');
   assert.ok(!JSON.stringify(pending).includes(sent[0].token));
   assert.equal((await post('login',{username:'newmapper',password})).status,401);
-  assert.deepEqual(await post('register',{email:'opener@example.test'}).then(r=>r.json()),pending);
+  assert.deepEqual(await post('register',{email:'opener@EXAMPLE.test',confirm:true}).then(r=>r.json()),pending);
   assert.equal(sent.length,1);
   assert.equal((await fetch(base+'verify-registration?token='+sent[0].token)).status,405);
   const body={token:sent[0].token,username:'newmapper',password};
@@ -99,7 +102,7 @@ test('registration HTTP is scanner-safe, CSRF-guarded and uses the established s
   const signedIn=await fetch(base+'session',{headers:{Cookie:cookie.split(';')[0]}}).then(r=>r.json());
   assert.equal(signedIn.username,'newmapper');
   assert.equal((await post('verify-registration',body)).status,400);
-  assert.deepEqual(await post('register',{email:'opener@example.test'}).then(r=>r.json()),pending);
+  assert.deepEqual(await post('register',{email:'opener@EXAMPLE.test',confirm:true}).then(r=>r.json()),pending);
   assert.equal(sent.length,1);
 });
 
