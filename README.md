@@ -965,7 +965,6 @@ another DEM. It is not offered in the Hillshade selector; existing map URLs
 and the vector basemap copy option still work.
 The layer does not change the DEM used by routing or 3D terrain.
 
-The link-only `hillshade=mapterhorn-smooth` mode averages Mapterhorn elevations
-horizontally in the browser
-before calculating hillshade. It softens differences in source detail without
-switching to Copernicus data or changing routing or the 3D surface.
+The experimental 30 m Mapterhorn smoothing pipeline is retained in code but
+not enabled for live maps. Saved settings and old smoothing links open
+standard Mapterhorn instead.

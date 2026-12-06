@@ -18,7 +18,7 @@ test('30 m smoothing averages true elevations across tile edges and byte carries
   assert.equal(decoded(plane,0,0),-15,'constant slopes keep their gradient at the tile edge');
 });
 
-test('smoothed hillshade is separate from the raw terrain source and survives links',async()=>{
+test('smoothed hillshade stays available internally but legacy links use the raw source',async()=>{
   const {withRasterHillshade}=await import('../public/map-overlays.mjs');
   const {MAPTERHORN_DEM}=await import('../public/map-terrain.mjs');
   const {overlaysFromParams,overlaysToParams}=await import('../public/heatmap-options.mjs');
@@ -27,7 +27,9 @@ test('smoothed hillshade is separate from the raw terrain source and survives li
   assert.equal(style.sources.terrain,MAPTERHORN_DEM);
   assert.match(style.sources['mapterhorn-smooth-hillshade'].tiles[0],/^qtopo-mapterhorn-smooth:\/\//);
   assert.equal(style.layers.at(-1).type,'hillshade');
-  const params=new URLSearchParams();
+  const params=new URLSearchParams('hillshade=mapterhorn-smooth&shadeOpacity=42');
+  assert.equal(overlaysFromParams(params).hillshade,'mapterhorn');
+  assert.equal(overlaysFromParams(params).hillshadeOpacity,.42);
   overlaysToParams(params,{hillshade:'mapterhorn-smooth'});
-  assert.equal(overlaysFromParams(params).hillshade,'mapterhorn-smooth');
+  assert.equal(params.get('hillshade'),'mapterhorn');
 });

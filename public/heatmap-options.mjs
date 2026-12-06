@@ -82,12 +82,14 @@ export function overlayTileURL(kind,value,origin=globalThis.location?.origin||''
 // select Latest and must survive saved settings and shared links.
 export const DEFAULT_OVERLAYS=Object.freeze({satellite:'off',satelliteOpacity:0.7,copernicusLayer:'',copernicusFrom:null,copernicusTo:null,copernicusCloudCover:null,hillshade:'off',hillshadeOpacity:0.6,heatmap:false,heatmapOpacity:0.7,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapView:'original'});
 export function overlaySettings(value={}) {
+  // Retired experiment: old links and saved views use standard Mapterhorn.
+  const hillshade=value.hillshade==='mapterhorn-smooth'?'mapterhorn':value.hillshade;
   const opacity=(key)=>Number.isFinite(value[key])?Math.max(0,Math.min(1,value[key])):DEFAULT_OVERLAYS[key];
   return {satellite:['world-imagery','copernicus'].includes(value.satellite)?value.satellite:'off',satelliteOpacity:opacity('satelliteOpacity'),
     copernicusLayer:isCopernicusLayer(value.copernicusLayer)?value.copernicusLayer:'',
     copernicusFrom:value.copernicusFrom==null?null:isCopernicusDate(value.copernicusFrom)?value.copernicusFrom:'',copernicusTo:value.copernicusTo==null?null:isCopernicusDate(value.copernicusTo)?value.copernicusTo:'',
     copernicusCloudCover:Number.isFinite(value.copernicusCloudCover)?Math.max(0,Math.min(100,Math.round(value.copernicusCloudCover))):DEFAULT_OVERLAYS.copernicusCloudCover,
-    hillshade:['light','global-vector','compute','mapterhorn','mapterhorn-smooth','glo30'].includes(value.hillshade)?value.hillshade:'off',hillshadeOpacity:opacity('hillshadeOpacity'),
+    hillshade:['light','global-vector','compute','mapterhorn','glo30'].includes(hillshade)?hillshade:'off',hillshadeOpacity:opacity('hillshadeOpacity'),
     heatmap:typeof value.heatmap==='boolean'?value.heatmap:DEFAULT_OVERLAYS.heatmap,heatmapOpacity:opacity('heatmapOpacity'),
     heatmapSource:isHeatmapSource(value.heatmapSource)?value.heatmapSource:'global',heatmapRevision:isHeatmapRevision(value.heatmapRevision)?value.heatmapRevision:'',
     heatmapActivity:isHeatmapActivity(value.heatmapActivity)?value.heatmapActivity:'all',heatmapColor:isHeatmapColor(value.heatmapColor)?value.heatmapColor:DEFAULT_OVERLAYS.heatmapColor,

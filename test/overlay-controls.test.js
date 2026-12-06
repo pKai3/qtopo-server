@@ -188,7 +188,7 @@ test('hillshade sources are available on the options while opacity retains the f
   assert.equal(mainControls.value.hillshade,'glo30','existing GLO-30 links still work');
   assert.equal(main.find(node=>node.dataset.value==='glo30'),undefined);
   mainControls.set({hillshade:'mapterhorn-smooth'});
-  assert.equal(mainControls.value.hillshade,'mapterhorn-smooth','existing smoothing links still work');
+  assert.equal(mainControls.value.hillshade,'mapterhorn','retired smoothing preferences select standard Mapterhorn');
   assert.equal(main.find(node=>node.dataset.value==='mapterhorn-smooth'),undefined);
 });
 
