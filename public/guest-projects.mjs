@@ -11,6 +11,7 @@ const visibleText=(value,maximum)=>{
 const validPoint=point=>Array.isArray(point)&&point.length===2&&point.every(Number.isFinite)&&Math.abs(point[0])<=180&&Math.abs(point[1])<85.051129;
 const actions=new Set(['list','save','get','remove','reset','start']);
 const inactivityMs=6*60*60*1000;
+const MAX_GUEST_ITEMS=500;
 const encoder=new TextEncoder();
 
 export function createGuestProjectsStore({
@@ -82,7 +83,7 @@ export function createGuestProjectsStore({
     if(!name||notes===null||!['route','waypoint'].includes(kind))throw new Error('Enter a name and valid details.');
     if(id!==undefined&&(!existing||existing.kind!==kind))throw new Error('Temporary saved item not found.');
     if(existing&&body.expectedUpdated!==existing.updated)throw new Error('The item changed. Reopen it before saving.');
-    if(!existing&&records.size>=100)throw new Error('You can keep up to 100 temporary items in this tab.');
+    if(!existing&&records.size>=MAX_GUEST_ITEMS)throw new Error('You can keep up to '+MAX_GUEST_ITEMS+' temporary items in this tab.');
     let data,bytes=0;
     if(kind==='waypoint'){
       if(!validPoint(body.point))throw new Error('Choose a valid waypoint coordinate.');
