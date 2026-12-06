@@ -82,3 +82,60 @@ test('an account can view, release, rebuild and delete only its own study, while
   const log=await admin('/library-log',owner).then(r=>r.json());
   assert.deepEqual(log.items.map(a=>a.action),['routing study deleted','study terrain queued','study cache released']);
 });
+
+test('owners can rename study metadata after terrain release without touching its project, GPX, or route state',async t=>{
+  const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-study-title-http-'));
+  const db=createAccounts(dataDir),password='Example long passphrase';
+  const member=await db.accept(db.invite('member'),password),other=await db.accept(db.invite('another'),password);
+  const admin=await db.accept(db.ownerInvite('mapadmin'),password);
+  const start=[152,-28],end=[152.01,-28.01],caseId='study-12345678-1234-1234-1234-123456789012';
+  const datasetId='b'.repeat(64),c={id:caseId,kind:'endpoints',endpoints:{start,end}};
+  const review=emptyReview({datasetId,cases:[c]});
+  const entry=review.cases[caseId];entry.segments[0].waypoints.push({id:'rest',name:'Water stop',point:start});
+  const gpx=routeGpx({name:'Foothills track',notes:'Keep exactly',points:[start,end]},()=>150);
+  const snapshot={entry,routing:review.routing,view:{selected:'section:endpoint-route',camera:[152,-28,12,0,0]}};
+  const saved=db.studies.save('member',{caseId,name:'Foothills',snapshot,gpx},()=>({case:c,datasetId})).item;
+  const initial=db.studies.get('member',saved.id);
+  const folder=db.projects.create('member','Hikes').project;
+  assert.deepEqual(db.projects.move('member',{kind:'study',id:saved.id,projectId:folder.id}),{ok:true});
+  db.close();
+  let state='released',viewerRequests=0;
+  const viewer={
+    accountStudy(id,user){viewerRequests++;return state==='ready'&&id===caseId&&user.username==='member'?{case:c,datasetId}:null;},
+    ownedStudies:user=>user==='member'?[{id:caseId,title:'Original prepared file title',state,routingReady:state==='ready'}]:[],
+  };
+  const origin='http://127.0.0.1:8797',service=createAccountHttp({publicUrl:origin,dataDir},{studies:()=>viewer});
+  const app=express();app.use(service.router);
+  const listener=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+  t.after(async()=>{listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));service.close();await fs.rm(dataDir,{recursive:true,force:true});});
+  const api=(p,user,body,headers={})=>fetch('http://127.0.0.1:'+listener.address().port+p,{
+    headers:{...(user?{Cookie:'qtopo_local_session='+user.token}:{}),...(body?{Origin:origin,'Content-Type':'application/json'}:{}),...headers},
+    ...(body?{method:'POST',body:JSON.stringify(body)}:{}),
+  });
+  const pathToRename='/studies/rename',rename={id:saved.id,name:'  Creek traverse   ',expectedUpdated:saved.updated};
+  assert.equal((await api(pathToRename,null,rename)).status,401);
+  assert.equal((await api(pathToRename,other,rename)).status,404);
+  assert.equal((await api(pathToRename,admin,rename)).status,404,'admins cannot use the owner endpoint for another account');
+  assert.equal((await api(pathToRename,member,rename,{Origin:'https://not-qtopo.test'})).status,403);
+  assert.equal((await api(pathToRename,member,rename,{'X-QTopo-Account':'another'})).status,409);
+  for(const payload of [{...rename,name:' '},{...rename,name:'a'.repeat(161)},{...rename,name:'Creek\0traverse'},
+    {...rename,expectedUpdated:null},{...rename,caseId:'other-case'},{...rename,gpx:'altered'}]){
+    assert.equal((await api(pathToRename,member,payload)).status,400);
+  }
+  const responses=await Promise.all([api(pathToRename,member,rename),api(pathToRename,member,rename)]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409],'exactly one optimistic update may win');
+  const {item}=await responses.find(r=>r.ok).json();
+  assert.deepEqual(item,{id:saved.id,caseId,name:'Creek traverse',updated:item.updated,hasGpx:true});
+  assert.ok(item.updated>saved.updated);
+  assert.equal(viewerRequests,0,'rename must not look up or reprepare terrain');
+  const [storage,projects,tracked]=await Promise.all(['/study-storage','/projects','/study-route/'+saved.id].map(p=>api(p,member).then(r=>r.json())));
+  assert.equal(storage.items[0].state,'released');assert.equal(storage.items[0].name,item.name);
+  assert.equal(projects.activeId,folder.id);
+  assert.deepEqual(projects.items.find(row=>row.id===saved.id),
+    {id:saved.id,kind:'study',name:item.name,caseId,updated:item.updated,projectId:folder.id});
+  assert.deepEqual(tracked.item,{id:saved.id,name:item.name,gpx});
+  state='ready';
+  const current=await api('/studies/'+saved.id,member).then(r=>r.json());
+  assert.deepEqual(current.item,{...initial,name:item.name,updated:item.updated});
+  assert.equal((await api('/studies/save',member,{...rename,caseId,snapshot})).status,409,'stale autosave cannot overwrite the new name');
+});
