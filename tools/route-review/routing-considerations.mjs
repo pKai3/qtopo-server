@@ -146,7 +146,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
   }
   function addField(parent,key,{heatmapDisplay}={}) {
     const field=WEIGHT_FIELDS.find(field=>field.key===key),source=sources[key],labelText=source?.label||field.label;
-    const column=['heatmapCost','leaveHeatmap','heatmapCenter','copernicusWater','copernicusVegetation','copernicusSnow'].includes(key)?' consideration-right':source?' consideration-left':'';
+    const column=['heatmapCost','copernicusWater','copernicusVegetation','copernicusSnow'].includes(key)?' consideration-right':source?' consideration-left':'';
     const row=element('div','weight-row consideration-weight consideration-card'+column),heading=element('div','consideration-heading'),label=element('label'),number=input('number',`weight-${field.key}`),slider=input('range',`weight-slider-${field.key}`),help=element('span','sr-only'),status=element('span','weight-help consideration-status');
     const toggle=source||field.min===0?input('checkbox',field.key==='water'?'consider-useWater':`consider-${field.key}`):null;
     if(toggle){label.className='compact-check';label.append(toggle,labelText);}
