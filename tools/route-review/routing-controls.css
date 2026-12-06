@@ -7,10 +7,6 @@
 .case-section #case-detail { margin:5px 0 0; }
 #map-panel>.attempt-section { border-bottom:0; }
 .case-section .study-case-actions { margin:2px 0 0;gap:12px; }
-.study-case-menu { position:relative;font-size:11px; }
-.study-case-menu>summary { cursor:pointer;color:#246348; }
-.study-case-menu-content { position:absolute;right:0;top:100%;width:240px;padding:12px;z-index:12;background:#fff;border:1px solid #cbd7c1;border-radius:8px;box-shadow:0 4px 16px #19362b25;display:flex;flex-wrap:wrap;gap:8px; }
-.study-case-menu-content .fine { margin:0; }
 .sidebar-panel>.sections-section:first-child,.sidebar-panel>.routing-tab-content:first-child,.sidebar-panel>.layers-section.compact-panel:first-child { padding-top:0; }
 #sidebar-panel-layers label[for="routing-map-source"] { margin-top:0; }
 .routing-profiles { padding:0;border-bottom:0; }

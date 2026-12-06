@@ -75,10 +75,14 @@ test('sidebar markup keeps case and status accessible and preserves the three co
   }
 });
 
-test('route backups remain beside case controls while the legend has its own collapsible drawer',()=>{
+test('all four study buttons are directly accessible while the legend has its own collapsible drawer',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../tools/route-review/index.html'),'utf8');
   const caseControls=html.slice(html.indexOf('<section class="case-section">'),html.indexOf('<section class="attempt-section">'));
-  assert.match(caseControls,/<details class="study-case-menu"><summary>Study options<\/summary>/);
+  const studyActions=caseControls.match(/<div class="study-case-actions"[^>]*>([\s\S]*?)<\/div>/);
+  assert.ok(studyActions);
+  assert.deepEqual([...studyActions[1].matchAll(/<button id="([^"]+)"/g)].map(match=>match[1]),
+    ['edit-study-area','export-review','open-import','delete-study']);
+  assert.doesNotMatch(studyActions[1],/<details|<summary/);
   assert.match(caseControls,/id="export-review"[^>]*>Save backup<\/button>/);
   assert.match(caseControls,/id="open-import"[^>]*>Load backup<\/button>/);
   assert.doesNotMatch(html,/source-resolution-label|Local terrain|class="identity"|routing-map-tools-drawer/);
