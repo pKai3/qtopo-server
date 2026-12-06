@@ -33,13 +33,13 @@ export function excludeUnavailableConsiderations(value,availability={}) {
 const fieldGroups=[
   {id:'water',label:'Water & glaciers',fields:['water','intermittentWater','streamCrossings','glaciers','copernicusWater','copernicusSnow']},
   {id:'vegetation',label:'Vegetation',fields:['vegetation','copernicusVegetation']},
-  {id:'activity',label:'Trails & activity',fields:['trailCost','heatmapCost'],details:['leaveTrail','leaveHeatmap','heatmapCenter']},
+  {id:'activity',label:'Trails & activity'},
   {id:'terrain',label:'Terrain',fields:['distance','ascent','descent','crossSlope','spur','gully','steepGrade']},
 ];
 
 // Keep inputs mounted while values change so sliders retain pointer and keyboard focus.
 export function createRoutingConsiderations(container,{onChange,onError=()=>{},onUnavailable=onError,onDisplayChange=()=>{},sections={},afterSections={},heatmapIntegration,smoothing,storage}) {
-  const doc=container.ownerDocument,rows=[],margins=[],displays=[],curveButtons=[],remembered=new Map();
+  const doc=container.ownerDocument,rows=[],margins=[],displays=[],remembered=new Map();
   let settings,availability={},display={};
   const plots=createCostPlotControls(doc,()=>settings);
   const disclosureKey='qtopo-routing-consideration-groups';
@@ -89,7 +89,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
     row.append(label,slider,number);card.append(row);margins.push({row,number,slider,key,flag,availabilityKey});
   }
-  let roads,trailVegetation,gradualExit,exitRefund,heatmapRoadControls;
+  let roads,trailVegetation,gradualExit,exitRefund,heatmapRoadControls,curveSelect,activityMapDisplay;
   function addHeatmapRoadOptions(parent) {
     const card=element('div','consideration-card'),label=element('label','compact-check'),toggle=input('checkbox','consider-heatmapExcludeRoads');
     card.title='Ignore and hide all Strava heat inside the road buffer, including crossings, within the loaded study heatmap. Applies to Original and Processed, v19 and v20. Works independently of mapped trails and Include roads.';
@@ -107,16 +107,19 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     card.className+=' has-cost-plot';plots.add(card,'roads','Ignore heat near roads');
   }
   function addHeatmapStrengthOptions(parent) {
-    const row=element('div','heatmap-options'),caption=element('div','overlay-heading'),group=element('div','overlay-segments');
-    row.id='routing-heatmap-strength';row.className+=' has-cost-plot';caption.textContent='Strength curve';plots.add(row,'strengthCurve','Strength curve');
-    group.setAttribute('role','group');group.setAttribute('aria-label','Strava strength curve');
-    group.title='Apply after any band averaging. Square root and Fourth root give weaker heat more influence on travel and vegetation costs. Linear keeps the original strength. Recognition and slope checks use unchanged evidence.';
-    for(const [value,label]of [['linear','Linear'],['sqrt','Square root'],['fourth-root','Fourth root']]) {
-      const button=element('button');button.type='button';button.id=`heatmap-curve-${value}`;button.textContent=label;
-      button.onclick=()=>{if(!button.disabled)commit({...settings,heatmapStrengthCurve:value});};
-      group.append(button);curveButtons.push({button,value});
+    const row=element('div','heatmap-options has-cost-plot'),caption=element('label','overlay-heading');
+    row.id='routing-heatmap-strength';caption.textContent='Strength curve';plots.add(row,'strengthCurve','Strength curve');
+    curveSelect=element('select');curveSelect.id='heatmap-strength-curve';caption.htmlFor=curveSelect.id;
+    curveSelect.title='Apply after any band averaging. Square root and Fourth root give weaker heat more influence on travel and vegetation costs. Linear keeps the original strength. Recognition and slope checks use unchanged evidence.';
+    const options=[['linear','Linear'],['sqrt','Square root'],['fourth-root','Fourth root']];
+    for(const [value,label]of options) {
+      const option=element('option');option.value=value;option.textContent=label;curveSelect.append(option);
     }
-    row.append(caption,group);parent.append(row);
+    curveSelect.onchange=()=>{
+      if(curveSelect.disabled||!options.some(([value])=>value===curveSelect.value))return;
+      if(curveSelect.value!==(settings.heatmapStrengthCurve??'linear'))commit({...settings,heatmapStrengthCurve:curveSelect.value},curveSelect);
+    };
+    row.append(caption,curveSelect);parent.append(row);
   }
   function addHeatmapExitOptions(card) {
     const label=element('label','compact-check consideration-trail-options');
@@ -141,7 +144,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     const apply=control=>{const value=control.value===''?NaN:Number(control.value);if(!Number.isFinite(value)||value<0||value>100){onError('Trail vegetation retained must be between 0 and 100 percent');return;}commit({...settings,trailVegetationPercent:value},control);};
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);row.append(caption,slider,number);card.append(row);trailVegetation={number,slider};
   }
-  function addField(parent,key) {
+  function addField(parent,key,{heatmapDisplay}={}) {
     const field=WEIGHT_FIELDS.find(field=>field.key===key),source=sources[key],labelText=source?.label||field.label;
     const column=['heatmapCost','leaveHeatmap','heatmapCenter','copernicusWater','copernicusVegetation','copernicusSnow'].includes(key)?' consideration-right':source?' consideration-left':'';
     const row=element('div','weight-row consideration-weight consideration-card'+column),heading=element('div','consideration-heading'),label=element('label'),number=input('number',`weight-${field.key}`),slider=input('range',`weight-slider-${field.key}`),help=element('span','sr-only'),status=element('span','weight-help consideration-status');
@@ -177,11 +180,16 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     if(key==='trailCost')addTrailOptions(row);
     if(key==='heatmapCost') {
       row.className+=' consideration-heatmap';
+      if(heatmapDisplay){
+        const summary=element('summary');
+        activityMapDisplay=element('details','consideration-heatmap-advanced');
+        summary.textContent='Map display';activityMapDisplay.append(summary,heatmapDisplay);row.append(activityMapDisplay);
+      }
       const advanced=element('details','consideration-heatmap-advanced'),summary=element('summary'),options=element('div','consideration-heatmap-options');
       advanced.id='consideration-heatmap-advanced';advanced.open=false;summary.textContent='Advanced';advanced.append(summary,options);
       addHeatmapStrengthOptions(options);
       if(heatmapIntegration){options.append(heatmapIntegration);heatmapIntegration.className+=' has-cost-plot';plots.add(heatmapIntegration,'integration','Average heat across path');}
-      addHeatmapRoadOptions(options);addField(options,'heatmapDrop');row.append(advanced);
+      addHeatmapRoadOptions(options);addField(options,'heatmapDrop');addField(options,'leaveHeatmap');addField(options,'heatmapCenter');row.append(advanced);
     }
     if(key==='leaveHeatmap')addHeatmapExitOptions(row);
     if(key==='water')addMargin(row,'waterBufferMeters',source.flag,'Shoreline clearance');
@@ -198,7 +206,19 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     };
     section.append(summary,grid);container.append(section);
     for(const node of sections[group.id]||[])if(node)grid.append(node);
-    for(const key of group.fields){
+    if(group.id==='activity'){
+      const mode=(sections.activity||[]).find(node=>node?.id==='routing-activity-controls');
+      const backroads=mode?.querySelector('#routing-backroad-control');
+      const heatmapDisplay=mode?.querySelector('#routing-heatmap-options');
+      const columns=element('div','consideration-activity-columns'),trails=element('div','consideration-activity-column'),strava=element('div','consideration-activity-column');
+      trails.id='consideration-activity-trails';strava.id='consideration-activity-strava';
+      columns.append(trails,strava);grid.append(columns);
+      addField(trails,'trailCost');
+      if(backroads)trails.append(backroads);
+      addField(trails,'leaveTrail');
+      addField(strava,'heatmapCost',{heatmapDisplay});
+    }
+    for(const key of group.fields||[]){
       if(group.id==='water'&&key==='copernicusWater'){
         const divider=element('p','consideration-satellite-divider');
         divider.textContent='Satellite';grid.append(divider);
@@ -206,24 +226,18 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
       addField(grid,key);
     }
     if(group.id==='terrain'&&smoothing){grid.append(smoothing);smoothing.className+=' has-cost-plot';plots.add(smoothing,'smoothing','Smooth route bends');}
-    if(group.details) {
-      const details=element('details','consideration-details'),summary=element('summary'),detailGrid=element('div','consideration-grid');
-      summary.textContent='Trail and activity details';details.append(summary,detailGrid);section.append(details);
-      for(const key of group.details)addField(detailGrid,key);
-    }
     for(const node of afterSections[group.id]||[])if(node)section.append(node);
   }
   function update(value,available={},displayValue={}) {
     settings=value;availability=available;display=displayValue;
+    if(activityMapDisplay)activityMapDisplay.hidden=settings.useHeatmap!==true;
     roads.checked=settings.includeRoads===true;roads.disabled=settings.useTrails!==true||availability.trails?.available===false;
     gradualExit.checked=settings.heatmapGradualExit===true;gradualExit.disabled=settings.useHeatmap!==true||settings.weights.leaveHeatmap===0;
     exitRefund.checked=settings.heatmapExitRefund===true;exitRefund.disabled=gradualExit.disabled||!settings.heatmapGradualExit;
     heatmapRoadControls.toggle.checked=settings.heatmapExcludeRoads===true;heatmapRoadControls.toggle.disabled=settings.useHeatmap!==true;
     for(const control of [heatmapRoadControls.number,heatmapRoadControls.slider]){control.value=settings.heatmapRoadBufferMetres??30;control.disabled=settings.useHeatmap!==true||!settings.heatmapExcludeRoads;}
-    for(const {button,value} of curveButtons) {
-      button.setAttribute('aria-pressed',String(value===(settings.heatmapStrengthCurve??'linear')));
-      button.disabled=settings.useHeatmap!==true||availability.heatmap?.available===false;
-    }
+    curveSelect.value=settings.heatmapStrengthCurve??'linear';
+    curveSelect.disabled=settings.useHeatmap!==true||availability.heatmap?.available===false;
     for(const control of Object.values(trailVegetation)){control.value=settings.trailVegetationPercent??0;control.disabled=roads.disabled;}
     for(const {field,source,row,number,slider,toggle,status,help} of rows) {
       const value=settings.weights[field.key];if(value>0)remembered.set(field.key,value);

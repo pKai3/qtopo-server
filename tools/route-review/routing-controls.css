@@ -51,8 +51,15 @@
 
 #routing-activity-controls,#routing-slope-controls { grid-column:1/-1; }
 #routing-activity-controls { margin:0 0 4px;padding:0;border:0; }
-#routing-activity-controls .fine { margin:5px 0 0; }
+#routing-backroad-control .fine { margin:5px 0 0; }
+.consideration-activity-columns { grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:start; }
+.consideration-activity-column { display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0; }
+.consideration-activity-column>.consideration-card { grid-column:1; }
+@media(max-width:480px) { .consideration-activity-columns { grid-template-columns:minmax(0,1fr); } }
 #routing-heatmap-display.map-overlay-controls { margin:0; }
+#routing-heatmap-display .overlay-segments { flex-wrap:wrap; }
+#routing-heatmap-display .overlay-segments button { flex:1 0 32%;white-space:normal; }
+#heatmap-strength-curve { min-width:0;padding:5px 6px;font-size:11px; }
 #routing-slope-controls { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px; }
 #routing-slope-controls>.weight-row { margin:0;align-content:start; }
 #routing-slope-controls input[type=range] { accent-color:var(--green); }
