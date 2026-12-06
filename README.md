@@ -606,10 +606,10 @@ To enable self-signup, configure ACCOUNT_SMTP_HOST, ACCOUNT_SMTP_PORT,
 ACCOUNT_SMTP_USER, ACCOUNT_SMTP_PASS and ACCOUNT_SMTP_FROM in the container
 environment. The relay must support TLS. Use a send-only credential and verified
 sender. No inbound mail port is required. On **Account → Create an account**,
-users enter their email, open the one-hour verification link, then choose their
+users confirm their email address, open the one-hour verification link, then choose their
 username and password. Opening the link alone does not consume it; the form
 creates the account without administrator approval. Links are single-use and
-outbound verification mail is rate-limited. Without a relay, new accounts can
+the same address cannot receive a second link for five minutes. Without a relay, new accounts can
 still be created via owner-issued invitations.
 ACCOUNT_NOTIFICATION_EMAIL is optional and is only used to send owner
 notifications for the legacy signup-request flow.
@@ -627,10 +627,11 @@ demo route without the owner’s private notes. Existing study demos remain
 separate. Password changes do not remove saved places.
 
 
-### Saved-study cache allowance
-On a server with accounts enabled, sign in to prepare or save a study. Browsing
-the map does not count against a personal allowance. A regular account may
-protect up to 5 GiB of study cache from the ordinary shared cache limit.
+### Account storage allowance
+Browsing the map does not count against the account allowance. A regular
+account has 5 GiB for protected study cache, saved study files, and saved project
+items including imports. Imported files can be up to 25 MB each
+(25,000,000 bytes); the allowance counts the data retained by QTopo.
 The administrator has no personal cap and can change the limit for any regular
 account in **Account → Administration**. Physical free-space and global study
 storage guards still apply. The same files used by multiple studies on one
@@ -640,7 +641,8 @@ limited. Unretained map tiles can still be fetched using the ordinary cache.
 
 **Account → Saved studies** shows total and per-study use. **Release cache**
 keeps the saved waypoints, settings and last stored completed GPX, but releases
-protected map tiles and removes that study’s prepared terrain. **Prepare
+protected map tiles and removes that study’s prepared terrain. Retained files,
+including an original study GPX, continue to count toward storage. **Prepare
 terrain** rebuilds the same study; already shared source files can be reused
 when available. A study needs a saved account copy before its cache can be
 released. Existing studies without a stored GPX need one completed calculation
