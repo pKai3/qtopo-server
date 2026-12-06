@@ -116,7 +116,7 @@ test('overlay opts in, leaves off-area styles alone, survives style changes and 
   assert.equal(dropdown.open,undefined,'collapsed by default');
   const [summary,options]=dropdown.children;
   assert.equal(summary.tag,'summary');
-  assert.equal(summary.textContent,'Canada');
+  assert.match(summary.textContent,/Canada.*Backroad conditions/);
   const control=options.children[0].children[0],status=options.children[1].children[2];
   assert.equal(container.hidden,true);
   instance.setEnabled(true);
@@ -140,4 +140,8 @@ test('overlay opts in, leaves off-area styles alone, survives style changes and 
   control.checked=false;control.onchange();
   assert.equal(sources.size,0);
   assert.equal(layers.size,0);
+  instance.setEnabled(false);
+  assert.equal(container.hidden,true);
+  callbacks.moveend();
+  assert.equal(requests.length,2,'a disabled provider never requests another tile');
 });

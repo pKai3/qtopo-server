@@ -8,7 +8,7 @@ const REGION='shared-map-regions',TIERS=['requested','neighbours','zoom'];
 
 // Additional Map controls for the existing routing map. This controller never
 // constructs a map or owns its camera, basemap selection, or routing sources.
-export function createSharedMapExtras({map,container,canadaOverlays,getView=()=>({mode:'vector'}),onProfiles=()=>{},
+export function createSharedMapExtras({map,container,getView=()=>({mode:'vector'}),onProfiles=()=>{},
   document:doc=container.ownerDocument,storage=globalThis.localStorage,fetchImpl=globalThis.fetch,
   setTimer=globalThis.setTimeout,clearTimer=globalThis.clearTimeout,
   watchRelief=attachReliefUpdates,watchContours=attachContourStatus,
@@ -24,7 +24,6 @@ export function createSharedMapExtras({map,container,canadaOverlays,getView=()=>
     input.onchange=()=>{visibility[name]=input.checked;syncLayers();};label.append(input,name);groups.append(label);
   }
   const regionsLabel=node('label','shared-map-regions'),regions=node('input');regions.type='checkbox';regions.onchange=syncLayers;regionsLabel.append(regions,'Legacy regions of interest');advanced.append(regionsLabel);
-  const canadaHome=canadaOverlays?.parentElement,canadaNext=canadaOverlays?.nextSibling;
   const live=node('button','text-button','Copy live hillshade URL'),copyStatus=node('p','fine');live.type='button';copyStatus.setAttribute('role','status');
   live.onclick=async()=>{const url=getView().liveURL;if(url){await copy(url);if(!disposed)copyStatus.textContent='Live hillshade URL copied.';}};advanced.append(live,copyStatus);
   const activity=node('details','shared-map-activity'),activitySummary=node('summary','','Server activity');
@@ -54,8 +53,9 @@ export function createSharedMapExtras({map,container,canadaOverlays,getView=()=>
     if(!enabled||raster)restoreLayers();
     else for(const layer of style.layers||[]) {
       // Only native basemap vector classes: never touch proposed paths,
-      // routing evidence, local DEM contours, study masks, or labels.
-      if(!layer['source-layer']||style.sources?.[layer.source]?.type!=='vector'||layer.source==='contours'||layer.id.startsWith('routing-evidence-'))continue;
+      // routing evidence, local DEM contours, study masks, or independent overlays.
+      if(!layer['source-layer']||style.sources?.[layer.source]?.type!=='vector'||layer.source==='contours'||
+        layer.id.startsWith('routing-evidence-')||layer.source.startsWith('qtopo-backroad-'))continue;
       const group=Object.keys(GROUPS).find(name=>GROUPS[name].test(`${layer.id} ${layer['source-layer']}`));
       if(!group)continue;
       if(!previous.has(layer.id))previous.set(layer.id,{sourceId:layer.source,source:map.getSource(layer.source),visibility:map.getLayoutProperty(layer.id,'visibility')??'visible'});
@@ -116,5 +116,5 @@ export function createSharedMapExtras({map,container,canadaOverlays,getView=()=>
   function dispose(){if(disposed)return;enabled=false;restoreLayers();disposed=true;stopActivity();stopWatchers();map.off('style.load',restyle);map.off('moveend',syncWatchers);map.off('remove',dispose);doc.removeEventListener('visibilitychange',syncActivity);
     for(const id of [REGION+'-labels',REGION])if(map.getLayer(id))map.removeLayer(id);if(map.getSource(REGION))map.removeSource(REGION);container.replaceChildren();container.hidden=true;}
   map.on('remove',dispose);
-  return {setEnabled(value){if(disposed)return;enabled=!!value;container.hidden=!enabled;if(canadaHome){const target=enabled?advanced:canadaHome;if(canadaOverlays.parentElement!==target)target.insertBefore(canadaOverlays,enabled?null:canadaNext);}syncLayers();syncWatchers();syncActivity();},sync(){syncLayers();syncWatchers();},dispose};
+  return {setEnabled(value){if(disposed)return;enabled=!!value;container.hidden=!enabled;syncLayers();syncWatchers();syncActivity();},sync(){syncLayers();syncWatchers();},dispose};
 }

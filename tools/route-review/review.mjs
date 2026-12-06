@@ -2386,7 +2386,7 @@ async function start() {
   routingEvidence=createRoutingEvidenceDisplay(map,{onStatus:renderEvidenceKey});
   map.on('style.load',()=>{originalOpacities.clear();void applyMapOverlays();if(state.ready&&state.c)void refreshDisplay(state.c);});
   if(state.manifest.application?.qtopo){const {createSharedMapExtras}=await import('/shared-map-extras.mjs');
-  sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),canadaOverlays:$('backroad-status'),getView:()=>{
+  sharedMapExtras=createSharedMapExtras({map,container:$('shared-map-extras'),getView:()=>{
     const value=overlayControls.value,profile=overlayCatalog?.profiles.find(item=>item.id===$('routing-basemap').value),provider=routingBasemapProvider();
     return {mode:provider.type==='raster'?'raster':state.mapView,zoom:map.getZoom(),provider:provider.id,profile:hillshadeProfile(value.hillshade)||profile?.id,overlay:value.hillshade!=='off',liveURL:profile?.rasterReady};
   },onProfiles:adoptMapProfiles});}

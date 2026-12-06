@@ -683,8 +683,10 @@ separate QTopo satellite controls. Full in-app road bulletins require a
 registered OAuth client and read consent, and are not yet fetched.
 
 Once an operator enables it, the layer still starts off on each page load.
-Turn it on in the map layer panel and zoom in on Canada (road lines from zoom 8,
-gate/bridge/impasse markers from zoom 11). Click for the source's last report
+Open **Map layers → Canada · Backroad conditions** in either Map or Routing.
+Both modes use the same switch and keep its setting when you switch modes.
+Zoom in on Canada (road lines from zoom 8, gate/bridge/impasse markers from
+zoom 11). Click for the source's last report
 update and a link to the road, or to the atlas when a feature has no visible
 parent road. Unknown roads are dashed; unknown or unmarked does not mean
 passable. Tiles can lag the source site by up to 24 hours, and individual
