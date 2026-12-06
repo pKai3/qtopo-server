@@ -85,4 +85,10 @@ test('only the Account embed URL accepts same-origin frames and serves the canon
   assert.match(source,/id="verify-registration"/);
   assert.match(source,/id="account-projects"/);
   assert.match(source,/id="admin"/);
+  const [map,status]=await Promise.all(['/','/status'].map(url=>fetch(origin+url)));
+  assert.equal(status.status,200);
+  assert.match(await fs.readFile(path.join(__dirname,'../tools/route-review/index.html'),'utf8'),/aria-label="QTopo pages"/);
+  const surfaces=[source,embedded,await map.text(),await status.text(),await fs.readFile(path.join(__dirname,'../tools/route-review/index.html'),'utf8')];
+  for(const html of surfaces)assert.doesNotMatch(html,/<a[^>]+href=["']\/status(?:\.html)?["']/i);
+
 });
