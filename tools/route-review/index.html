@@ -316,29 +316,18 @@
   <button id="elevation-panel-toggle" type="button" aria-controls="elevation-panel" aria-expanded="true" aria-label="Hide elevation profile" title="Hide elevation profile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg></button>
   <button id="map-panel-toggle" type="button" aria-controls="map-panel" aria-expanded="true" aria-label="Hide map panels" title="Hide map panels"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
   <button id="map-fullscreen-toggle" type="button" aria-pressed="false" aria-label="Enter fullscreen" title="Enter fullscreen"><svg class="fullscreen-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg><svg class="fullscreen-exit" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3m13 5h-5V3M8 21v-5H3m13 5v-5h5"/></svg></button>
-  <dialog id="routing-help" aria-labelledby="routing-help-title" aria-describedby="routing-help-intro">
-    <form method="dialog" class="routing-help-header">
-      <div><h2 id="routing-help-title">Controls</h2>
-      <p id="routing-help-intro">Plan a route between A and B, with optional stops in between.</p></div>
-      <button class="primary" autofocus>Got it</button>
-    </form>
-    <h3>On the map</h3>
-    <dl>
-      <dt>Double-click</dt><dd>Add a required waypoint inside the prepared terrain, outside drawing and pick modes. Use <b>Free</b> or <b>Snap to GPX</b> for a recorded route.</dd>
-      <dt>Right-click a route waypoint</dt><dd>Remove that stop. This does not delete a separately saved map pin.</dd>
-      <dt>Drag A, B, or a waypoint</dt><dd>Move it on the map. Drag the list handle to change stop order, or press Space, use ↑/↓, then press Space again.</dd>
-      <dt>Single-click</dt><dd>Pick a point when a tool is active. Otherwise click a route line to select it, or click empty map to copy coordinates.</dd>
-      <dt>Scroll or pinch</dt><dd>Zoom the map. Drag empty map to pan.</dd>
-    </dl>
-    <h3>Keyboard</h3>
-    <dl>
-      <dt><kbd>M</kbd> / <kbd>R</kbd></dt><dd>Switch to Map or Routing.</dd>
-      <dt><kbd>Tab</kbd></dt><dd>From the map, focus Search. Tab through controls normally from there.</dd>
-      <dt><kbd>Esc</kbd></dt><dd>Close the top dialog or cancel an active route-point pick.</dd>
-      <dt><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Z</kbd></dt><dd>Undo a route edit. Add <kbd>Shift</kbd> to redo.</dd>
-      <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>With the elevation profile focused, inspect points along the route.</dd>
-    </dl>
-    <details><summary>What the routing tools do</summary>
+  <dialog id="routing-help" class="site-tour" aria-labelledby="routing-help-title">
+    <header class="site-tour-header"><h2 id="routing-help-title">QTopo controls tour</h2><small data-tour-progress aria-live="polite"></small></header>
+    <section data-tour-step>
+      <h3 tabindex="-1">Explore the map</h3>
+      <dl>
+        <dt>Search</dt><dd>Find a place or jump to coordinates. Press <kbd>Tab</kbd> from the map to focus Search.</dd>
+        <dt>Pan and zoom</dt><dd>Drag the map to pan. Scroll or pinch to zoom.</dd>
+        <dt>Map layers</dt><dd>Change the basemap or show contours, hillshade, or imagery. Use the map-panel button for more space.</dd>
+        <dt>Account and Projects</dt><dd>Open your saved work in Account. Use the project selector to choose where new work goes.</dd>
+      </dl>
+    </section>
+    <section data-tour-step hidden><h3 tabindex="-1">What the routing tools do</h3>
       <dl>
         <dt>＋ New</dt><dd>Start with map points or import a GPX recording. Pick A, then B, and add any required stops.</dd>
         <dt>Terrain area &amp; source</dt><dd>Change the elevation source or drag the boundary handles to resize the study. Arrow keys move focused handles; Shift takes a bigger step.</dd>
@@ -346,7 +335,27 @@
         <dt>Routing settings</dt><dd>Choose search-grid resolution, what the router favours or avoids, and trail or Strava guidance. Eye buttons change display only. The ⓘ lists the layers behind each category.</dd>
         <dt>Route comparison</dt><dd>Compare route alternatives and their costs. Export a computed route as GPX from the route status bar.</dd>
       </dl>
-    </details>
+    </section>
+    <section data-tour-step hidden>
+      <h3 tabindex="-1">Map and routing shortcuts</h3>
+      <dl>
+        <dt>Double-click</dt><dd>Add a required waypoint inside the prepared terrain, outside drawing and pick modes. Use <b>Free</b> or <b>Snap to GPX</b> for a recorded route.</dd>
+        <dt>Right-click a route waypoint</dt><dd>Remove that stop. This does not delete a separately saved map pin.</dd>
+        <dt>Drag A, B, or a waypoint</dt><dd>Move it on the map. Drag the list handle to change stop order, or press Space, use ↑/↓, then press Space again.</dd>
+        <dt>Single-click</dt><dd>Pick a point when a tool is active. Otherwise click a route line to select it, or click empty map to copy coordinates.</dd>
+      </dl>
+      <h3>Keyboard</h3>
+      <dl>
+        <dt><kbd>M</kbd> / <kbd>R</kbd></dt><dd>Switch to Map or Routing.</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Close the top dialog or cancel an active route-point pick.</dd>
+        <dt><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Z</kbd></dt><dd>Undo a route edit. Add <kbd>Shift</kbd> to redo.</dd>
+        <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>With the elevation profile focused, inspect points along the route.</dd>
+      </dl>
+    </section>
+    <footer class="site-tour-footer">
+      <label><input type="checkbox" data-tour-hide> Don’t show next time</label>
+      <div class="site-tour-actions"><button type="button" data-tour-skip autofocus>Skip tour</button><button type="button" data-tour-back>Back</button><button type="button" class="primary" data-tour-next>Next</button></div>
+    </footer>
   </dialog>
   <dialog id="routing-layer-guide" aria-labelledby="routing-layer-guide-title" aria-describedby="routing-layer-guide-note">
     <div class="routing-layer-guide-header">

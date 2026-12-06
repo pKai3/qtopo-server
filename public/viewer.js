@@ -18,6 +18,7 @@ import {copyIcon} from './copy-icon.mjs';
 import {attachMapShell} from './map-shell.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
+import {attachSiteTour} from './site-tour.mjs';
 import {attachMapTerrain} from './map-terrain.mjs';
 import {createGlobeControl} from './map-globe.mjs';
 import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from './preview.mjs';
@@ -132,7 +133,8 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
     attachMapTerrain(map);
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
-    map.addControl(collapsedAttributionControl(maplibregl.AttributionControl), 'bottom-left');
+    const siteTour=attachSiteTour({dialog:$('routing-help')});
+    map.addControl(collapsedAttributionControl(maplibregl.AttributionControl,{onTour:siteTour.open}), 'bottom-left');
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');
     attachMapSearch({ map, Marker: maplibregl.Marker,lookup:createPlaceSearch({countryCode:null}),onChoose:()=>{startupLocation.cameraInput();if(shell.isPhone)shell.close();} });
     const visibility = Object.fromEntries(Object.keys(groups).map(k => [k, true]));
@@ -288,7 +290,9 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     };
     applyBasemapRegionView(map,provider);
     map.on('resize',()=>applyBasemapRegionView(map,provider));
-    await switchStyle();
+    const styleReady=switchStyle();
+    siteTour.enter();
+    await styleReady;
     if (innerWidth < 600) $('map-controls').open = false;
     const updateProfiles = available => {
       const merged=addAvailableProfiles($('profile'),catalog.profiles.filter(isBasemap),available.filter(isBasemap).map(p=>isCopyOnlyBasemap(p)?{...p,hidden:true}:p));

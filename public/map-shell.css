@@ -53,7 +53,33 @@
 /* Credits expand above the information button, without widening the footer
    into the coordinate readout, profile handle or scale. */
 .maplibregl-ctrl-bottom-left>.qtopo-attribution.maplibregl-compact { width:24px;min-height:24px;padding:0; }
-.qtopo-attribution.maplibregl-compact .maplibregl-ctrl-attrib-inner { position:absolute;left:0;bottom:calc(100% + 8px);box-sizing:border-box;width:min(420px,calc(100vw - var(--routing-footer-left,0px) - 40px));max-height:min(180px,35dvh);overflow:auto;overscroll-behavior:contain;white-space:normal;overflow-wrap:anywhere;padding:10px 12px;background:#fffefbf5;border:1px solid #c4d0c0;border-radius:8px;box-shadow:0 2px 12px #20352e24;line-height:1.5; }
+.qtopo-attribution.maplibregl-compact:not(.qtopo-attribution-with-tour) .maplibregl-ctrl-attrib-inner,.qtopo-map-info-panel { position:absolute;left:0;bottom:calc(100% + 8px);box-sizing:border-box;width:min(420px,calc(100vw - var(--routing-footer-left,0px) - 40px));max-height:min(180px,35dvh);overflow:auto;overscroll-behavior:contain;white-space:normal;overflow-wrap:anywhere;padding:10px 12px;background:#fffefbf5;border:1px solid #c4d0c0;border-radius:8px;box-shadow:0 2px 12px #20352e24;line-height:1.5; }
+.qtopo-attribution-with-tour.maplibregl-attrib-empty { display:block; }
+.qtopo-attribution-with-tour .qtopo-map-info-panel { display:none; }
+.qtopo-attribution-with-tour.maplibregl-compact-show .qtopo-map-info-panel { display:grid;gap:7px; }
+.qtopo-attribution-with-tour.maplibregl-attrib-empty .maplibregl-ctrl-attrib-inner { display:none; }
+.qtopo-map-info-tour { justify-self:start;background:#eef3e9;color:#285b45;border:1px solid #cbd6c4;border-radius:5px;padding:5px 8px;font:600 12px/1.3 system-ui,sans-serif;cursor:pointer; }
+.site-tour { box-sizing:border-box;width:min(640px,calc(100% - 28px));max-height:calc(100dvh - 28px);overflow:auto;padding:clamp(14px,3vw,24px);border:1px solid #ced8ca;border-radius:12px;background:#fffefb;color:#21382e;font:14px/1.5 system-ui,sans-serif; }
+.site-tour::backdrop { background:#24392d66; }
+.site-tour-header,.site-tour-footer,.site-tour-actions { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap; }
+.site-tour-header h2 { margin:0;font-size:clamp(18px,4vw,24px);line-height:1.25; }
+.site-tour-header small { color:#4f675b; }
+.site-tour [data-tour-step] { padding:0; }
+.site-tour [data-tour-step][hidden] { display:none; }
+.site-tour h3:focus { outline:none; }
+.site-tour h3 { margin:16px 0 4px;font-size:15px; }
+.site-tour dl { display:grid;grid-template-columns:minmax(95px,29%) 1fr;gap:6px 12px;margin:8px 0 12px; }
+.site-tour dt { font-weight:650; }
+.site-tour dd { margin:0; }
+.site-tour kbd { font:inherit;background:#e9efe4;border-radius:4px;padding:1px 4px;white-space:nowrap; }
+.site-tour-footer { border-top:1px solid #dce2d9;margin-top:16px;padding-top:12px; }
+.site-tour-footer label { display:flex;align-items:center;gap:6px;cursor:pointer; }
+.site-tour-actions { justify-content:flex-end;gap:6px; }
+.site-tour-actions button { padding:7px 10px;border:1px solid #cbd6c4;border-radius:6px;background:#fff;color:#285b45;font:inherit;cursor:pointer; }
+.site-tour-actions button.primary { background:#285b45;color:#fff; }
+.site-tour-actions button:disabled { opacity:.45;cursor:default; }
+.site-tour-actions button:focus-visible,.qtopo-map-info-tour:focus-visible { outline:2px solid #248860;outline-offset:2px; }
+
 
 .qtopo-globe-control.maplibregl-ctrl-group button{display:grid;place-items:center;color:#285b45}
 .qtopo-globe-control.maplibregl-ctrl-group button[aria-pressed=true]{background:#285b45;color:#fff}

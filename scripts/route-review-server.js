@@ -69,6 +69,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   for (const name of ['maplibre-gl.mjs', 'maplibre-gl-worker.mjs', 'maplibre-gl.css']) add(`/vendor/${name}`, vendorDir, name);
   add('/asset-checksum.mjs', path.join(ROOT, 'tools/route-review'), 'asset-checksum.mjs');
   add('/map-navigation.mjs', path.join(ROOT, 'public'), 'map-navigation.mjs');
+  add('/site-tour.mjs', path.join(ROOT, 'public'), 'site-tour.mjs');
   add('/startup-map-location.mjs',path.join(ROOT,'public'),'startup-map-location.mjs');
   add('/map-globe.mjs', path.join(ROOT, 'public'), 'map-globe.mjs');
   add('/study-cache.mjs', path.join(ROOT, 'public'), 'study-cache.mjs');

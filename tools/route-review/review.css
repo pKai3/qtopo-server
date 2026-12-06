@@ -380,18 +380,6 @@ button.routing-layer-guide-info:hover { background:#e4eddf; }
 .consideration-summary-controls { position:absolute;right:0;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;gap:3px; }
 .consideration-summary-controls .consideration-master { position:static;margin:0; }
 .consideration-summary-controls .routing-layer-guide-info { margin:0; }
-#routing-help { width:min(700px,calc(100% - 28px)); }
-.routing-help-header { display:flex;align-items:flex-start;justify-content:space-between;gap:12px; }
-.routing-help-header h2,.routing-help-header p { margin:0; }
-.routing-help-header p { margin-top:4px; }
-#routing-help h3 { margin:16px 0 4px;font-size:14px; }
-#routing-help dl { display:grid;grid-template-columns:minmax(110px,30%) 1fr;gap:6px 10px;margin:8px 0 12px; }
-#routing-help dt { font-weight:650; }
-#routing-help dd { margin:0; }
-#routing-help kbd { font:inherit;background:#e9efe4;border-radius:4px;padding:1px 4px;white-space:nowrap; }
-#routing-help details { border-top:1px solid var(--line);padding-top:10px; }
-#routing-help summary { cursor:pointer;font-weight:650; }
-
 #routing-evidence-key i.estimated-vegetation-key { background-image:repeating-linear-gradient(45deg,#306530 0 2px,#7eaf5d 2px 5px)!important; }
 
 .map-coordinate-overlays:not([hidden]){display:block;white-space:normal;overflow-wrap:anywhere;color:#294d3f}

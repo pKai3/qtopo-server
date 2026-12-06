@@ -3,7 +3,7 @@ import {sha256Hex} from './asset-checksum.mjs';
 import {attachOverlayControls,attachHeatmapControls,attachLayerOpacity} from './overlay-controls.mjs';
 import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
 import {copyIcon} from './copy-icon.mjs';
-import {attachRoutingHelp} from './display-settings.mjs';
+import {attachSiteTour} from './site-tour.mjs';
 import {heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import {fetchTrails,heatmapRoadBounds} from './trails.mjs';
@@ -216,7 +216,7 @@ async function setApplicationMode(mode,{newStudy=false}={}) {
     if(state.routingTab)sidebarTabs.select(state.routingTab,{persist:false});
     applyLayers();renderRoutes();
   }
-  syncApplicationControls();if(enteringRouting){routingLayout.openProfile();routingHelp.enter(mode);}void applyMapOverlays();
+  syncApplicationControls();if(enteringRouting)routingLayout.openProfile();void applyMapOverlays();
 }
 function adoptMapProfiles(profiles) {
   if(!overlayCatalog)return;
@@ -2324,7 +2324,7 @@ $('save-drawn-gpx').onclick=async()=>{
 };
 $('export-gpx').onclick = () => { try { showExport(`${state.c.id}-alternative.gpx`,routeGpx(alternative(),state.data.sample,`Drawn alternative; elevations sampled from ${state.c.source.title} (${sourceResolution(state.c)}). Not a surveyed walking track.`),'application/gpx+xml'); } catch(error){notice(error.message,true,true);} };
 const routingHelpDialog=$('routing-help');
-const routingHelp=attachRoutingHelp({dialog:routingHelpDialog,button:$('routing-help-open'),hasOtherDialog:()=>!!document.querySelector('dialog[open]:not(#routing-help)')});
+const routingHelp=attachSiteTour({dialog:routingHelpDialog,button:$('routing-help-open')});
 const routingLayerGuide=$('routing-layer-guide');
 $('routing-layer-guide-open').onclick=event=>{
   event.preventDefault(); // The info button must not toggle its enclosing summary.
@@ -2624,7 +2624,7 @@ async function start() {
   map.addControl(createGlobeControl(),'bottom-right');
   map.addControl(new maplibregl.NavigationControl({visualizePitch:true}),'bottom-right');
   map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true},trackUserLocation:true}),'bottom-right');
-  map.addControl(collapsedAttributionControl(maplibregl.AttributionControl),'bottom-left');
+  map.addControl(collapsedAttributionControl(maplibregl.AttributionControl,{onTour:routingHelp.open}),'bottom-left');
   map.doubleClickZoom.disable();map.touchZoomRotate.disableRotation();
   studyMap=createStudyMap({map,Marker:maplibregl.Marker,onMove:(index,point)=>studyEditor.move(index,point),onBoundsChange:(bounds,options)=>studyEditor.changeBounds(bounds,options),onError:message=>notice(message,true),
     providerFor,getProfile:()=>$('routing-basemap').value||'readable',getSource:()=>$('routing-map-source').value||'auto',loadBasemap,
@@ -2767,6 +2767,7 @@ async function start() {
   const startupNotice=$('notice-message').textContent;
   if(initialMap&&!studyEditor.active)showEmptyStudy({initialMap});
   await mapReady;
+  routingHelp.enter();
   if(initialMap&&!initialMap.error&&$('notice-message').textContent===startupNotice)notice('');
   const first=initialStudy;
   save();if(first)$('case-select').value=first.id;
@@ -2789,7 +2790,6 @@ async function start() {
     catch(error){notice(error.message,true);}
   }
   syncApplicationControls();
-  routingHelp.enter(state.applicationMode);
   if(state.newStudyFromMap&&studyEditor.active){const url=new URL(location.href);url.searchParams.delete('new');history.replaceState(null,'',url.pathname+url.search+url.hash);}
 }
 start().catch(error=>notice(error.message,true));

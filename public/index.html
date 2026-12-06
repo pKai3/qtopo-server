@@ -100,5 +100,21 @@
   <iframe title="QTopo account and project folders" referrerpolicy="no-referrer"></iframe>
   <a class="account-dialog-fallback" href="/account/">Open full account page</a>
 </dialog>
+  <dialog id="routing-help" class="site-tour" aria-labelledby="routing-help-title">
+    <header class="site-tour-header"><h2 id="routing-help-title">QTopo controls tour</h2><small data-tour-progress aria-live="polite"></small></header>
+    <section data-tour-step>
+      <h3 tabindex="-1">Explore the map</h3>
+      <dl>
+        <dt>Search</dt><dd>Find a place or jump to coordinates. Press <kbd>Tab</kbd> from the map to focus Search.</dd>
+        <dt>Pan and zoom</dt><dd>Drag the map to pan. Scroll or pinch to zoom.</dd>
+        <dt>Map layers</dt><dd>Change the basemap or show contours, hillshade, or imagery. Use the map-panel button for more space.</dd>
+        <dt>Account</dt><dd>Open your account and saved projects when accounts are enabled.</dd>
+      </dl>
+    </section>
+    <footer class="site-tour-footer">
+      <label><input type="checkbox" data-tour-hide> Don’t show next time</label>
+      <div class="site-tour-actions"><button type="button" data-tour-skip autofocus>Skip tour</button><button type="button" data-tour-back>Back</button><button type="button" class="primary" data-tour-next>Next</button></div>
+    </footer>
+  </dialog>
 </body>
 </html>
