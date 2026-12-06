@@ -132,11 +132,12 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     refundLabel.title='With Gradual exit penalty: rejoining before 50 m off trace refunds the partial exit fee. A completed 50 m departure keeps its full charge.';
     exitRefund.onchange=()=>commit({...settings,heatmapExitRefund:exitRefund.checked},exitRefund);card.append(refundLabel);
   }
-  function addTrailOptions(card) {
+  function addTrailOptions(card,backroads) {
     const label=element('label','compact-check consideration-trail-options');
     roads=input('checkbox','consider-includeRoads');label.append(roads,'Include roads');
     label.title='Include published road lines with the trail cost multiplier and retained vegetation setting. Road access is not verified.';
     roads.onchange=()=>commit({...settings,includeRoads:roads.checked},roads);card.append(label);
+    if(backroads)card.append(backroads);
     const row=element('div','consideration-margin'),caption=element('label'),number=input('number','consider-trailVegetationPercent'),slider=input('range','consider-slider-trailVegetationPercent');
     row.title='Vegetation cost on trails and included roads = normal vegetation cost × retained percentage / 100 × (1 − Strava strength). Applies to mapped and satellite vegetation. 0% removes vegetation cost; 100% retains it all before any Strava reduction.';
     caption.htmlFor=number.id;caption.textContent='Vegetation retained (%)';
@@ -144,7 +145,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     const apply=control=>{const value=control.value===''?NaN:Number(control.value);if(!Number.isFinite(value)||value<0||value>100){onError('Trail vegetation retained must be between 0 and 100 percent');return;}commit({...settings,trailVegetationPercent:value},control);};
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);row.append(caption,slider,number);card.append(row);trailVegetation={number,slider};
   }
-  function addField(parent,key,{heatmapDisplay}={}) {
+  function addField(parent,key,{heatmapDisplay,backroads}={}) {
     const field=WEIGHT_FIELDS.find(field=>field.key===key),source=sources[key],labelText=source?.label||field.label;
     const column=['heatmapCost','copernicusWater','copernicusVegetation','copernicusSnow'].includes(key)?' consideration-right':source?' consideration-left':'';
     const row=element('div','weight-row consideration-weight consideration-card'+column),heading=element('div','consideration-heading'),label=element('label'),number=input('number',`weight-${field.key}`),slider=input('range',`weight-slider-${field.key}`),help=element('span','sr-only'),status=element('span','weight-help consideration-status');
@@ -177,7 +178,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
     number.onchange=()=>apply(number);slider.oninput=()=>apply(slider);
     row.append(heading,slider,number,help);
     row.append(status);
-    if(key==='trailCost')addTrailOptions(row);
+    if(key==='trailCost')addTrailOptions(row,backroads);
     if(key==='heatmapCost') {
       row.className+=' consideration-heatmap';
       if(heatmapDisplay){
@@ -213,8 +214,7 @@ export function createRoutingConsiderations(container,{onChange,onError=()=>{},o
       const columns=element('div','consideration-activity-columns'),trails=element('div','consideration-activity-column'),strava=element('div','consideration-activity-column');
       trails.id='consideration-activity-trails';strava.id='consideration-activity-strava';
       columns.append(trails,strava);grid.append(columns);
-      addField(trails,'trailCost');
-      if(backroads)trails.append(backroads);
+      addField(trails,'trailCost',{backroads});
       addField(trails,'leaveTrail');
       addField(strava,'heatmapCost',{heatmapDisplay});
     }

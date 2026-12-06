@@ -8,7 +8,7 @@ export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={
   element.setAttribute('role','group');element.setAttribute('aria-label','Strava colour');
   element.replaceChildren(...HEATMAP_COLORS.map(item=>{
     const button=element.ownerDocument.createElement('button'),swatch=element.ownerDocument.createElement('i');
-    button.type='button';button.dataset.value=item.id;button.textContent=item.label;
+    button.type='button';button.dataset.value=item.id;button.title=item.label;button.setAttribute('aria-label',item.label);
     swatch.className='palette-swatch';swatch.style.background=item.swatch;swatch.setAttribute('aria-hidden','true');button.prepend(swatch);
     button.onclick=()=>{sync(item.id);onChange(item.id);};return button;
   }));

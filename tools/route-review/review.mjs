@@ -974,6 +974,7 @@ function renderBackroadRoutingNote(){
     :stateText==='empty'?'No usable Backroad Status roads in this study.'
     :stateText==='ready'?(limited?'Some Backroad Status roads were omitted to keep this study within routing limits.':'Backroad roads bypass mapped water and slope limits only along the road. Satellite water still applies.')
     :'Shared with Map. Used in Trails and Both modes.';
+  note.parentElement.title=note.textContent;
 }
 function loadBackroadStudyRoads(settings,c,primary,fetchImpl){
   if(!backroads?.selected()||settings.useTrails===false||primary.backroadRoadsStatus)return;

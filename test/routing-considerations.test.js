@@ -69,6 +69,10 @@ test('routing controls keep mode above separate trail and Strava columns without
   for(const id of ['consider-heatmapCost','consider-leaveHeatmap','consider-heatmapCenter','consider-heatmapGradualExit','consider-heatmapExcludeRoads','heatmap-strength-curve','routing-heatmap-options']){
     assert.ok(strava.has(id),id);assert.ok(!trails.has(id),id);
   }
+  const backroadRow=h.nodes.get('routing-backroad-control');
+  const includeRoads=h.nodes.get('consider-includeRoads').parentNode;
+  assert.equal(backroadRow.parentNode,includeRoads.parentNode);
+  assert.equal(backroadRow.parentNode.children.indexOf(backroadRow),includeRoads.parentNode.children.indexOf(includeRoads)+1);
   assert.equal(mode.querySelector('#routing-backroad-control'),null);
   assert.equal(mode.querySelector('#routing-heatmap-options'),null);
   const displayDetails=h.nodes.get('routing-heatmap-options').parentNode;

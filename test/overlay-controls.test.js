@@ -273,3 +273,17 @@ test('routing and Map layers use the same linked heatmap controls and source ver
   assert.equal(routeControl.value.heatmap,false);assert.equal(routeControl.value.heatmapOpacity,.37);
   assert.deepEqual(routeControl.value,mapControl.value);
 });
+
+
+test('Strava palettes are full swatches with accessible names and a selected state',async()=>{
+  const {attachHeatmapPalette}=await import('../public/overlay-controls.mjs');
+  const {HEATMAP_COLORS}=await import('../public/heatmap-options.mjs');
+  const f=documentFixture(),changes=[];
+  attachHeatmapPalette(f.root,{value:'orange',onChange:value=>changes.push(value)});
+  assert.deepEqual(f.root.children.map(b=>b.attributes['aria-label']),HEATMAP_COLORS.map(p=>p.label));
+  assert.ok(f.root.children.every(b=>!b.textContent&&b.children[0].attributes['aria-hidden']==='true'));
+  assert.equal(f.root.children.find(b=>b.dataset.value==='orange').attributes['aria-pressed'],'true');
+  f.root.children.find(b=>b.dataset.value==='gray').onclick();
+  assert.deepEqual(changes,['gray']);
+  assert.equal(f.root.children.filter(b=>b.attributes['aria-pressed']==='true').length,1);
+});
