@@ -690,7 +690,10 @@ In Trails and Both modes, Canadian studies can add the provider's road lines as
 supplemental routing input. Fetches are limited to one study area. Explicitly
 impassable or closed Backroad segments are not added; this does not close an
 overlapping line from another source, replace the separate closure overlay, or
-verify access. Backroad-only roads do not bypass water or slope restrictions.
+verify access. Routing can follow continuous Backroad road edges through mapped
+water, tidal areas and wetlands, or beyond the slope limits, but not across a
+gap or onto nearby terrain. Satellite water and missing elevation still
+block ordinary routing. A mapped road is not proof of a safe crossing.
 If supplemental roads are unavailable, QTopo keeps routing with the basemap.
 Zoom in on Canada (road lines from zoom 8, gate/bridge/impasse markers from
 zoom 11). Click for the source's last report

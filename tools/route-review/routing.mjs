@@ -162,7 +162,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     for(const interval of intervals){const previous=merged.at(-1);if(previous&&interval[0]<=previous[1]+1e-10)previous[1]=Math.max(previous[1],interval[1]);else merged.push(interval);}
     return merged;
   };
-  const water=hardMapped||hardIntermittent||hardSatellite?{pointBlocked:p=>!!(hardMapped&&mappedWater.pointBlocked(p))||!!(hardIntermittent&&intermittentWater.pointBlocked(p))||!!(hardSatellite&&copernicus.sampleProjected(project(p)).water>0),
+  const water=hardMapped||hardIntermittent||hardSatellite?{pointBlocked:(p,allowMapped=false)=>!!(!allowMapped&&((hardMapped&&mappedWater.pointBlocked(p))||(hardIntermittent&&intermittentWater.pointBlocked(p))))||!!(hardSatellite&&copernicus.sampleProjected(project(p)).water>0),
     segmentBlocked:(a,b,allowMapped=false)=>!!(!allowMapped&&((hardMapped&&mappedWater.segmentBlocked(a,b))||(hardIntermittent&&intermittentWater.segmentBlocked(a,b))))||!!(hardSatellite&&copernicus.waterIntervals(project(a),project(b)).length),blockedIntervals:blockedWaterIntervals}:null;
   const mappedWaterRate=waterAvoidanceCost(weights.water),intermittentWaterRate=waterAvoidanceCost(weights.intermittentWater),satelliteWaterRate=waterAvoidanceCost(weights.copernicusWater);
   const unknownCostPerMetre=Math.min(COPERNICUS_COST_MODEL.unknownMaxCostPerMetre,COPERNICUS_COST_MODEL.unknownWeightFraction*((settings.useCopernicusWater?weights.copernicusWater:0)+(settings.useCopernicusVegetation?weights.copernicusVegetation:0)+(settings.useCopernicusSnow?weights.copernicusSnow:0)));
@@ -289,7 +289,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     maxSlopeDegrees: settings.maxSlopeDegrees,
     maxRouteSlopeDegrees:settings.maxRouteSlopeDegrees,
     streamCrossings:{enabled:settings.useStreamCrossings,available:!!streams,segments:streams?.segmentCount??0,costPerCrossing:weights.streamCrossings,method:'Final costs count bank-to-bank crossings of mapped centre lines, including travel along a stream before changing banks. Search uses an edge-local endpoint-contact estimate; final totals reprice complete bank changes. Flow, depth and bridge clearance are not inferred.'},
-    trails: {enabled:settings.useTrails,includeRoads:settings.includeRoads,backroadStatus:trails.hasBackroadRoads===true,backroadStatusLimited:trails.backroadLimited===true,vegetationRetainedPercent:settings.trailVegetationPercent,nodes:trails.nodes.length,costMultiplier:weights.trailCost,departureCost:weights.leaveTrail,gradientOverride:true},
+    trails: {enabled:settings.useTrails,includeRoads:settings.includeRoads,backroadStatus:trails.hasBackroadRoads===true,backroadStatusLimited:trails.backroadLimited===true,vegetationRetainedPercent:settings.trailVegetationPercent,nodes:trails.nodes.length,costMultiplier:weights.trailCost,departureCost:weights.leaveTrail,gradientOverride:true,backroadExceptionScope:trails.hasBackroadRoads?'Covered road edges bypass slope and mapped-water limits, not satellite water or missing terrain':null},
     heatmap: {enabled:settings.useHeatmap,roadExclusion:{enabled:!!roadExclusion,bufferMetres:settings.heatmapRoadBufferMetres,roadSegments:roadExclusion?.roadSegments??0,excludedPixels:roadExclusion?.excludedPixels??0,boundary:'Conservative native heat pixels intersecting the buffer; at most one pixel diagonal of boundary slack',scope:'Road-tagged mapped lines only; all heat benefits, recognition and raw slope exceptions are removed before processing; displayed source tiles are unchanged'},sourceId:settings.heatmapSource,revision:settings.heatmapRevision,processing:settings.heatmapProcessing,areaIntegration:{enabled:!!heatBandAt,widthMetres:settings.heatmapIntegrationWidthMetres,kernel:'triangular',input:settings.heatmapProcessing,width:'total ground metres; half each side',integration:'exact transverse native-pixel integral; along-edge native half-cell sampling'},processingRecipe:heatSamples.recipe??(settings.heatmapProcessing==='original'?'original-alpha':'legacy-width-ridge-continuity'),costMultiplier:weights.heatmapCost,strengthCurve:settings.heatmapStrengthCurve,strengthDrop:{enabled:!!dropWeight,weight:weights.heatmapDrop,freeStrength:HEATMAP_DROP_FREE_STRENGTH,method:'10 percentage points free per descending run of transformed travel strength; plateaus retain the allowance, rises reset it',endpointSampling:'origin-anchored interpolated profile; heat-only context through the loaded raster',bandScale:'local ground metres at each sample',headingChanges:'no separate vertex fee',mappedTrails:'no drop penalty',heatmapLength:'untransformed selected travel evidence'},departureCost:weights.leaveHeatmap,centrePreference:weights.heatmapCenter,centreFreeMetres:5,traceThreshold:heatmapTraceThreshold(settings.heatmapSource),traceRequiresPositive:true,centreThreshold:HEATMAP_CENTER_THRESHOLD,strongThreshold:HEATMAP_STRONG_THRESHOLD,following:{enabled:!!following,...(following?.metadata??HEAT_FOLLOWING),maxExtraStates:maxHeatStates,gradualExit:settings.heatmapGradualExit,refundOnRejoining:settings.heatmapGradualExit&&settings.heatmapExitRefund,reset:'Each required anchor and mapped-trail edge starts uncommitted. In gradual mode an off-trace endpoint retains its partial charge.',approximation:'Initial commitment uses fixed 4 m progress boundaries along one of four local tangent axes within a 4 m centre corridor. Near-parallel crossings can count as following; uniform or ambiguous heat cannot establish commitment. Gradual-mode off-trace distance is accumulated continuously, independent of edge subdivision.'},thresholdSource:'Selected travel strength for recognition: v19 at least 0.1, v20 strictly positive. Centre-cost eligibility remains separate at 0.4642. Raw displayed alpha/255 only for slope exceptions; width never grants a slope exception.',referenceWidthPixels:HEATMAP_REFERENCE_WIDTH_PIXELS,widthMethod:'Linear opacity mass above local valley background across one transverse peak, divided by4 heat pixels; attenuated by relative peak height at the pixel; capped at1 and never below raw alpha/255. Four axes within12 pixels, sharing the centre cache. Uniform heat has no width boost.',centreMethod:'Local alpha-cubed-weighted transverse peak, bounded by valleys so adjacent switchback arms are not averaged together; no centre inferred in uniform heat. Centre contrast is separate from travel strength.',ridgeMethod:'Raw-connected narrow ridges with alpha at least8 are followed for up to16 neighbouring pixel steps in each direction. Both directions require at least3 pixels of support. With length L and a=min(local alpha, length-weighted support alpha)/255, evidence=1-(1-a)^(1+max(0,L-8)/1.5). The greater of this, width strength and raw opacity drives travel. No inferred pixel supplies evidence; slope exceptions remain raw-only.',source:`Strava ${settings.heatmapSource}/${settings.heatmapActivity}/${HEATMAP_INPUT_COLOR}; ${settings.heatmapProcessing} input; relative visual strength, not activity counts`},
     heatmapContinuity: 'Coherent thin traces allow one-pixel shoulders with travel strength tapering away from the measured centre; under-resolved traces receive no additional centre-distance penalty. Aligned gaps up to 16 native heat pixels (roughly 34 m in Queensland) require raw support and continuing trace at both ends; inferred pixels cannot anchor another gap. Strong-heat slope exceptions use raw pixels only. This sampling support is separate from the selected fixed or gradual departure model.',
     slopeLimit: 'Hard maximum ground slope in degrees, independent of travel direction. Every touched native bilinear interpolation cell must have its maximum gradient at or below the limit. Cell-corner maxima and conservative ground scale prevent narrow cliffs or diagonal travel being averaged away. Applies to anchors, connectors, search and smoothing; mapped trail edges, strong heat (at least 94.73% displayed opacity) and explicit straight-line overrides bypass it.',
@@ -491,18 +491,19 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   function evaluateEdge(a, b, onTrail=false, violations) {
     // Only the enabled mapped lines grant an exception to mapped water and
     // tidal areas. Approach edges, Strava and satellite water are unchanged.
+    const backroad=onTrail&&backroadConnector(a,b);
     const mappedCrossing=onTrail&&(
       ((hardMapped||mappedWaterRate>0)&&mappedWater?.segmentBlocked(a.coordinate,b.coordinate))
       ||((hardIntermittent||intermittentWaterRate>0)&&intermittentWater?.segmentBlocked(a.coordinate,b.coordinate))
       ||(wetlandRate>0&&wetland?.segmentBlocked(a.coordinate,b.coordinate))
-    )&&trailConnector(a,b,true);
+    )&&(backroad||trailConnector(a,b,true));
     if(water?.segmentBlocked(a.coordinate,b.coordinate,mappedCrossing)) {
       if(!violations)return null;
       violations.add('water');
       if(violations.intervals)violations.intervals.push(...blockedWaterIntervals(a.coordinate,b.coordinate,mappedCrossing));
     }
     let previousZ = sample(a.x, a.y);
-    const slopeExempt=onTrail&&(!trails.hasBackroadRoads||trailConnector(a,b,true));
+    const slopeExempt=onTrail&&(!trails.hasBackroadRoads||backroad||trailConnector(a,b,true));
     if (previousZ === null || sample(b.x, b.y) === null || !supportsPassable(a, b,slopeExempt,violations)) return null;
     const length = distance(a.coordinate, b.coordinate);
     if (length < 1e-9) return { forward: 0, reverse: 0, length: 0, ascent: 0, descent: 0, maxGrade:0,maxGully:0,breakdown:{streamCrossings:0,water:0,intermittentWater:0,distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveHeatmap:0,heatmapDrop:0,glaciers:0,vegetation:0,copernicusWater:0,copernicusVegetation:0,copernicusSnow:0,copernicusUnknown:0},trailLength:0,heatmapLength:0,heatmapDepartures:0,streamCrossings:0,intermittentWaterLength:0,glacierLength:0,vegetationLength:0,copernicusKnownLength:0,copernicusUnknownLength:0,copernicusSnowLength:0 };
@@ -621,12 +622,22 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     return edgeCosts.get(key);
   }
 
+  function backroadConnector(a,b){
+    if(!trails.hasBackroadRoads)return false;
+    const from=a.id-latticeCount,to=b.id-latticeCount;
+    // Graph hops are exactly provider edges. Anchor/projection connectors
+    // need an unbroken, aligned chain of those edges instead of proximity.
+    if(from>=0&&to>=0&&trails.edges[from]?.has(to))return trails.edgeBackroad(from,to);
+    return trails.backroadCovers(a.coordinate,b.coordinate);
+  }
   function trailConnector(a,b,verifiedOnly=false) {
     if(a.id>=latticeCount&&b.id>=latticeCount&&trails.edges[a.id-latticeCount]?.has(b.id-latticeCount))
       return !verifiedOnly||trails.edgeVerified(a.id-latticeCount,b.id-latticeCount);
-    if(!trails.nodes.length||!trails.onTrail(a.coordinate,.25,verifiedOnly)||!trails.onTrail(b.coordinate,.25,verifiedOnly))return false;
+    if(!verifiedOnly&&backroadConnector(a,b))return true;
+    const basemapOnly=verifiedOnly||trails.hasBackroadRoads;
+    if(!trails.nodes.length||!trails.onTrail(a.coordinate,.25,basemapOnly)||!trails.onTrail(b.coordinate,.25,basemapOnly))return false;
     const steps=Math.max(1,Math.ceil(distance(a.coordinate,b.coordinate)));
-    for(let i=1;i<steps;i++)if(!trails.onTrail(interpolate(a,b,i/steps).coordinate,.25,verifiedOnly))return false;
+    for(let i=1;i<steps;i++)if(!trails.onTrail(interpolate(a,b,i/steps).coordinate,.25,basemapOnly))return false;
     return true;
   }
   function trailLatticeNeighbour(lattice,trail,fromTrail) {
@@ -705,9 +716,11 @@ export function createTerrainRouter(grid, buffer, options = {}) {
     return result;
   }
 
+  const followsTrailPoint=p=>trails.onTrail(p,.25,true)||(trails.hasBackroadRoads&&trails.onBackroad(p));
   function anchorRestrictions(v) {
-    const ground=slopeAt(v.x,v.y)===2&&!trails.onTrail(v.coordinate,.25,true)&&rawHeatAt(x0+(v.x+.5)*dx,y0+(v.y+.5)*dy)<HEATMAP_STRONG_THRESHOLD;
-    return Number(!!water?.pointBlocked(v.coordinate))|(ground?2:0);
+    const backroad=trails.hasBackroadRoads&&trails.onBackroad(v.coordinate);
+    const ground=slopeAt(v.x,v.y)===2&&!backroad&&!trails.onTrail(v.coordinate,.25,true)&&rawHeatAt(x0+(v.x+.5)*dx,y0+(v.y+.5)*dy)<HEATMAP_STRONG_THRESHOLD;
+    return Number(!!water?.pointBlocked(v.coordinate,backroad))|(ground?2:0);
   }
   function anchorRestrictionDescription(v,reason) {
     const descriptions=[],p=project(v.coordinate);
@@ -792,7 +805,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
   }
 
   function legRoute(start, end, state, progress,preview) {
-    if (start.coordinate.every((v, i) => v === end.coordinate[i])) return { status: 'ok', vertices: [start, {...end,trailFromPrevious:trails.onTrail(start.coordinate)}] };
+    if (start.coordinate.every((v, i) => v === end.coordinate[i])) return { status: 'ok', vertices: [start, {...end,trailFromPrevious:followsTrailPoint(start.coordinate)}] };
     const starts = connections(start, true), ends = connections(end, false);
     if (!starts.size || !ends.size) return { status: 'no-route', message: `An anchor has no verified connection to the search lattice under the ${settings.maxSlopeDegrees}° ground / ${settings.maxRouteSlopeDegrees}° route-slope limits. Mapped water, a data gap or a passage narrower than the lattice may also prevent routing.` };
     generation = (generation + 1) >>> 0;
@@ -807,7 +820,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       const v = vertex(id), delta = endElevation - sample(v.x, v.y);
       return minimumTravelMultiplier*(weights.distance*distance(v.coordinate,end.coordinate)+weights.ascent*Math.max(0,delta)+weights.descent*Math.max(0,-delta));
     };
-    const startedOnTrail=trails.onTrail(start.coordinate);
+    const startedOnTrail=followsTrailPoint(start.coordinate);
     const departure=(wasOnTrail,onTrail)=>wasOnTrail&&!onTrail?weights.leaveTrail:0;
     const recordStates=()=>{state.extraStateCount=Math.max(state.extraStateCount||0,heatStates?.size||0);};
     const memoryFailure=()=>{recordStates();return {status:'budget-exceeded',message:`The bounded ${maxHeatStates.toLocaleString('en-US')}-state Strava-following memory budget was reached. No complete route was found; try fewer heat preferences or a smaller study.`};};
@@ -948,7 +961,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       seen.set(id,generation);violationScores.set(id,blocked);scores.set(id,cost);parents.set(id,parent);
       heap.push({id,blocked,g:cost,f});
     }
-    const startedOnTrail=trails.onTrail(start.coordinate);
+    const startedOnTrail=followsTrailPoint(start.coordinate);
     for(const [node,edge] of starts)admit(node,edge.onTrail,edge.blocked,edge.cost+depart(startedOnTrail,edge.onTrail),-1);
     while(heap.items.length){
       const {id,blocked,g,f}=heap.pop();
@@ -1134,7 +1147,7 @@ export function createTerrainRouter(grid, buffer, options = {}) {
             for(const key of ['streamCrossings','intermittentWaterLength','glacierLength','vegetationLength','copernicusKnownLength','copernicusUnknownLength','copernicusSnowLength'])metrics[key]+=edge[key];
             for(const [key,value]of Object.entries(edge.breakdown))metrics.breakdown[key]+=value;
             metrics.breakdown.leaveHeatmap+=weights.leaveHeatmap*heat.charge;
-            const wasOnTrail=j===1||a.escapeAnchorIndex!==undefined?trails.onTrail(a.coordinate):!!a.trailFromPrevious;
+            const wasOnTrail=j===1||a.escapeAnchorIndex!==undefined?followsTrailPoint(a.coordinate):!!a.trailFromPrevious;
             if(!escape&&wasOnTrail&&!b.trailFromPrevious){metrics.trailDepartures++;metrics.breakdown.leaveTrail+=weights.leaveTrail;metrics.cost+=weights.leaveTrail;}
           }
           addTravel(travelSegments,startPointIndex+j,mode);addTravel(legTravel,j,mode);
@@ -1191,9 +1204,9 @@ export function createTerrainRouter(grid, buffer, options = {}) {
       if(length>MAX_ROUTE_METRES)return result('error',{message:'Recorded comparisons are limited to 500 km.'});
       const metrics={length:0,ascent:0,descent:0,cost:0,trailLength:0,trailDepartures:0,heatmapLength:0,heatmapDepartures:0,streamCrossings:0,intermittentWaterLength:0,glacierLength:0,vegetationLength:0,copernicusKnownLength:0,copernicusUnknownLength:0,copernicusSnowLength:0,
         breakdown:{streamCrossings:0,water:0,intermittentWater:0,distance:0,ascent:0,descent:0,steepGrade:0,crossSlope:0,gully:0,spur:0,leaveTrail:0,leaveHeatmap:0,heatmapCenter:0,heatmapDrop:0,glaciers:0,vegetation:0,copernicusWater:0,copernicusVegetation:0,copernicusSnow:0,copernicusUnknown:0}};
-      const violations=[],violationKinds=new Set();let heatState=0,wasOnTrail=trails.onTrail(vertices[0].coordinate),violationCount=0;
+      const violations=[],violationKinds=new Set();let heatState=0,wasOnTrail=followsTrailPoint(vertices[0].coordinate),violationCount=0;
       for(let i=1;i<vertices.length;i++) {
-        if(resets.has(i-1)){addPendingExit(metrics,heatState);heatState=0;wasOnTrail=trails.onTrail(vertices[i-1].coordinate);}
+        if(resets.has(i-1)){addPendingExit(metrics,heatState);heatState=0;wasOnTrail=followsTrailPoint(vertices[i-1].coordinate);}
         const a=vertices[i-1],b=vertices[i],parts=trails.nodes.length?Math.max(1,Math.ceil(distance(a.coordinate,b.coordinate)/4)):1;
         let previous=a;
         for(let part=1;part<=parts;part++) {

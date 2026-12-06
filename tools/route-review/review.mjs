@@ -14,9 +14,9 @@ import {fetchMappedPolygons,supportsMappedPolygons} from './mapped-polygons.mjs'
 import {fetchVegetation,supportsVegetationRouting} from './vegetation.mjs';
 import {fetchHeatmap,HEATMAP_ZOOM} from './heatmap.mjs';
 import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
-import {createAccountAutosave} from './account-autosave.mjs';
+import {createAccountAutosave,createAccountProfileRefresh} from './account-autosave.mjs';
 import {attachSavedPlaces} from './saved-places.mjs';
-import {activateProjectForOpenedItem,attachAccountNavigation} from './account-nav.mjs';
+import {activateProjectForOpenedItem,attachAccountNavigation,listenRoutingProfilesChanged} from './account-nav.mjs';
 import {createGuestProjectsStore,GUEST_TERRAIN_CACHE_BYTES} from './guest-projects.mjs';
 import { reviewPath } from './urls.mjs';
 import {createStudyCacheTracker,studyCacheFetch} from './study-cache.mjs';
@@ -969,7 +969,7 @@ function renderBackroadRoutingNote(){
     :stateText==='unavailable'?'Backroad Status roads unavailable. Using mapped routes without them.'
     :stateText==='outside'?'Available for Canadian studies.'
     :stateText==='empty'?'No usable Backroad Status roads in this study.'
-    :stateText==='ready'?(limited?'Some Backroad Status roads were omitted to keep this study within routing limits.':'Backroad Status roads are included. Water and slope limits still apply.')
+    :stateText==='ready'?(limited?'Some Backroad Status roads were omitted to keep this study within routing limits.':'Backroad roads bypass mapped water and slope limits only along the road. Satellite water still applies.')
     :'Shared with Map. Used in Trails and Both modes.';
 }
 function loadBackroadStudyRoads(settings,c,primary,fetchImpl){
@@ -2228,6 +2228,23 @@ async function accountWrite(path,value){
   if(!response.ok)throw Object.assign(new Error(result.error||'Server unavailable.'),{status:response.status});
   return result;
 }
+async function readAccountRoutingProfiles(username){
+  const response=await fetch('/api/account/routing-profiles',{cache:'no-store',headers:{'X-QTopo-Account':username}});
+  if(!response.ok)throw new Error('Could not load account profiles. Reload to try again.');
+  const result=await response.json();
+  if(!Number.isSafeInteger(result.revision)||result.revision<0)throw new Error('Invalid account profile revision.');
+  return {profiles:validateRoutingProfiles(result.profiles),revision:result.revision};
+}
+const accountProfileRefresh=createAccountProfileRefresh({
+  current:()=>accountUser&&state.review?{username:accountUser,revision:profileRevision}:null,
+  busy:()=>accountAutosave.pending('profiles'),read:readAccountRoutingProfiles,
+  apply(result){
+    state.review.routingProfiles=result.profiles;profileRevision=result.revision;
+    accountAutosave.markSaved('profiles',JSON.stringify(result.profiles));
+    renderRoutingProfiles();
+    profileNotice('Saved profiles updated. Current routing settings are unchanged.');
+  },
+});
 const accountAutosave=createAccountAutosave({async write(key,value){
   if(key==='profiles'){
     if(profileRevision===null)throw new Error('Could not load account profiles. Reload to try again.');
@@ -2245,7 +2262,7 @@ const accountAutosave=createAccountAutosave({async write(key,value){
     if(state.c?.id===key&&state.applicationMode==='routing')document.title=`${item.name} · Bushbash review`;
   }
 },status(key,message,error){
-  if(key==='profiles')profileNotice(message,error);
+  if(key==='profiles'){profileNotice(message,error);if(!error)queueMicrotask(()=>void accountProfileRefresh.resume());}
   else if(state.c?.id===key){$('save-state').textContent=message;$('save-state').classList.toggle('error',error);}
 }});
 function queueStudySave(force=false){
@@ -2601,9 +2618,9 @@ async function start() {
   if(accountUser){
     state.review.routingProfiles=[];
     try{
-      const response=await fetch('/api/account/routing-profiles',{cache:'no-store'});
-      if(!response.ok)throw new Error('Could not load account profiles. Reload to try again.');
-      const result=await response.json();state.review.routingProfiles=validateRoutingProfiles(result.profiles);profileRevision=result.revision;
+      const result=await readAccountRoutingProfiles(accountUser);
+      state.review.routingProfiles=result.profiles;profileRevision=result.revision;
+      accountAutosave.markSaved('profiles',JSON.stringify(result.profiles));
     }catch(error){profileNotice(error.message,true);}
   }else if(!isGuestRouting())try {
     // The shared browser library is authoritative: an older terrain pack must
@@ -2709,6 +2726,7 @@ async function start() {
     id:state.c.id,title:state.c.title,bounds:state.c.bounds,sourceName:state.c.source?.title,marginMetres:1,
   }:null,prepareBounds:prepareComparisonBounds,addImported:addImportedComparison,onNotice:notice});
   window.addEventListener('qtopo-project-changed',()=>{if(accountUser)void refreshManifest().catch(()=>{});});
+  if(accountUser)listenRoutingProfilesChanged(()=>void accountProfileRefresh.refresh());
   savedPlaces=attachSavedPlaces({map,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,
     clearGuestStudies:()=>clearGuestRouting(),expireGuestStudies:()=>clearGuestRouting(true),
     Popup:maplibregl.Popup,onNotice:notice,parseCoordinate:parseStudyCoordinate,saveStudyNow:()=>{

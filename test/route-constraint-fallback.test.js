@@ -125,17 +125,55 @@ test('an anchor without a valid local escape stays exact on restricted terrain',
   assert.deepEqual(result.anchorEscapes,[],'a full fallback is not classified as a bounded local exit');
 });
 
-test('Backroad Status routing prefers dry roads but does not exempt them from mapped water',()=>{
-  const road=(source)=>({type:'Feature',properties:{kind:'road',source},geometry:{type:'LineString',coordinates:[ll(4,32),ll(60,32)]}});
-  const request={start:ll(4,32),end:ll(60,32)},backroad=water(road('backroadstatus'));
-  const dry=run(scene(),{trails:backroad,useTrails:true,includeRoads:false,weights:{trailCost:.1}}).route(request);
-  assert.equal(dry.status,'ok',dry.message);
-  assert.ok(dry.metrics.trailLength>20,'Backroad Status is an independent road source when Include roads is off');
+const backroadLine=(a,b)=>({type:'Feature',properties:{kind:'road',source:'backroadstatus'},geometry:{type:'LineString',coordinates:[a,b]}});
+
+test('continuous Backroad Status edges bypass mapped and tidal water without bypassing nearby terrain',()=>{
+  const request={start:ll(4,32),end:ll(60,32)},backroad=water(backroadLine(request.start,request.end));
   const area=water(rect(26,-1,34,66));
-  const wet=run(scene(),{water:area,trails:backroad,useTrails:true,includeRoads:false,weights:{trailCost:.1}});
-  assert.equal(wet.route(request).status,'no-route');
-  const marked=wet.route({...request,allowConstraintFallback:true});
-  assert.equal(marked.constraintFallback,true);
-  assert.ok(marked.blockedSegments.every(s=>s.reasons.includes('water')));
-  assert.equal(run(scene(),{water:area,trails:water(road('mapped')),useTrails:true,includeRoads:true,weights:{trailCost:.1}}).route(request).status,'ok');
+  const options={water:area,intermittentWater:area,useIntermittentWater:true,trails:backroad,useTrails:true,includeRoads:false,
+    smoothing:true,weights:{trailCost:.1,water:100,intermittentWater:100}};
+  const wet=run(scene(),options),result=wet.route(request);
+  assert.equal(result.status,'ok',result.message);
+  assert.equal(result.blockedSegments,undefined);
+  assert.ok(result.metrics.trailLength>50,'Backroad Status remains independent of Include roads');
+  assert.equal(result.metrics.breakdown.water,0);
+  assert.equal(result.metrics.breakdown.intermittentWater,0);
+  const score=wet.scorePolyline({points:result.points});
+  assert.equal(score.feasible,true,score.message);
+  assert.ok(Math.abs(score.metrics.cost-result.metrics.cost)<1e-5);
+  const anchor=ll(30,32),anchorRoute=wet.route({...request,waypoints:[anchor]});
+  assert.equal(anchorRoute.status,'ok',anchorRoute.message);
+  assert.deepEqual(anchorRoute.points[anchorRoute.waypointIndices[1]],anchor);
+  assert.deepEqual(anchorRoute.anchorEscapes,[],'an anchor on a covered road needs no restricted exit');
+  assert.equal(run(scene(),{...options,useTrails:false}).route(request).status,'no-route');
+  assert.equal(wet.scorePolyline({points:[ll(4,32.08),ll(60,32.08)]}).feasible,false,'a parallel offset must not borrow the line exception');
+});
+
+test('Backroad coverage does not bridge a sub-metre gap or switch between nearby road ends',()=>{
+  const request={start:ll(4,32),end:ll(60,32)},area=water(rect(26,-1,34,66));
+  for(const split of [
+    [backroadLine(request.start,ll(30,32)),backroadLine(ll(30.16,32),request.end)],
+    [backroadLine(request.start,ll(30,32)),backroadLine(ll(30,32.08),ll(60,32.08))],
+  ]){
+    const router=run(scene(),{water:area,trails:water(...split),useTrails:true,includeRoads:false});
+    assert.equal(router.route(request).status,'no-route');
+    const relaxed=router.route({...request,allowConstraintFallback:true});
+    assert.equal(relaxed.status,'ok',relaxed.message);
+    assert.equal(relaxed.constraintFallback,true);
+    assert.ok(relaxed.blockedSegments.every(s=>s.reasons.includes('water')));
+  }
+});
+
+test('Backroad slope exemptions apply on the line, but cannot bridge missing DEM cells',()=>{
+  const request={start:ll(4,32),end:ll(60,32)},trails=water(backroadLine(request.start,request.end));
+  const options={trails,useTrails:true,includeRoads:false,smoothing:true,maxSlopeDegrees:20,maxRouteSlopeDegrees:10,weights:{trailCost:.1}};
+  const steep=run(scene(65,65,x=>100+2*x),options),route=steep.route(request);
+  assert.equal(route.status,'ok',route.message);
+  assert.deepEqual(route.anchorEscapes,[]);
+  assert.equal(steep.scorePolyline({points:route.points}).feasible,true);
+  const off=steep.scorePolyline({points:[ll(4,32.08),ll(60,32.08)]});
+  assert.equal(off.feasible,false);
+  assert.deepEqual(new Set(off.violations.map(v=>v.kind)),new Set(['ground-slope','route-slope']));
+  const missing=run(scene(65,65,x=>x===30?-9999:100+x),options).route(request);
+  assert.equal(missing.status,'no-route');
 });
