@@ -1,9 +1,9 @@
 import { refreshActiveStudyStorage } from './account-study-storage.mjs';
+import { MAX_PROJECT_IMPORT_BYTES, parseProjectImport, saveProjectImport } from './project-import.mjs';
 
 const root=globalThis.document?.querySelector('#account-projects');
 const api='/api/account/projects';
 const typeLabel={waypoint:'Waypoint',route:'GPX route',study:'Routing study'};
-const maxGpxBytes=2*1024**2;
 let username=null,epoch=0,busy=false,model,controls,mapActions,editing=null,guestClient=null;
 
 export function setProjectMapActions(actions){
@@ -235,10 +235,10 @@ function render(){
   const selectedItems=model.items.filter(item=>item.projectId===project?.id);
   items.replaceChildren(...(selectedItems.length?selectedItems.map(row):[
     el('li',model.expired?'This temporary project was cleared after six hours of inactivity.':
-      guestMode()?'Use the map to save a waypoint, import a GPX below, or edit an existing demo in Routing. Preparing new terrain requires an account.':
+      guestMode()?'Use the map to save a waypoint, import waypoints or a GPX below, or edit an existing demo in Routing. Preparing new terrain requires an account.':
       'This folder is empty. Save a waypoint, GPX route or routing study, or move an item here from another folder.','project-empty'),
   ]));
-  importHint.textContent='The track will be saved in '+(project?.name||'the active project')+'.';
+  importHint.textContent='Waypoints and GPX tracks will be saved in '+(project?.name||'the active project')+'.';
 }
 function nameField(){
   const input=el('input');input.type='text';input.required=true;input.maxLength=100;
@@ -363,35 +363,32 @@ function setup(){
   };
   const importHint=el('p',null,'project-hint');
   const importForm=formRow(),file=el('input');
-  file.type='file';file.accept='.gpx,application/gpx+xml';file.required=true;
-  importForm.append(label('GPX track (up to 2 MiB)',file),button('Import GPX',{type:'submit',className:'secondary'}));
+  file.type='file';file.accept='.gpx,.geojson,.json,.csv,application/gpx+xml,application/geo+json,text/csv';file.required=true;
+  importForm.append(label('GPX, GeoJSON or CSV (up to 2 MiB)',file),button('Import',{type:'submit',className:'secondary'}));
   importForm.onsubmit=event=>{
     event.preventDefault();
     const picked=file.files[0],target=selected()?.id;
-    if(!picked||!picked.size||picked.size>maxGpxBytes)return say('Choose a GPX track no larger than 2 MiB.',true);
+    if(!picked||!picked.size||picked.size>MAX_PROJECT_IMPORT_BYTES)return say('Choose a GPX, GeoJSON or CSV file up to 2 MiB.',true);
     action(async(account,valid)=>{
-      const gpx=await picked.text();
+      const text=await picked.text();
       if(!valid())return;
-      const name=picked.name.replace(/\.gpx$/i,'').trim().slice(0,120)||'Imported GPX';
-      const {item}=await libraryRequest('save',{kind:'route',name,gpx},account);
+      const entries=parseProjectImport(text,picked.name), guest=guestMode();
+      say('Importing '+entries.length+(entries.length===1?' item…':' items…'));
+      const result=await saveProjectImport(entries,{
+        save:entry=>libraryRequest('save',entry,account),isCurrent:valid,
+        assign:target&&!guest?(item,kind)=>projectAction('move',{id:item.id,kind,projectId:target},account):null,
+      });
       if(!valid())return;
-      file.value='';
-      if(target&&!guestMode()){
-        try{
-          await projectAction('move',{id:item.id,kind:'route',projectId:target},account);
-        }catch{
-          if(!valid())return;
-          await reload(account,valid);
-          if(valid()){
-            const projectId=model.items.find(row=>row.id===item.id)?.projectId;
-            const folder=model.projects.find(p=>p.id===projectId)?.name;
-            say(folder?'GPX saved in '+folder+'. Could not move it to the selected folder.':'GPX saved, but the selected folder is no longer available.',true);
-          }
-          return;
-        }
-      }
+      if(result.saved)file.value='';
       await reload(account,valid);
-      if(valid()){mapActions?.onChanged?.();say('GPX imported.');}
+      if(!valid())return;
+      if(result.saved)mapActions?.onChanged?.();
+      const label=(n,one,many)=>n+' '+(n===1?one:many);
+      const imported=[...(result.waypoints?[label(result.waypoints,'waypoint','waypoints')]:[]),...(result.routes?[label(result.routes,'GPX track','GPX tracks')]:[])].join(' and ');
+      if(result.error){
+        const detail=result.assignmentFailed?'The last saved item could not be moved to the selected project.':result.error.message||'Could not finish the import.';
+        say((result.saved?'Saved '+imported+' before the import stopped. ':'')+detail,true);
+      }else say('Imported '+imported+'.');
     });
   };
   const content=el('div',null,'project-content');
@@ -406,7 +403,7 @@ function setup(){
   folderName.id='active-project-heading';
   pane.setAttribute('aria-labelledby',folderName.id);
   const importPanel=el('details',null,'project-import');
-  importPanel.append(el('summary','Import GPX'),importHint,importForm);
+  importPanel.append(el('summary','Import waypoints or GPX'),importHint,importForm);
   pane.append(headingBar,mapTools,rename,editor.form,items,restart,importPanel);
   content.append(rail,pane);
   panel.append(heading,info,status,content);

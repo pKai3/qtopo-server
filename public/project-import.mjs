@@ -103,3 +103,23 @@ export function parseProjectImport(input,filename='',parseXml=text=>new DOMParse
   if(!items.length)throw new Error('No waypoints or usable tracks were found in this file.');
   return items;
 }
+
+// Do not retry a failed upload automatically: an uncertain response can have
+// committed an item. Report confirmed saves and stop before another write.
+export async function saveProjectImport(items,{save,assign,isCurrent=()=>true}){
+  const result={saved:0,waypoints:0,routes:0,assignmentFailed:false,error:null};
+  for(const entry of items){
+    if(!isCurrent())break;
+    let item;
+    try{
+      ({item}=await save(entry));
+      if(typeof item?.id!=='string')throw new Error('Could not confirm whether the item was saved.');
+    }catch(error){result.error=error;break;}
+    result.saved++;
+    result[entry.kind==='waypoint'?'waypoints':'routes']++;
+    if(!isCurrent())break;
+    if(assign)try{await assign(item,entry.kind);}
+      catch(error){result.error=error;result.assignmentFailed=true;break;}
+  }
+  return result;
+}

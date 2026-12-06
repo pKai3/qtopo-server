@@ -50,3 +50,15 @@ test('project GPX imports both waypoint and route geometry, preserving track bre
   assert.throws(()=>parseProjectImport('<!DOCTYPE gpx><gpx/>','bad.gpx',()=>{throw Error('should not parse');}),/document type/);
   assert.deepEqual(parseProjectImport('<gpx/>','points.gpx',()=>({documentElement:element('gpx',[wpt]),querySelector:()=>null})),[point]);
 });
+
+test('batch project import only moves confirmed items, stops early and reports partial saves',async()=>{
+  const {saveProjectImport}=await moduleReady;
+  const inputs=[{kind:'route'},{kind:'waypoint'},{kind:'waypoint'}],seen=[];
+  const result=await saveProjectImport(inputs,{
+    async save(entry){seen.push('save '+entry.kind);return {item:{id:String(seen.length)}};},
+    async assign(item,kind){seen.push('move '+kind+' '+item.id);if(kind==='waypoint')throw new Error('Folder removed.');},
+  });
+  assert.deepEqual(seen,['save route','move route 1','save waypoint','move waypoint 3']);
+  assert.equal(result.saved,2);assert.equal(result.routes,1);assert.equal(result.waypoints,1);
+  assert.equal(result.assignmentFailed,true);assert.match(result.error.message,/Folder removed/);
+});

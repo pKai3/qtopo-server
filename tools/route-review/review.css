@@ -389,3 +389,15 @@ button.routing-layer-guide-info:hover { background:#e4eddf; }
 #routing-evidence-key i.estimated-vegetation-key { background-image:repeating-linear-gradient(45deg,#306530 0 2px,#7eaf5d 2px 5px)!important; }
 
 .map-coordinate-overlays:not([hidden]){display:block;white-space:normal;overflow-wrap:anywhere;color:#294d3f}
+
+
+/* Direct actions should look clickable; disclosure summaries stay lightweight. */
+#new-study.text-button,#edit-study-area.text-button,#close-study.text-button,
+#save-drawn-gpx.text-button,#export-gpx.text-button{
+  min-height:36px;border:1px solid #ccd7c6;border-radius:6px;padding:6px 10px;background:#fff;color:var(--green);
+}
+#new-study.text-button{color:#fff;background:var(--green);border-color:var(--green);white-space:nowrap}
+#new-study.text-button:not(:disabled):hover{background:#194d37;text-decoration:none}
+:is(#edit-study-area,#close-study,#save-drawn-gpx,#export-gpx).text-button:not(:disabled):hover{
+  border-color:#8ba68f;background:#f0f5ed;text-decoration:none;
+}
