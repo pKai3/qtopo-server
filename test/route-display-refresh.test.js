@@ -995,13 +995,19 @@ test('stream routing waits for its own inputs and reuses complete empty coverage
 test('Map entry opens a blank study without selecting or downloading the previously saved study',async()=>{
   const tail=source.slice(source.indexOf("  await mapReady;"),source.lastIndexOf('\n}\nstart().catch'));
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
-  const state={newStudyFromMap:true,manifest:{cases:[{id:'previous'}]}},events=[];
+  const state={applicationMode:'routing',newStudyFromMap:true,manifest:{cases:[{id:'previous'}],application:{qtopo:true}}},events=[];
+  let readyJobs;
+  const jobs=new Promise(resolve=>{readyJobs=resolve;});
   const deps={state,initialMap:null,initialStudy:null,routingHelp:{enter(){}},mapReady:Promise.resolve(),syncApplicationControls(){},$:()=>({}),map:{once:(_event,fn)=>fn()},localStorage:{getItem:()=> 'previous'},visibleCases:()=>state.manifest.cases,save(){},
     showEmptyStudy(){events.push('empty');},selectCase(){assert.fail('No saved-study download on Map entry');},
     location:new URL('https://map.example/routing/?new=1&view=152,-28,12,0,0'),history:{replaceState(_state,_title,url){events.push(url);}},
-    studyEditor:{active:false,async start(){events.push('enabled');},async open(){this.active=true;events.push('draft');}}};
-  await new AsyncFunction(...Object.keys(deps),tail)(...Object.values(deps));
-  assert.deepEqual(events,['empty','enabled','draft','/routing/?view=152%2C-28%2C12%2C0%2C0']);
+    studyMap:{refreshBasemap(){events.push('style');return new Promise(()=>{});}},
+    studyEditor:{active:false,start(){events.push('jobs');return jobs;},open(){this.active=true;events.push('draft');}}};
+  const start=new AsyncFunction(...Object.keys(deps),tail)(...Object.values(deps));
+  await new Promise(resolve=>setImmediate(resolve));
+  try{assert.deepEqual(events,['jobs','empty','draft','style'],'draft is visible even while jobs and the basemap are both pending');}
+  finally{readyJobs();await start;}
+  assert.deepEqual(events,['jobs','empty','draft','style','/routing/?view=152%2C-28%2C12%2C0%2C0']);
   assert.equal(state.newStudyFromMap,true,'Cancel retains its return-to-Map destination after consuming the entry URL');
 });
 
@@ -1025,6 +1031,7 @@ test('shared mode changes preserve loaded study data and camera, and Map-to-Rout
     routingLayout:{openProfile:()=>calls.push('open profile')},
     studyMap:{setOutside:(...args)=>calls.push(['outside',...args])},studyContextView:{clear(){}},profileMarkers:[],pendingRouteAnimation:{setPending(){}},
     syncApplicationControls:()=>calls.push('controls'),location:new URL('https://map.example/routing/?new=1'),history:{replaceState(){}},
+    document:{body:{classList:{toggle:()=>{}}}},
     applyLayers:()=>calls.push('layers'),renderRoutes:()=>calls.push('routes')});
   await setApplicationMode('map');assert.equal(state.data,data);assert.equal(state.ready,true);assert.equal(state.applicationMode,'map');
   assert.equal(calls.includes('new draft'),false);
@@ -1041,8 +1048,11 @@ test('mode visibility keeps routing sources and imagery alive while hiding route
     {id:'routing-evidence-satelliteVegetation',source:'routing-evidence-satelliteVegetation'},{id:'water-fill',source:'water'},
     {id:'study-draft-line',source:'study-draft'},{id:'waypoints',source:'waypoints'},{id:'waypoint-labels',source:'waypoints'},{id:'ends',source:'ends'}];
   const visibility=new Map(layers.map(layer=>[layer.id,'visible'])),sources={base:{},imagery:{},attempts:{}};
-  const map={getStyle:()=>({layers,sources}),getLayoutProperty:id=>visibility.get(id),setLayoutProperty:(id,_name,value)=>visibility.set(id,value)};
-  const {syncApplicationLayers}=functions(['syncApplicationLayers'],{state,studyEditor,map,modeHiddenLayers,syncStudyContours(){}});
+  const map={getLayersOrder:()=>layers.map(l=>l.id),getLayer:id=>layers.find(l=>l.id===id),
+    getStyle:()=>assert.fail('Mode changes should not serialize GeoJSON or the basemap style'),
+    getLayoutProperty:id=>visibility.get(id),setLayoutProperty:(id,_name,value)=>visibility.set(id,value)};
+  const routingModeSources=new Set(['attempts','water','waypoints','ends']);
+  const {syncApplicationLayers}=functions(['syncApplicationLayers'],{state,studyEditor,map,modeHiddenLayers,routingModeSources});
   syncApplicationLayers();assert.equal(visibility.get('base'),'visible');assert.equal(visibility.get('imagery'),'visible');
   for(const id of ['attempts','routing-evidence-satelliteVegetation','water-fill','study-draft-line'])assert.equal(visibility.get(id),'none');
   state.applicationMode='routing';syncApplicationLayers();assert.equal(visibility.get('attempts'),'visible');assert.equal(visibility.get('study-draft-line'),'none');
@@ -1051,7 +1061,7 @@ test('mode visibility keeps routing sources and imagery alive while hiding route
   studyEditor.editingArea=true;syncApplicationLayers();
   for(const id of ['waypoints','waypoint-labels','ends'])assert.equal(visibility.get(id),'visible','terrain area edits retain route pins');
   assert.equal(visibility.get('attempts'),'none');
-  assert.equal(map.getStyle().sources,sources,'source objects are never replaced by mode changes');
+  assert.deepEqual(sources,{base:{},imagery:{},attempts:{}},'mode changes only touched visibility');
 });
 
 

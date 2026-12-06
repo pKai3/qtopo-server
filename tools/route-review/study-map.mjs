@@ -225,26 +225,47 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
   return {
     setOutside(bounds,greyOutside){outside={bounds,greyOutside};if(active)options={...options,greyOutside};drawExterior();},
     refreshBasemap:()=>basemap(true),
-    async begin(useQtopo,{preserveMap:retain=false}={}) {
-      preserveMap=retain;integrated=useQtopo;original=map.getStyle();camera={center:map.getCenter(),zoom:map.getZoom()};active=true;points=[];chunks=[];options={};provider=undefined;
+    async begin(useQtopo,{preserveMap:retain=false,replacing=false}={}) {
+      preserveMap=retain;integrated=useQtopo;
+      // A retained map is never restored from a style snapshot. Serializing
+      // every source (including loaded study GeoJSON) is disproportionately
+      // expensive just to open an empty draft.
+      if(!replacing){
+        original=preserveMap?null:map.getStyle();
+        camera={center:map.getCenter(),zoom:map.getZoom(),bearing:map.getBearing?.(),pitch:map.getPitch?.()};
+      }
+      const starting=++revision;
+      active=true;points=[];chunks=[];options={};provider=undefined;
       drawExterior();
       if(preserveMap) {
-        const draft=composeDraftStyle(null),center=map.getCenter();
-        for(const [id,source]of Object.entries(draft.sources))if(!map.getSource(id))map.addSource(id,source);
-        for(const layer of draft.layers)if(layer.source&&!map.getLayer(layer.id))map.addLayer(layer);
-        provider=getSource()==='auto'?(studyMapProvider([center.lng,center.lat])==='canada'?'canada':'auto'):getSource();
+        const draft=composeDraftStyle(null);
+        const install=()=>{
+          for(const [id,source]of Object.entries(draft.sources))if(!map.getSource(id))map.addSource(id,source);
+          for(const layer of draft.layers)if(layer.source&&!map.getLayer(layer.id))map.addLayer(layer);
+        };
+        // The already displayed Automatic style includes Canada. Don't
+        // trigger a redundant provider/style rebuild on the first draft pan.
+        provider=getSource();
+        try{install();}
+        catch(error){
+          if(!/style is not done loading/i.test(error.message))throw error;
+          await new Promise(resolve=>map.once('style.load',resolve));
+          if(!active||starting!==revision)return;
+          install();
+        }
         draw();return;
       }
       const loaded=new Promise(resolve=>map.once('style.load',resolve));map.setStyle(composeDraftStyle(null,original),{diff:true});await loaded;
-      draw();void basemap(true);
+      if(active&&starting===revision){draw();void basemap(true);}
     },
     update(value,opts){if(!opts.parts||opts.parts!==options.parts)points=value.map(p=>[...p]);options=opts;draw();if(opts.fit&&(opts.bounds||points.length>1)){const box=opts.bounds||points.reduce((b,p)=>[Math.min(b[0],p[0]),Math.min(b[1],p[1]),Math.max(b[2],p[0]),Math.max(b[3],p[1])],[180,90,-180,-90]);map.fitBounds([[box[0],box[1]],[box[2],box[3]]],{padding:60,maxZoom:15,duration:600});}},
     progress(job){if(Array.isArray(job?.chunks)){chunks=job.chunks;map.getSource('study-downloads')?.setData(downloadChunks(chunks));}},
     freeze(){options={...options,picking:false,boundsEditing:false};draw();},
     async end({restore=true,isCurrent=()=>true}={}) {
       active=false;revision++;selectionRevision++;controller?.abort();for(const marker of markers)marker.remove();markers=[];clearBounds();map.getCanvas().style.cursor='';
-      if(!original||!restore)return;
-      if(preserveMap){if(isCurrent())map.jumpTo(camera);return;}
+      if(!restore)return;
+      if(preserveMap){if(camera&&isCurrent())map.jumpTo(camera);return;}
+      if(!original)return;
       const ending=revision,restoreCamera=camera;
       if(integrated&&loadBasemap) {
         let choice,base;

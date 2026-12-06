@@ -142,6 +142,8 @@ const layerOpacities={},originalOpacities=new Map();
 let studyMap,studyContextView,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
 let manifestRefresh=Promise.resolve();
 const modeHiddenLayers=new Map();
+const routingModeSources=new Set(['water','boundary','recorded','gaps','sections','attempts','attempts-pending','attempts-provisional','overrides','waypoints','alternatives','vertices','ends']);
+let layerSyncFrame;
 const mapShell=attachMapShell({panel:'#map-panel',toggle:'#map-panel-toggle',fullscreen:'#map-fullscreen-toggle',
   storageKey:'qtopo-routing-panel',onResize:()=>map?.resize(),onChange:()=>routingLayout?.syncFullscreen()});
 const mapToolbar=attachMapToolbar($('map-toolbar'));
@@ -159,12 +161,15 @@ const studyEditor=createStudyEditor({onReady:openPreparedStudy,
 });
 function syncApplicationLayers() {
   studyCacheTracker?.sync();
-  if(!map?.getStyle())return;
+  if(!map)return;
   const mapMode=state.applicationMode==='map',draft=studyEditor.previewing;
-  const routeSources=new Set(['water','boundary','recorded','gaps','sections','attempts','attempts-pending','attempts-provisional','overrides','waypoints','alternatives','vertices','ends']);
-  for(const layer of map.getStyle().layers||[]) {
+  // Use the live layer index instead of serializing all GeoJSON sources each
+  // time the draft adds a layer or the canvas emits styledata.
+  for(const id of map.getLayersOrder()) {
+    const layer=map.getLayer(id);
+    if(!layer)continue;
     const drafting=['study-draft','study-bounds','study-downloads'].includes(layer.source);
-    const routing=routeSources.has(layer.source)||layer.id.startsWith('routing-evidence-');
+    const routing=routingModeSources.has(layer.source)||layer.id.startsWith('routing-evidence-');
     const terrain=['relief','contours','contour-labels'].includes(layer.id);
     if(!drafting&&!routing&&!terrain)continue;
     const areaPin=draft&&studyEditor.editingArea&&['waypoints','ends'].includes(layer.source);
@@ -194,6 +199,7 @@ async function setApplicationMode(mode,{newStudy=false}={}) {
   const enteringRouting=mode==='routing'&&state.applicationMode!=='routing';
   if(mode==='map'&&state.applicationMode!=='map')state.routingTab=sidebarTabs.active;
   state.applicationMode=mode;
+  document.body.classList.toggle('map-view',mode==='map');
   applyBasemapRegionView(map,mode==='map'?routingBasemapProvider():null);
   if(mode==='map') {
     state.newStudyFromMap=false;state.picking=null;state.drawing=false;map.getCanvas().style.cursor='';
@@ -204,7 +210,7 @@ async function setApplicationMode(mode,{newStudy=false}={}) {
   } else if(newStudy||!state.ready) {
     state.newStudyFromMap=true;
     if(studyEditor.previewing)await studyEditor.close({restore:false});
-    await studyEditor.open();
+    if(studyMap)studyEditor.open();
     const url=new URL(location.href);url.searchParams.delete('new');history.replaceState(history.state,'',url.pathname+url.search+url.hash);
   } else {
     if(state.routingTab)sidebarTabs.select(state.routingTab,{persist:false});
@@ -239,20 +245,25 @@ async function openPreparedStudy(id) {
     state.newStudyFromMap=false;$('case-select').value=id;await selectCase(id);
     if(state.ready&&state.c?.id===id)queueStudySave(true);
 }
-async function beginStudyDraft() {
+async function beginStudyDraft({replacing=false}={}) {
+    if(!replacing){draftReturnReady=state.ready;draftReturnId=$('case-select').value;draftReturnTab=sidebarTabs.active;}
     routingLayout.openControls();
     studyContextView?.clear();renderStudyLoading();
-    draftReturnReady=state.ready;draftReturnId=$('case-select').value;draftReturnTab=sidebarTabs.active;
-    state.generation++;abort?.abort();state.assetRefresh=null;
+    const generation=++state.generation;abort?.abort();state.assetRefresh=null;
     state.ready=false;state.drawing=false;state.picking=null;coverage.deactivate();attempts.reset();recordedScores.reset();
     processedHeatmap?.update(overlayControls.value,{});
     document.body.classList.add('creating-study');notice('');
     for(const marker of profileMarkers)marker.remove();profileMarkers.length=0;
-    syncApplicationLayers();
-    await studyMap.begin(!!state.manifest.application?.qtopo,{preserveMap:!!state.manifest.application?.qtopo});
-    syncApplicationLayers();
+    const integrated=!!state.manifest.application?.qtopo;
+    await studyMap.begin(integrated,{preserveMap:integrated,replacing});
+    if(generation===state.generation)syncApplicationLayers();
 }
-async function endStudyDraft({preparing=false,restore=true,cancelled=false}={}) {
+async function endStudyDraft({preparing=false,restore=true,cancelled=false,replacing=false}={}) {
+    if(replacing){
+      document.body.classList.remove('preparing-study');
+      await studyMap.end({restore:false});
+      return;
+    }
     if(cancelled&&state.newStudyFromMap){await studyMap.end({restore:false});await applicationNavigation.navigate('map');return;}
     if(preparing)state.newStudyFromMap=false;
     const generation=state.generation;
@@ -2584,7 +2595,11 @@ async function start() {
     return {mode:provider.type==='raster'?'raster':state.mapView,zoom:map.getZoom(),provider:provider.id,profile:hillshadeProfile(value.hillshade)||profile?.id,overlay:value.hillshade!=='off',liveURL:profile?.rasterReady};
   },onProfiles:adoptMapProfiles});}
   syncApplicationControls();
-  map.on('styledata',syncApplicationLayers);
+  map.on('styledata',()=>{
+    if(layerSyncFrame!==undefined)return;
+    layerSyncFrame=requestAnimationFrame(()=>{layerSyncFrame=undefined;syncApplicationLayers();});
+  });
+  map.on('remove',()=>{if(layerSyncFrame!==undefined)cancelAnimationFrame(layerSyncFrame);layerSyncFrame=undefined;});
   const noticeLayout=new ResizeObserver(positionNotice);
   for(const id of ['route-hud','study-loading-card','study-preparation'])noticeLayout.observe($(id));
   window.addEventListener('resize',positionNotice);
@@ -2746,14 +2761,25 @@ async function start() {
   // The Map constructor already has its final style. Set up the empty study
   // UI without tearing that style down or waiting for its tiles to load.
   const startupNotice=$('notice-message').textContent;
-  if(initialMap)showEmptyStudy({initialMap});
+  if(initialMap&&!studyEditor.active)showEmptyStudy({initialMap});
   await mapReady;
   if(initialMap&&!initialMap.error&&$('notice-message').textContent===startupNotice)notice('');
   const first=initialStudy;
   save();if(first)$('case-select').value=first.id;
-  // Study creation is independent of the previous study's large DEM download.
-  await Promise.all([first?selectCase(first.id,{preserveCamera:!!state.initialCamera}):initialMap?null:showEmptyStudy(),studyEditor.start()]);
-  if(state.applicationMode!=='map'&&(state.newStudyFromMap||!state.manifest.cases.length)&&!first)await studyEditor.open();
+  // Enter the draft before unrelated jobs/manifest and basemap requests
+  // complete. Let the retained map fetch its actual style in the background.
+  const jobs=studyEditor.start();
+  const opensDraft=state.applicationMode!=='map'&&(state.newStudyFromMap||!state.manifest.cases.length)&&!first;
+  let display;
+  if(opensDraft){
+    if(!studyEditor.active){
+      showEmptyStudy({initialMap:initialMap||{}});
+      studyEditor.open();
+    }
+    if(state.manifest.application?.qtopo&&studyEditor.active&&!initialMap)void studyMap.refreshBasemap();
+    else if(!studyEditor.active)display=showEmptyStudy();
+  }else display=first?selectCase(first.id,{preserveCamera:!!state.initialCamera}):initialMap?null:showEmptyStudy();
+  await Promise.all([display,jobs]);
   if(state.applicationMode==='map'&&initialParams.has('viewRoute')){
     try{await savedPlaces.openRouteLink(initialParams.get('viewRoute'),initialParams.get('route'),initialParams.get('owner'));}
     catch(error){notice(error.message,true);}
