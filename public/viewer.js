@@ -131,7 +131,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       if(!response.ok)throw new Error('Could not load the state boundary.');return createStateSelector(await response.json());
     }).catch(error=>{stateSelector=null;throw error;});}
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
-    attachMapTerrain(map);
+    const mapTerrain=attachMapTerrain(map);
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
     const siteTour=attachSiteTour({dialog:$('routing-help')});
     map.addControl(collapsedAttributionControl(maplibregl.AttributionControl,{onTour:siteTour.open}), 'bottom-left');
@@ -225,7 +225,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       }
     }
     map.on('style.load', () => { applyLayers(); showRegions();applyOverlays(); });
-    map.on('error', e => {if(e.sourceId==='strava-heatmap'||e.sourceId===BACKROAD_SOURCE)return;console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
+    map.on('error', e => {if(mapTerrain.isRetryingTile(e)||e.sourceId==='strava-heatmap'||e.sourceId===BACKROAD_SOURCE)return;console.error(e.error); $('status').textContent = 'Some map data could not load. Please try again shortly.'; $('status').className = 'error'; });
     const satelliteCursor=createSatelliteCursor(map,()=>({settings:overlayControls.value,source:catalog.satelliteSources?.find(s=>s.id==='copernicus')}));
     const stopCoordinates=attachMapCoordinates({map,element:$('coordinates'),overlayReadout:satelliteCursor.read});
     map.once('remove',()=>{stopCoordinates();satelliteCursor.dispose();});

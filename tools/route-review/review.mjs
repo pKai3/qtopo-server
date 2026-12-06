@@ -3044,7 +3044,7 @@ async function start() {
   new ResizeObserver(()=>{map.resize();if(state.applicationMode==='map')applyBasemapRegionView(map,routingBasemapProvider());}).observe($('map'));
   // Bottom controls are prepended: add the scale first to keep it underneath.
   map.addControl(new maplibregl.ScaleControl({maxWidth:110,unit:'metric'}),'bottom-right');
-  attachMapTerrain(map,{position:'bottom-right'});
+  const mapTerrain=attachMapTerrain(map,{position:'bottom-right'});
   map.addControl(createGlobeControl(),'bottom-right');
   map.addControl(createRouteRecenterControl(),'bottom-right');
   syncStudyLoadingMap();
@@ -3068,7 +3068,7 @@ async function start() {
     // Drafts expose an explicit “Add search result” action in the editor.
     if(!studyEditor.active)routingLayout.beginMapInteraction();
   }});
-  map.on('error',e=>{if(e.sourceId!=='strava-heatmap'&&e.sourceId!==BACKROAD_SOURCE)notice(`Map error: ${e.error?.message||'Could not render terrain'}`,true);});
+  map.on('error',e=>{if(!mapTerrain.isRetryingTile(e)&&e.sourceId!=='strava-heatmap'&&e.sourceId!==BACKROAD_SOURCE)notice(`Map error: ${e.error?.message||'Could not render terrain'}`,true);});
   comparisonImporter=attachComparisonImport({map,getStudy:()=>state.ready&&state.applicationMode==='routing'?{
     id:state.c.id,title:state.c.title,bounds:state.c.bounds,sourceName:state.c.source?.title,marginMetres:1,
   }:null,prepareBounds:prepareComparisonBounds,addImported:addImportedComparison,onNotice:notice});

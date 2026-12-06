@@ -17,10 +17,85 @@ export function mapterhornHillshadePaint(opacity) {
 export const TERRAIN_SOURCE = 'mapterhorn-terrain';
 export const TERRAIN_MAX_VIEW_ZOOM = 15;
 
+// A temporary raster-DEM failure leaves the tile in MapLibre's errored state.
+// Retry only those tiles, not the whole source, so good terrain stays visible.
+export function attachMapterhornRetry(map,{events=globalThis,now=Date.now,schedule=setTimeout,cancel=clearTimeout,delays=[750,2500,6000]}={}) {
+  if(typeof map.refreshTiles!=='function')return {handles:()=>false,dispose(){}};
+  const ids=new Set([TERRAIN_SOURCE,'mapterhorn-hillshade','mapterhorn-smooth-hillshade']);
+  const failed=new Map(), recovering=new WeakSet();
+  let timer,disposed=false;
+  function key(event) {
+    const {sourceId,tile}=event,coords=tile?.tileID?.canonical;
+    if(!ids.has(sourceId)||!coords||![coords.z,coords.x,coords.y].every(Number.isInteger))return null;
+    return sourceId+'/'+coords.z+'/'+coords.x+'/'+coords.y;
+  }
+  function arm() {
+    if(timer!==undefined){cancel(timer);timer=undefined;}
+    if(disposed)return;
+    let next=Infinity;
+    for(const [id,job]of failed) {
+      if(map.getSource(job.sourceId)!==job.source)failed.delete(id);
+      else next=Math.min(next,job.due);
+    }
+    if(Number.isFinite(next))timer=schedule(retry,Math.max(0,next-now()));
+  }
+  function retry() {
+    timer=undefined;
+    const time=now(),batches=new Map();
+    for(const [id,job]of failed) {
+      if(map.getSource(job.sourceId)!==job.source){failed.delete(id);continue;}
+      if(job.due>time)continue;
+      job.due=Infinity;job.tries++;
+      if(!batches.has(job.sourceId))batches.set(job.sourceId,[]);
+      batches.get(job.sourceId).push(job.coords);
+    }
+    for(const [id,coords]of batches)map.refreshTiles(id,coords);
+    arm();
+  }
+  function onError(event) {
+    const id=key(event),status=event.error?.status;
+    if(!id||event.tile.aborted||event.error?.name==='AbortError'||(status>=400&&status<500&&![408,429].includes(status)))return;
+    const source=map.getSource(event.sourceId);
+    if(!source)return;
+    let job=failed.get(id);
+    if(!job||job.source!==source||job.tile.aborted){
+      // A new tile object means the user panned away and back.
+      job={sourceId:event.sourceId,source,tile:event.tile,coords:event.tile.tileID.canonical,tries:0,due:Infinity};
+      failed.delete(id);failed.set(id,job);
+      if(failed.size>96)failed.delete(failed.keys().next().value);
+    }
+    if(job.tries>=delays.length)return;
+    recovering.add(event);
+    if(!Number.isFinite(job.due)){
+      job.due=now()+delays[job.tries];
+      arm();
+    }
+  }
+  function onData(event) {
+    if(event.sourceDataType!=='content'||event.tile?.state==='errored')return;
+    const id=key(event);
+    if(id&&failed.delete(id))arm();
+  }
+  function online() {
+    for(const job of failed.values()){job.tries=0;job.due=now()+delays[0];}
+    arm();
+  }
+  function dispose() {
+    disposed=true;failed.clear();arm();
+    map.off('error',onError);map.off('sourcedata',onData);map.off('styledata',arm);
+    events.removeEventListener?.('online',online);
+  }
+  map.on('error',onError);map.on('sourcedata',onData);map.on('styledata',arm);
+  events.addEventListener?.('online',online);
+  return {handles:event=>recovering.has(event),dispose};
+}
+
+
 export function attachMapTerrain(map, {document = globalThis.document, storage = globalThis.localStorage,
   location = globalThis.location, history = globalThis.history, position = 'top-right'} = {}) {
   const params = new URLSearchParams(location?.search);
   let enabled = params.get('terrain') === 'mapterhorn', button, container, removed = false, initialView = true, ready = false;
+  const recovery=attachMapterhornRetry(map);
   const basemapDetail = new Map(), flatMaxZoom = map.getMaxZoom?.();
   let fullPixelRatio, resizingForMotion = false;
   function setMotionResolution(active) {
@@ -139,6 +214,7 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
   };
   const changed = () => { if (!removed && ready) syncBasemapDetail(); };
   const control = {
+    isRetryingTile:recovery.handles,
     onAdd() {
       container = document.createElement('div'); container.className = 'maplibregl-ctrl maplibregl-ctrl-group map-terrain-control';
       button = document.createElement('button'); button.type = 'button'; button.onclick = toggle; container.append(button); sync();
@@ -153,7 +229,7 @@ export function attachMapTerrain(map, {document = globalThis.document, storage =
       if (map.getStyle()) loaded();
       return container;
     },
-    onRemove() { removed = true; map.off('movestart', moving); map.off('moveend', stopped); setMotionResolution(false); syncBasemapDetail(false); syncZoomLimit(false); map.off('pitch', pitched); map.off('style.load', loaded); map.off('styledata', changed); container.remove(); },
+    onRemove() { removed = true; recovery.dispose(); map.off('movestart', moving); map.off('moveend', stopped); setMotionResolution(false); syncBasemapDetail(false); syncZoomLimit(false); map.off('pitch', pitched); map.off('style.load', loaded); map.off('styledata', changed); container.remove(); },
   };
   map.addControl(control, position);
   return control;
@@ -208,7 +284,7 @@ export function installMapterhornSmoothing(maplibre) {
       entry={controller,users:0,settled:false};
       entry.promise=(async()=>{
         const response=await fetch(`/terrain/mapterhorn/${key}.webp`,{signal:controller.signal});
-        if(!response.ok)throw new Error('Mapterhorn elevation tile unavailable');
+        if(!response.ok)throw Object.assign(new Error('Mapterhorn elevation tile unavailable'),{status:response.status});
         const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none'});
         try {
           if(bitmap.width!==SIZE||bitmap.height!==SIZE)throw new Error('Unexpected Mapterhorn tile size');
@@ -248,7 +324,7 @@ export function installMapterhornSmoothing(maplibre) {
     if(z>SMOOTH_MAPTERHORN_ZOOM||x>=n||y>=n)throw new Error('Invalid Mapterhorn tile coordinates');
     if(!smoothingRadius(z,y)&&!smoothingRadius(z,y+1)){
       const response=await fetch(`/terrain/mapterhorn/${z}/${x}/${y}.webp`,{signal});
-      if(!response.ok)throw new Error('Mapterhorn elevation tile unavailable');
+      if(!response.ok)throw Object.assign(new Error('Mapterhorn elevation tile unavailable'),{status:response.status});
       return {data:await response.arrayBuffer()};
     }
     const tiles=await Promise.all([-1,0,1].flatMap(dy=>[-1,0,1].map(dx=>
