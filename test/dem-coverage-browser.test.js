@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 
 test('DEM coverage viewport clips local feeds and splits dateline views',async()=>{
-  const {coverageViewportWindows,coverageLegendRows,uncoveredCoverageWindows}=await import('../tools/route-review/dem-coverage-browser.mjs');
+  const {coverageViewportWindows,coverageLegendRows,uncoveredCoverageWindows,mapterhornViewportDetail,coverageDetail}=await import('../tools/route-review/dem-coverage-browser.mjs');
   const global={id:'mapterhorn',bounds:[-180,-85,180,85]};
   assert.deepEqual(coverageViewportWindows([170,-40,190,-30],global),[[170,-40,180,-30],[-180,-40,-170,-30]]);
   assert.deepEqual(coverageViewportWindows([-186,-91,-175,-80],global),[[174,-85.051128,180,-80],[-180,-85.051128,-175,-80]]);
@@ -14,6 +14,16 @@ test('DEM coverage viewport clips local feeds and splits dateline views',async()
   assert.deepEqual(coverageViewportWindows([178,-40,180,-38],global,1.5),[[177.5,-40.5,180,-37.5],[-180,-40.5,-179.5,-37.5]]);
   assert.deepEqual(uncoveredCoverageWindows([[0,0,2,1]],[[0,0,1,1],[1,0,2,1]]),[]);
   assert.deepEqual(uncoveredCoverageWindows([[0,0,3,1]],[[0,0,1,1],[2,0,3,1]]),[[1,0,2,1]]);
+  const {coverageWindow}=require('../lib/mapterhorn-coverage');
+  for(const bounds of [[-180,-85,180,85],[-152,40,-110,63],[-132,52,-121,57],[-128,54,-127,55]]){
+    assert.equal(mapterhornViewportDetail([bounds]),coverageWindow(bounds)[0].z);
+  }
+  for(const provider of ['qld','nsw','canada-hrdem']){
+    assert.equal(coverageDetail(provider,[[0,0,1,1]],true),'overview');
+    assert.notEqual(coverageDetail(provider,[[0,0,1,1]],false),coverageDetail(provider,[[0,0,.1,.1]],false));
+  }
+  assert.equal(coverageDetail('canada-mrdem-30',[[0,0,1,1]],false),
+    coverageDetail('canada-mrdem-30',[[0,0,.1,.1]],false),'the published catalogue has no finer detail');
   const fine={id:'hrdem',resolutionMetres:2},base={id:'glo30',resolutionMetres:30};
   assert.deepEqual(coverageLegendRows([{sources:[base,fine]},{sources:[fine]}]),[fine,base]);
 });
@@ -75,6 +85,17 @@ test('coverage browser follows the map and shares its cache with the terrain edi
   viewport=[151,-28,152,-27];events.moveend();
   assert.ok(source.data.features.length,'returning to a previous viewport draws immediately');
   source=null;events['style.load']();assert.ok(source.data.features.length);
+  const countBeforeZoom=calls.length;
+  viewport=[-153,40,-103,64];events.moveend();await settled();
+  assert.equal(calls.length,countBeforeZoom+1,'load a generalized Mapterhorn view');
+  viewport=[-128,54,-127,55];events.moveend();
+  assert.ok(source.data.features.length,'show the cached overview while loading more detail');
+  await settled();
+  assert.equal(calls.length,countBeforeZoom+2,'a covering low-detail cache entry cannot suppress a finer request');
+  assert.match(decodeURIComponent(calls.at(-1)),/bounds=-128.5,53.5,-126.5,55.5/);
+  viewport=[-153,40,-103,64];events.moveend();await settled();
+  viewport=[-128,54,-127,55];events.moveend();await settled();
+  assert.equal(calls.length,countBeforeZoom+2,'both detail levels remain reusable');
   for(const provider of ['qld','nsw','canada-hrdem']){
     viewport=provider==='canada-hrdem'?[-139,46,-115,53]:[145,-34,154,-26];providerSelect.value=provider;providerSelect.events.change();await settled();
     const lookup=()=>new URL(calls.at(-1),'http://localhost').searchParams;
@@ -85,6 +106,11 @@ test('coverage browser follows the map and shares its cache with the terrain edi
     assert.equal(calls.length,count,'panning reuses statewide overview');
     viewport=provider==='qld'?[151,-28,152,-27]:provider==='nsw'?[151,-34,152,-33]:[-125,49,-124,50];events.moveend();await settled();
     assert.equal(lookup().get('overview'),null,'zooming in requests detailed footprints');
+    const detailedViewport=viewport, detailCount=calls.length;
+    const [w,s]=viewport;viewport=[w+.45,s+.45,w+.55,s+.55];events.moveend();await settled();
+    assert.equal(calls.length,detailCount+1,`${provider} refreshes generalized detailed polygons at a closer zoom`);
+    viewport=detailedViewport;events.moveend();await settled();
+    assert.equal(calls.length,detailCount+1,'the wider detailed view is still cached');
   }
   providerSelect.value='';providerSelect.events.change();assert.deepEqual(source.data.features,[]);
   const count=calls.length;

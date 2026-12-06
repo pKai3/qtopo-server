@@ -34,6 +34,32 @@ export function coverageViewportWindows(bounds,provider,scale=1) {
     .map(b=>b.map((value,index)=>provider.id==='mapterhorn'?value:index<2?Math.max(value,provider.bounds[index]):Math.min(value,provider.bounds[index])));
 }
 
+// Match the server's Mapterhorn coverageWindow tile budget. A cached wide
+// request is spatially complete but cannot answer a finer coverage request.
+export function mapterhornViewportDetail(windows) {
+  const x=lon=>(lon+180)/360;
+  const y=lat=>(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2;
+  return Math.min(14,...windows.map(([w,s,e,n])=>{
+    for(let z=14;z>0;z--){
+      const k=2**z;
+      const cols=Math.ceil(x(e)*k)-Math.floor(x(w)*k);
+      const rows=Math.ceil(y(s)*k)-Math.floor(y(n)*k);
+      if(cols*rows<=16)return z;
+    }
+    return 0;
+  }));
+}
+
+export function coverageDetail(provider,windows,overview) {
+  if(overview)return 'overview';
+  if(provider==='mapterhorn')return mapterhornViewportDetail(windows);
+  if(provider==='canada-mrdem-30'||!windows.length)return 'catalogue';
+  // Regional queries generalize polygon edges according to request size.
+  // Bucket by powers of two to keep small pans from invalidating the buffer.
+  const tolerance=Math.max(...windows.map(([w,s,e,n])=>Math.min(.003,Math.max(.000002,Math.min(e-w,n-s)/400))));
+  return Math.floor(Math.log2(tolerance));
+}
+
 export function uncoveredCoverageWindows(windows,cached){
   // Subtract known rectangles, not their terrain polygons: a successful
   // empty footprint response also tells us about the entire requested area.
@@ -62,7 +88,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
   const normalView={container,status,legend,sourceLink,retry};
   let view=normalView;
   const cachedViews=new Map();
-  let selected='',lastKey='',timer,moveTimer,controller,data=empty(),disposed=false,pendingViewport=false;
+  let selected='',lastKey='',timer,moveTimer,controller,data=empty(),disposed=false,pendingViewport=false,jobDetail=null;
   const updateDisplay=()=>{
     const source=map.getSource(OVERLAY);
     if(source){source.setData(data);return;}
@@ -95,8 +121,8 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     setLegend(result.rows);
     view.status.textContent=result.label;
   }
-  function overlappingViews(provider,windows,overview){
-    return [...cachedViews.values()].filter(view=>view.provider===provider&&view.overview===overview
+  function overlappingViews(provider,windows,overview,detail){
+    return [...cachedViews.values()].filter(view=>view.provider===provider&&view.overview===overview&&(detail===undefined||view.detail===detail)
       &&view.windows.some(c=>windows.some(w=>intersects(c,w))));
   }
   function composite(views){
@@ -111,10 +137,10 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     cachedViews.set(view.key,view);
   }
   function haltFetch(){
-    controller?.abort();controller=null;
+    controller?.abort();controller=null;jobDetail=null;
     clearTimeout(timer);pendingViewport=false;
   }
-  function sync({force=false}={}) {
+  function sync({force=false,settled=false}={}) {
     if(disposed)return;
     const editing=draftView?draftProvider():null;
     const nextView=editing===null?normalView:draftView;
@@ -146,11 +172,12 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     // detailed footprint requests for the visible tiles at statewide zooms.
     const windows=overview?[provider.bounds]:visibleWindows.length?coverageViewportWindows(viewport,provider,REQUEST_VIEW_SCALE):[];
     if(sourceLink)sourceLink.href=next==='mapterhorn'?mapterhornCoverageURL(windows[0]):provider.url;
-    const key=JSON.stringify([next,overview,windows]);
+    const detail=coverageDetail(next,windows,overview);
+    const key=JSON.stringify([next,overview,detail,windows]);
     if(!force&&key===lastKey)return;
     // Keep the in-flight fetch useful during a drag. Remember only the newest
     // viewport; when this batch settles, sync reads that viewport afresh.
-    if(controller&&!force){pendingViewport=true;return;}
+    if(controller&&!force&&!(settled&&jobDetail!==detail)){pendingViewport=true;return;}
     haltFetch();lastKey=key;
     retry.hidden=true;
     if(!windows.length){
@@ -158,13 +185,14 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       status.textContent='This provider does not cover the area in view.';
       return;
     }
-    const views=overlappingViews(next,windows,overview);
+    const views=overlappingViews(next,windows,overview,detail);
     let usable=views.filter(view=>view.expires>Date.now());
     const known=()=>usable.flatMap(view=>view.windows);
     const complete=uncoveredCoverageWindows(overview?windows:visibleWindows,known()).length===0;
     if(usable.length)applyView(composite(usable));
     else {
-      const previous=views.at(-1)||overlappingViews(next,windows,!overview).at(-1);
+      const previous=views.at(-1)||overlappingViews(next,windows,overview).at(-1)
+        ||overlappingViews(next,windows,!overview).at(-1);
       if(previous)applyView(previous);
     }
     if(complete&&!force){
@@ -177,7 +205,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     const replace=force||requests.length>6;
     if(replace)requests=windows;
     status.textContent=data.features.length?'Loading new coverage…':'Checking coverage…';
-    const job=controller=new AbortController();
+    const job=controller=new AbortController();jobDetail=detail;
     const {signal}=job;
     timer=setTimeout(async()=>{
       let failed;
@@ -192,10 +220,10 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
           if(signal.aborted)return;
           const features=result.map?.features||[];
           const label=!features.length?'No published footprints in this view.':overview?(result.stale?'Showing cached survey footprints.':'Survey footprint overview. Zoom in for detail.'):result.coarseFootprint?'Approximate catalogue extent.':'Published source footprints.';
-          const view={key:JSON.stringify([next,overview,bounds]),provider:next,overview,windows:[bounds],label,rows:coverageLegendRows([result]),
+          const view={key:JSON.stringify([next,overview,detail,bounds]),provider:next,overview,detail,windows:[bounds],label,rows:coverageLegendRows([result]),
             data:{type:'FeatureCollection',features},expires:Date.now()+(result.stale?0:overview?6*60:30)*60*1000};
           if(replace){
-            const replaced=overlappingViews(next,[bounds],overview);
+            const replaced=overlappingViews(next,[bounds],overview,detail);
             for(const old of replaced)cachedViews.delete(old.key);
             usable=usable.filter(old=>!replaced.includes(old));
           }
@@ -208,7 +236,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       // with concurrent requests after a fast drag across the map.
       for(let start=0;start<requests.length&&!signal.aborted;start+=2)await Promise.all(requests.slice(start,start+2).map(load));
       if(signal.aborted||controller!==job)return;
-      controller=null;
+      controller=null;jobDetail=null;
       const again=pendingViewport;pendingViewport=false;
       if(again)sync();
       if(!controller&&failed&&lastKey===key){
@@ -218,7 +246,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       }
     },0);
   }
-  const move=()=>{clearTimeout(moveTimer);moveTimer=undefined;sync();};
+  const move=()=>{clearTimeout(moveTimer);moveTimer=undefined;sync({settled:true});};
   const inMotion=()=>{
     if(!(draftView?draftProvider()??providerSelect.value:providerSelect.value)||moveTimer!==undefined)return;
     moveTimer=setTimeout(()=>{moveTimer=undefined;sync();},MOTION_SAMPLE_MS);
