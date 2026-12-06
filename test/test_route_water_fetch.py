@@ -380,10 +380,13 @@ class CanadianTileIntegrationTests(TemporaryTest):
 
     def test_complete_adjacent_tiles_preserve_island_and_reuse_checksums(self):
         bounds,serve,calls=self.source();self.case['bounds']=bounds;events=[]
-        def progress(*args,**values):events.append(copy.deepcopy(values))
+        def progress(phase,message,**values):events.append({'phase':phase,'message':message,**copy.deepcopy(values)})
         with patch.object(water.urllib.request,'urlopen',side_effect=serve):
             updated=water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None,progress=progress)
         self.assertEqual(len(calls),3)
+        self.assertEqual({e['message'] for e in events if e['phase']=='water-processing' and e['message'].startswith('Checking ')},
+                         {'Checking basemap features…'})
+        self.assertIn('Canada Topographic',updated['water']['title'])
         proof=updated['water']['tileCoverage'];self.assertEqual(len(proof['tiles']),2)
         chunks=[event['chunks'] for event in events if event.get('chunks')]
         self.assertEqual([chunk['state'] for chunk in chunks[0]],['queued','queued'])
@@ -585,13 +588,15 @@ class IntegrationTests(TemporaryTest):
             return Response({'type':'FeatureCollection','features':features})
         return serve
 
-    def ensure(self,features=None):
+    def ensure(self,features=None,progress=lambda *args,**kwargs:None):
         with patch.dict(water.PROVIDERS,{'qld':PROVIDER}),patch.object(water.urllib.request,'urlopen',side_effect=self.service(features)):
-            return water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None)
+            return water.ensure_water(self.case,self.output,self.cache,guard=lambda n=0:None,progress=progress)
 
     def test_real_gdal_clip_keeps_multiple_polygons_and_island_hole(self):
-        before=copy.deepcopy(self.case)
-        updated=self.ensure()
+        before=copy.deepcopy(self.case);events=[]
+        updated=self.ensure(progress=lambda phase,message,**values:events.append((phase,message)))
+        self.assertIn(('water-processing','Checking basemap features…'),events)
+        self.assertEqual(updated['water']['title'],PROVIDER['title'])
         self.assertEqual(self.case,before)
         collection=json.loads((self.output/'water.geojson').read_text())
         parts=collection['features'][0]['geometry']['coordinates']

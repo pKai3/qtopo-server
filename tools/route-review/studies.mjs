@@ -49,10 +49,31 @@ export function parseStudyCoordinate(text) {
   return [values[1],values[0]];
 }
 
+// Acquisition workers report phases, measurements and diagnostic messages.
+// The browser owns presentation so the same preparation has the same label
+// regardless of how a provider downloaded or assembled its source data.
+const studyStageLabels=new Map([
+  ['queued','Waiting for terrain preparation…'],
+  ['preparing','Preparing terrain…'],
+  ['planning','Checking the study and cached terrain…'],
+  ['discovery','Finding elevation data…'],
+  ['probe','Checking elevation data…'],
+  ['download','Downloading terrain'],
+  ['processing','Processing elevation data'],
+  ['water','Fetching basemap features'],
+  ['water-processing','Checking basemap features…'],
+  ['preparation','Preparing the routing grid…'],
+  ['display','Routing ready · Preparing map display…'],
+  ['ready','Terrain ready'],
+  ['released','Terrain cache released'],
+]);
 export function studyProgress(job) {
   const measurable=Number.isFinite(job.completed)&&job.total>0&&['download','water','processing'].includes(job.phase);
   const percent=measurable&&job.state!=='error'?Math.min(100,Math.floor(100*job.completed/job.total)):null;
-  const label=job.state==='error'?job.message||'Preparation failed':job.phase==='download'?'Downloading terrain':job.phase==='water'?(job.unit==='tiles'?'Downloading basemap tiles':'Downloading mapped features'):job.message||job.state;
+  const localStage=job.phase==='request'||job.phase==='loading';
+  const label=job.state==='error'?(job.message||'Preparation failed')
+    :localStage&&job.message?job.message
+    :studyStageLabels.get(job.phase)||studyStageLabels.get(job.state)||studyStageLabels.get('preparing');
   const unit=['tiles','layers','chunks','sources'].includes(job.unit)?job.unit:job.phase==='water'?'sources':'chunks';
   const detail=[measurable?`${job.completed}/${job.total} ${unit} ${job.phase==='processing'?'processed':'checked'}`:null,
     job.phase==='processing'&&job.processingWorkers?`${job.processingWorkers} processing workers`:null,

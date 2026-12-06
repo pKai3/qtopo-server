@@ -99,6 +99,9 @@ PROVIDERS = {
 LIMITATIONS = 'A complete query verifies the selected published layers, not complete hydrological coverage or present water levels. No mapped polygon does not mean dry terrain. '
 
 
+CHECKING_BASEMAP_FEATURES='Checking basemap features…'
+
+
 class WaterError(ValueError):
     pass
 
@@ -874,7 +877,7 @@ def fetch_cbmt_cache(bounds,cache_dir,progress,guard,*,pinned=None,refresh=False
                 for future in futures:future.cancel()
                 raise
         raw=directory/'water-source.geojson'
-        progress('water-processing','Checking Canadian basemap features…',activeDownloads=0,downloadedBytes=client.downloaded,
+        progress('water-processing',CHECKING_BASEMAP_FEATURES,activeDownloads=0,downloadedBytes=client.downloaded,
                  chunks=[dict(chunk) for chunk in client.chunks])
         guard(MAX_SOURCE_VERTICES*64+MAX_SOURCE_FEATURES*1024)
         decoded=cbmt_command('decode','--plan',directory/'plan.json','--tiles-dir',directory,'--output',raw)
@@ -942,7 +945,7 @@ def fetch_cache(bounds,provider_id,cache_dir,progress,guard,*,pinned=None,refres
                 raise
         layers.sort(key=lambda layer:layer['layer'])
         features.sort(key=lambda feature:feature['id'])
-        progress('water-processing','Checking water geometry…',completed=0,total=0,activeDownloads=0,downloadedBytes=client.downloaded)
+        progress('water-processing',CHECKING_BASEMAP_FEATURES,completed=0,total=0,activeDownloads=0,downloadedBytes=client.downloaded)
         raw=directory/'water-source.geojson'; common.write_json(raw,{'type':'FeatureCollection','features':features})
         guard(raw.stat().st_size*4+MIB)
         count,vertices=clip_collection(raw,directory/'water.geojson',bounds,max_vertices=MAX_SOURCE_VERTICES)
@@ -1122,7 +1125,7 @@ def cached_glaciers(directory,water_meta,bounds,progress,guard):
             return meta
         except (ValueError,OSError,KeyError,TypeError):
             pass  # Rebuild only from the verified retained tile set.
-    progress('water-processing','Checking mapped glacier outlines…',activeDownloads=0,downloadedBytes=0)
+    progress('water-processing',CHECKING_BASEMAP_FEATURES,activeDownloads=0,downloadedBytes=0)
     guard(MAX_SOURCE_VERTICES*64+MAX_SOURCE_FEATURES*1024)
     raw=directory/'glaciers-source.geojson'
     decoded=cbmt_command('glaciers','--plan',directory/'plan.json','--tiles-dir',directory,'--output',raw)

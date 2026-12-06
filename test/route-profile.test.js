@@ -128,12 +128,33 @@ test('preparation progress reports verified chunks and keeps later processing in
   assert.equal(studyProgress({phase:'preparation',message:'Preparing contours',completed:25,total:25}).percent,null);
   assert.equal(studyProgress({phase:'water',completed:2,total:5}).percent,40);
   const decoding=studyProgress({phase:'processing',message:'Decoding Mapterhorn elevation tiles',unit:'tiles',completed:6,total:12,processingWorkers:4});
-  assert.equal(decoding.percent,50);assert.match(decoding.detail,/6\/12 tiles processed · 4 processing workers/);
+  assert.equal(decoding.label,'Processing elevation data · 50%');assert.equal(decoding.percent,50);assert.match(decoding.detail,/6\/12 tiles processed · 4 processing workers/);
   const cached=studyProgress({phase:'water',unit:'tiles',completed:2,total:5,reusedBytes:3*1024**2});
   assert.match(cached.detail,/2\/5 tiles checked · 3.0 MiB from cache/);
   const failed=studyProgress({state:'error',phase:'download',message:'Invalid upstream elevations',completed:16,total:25,missingChunks:2});
   assert.equal(failed.percent,null);assert.equal(failed.label,'Invalid upstream elevations');
   assert.match(failed.detail,/16\/25 chunks checked · 2 without DEM coverage/);
+});
+
+test('terrain preparation labels are shared across providers without hiding errors, counters or local milestones',async()=>{
+  const {studyProgress}=await import('../tools/route-review/studies.mjs');
+  for(const message of ['Checking Canadian basemap features…','Checking water geometry…','Checking mapped glacier outlines…']){
+    assert.deepEqual(studyProgress({phase:'water-processing',state:'running',message,completed:2,total:2}),
+      {label:'Checking basemap features…',percent:null,detail:''});
+  }
+  for(const unit of ['tiles','layers']) {
+    const progress=studyProgress({phase:'water',state:'running',unit,completed:2,total:5,activeDownloads:2,downloadWorkers:4,
+      message:'Provider-specific download text'});
+    assert.equal(progress.label,'Fetching basemap features · 40%');
+    assert.equal(progress.detail,`2/5 ${unit} checked · 2/4 active`);
+  }
+  assert.equal(studyProgress({phase:'discovery',message:'Using Mapterhorn: no configured regional elevation source covers this area.'}).label,'Finding elevation data…');
+  assert.equal(studyProgress({phase:'download',message:'Canadian 30 m terrain ready'}).label,'Downloading terrain');
+  assert.equal(studyProgress({phase:'probe',message:'Checking selected elevation survey…'}).label,'Checking elevation data…');
+  assert.equal(studyProgress({phase:'request',state:'running',message:'Reading GPX recording…'}).label,'Reading GPX recording…');
+  assert.equal(studyProgress({phase:'loading',state:'running',message:'Opening study…'}).label,'Opening study…');
+  assert.equal(studyProgress({phase:'water-processing',state:'error',message:'Incomplete Canadian basemap water proof'}).label,'Incomplete Canadian basemap water proof');
+  assert.equal(studyProgress({phase:'unexpected',state:'running',message:'Arbitrary provider progress'}).label,'Preparing terrain…');
 });
 
 test('DEM overlay preserves each chunk footprint and download state',async()=>{
