@@ -17,6 +17,7 @@ const outline=document.querySelector('#admin-track-outline');
 const previewTitle=document.querySelector('#admin-track-preview-title');
 const purgeButton=document.querySelector('#admin-purge-cache');
 const purgeStatus=document.querySelector('#admin-purge-cache-status');
+const browsingUsage=document.querySelector('#admin-browsing-cache-usage');
 let purgePoll;
 
 let original=null, originalTrack=null, studyPoll=null;
@@ -76,24 +77,36 @@ function storageSize(bytes){
   const [divisor,unit]=bytes>=GiB?[GiB,'GiB']:bytes>=1024**2?[1024**2,'MiB']:bytes>=1024?[1024,'KiB']:[1,'B'];
   return quotaNumber.format(bytes/divisor)+' '+unit;
 }
+function renderBrowsingUsage(usage){
+  if(!usage){browsingUsage.textContent='Browsing cache usage unavailable.';return;}
+  const limit=usage.limitBytes===null?'No size limit':storageSize(usage.limitBytes)+' allotment';
+  if(usage.usedBytes===null){
+    browsingUsage.textContent=(usage.phase==='scanning'?'Measuring cache usage…':'Browsing cache usage unavailable.')+' '+limit+'.';return;
+  }
+  const total=usage.limitBytes===null?`${storageSize(usage.usedBytes)} used · No size limit`:`${storageSize(usage.usedBytes)} used of ${storageSize(usage.limitBytes)}`;
+  const note=usage.phase==='scanning'?' · Updating…':usage.phase==='unavailable'?' · Last measured; update unavailable':'';
+  browsingUsage.textContent=total+' · '+storageSize(usage.purgeableBytes)+' eligible for purge at last check · '+storageSize(usage.protectedBytes)+' study-protected (outside allotment)'+note;
+}
 function renderCachePurge(data,valid) {
   if(!valid())return;
   clearTimeout(purgePoll);
+  renderBrowsingUsage(data.usage);
   const pending=data.phase==='queued'||data.phase==='running';
-  purgeButton.disabled=pending||data.phase==='unavailable';
+  purgeButton.disabled=pending||data.phase==='unavailable'||(data.usage?.phase==='scanning'&&data.usage.usedBytes===null);
   const report=`${quotaNumber.format(data.removed||0)} files removed (${storageSize(data.bytes||0)})`;
   purgeStatus.textContent=data.phase==='queued'?'Cache purge queued. Active tiles and study files are protected.'
     :data.phase==='running'?'Purging browsing tiles… '+report+'.'
     :data.phase==='done'?report+'.'
     :data.phase==='error'||data.phase==='stopped'?'Purge did not finish. '+report+'.'
     :data.phase==='unavailable'?'Browsing cache purge is unavailable.':'';
-  if(pending)purgePoll=setTimeout(()=>void refreshCachePurge(valid),2000);
+  if(pending||data.usage?.phase==='scanning')purgePoll=setTimeout(()=>void refreshCachePurge(valid),2000);
 }
 async function refreshCachePurge(valid) {
   try{renderCachePurge(await request('cache/purge'),valid);}
   catch{
     if(!valid())return;
     purgeButton.disabled=true;
+    renderBrowsingUsage(null);
     purgeStatus.textContent='Could not check the cache purge. Use Refresh to try again.';
   }
 }
@@ -483,7 +496,7 @@ export function showAccountAdmin(isOwner) {
   libraryUser.value='';libraryUser.dataset.confirmed='';
   users = [];
   invites = [];
-  purgeButton.disabled=true;purgeStatus.textContent='';
+  purgeButton.disabled=true;purgeStatus.textContent='';browsingUsage.textContent='Checking cache usage…';
   document.querySelector('#admin-demo-storage-summary').textContent='';
   document.querySelector('#admin-user-study-summary').textContent='';
   for (const id of lists) list(id).replaceChildren();

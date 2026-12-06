@@ -253,3 +253,60 @@ test('browsing purge stays queued behind maintenance without blocking its active
   assert.equal(s.storage.purgeStatus.phase,'done');
   assert.equal(await exists(tile),false);
 });
+
+async function untilUsage(storage,predicate) {
+  for(let i=0;i<200;i++){
+    const value=storage.browsingUsage();if(predicate(value))return value;
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  assert.fail('Timed out waiting for browsing cache measurements');
+}
+test('browsing usage reports ordinary budget, protected cache and only the administrator purge subset',async t=>{
+  const pins=new Set();
+  let scans=0;
+  const pool=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-source-usage-'));
+  t.after(()=>fs.rm(pool,{recursive:true,force:true}));
+  const s=await setup(t,{isPinned:file=>pins.has(file),cacheMaxBytes:42},{stores:[{id:'study-sources',root:pool,
+    async scan(){scans++;return {bytes:35,pinnedBytes:20,files:2};}
+  }]});
+  const recipe='a'.repeat(20),tile=n=>`world/${recipe}/10/1/${n}.png`;
+  const first=await s.put(tile(3),30),sidecar=await s.put(tile(3)+'.empty',2);
+  const protectedTile=await s.put(tile(4),40);pins.add(protectedTile);
+  const active=await s.put(tile(5),15),release=await s.files.hold(active);
+  const unknown=await s.put('account-data-like.png',10);
+  const pending=s.storage.browsingUsage();
+  assert.deepEqual(pending,{phase:'scanning',limitBytes:42,measuredAt:null,usedBytes:null,protectedBytes:null,purgeableBytes:null});
+  const measured=await untilUsage(s.storage,usage=>usage.phase==='ready');
+  assert.deepEqual([measured.usedBytes,measured.protectedBytes,measured.purgeableBytes],[72,60,32]);
+  assert.equal(measured.usedBytes,s.storage.stats.evictableBytes);
+  assert.equal(scans,1);
+  for(let i=0;i<30;i++)s.storage.browsingUsage();
+  assert.equal(scans,1);
+  assert.ok(await exists(first),'reading usage above the quota does not run eviction');
+  await new Promise(resolve=>setTimeout(resolve,10));
+  s.storage.startPurge();
+  const cleaned=await untilUsage(s.storage,usage=>s.storage.purgeStatus.phase==='done'&&usage.phase==='ready');
+  assert.equal(scans,2,'completion triggers one fresh usage measurement');
+  assert.deepEqual([cleaned.usedBytes,cleaned.protectedBytes,cleaned.purgeableBytes],[40,60,0]);
+  assert.equal(cleaned.limitBytes,42);
+  assert.ok(await exists(unknown));
+  assert.ok(await exists(protectedTile));
+  assert.ok(await exists(active));
+  assert.ok(!await exists(first)&&!await exists(sidecar));
+  release();
+});
+test('unlimited cache with automatic maintenance disabled can still be measured, with errors reported separately',async t=>{
+  let fail=true,clock=Date.now(),scans=0;
+  const pool=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-unknown-usage-'));
+  t.after(()=>fs.rm(pool,{recursive:true,force:true}));
+  const s=await setup(t,{cacheMaxBytes:0,cacheMinFreeBytes:0,cacheCheckIntervalMs:1000},{now:()=>clock,
+    stores:[{root:pool,async scan(){scans++;if(fail)throw Error('test unreadable');return {bytes:0,files:0};}}]});
+  await s.put('world/1234567890abcdef/9/3/4.png',25);
+  const missing=await untilUsage(s.storage,v=>v.phase==='unavailable');
+  assert.equal(missing.limitBytes,null);assert.equal(missing.usedBytes,null);
+  for(let i=0;i<5;i++)s.storage.browsingUsage();
+  assert.equal(scans,1,'ordinary status polls do not retry a failed crawl immediately');
+  fail=false;clock+=1001;
+  const ready=await untilUsage(s.storage,v=>v.phase==='ready');
+  assert.deepEqual([ready.limitBytes,ready.usedBytes,ready.purgeableBytes],[null,25,25]);
+});
