@@ -424,7 +424,7 @@ Tests cover terrain registration/nodata, ground distance and profile sampling, o
 
 ### Terrain area and background map products
 
-Before creating a study, review the proposed download rectangle. Drag any edge or corner, enter exact bounds, or reset to the automatic route margin. The rectangle must contain every required route point. The optional grayscale exterior highlights the selected area. **Edit terrain area** adjusts an existing or failed study without moving its points. Existing downloaded terrain is retained when a smaller selection is saved; expanding an area reuses checked source chunks.
+Before creating a study, review the proposed download rectangle. Drag any edge or corner, enter exact bounds, or reset to the automatic route margin. The rectangle must contain every required route point. The optional grayscale exterior highlights the selected area. **Edit terrain area** opens the same boundary shown in normal routing. Drag A, B or an intermediate stop and the proposed area expands with its existing edge clearances. Apply commits the changes after preparation; Cancel leaves the route and area as they were. In normal routing, a drop outside the boundary asks before expanding or saving the move. Existing downloaded terrain is retained when a smaller selection is saved; expanding an area reuses checked source chunks.
 
 Routing always uses the vector basemap, including both states at a border and the global fallback elsewhere. **Map layers** chooses Basemap or Study DEM contours and Off, Vector, Raster or Study DEM hillshade, with independent opacity. Study DEM uses the prepared terrain image with a 70% opacity ceiling. Until a computed product is ready, basemap contours stay visible. The numeric routing grid and verified water publish first; contours and hillshade build concurrently in the background. `ROUTING_DISPLAY_WORKERS` controls their shared budget (8 by default: 6 contour and 2 hillshade workers). Progress and worker counts appear under Map layers. Failed display work can be retried without downloading the DEM again or invalidating a ready route.
 
@@ -502,7 +502,9 @@ cost tables. **Keep for comparison** holds one result and its original scoring
 settings in memory while the route or settings change. A second click replaces
 it; **Clear kept result** removes it. The snapshot belongs to its study/section
 and lasts only for the page session. The legend distinguishes proposed, kept
-and recorded routes; partial and infeasible scores remain labelled. Changed
+and recorded routes. Completed fallbacks with red sections can be kept for
+distance and elevation comparison; their routing cost is excluded. Partial
+and infeasible scores remain labelled. Changed
 settings are called out because the held costs retain their original weights.
 Zero-only components are omitted from the graph, but remain in the tables;
 unknown costs are never replaced with zero.
@@ -536,3 +538,7 @@ raw-strength control, and 184.7 m with the legacy width filter applied to
 v20 experimentally. Median of three local timings: 0.665 s, 0.459 s and
 1.212 s, respectively. Leave live behavior unchanged. Do not commit the
 private study inputs or provider data.
+
+### Moving a study between servers
+
+In Routing, open the source study and choose **Save backup**. On the other server, sign in and choose **Load backup → Import as new study**, then confirm an existing or new destination project. The file contains the editable routes, stops, alternatives, notes and routing settings, plus the source track with its segment gaps if present. It does not contain downloaded terrain, saved route results, or other studies. The destination prepares terrain under a new study ID. Older review backups can still merge into the original terrain pack but cannot create a new study.

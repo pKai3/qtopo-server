@@ -469,3 +469,63 @@ test('an imported GPX enables elevation choices from its route bounds without cl
     $('study-dem-source').value='auto';$('study-dem-source').onchange();assert.equal($('create-study').disabled,false);
   });}finally{if(savedParser===undefined)delete global.DOMParser;else global.DOMParser=savedParser;}
 });
+
+
+test('dragging an endpoint previews the new box with its original edge clearance until Apply',async()=>{
+  const {editableStudyArea}=await import('../tools/route-review/study-draft.mjs');
+  const c={id:'hike',title:'Existing',kind:'endpoints',bounds:[151.9,-28.2,152.2,-27.8],
+    requestedBounds:[151.99,-28.02,152.03,-27.99],endpoints:{start:[152,-28],end:[152.02,-28]}};
+  const s={id:'route',waypoints:[]},saved=[];
+  const draft=()=>editableStudyArea(c,[s],null,'route',(...values)=>saved.push(values));
+  await withEditor(async({editor,$,requests,previews,setJob})=>{
+    await editor.openArea(draft());assert.deepEqual(previews.at(-1).options.bounds,c.requestedBounds);
+    editor.moveAreaEndpoint('end',[152.06,-28]);
+    const preview=previews.at(-1).options;
+    assert.deepEqual(preview.areaEndpoints.end,[152.06,-28]);
+    assert.ok(Math.abs(preview.bounds[2]-152.07)<1e-10,'keeps 0.01 degrees to the east');
+    assert.deepEqual([preview.bounds[0],preview.bounds[1],preview.bounds[3]],[151.99,-28.02,-27.99]);
+    editor.moveAreaEndpoint('end',c.endpoints.end);assert.deepEqual(previews.at(-1).options.bounds,c.requestedBounds);
+    editor.moveAreaEndpoint('end',[152.06,-28]);await editor.close({cancelled:true});
+    assert.equal(requests.filter(r=>r.body).length,0);assert.deepEqual(saved,[]);
+    await editor.openArea(draft());editor.moveAreaEndpoint('end',[152.06,-28]);
+    await $('study-form').onsubmit({preventDefault(){}});
+    assert.deepEqual(requests.find(r=>r.body).body.segments[0].endpoints.end,[152.06,-28]);assert.deepEqual(saved,[]);
+    setJob({id:'job-new',caseId:c.id,mode:'coverage',state:'ready',requestFingerprint:'current'});
+    await editor.start();assert.deepEqual(saved[0][2].end,[152.06,-28]);
+  });
+});
+
+test('normal outline follows a changed requested area without replacing the map style',async()=>{
+  const {displayedStudyBounds}=await boundsModule;
+  const {createStudyMap}=await import('../tools/route-review/study-map.mjs');
+  const writes=[],source={setData:data=>writes.push(data)},map={on(){},getSource:id=>id==='boundary'?source:null};
+  const view=createStudyMap({map});
+  const study={bounds:[151,-29,154,-27],requestedBounds:[152,-28.5,153,-27.5]};
+  view.setOutside(displayedStudyBounds(study),false);
+  view.setOutside(displayedStudyBounds(study),true);
+  view.setOutside(displayedStudyBounds({...study,requestedBounds:[152,-28.5,153.5,-27.5]}),true);
+  assert.deepEqual(writes.map(w=>w.features[0].geometry.coordinates[0][2]),[[153,-27.5],[153.5,-27.5]]);
+});
+
+
+test('the styled study dialog accepts only its affirmative action and resets on reopen',async()=>{
+  const {confirmStudyAction}=await import('../tools/route-review/studies.mjs');
+  class Dialog extends EventTarget {
+    fields=new Map();open=false;returnValue='';danger=false;
+    querySelector(id){if(!this.fields.has(id))this.fields.set(id,{});return this.fields.get(id);}
+    showModal(){this.open=true;}
+    toggleAttribute(name,value){assert.equal(name,'data-danger');this.danger=value;}
+    dismiss(result=this.returnValue){this.open=false;this.returnValue=result;this.dispatchEvent(new Event('close'));}
+  }
+  const dialog=new Dialog(),request={title:'Expand the terrain area?',message:'Download missing terrain.',action:'Expand & move'};
+  let pending=confirmStudyAction(dialog,request);
+  assert.equal(dialog.open,true);
+  assert.equal(dialog.querySelector('#study-confirmation-title').textContent,request.title);
+  assert.equal(dialog.querySelector('#study-confirmation-accept').textContent,request.action);
+  assert.equal(await confirmStudyAction(dialog,request),false,'a second action cannot replace an open confirmation');
+  dialog.dismiss('accept');assert.equal(await pending,true);
+  pending=confirmStudyAction(dialog,{...request,danger:true});
+  assert.equal(dialog.danger,true);dialog.dismiss();assert.equal(await pending,false,'Escape cannot reuse a prior acceptance');
+  pending=confirmStudyAction(dialog,request);
+  dialog.dismiss('cancel');assert.equal(await pending,false);
+});

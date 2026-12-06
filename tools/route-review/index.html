@@ -91,7 +91,7 @@
         <p id="case-detail" class="muted"></p>
         <div class="study-case-actions" role="group" aria-label="Study actions">
           <button id="edit-study-area" type="button" title="Terrain area &amp; source" aria-label="Terrain area &amp; source" disabled>Terrain area</button>
-          <button id="export-review" type="button" title="Back up routes, notes and settings." disabled>Save backup</button>
+          <button id="export-review" type="button" title="Export a portable copy of this study." disabled>Save backup</button>
           <button id="open-import" type="button" title="Load a backup without removing existing work." disabled>Load backup</button>
           <button id="delete-study" class="danger" type="button" disabled>Delete study</button>
         </div>
@@ -399,6 +399,17 @@
     </div>
     <iframe title="QTopo account and project folders" referrerpolicy="no-referrer"></iframe>
   </dialog>
+  <dialog id="study-confirmation" aria-labelledby="study-confirmation-title" aria-describedby="study-confirmation-message">
+    <div class="study-confirmation-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19 10 6l4 7 2-3 5 9H3Z"/><path d="m8 10 2 2 2-2"/></svg>
+    </div>
+    <h2 id="study-confirmation-title"></h2>
+    <p id="study-confirmation-message"></p>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" autofocus>Cancel</button>
+      <button id="study-confirmation-accept" value="accept" class="primary"></button>
+    </form>
+  </dialog>
   <dialog id="export-dialog" aria-labelledby="export-title">
     <h2 id="export-title">Export review</h2><p class="muted">Download the file, or copy its contents if your browser does not save downloads.</p>
     <label class="sr-only" for="export-content">Export contents</label><textarea id="export-content" rows="12" readonly spellcheck="false"></textarea>
@@ -406,9 +417,18 @@
     <p id="export-status" class="muted" role="status"></p>
   </dialog>
   <dialog id="import-dialog" aria-labelledby="import-title">
-    <h2 id="import-title">Load route backup or routing profiles</h2><p class="muted">Choose an exported JSON file or paste its contents. Existing notes, alternatives and saved profiles are kept. A review also applies its routing settings; a profiles file adds presets without changing the current route.</p>
+    <h2 id="import-title">Load a study backup or routing profiles</h2><p class="muted">A portable study backup creates a new editable study and prepares its terrain. Older review files still merge into their original studies. Profile files add presets without changing the current route. Accept backups only from sources you trust.</p>
     <label class="button" for="import-review">Choose file<input id="import-review" type="file" accept=".json,application/json"></label>
     <label class="eyebrow import-label" for="import-content">JSON</label><textarea id="import-content" rows="10" spellcheck="false" placeholder="Paste an exported review or profiles here…"></textarea>
+    <fieldset id="import-study-destination" hidden>
+      <legend>Destination project</legend>
+      <p id="import-study-name" class="muted"></p>
+      <label for="import-study-project">Import into</label>
+      <select id="import-study-project"></select>
+      <label id="import-new-project-label" for="import-new-project" hidden>New project name
+        <input id="import-new-project" maxlength="100" autocomplete="off">
+      </label>
+    </fieldset>
     <div class="dialog-actions"><button id="merge-import" class="primary">Load</button><button id="close-import">Cancel</button></div><p id="import-status" class="muted" role="status"></p>
   </dialog>
   <script type="module" src="./review.mjs"></script>

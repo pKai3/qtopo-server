@@ -1,8 +1,14 @@
 import { draftLabel } from './study-draft.mjs';
 import {waypointFeatures} from './waypoints.mjs';
+import {ENDPOINT_COLOR} from './route-display.mjs';
 import { studyBoundsFeature, studyExteriorFeature, studyBoundsHandles, resizeStudyBounds, outsideBoundsClip, validStudyBounds } from './study-bounds.mjs';
 
 const empty=()=>({type:'FeatureCollection',features:[]});
+export function studyEndpointFeatures(points=[]) {
+  return {type:'FeatureCollection',features:points.slice(0,2).map((point,i)=>({type:'Feature',
+    geometry:{type:'Point',coordinates:point.slice(0,2)},
+    properties:{label:i?'B':'A',boundary:i?'end':'start',color:ENDPOINT_COLOR}}))};
+}
 export function withStudyContourExclusion(url,bounds) {
   const query=new URLSearchParams(url.split('?')[1]||'');
   if(query.getAll('excludeContours').some(value=>value.split(',').map(Number).join(',')===bounds.join(',')))return url;
@@ -96,7 +102,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
   let active=false,integrated=false,preserveMap=false,original,camera,provider,revision=0,selectionRevision=0,controller,points=[],markers=[],options={},chunks=[];
   const styles=new Map();let drawnDraftSource,drawnDraftParts;
   const boundMarkers=new Map();let exterior,draggingBounds=null,outside={};
-  const exteriorId='study-terrain-exterior';let exteriorSource,exteriorBounds;
+  const exteriorId='study-terrain-exterior';let exteriorSource,exteriorBounds,outlineSource,outlineBounds;
   function drawTerrainExterior(bounds) {
     if(!bounds&&!map.getLayer?.(exteriorId))return;
     let source=map.getSource(exteriorId);
@@ -179,6 +185,7 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
     if(!active)return;
     map.getSource('study-downloads')?.setData(downloadChunks(chunks));
     if(options.areaWaypoints)map.getSource('waypoints')?.setData(waypointFeatures(options.areaWaypoints));
+    if(options.areaEndpoints)map.getSource('ends')?.setData(studyEndpointFeatures([options.areaEndpoints.start,options.areaEndpoints.end]));
     const source=map.getSource('study-draft'),drawParts=options.parts;
     if(!drawParts||source!==drawnDraftSource||drawParts!==drawnDraftParts) {
       source?.setData({type:'FeatureCollection',features:points.length>1?[{type:'Feature',properties:{},geometry:drawParts?{type:'MultiLineString',coordinates:drawParts.filter(p=>p.length>1)}:{type:'LineString',coordinates:points}}]:[]});
@@ -223,7 +230,14 @@ export function createStudyMap({map,Marker,onMove,onBoundsChange=()=>{},onError,
   }
   map.on('moveend',()=>{if(active)void basemap();});
   return {
-    setOutside(bounds,greyOutside){outside={bounds,greyOutside};if(active)options={...options,greyOutside};drawExterior();},
+    setOutside(bounds,greyOutside){
+      outside={bounds,greyOutside};
+      const outline=map.getSource?.('boundary'),key=bounds?.join(',');
+      if(outline&&(outline!==outlineSource||key!==outlineBounds)){
+        outline.setData(studyBoundsFeature(bounds));outlineSource=outline;outlineBounds=key;
+      }
+      drawExterior();
+    },
     refreshBasemap:()=>basemap(true),
     async begin(useQtopo,{preserveMap:retain=false,replacing=false}={}) {
       preserveMap=retain;integrated=useQtopo;

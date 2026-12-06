@@ -168,7 +168,7 @@ export function validateReview(value, manifest) {
       }
     }
     const segmentIds = new Set();
-    output.cases[c.id] = { recordedNotes: entry.recordedNotes, segments: segments.map(s => {
+    output.cases[c.id] = { recordedNotes: entry.recordedNotes,...(c.portableImport&&entry.portableImported===true?{portableImported:true}:{}), segments: segments.map(s => {
       if (!s || !text(s.id,100) || !s.id || segmentIds.has(s.id) || !text(s.name,160) || !text(s.notes,10000)
         || (endpoint ? s.start !== undefined || s.end !== undefined
           : !Number.isInteger(s.start) || !Number.isInteger(s.end) || s.start < 0 || s.start >= s.end || s.end >= c.fullPointCount)) throw new Error('Invalid selected section range');

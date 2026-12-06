@@ -7,6 +7,14 @@ export function validStudyBounds(bounds) {
   return Array.isArray(bounds)&&bounds.length===4&&bounds.every(Number.isFinite)
     &&bounds[0]>=-180&&bounds[2]<=180&&bounds[1]>-85.051129&&bounds[3]<85.051129&&bounds[0]<bounds[2]&&bounds[1]<bounds[3];
 }
+// The requested rectangle is the user-facing area. The DEM can retain a
+// larger, grid-aligned crop to reuse downloads and service existing routes.
+export function displayedStudyBounds(study) {
+  return validStudyBounds(study?.requestedBounds)?study.requestedBounds:study?.bounds;
+}
+export function boundsContainPoint(bounds,[x,y]) {
+  return validStudyBounds(bounds)&&x>bounds[0]&&x<bounds[2]&&y>bounds[1]&&y<bounds[3];
+}
 export function routeEnvelope(points) {
   if(!points.length)return null;
   const bounds=[Infinity,Infinity,-Infinity,-Infinity];
@@ -38,6 +46,21 @@ export function includeRouteInBounds(bounds,points) {
   if(!validStudyBounds(bounds))return automaticStudyBounds(points);
   const required=automaticStudyBounds(points,1);
   return required?[Math.min(bounds[0],required[0]),Math.min(bounds[1],required[1]),Math.max(bounds[2],required[2]),Math.max(bounds[3],required[3])]:[...bounds];
+}
+// Preserve each custom edge's original clearance as the route grows. Keep
+// untouched edges fixed and let a drag back inside undo its temporary growth.
+export function followStudyPoints(bounds,offsets,points) {
+  if(!validStudyBounds(bounds)||!offsets)return includeRouteInBounds(bounds,points);
+  const box=automaticStudyBounds(points,1),route=routeEnvelope(points);
+  if(!route)return [...bounds];
+  return [Math.max(-180,Math.min(bounds[0],box[0],route[0]-offsets[0])),
+    Math.max(-LAT_LIMIT,Math.min(bounds[1],box[1],route[1]-offsets[1])),
+    Math.min(180,Math.max(bounds[2],box[2],route[2]+offsets[2])),
+    Math.min(LAT_LIMIT,Math.max(bounds[3],box[3],route[3]+offsets[3]))];
+}
+export function studyEdgeOffsets(bounds,points) {
+  const r=routeEnvelope(points);
+  return r&&validStudyBounds(bounds)?[r[0]-bounds[0],r[1]-bounds[1],bounds[2]-r[2],bounds[3]-r[3]].map(v=>Math.max(0,v)):null;
 }
 export function resizeStudyBounds(bounds,handle,point,points=[]) {
   if(!validStudyBounds(bounds)||!BOUNDS_HANDLES.includes(handle)||!Array.isArray(point)||point.length<2||!point.slice(0,2).every(Number.isFinite))throw new Error('Invalid terrain area handle.');

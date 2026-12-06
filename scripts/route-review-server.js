@@ -85,7 +85,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   for(const name of ['cost-functions.mjs','cost-plots.mjs','cost-breakdown.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   add('/map-coordinates.mjs',path.join(ROOT,'public'),'map-coordinates.mjs');
   add('/map-terrain.mjs',path.join(ROOT,'public'),'map-terrain.mjs');
-  for(const name of ['study-draft.mjs','study-elevation.mjs','study-map.mjs','study-context.mjs','trails.mjs','streams.mjs','intermittent-water.mjs','mapped-polygons.mjs','vegetation.mjs','heatmap.mjs','heatmap-area.mjs','heatmap-strength.mjs','heatmap-roads.mjs','heatmap-following.mjs','routing-mode.mjs','study-bounds.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
+  for(const name of ['study-draft.mjs','study-elevation.mjs','study-map.mjs','study-context.mjs','trails.mjs','streams.mjs','intermittent-water.mjs','mapped-polygons.mjs','vegetation.mjs','heatmap.mjs','heatmap-area.mjs','heatmap-strength.mjs','heatmap-roads.mjs','heatmap-following.mjs','routing-mode.mjs','study-bounds.mjs','portable-study.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   for(const name of ['processed-heatmap.mjs','processed-heatmap-worker.mjs','processed-heatmap-display.mjs','recorded-score.mjs','recorded-score-worker.mjs','heat-state-index.mjs','route-storage.mjs','route-edge-cache.mjs'])add(`/${name}`,path.join(ROOT,'tools/route-review'),name);
   for(const name of ['shared-map-extras.mjs','shared-map-extras.css','contour-status.mjs','map-search.mjs','map-shell.mjs','map-shell.css','map-attribution.mjs','map-toolbar.mjs','navigation.css','preview.mjs','map-overlays.mjs','satellite-acquisition.mjs','scene-classification-legend.mjs','satellite-environment.mjs','routing-input.mjs','raster-preview.mjs','relief-refresh.mjs','relief-status.mjs','heatmap-options.mjs','overlay-controls.mjs','overlay-controls.css','backroad-status.mjs','backroad-context.mjs','account-nav.mjs','guest-projects.mjs','copy-icon.mjs','vector-hillshade.json'])add(`/${name}`,path.join(ROOT,'public'),name);
   add('/assets/icons/favicon.ico',path.join(ROOT,'assets/icons'),'favicon.ico');
@@ -215,10 +215,14 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         try {
           if(!studies)return json(req.method==='GET'||req.method==='HEAD'?200:503,{enabled:false,jobs:[],message:'Study creation is not configured'});
           if(url.pathname==='/api/studies'&&['GET','HEAD'].includes(req.method))return json(200,studies.list(mayRead));
-          const match=/^\/api\/studies\/(study-[a-f0-9-]{36})(\/(?:retry|draft|revise))?$/.exec(url.pathname);
+          const match=/^\/api\/studies\/(study-[a-f0-9-]{36})(\/(?:retry|draft|revise|portable-review))?$/.exec(url.pathname);
           if(match&&!mayRead(match[1]))return json(404,{error:'Study not found'});
           if(match&&!match[2]&&['GET','HEAD'].includes(req.method))return json(200,studies.get(match[1]));
           if(match&&match[2]==='/draft'&&['GET','HEAD'].includes(req.method))return json(200,studies.draft(match[1]));
+          if(match&&match[2]==='/portable-review'&&readOnly){
+            if(requireStudyAccount&&studies.ownerOf(match[1])!==identity?.username)return json(404,{error:'Study not found'});
+            return json(200,studies.portableReview(match[1],manifest.cases.find(c=>c.id===match[1])));
+          }
           if(req.method!=='POST')return json(405,{error:'Method not allowed'});
           if(req.headers.origin!==origin.origin)return json(403,{error:'Study changes require the same origin'});
           if(requireStudyAccount&&url.pathname==='/api/studies'&&!identity?.username)
@@ -244,7 +248,17 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
             }finally{clearTimeout(timer);}
           }
           if(url.pathname==='/api/studies/restore')return json(410,{error:'Study deletion is permanent; restore is unavailable'});
-          if(url.pathname==='/api/studies')return json(202,studies.create(body,identity?.username||null));
+          if(url.pathname==='/api/studies'){
+            const owner=identity?.username||null;
+            if(body&&Object.hasOwn(body,'targetProjectId')){
+              const {targetProjectId,...recipe}=body;
+              if(!recipe.portableReview||!owner||typeof targetProjectId!=='string'||!studyFolders(owner)?.folders.some(folder=>folder.id===targetProjectId))
+                return json(400,{error:'Choose a project you own for the imported study.'});
+              return json(202,studies.create(recipe,owner,{importProjectId:targetProjectId}));
+            }
+            if(body?.portableReview&&requireStudyAccount)return json(400,{error:'Confirm the destination project before importing.'});
+            return json(202,studies.create(body,owner));
+          }
           if(url.pathname==='/api/studies/coverage'){const job=studies.coverage(body);return json(job.state==='ready'?200:202,job);}
           if(match&&match[2]==='/revise')return json(202,studies.revise(match[1],body));
           if(match&&match[2]==='/retry') {
@@ -270,7 +284,9 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         finally { scope.close(); }
       }
       if(url.pathname==='/data/manifest.json') {
-        const cases=manifest.cases.filter(c=>mayRead(c.id));
+        const cases=manifest.cases.filter(c=>mayRead(c.id)).map(c=>
+          studies&&(!requireStudyAccount||studies.ownerOf(c.id)===identity?.username)&&studies.hasPortableReview(c.id)
+            ?{...c,portableImport:true}:c);
         const demoCaseIds=[],ownCaseIds=[];
         for(const c of cases) {
           const owner=studies?.ownerOf(c.id);
@@ -288,7 +304,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         if(projects){
           const membership=new Map(projects.studies.map(({caseId,projectId})=>[caseId,projectId]));
           const folders=new Map(projects.folders.map(({id,name})=>[id,{name,caseIds:[]}]));
-          for(const id of privateIds)(folders.get(membership.get(id))||folders.get(projects.defaultId))?.caseIds.push(id);
+          for(const id of privateIds)(folders.get(membership.get(id)||studies.importProjectFor(id))||folders.get(projects.defaultId))?.caseIds.push(id);
           projectGroups=[folders.get(projects.defaultId),...[...folders].filter(([id])=>id!==projects.defaultId).map(([,group])=>group)]
             .filter(group=>group?.caseIds.length);
         }
@@ -361,7 +377,12 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
     if(!canReadStudy(id,identity))return null;
     const c=manifest.cases.find(item=>item.id===id);
     if(!c)return null;
-    if(!copy||studies?.ownerOf(id)===identity.username)return {datasetId:manifest.datasetId,case:c};
+    if(!copy||studies?.ownerOf(id)===identity.username){
+      const imported=studies?.ownerOf(id)===identity.username?studies.importProjectFor(id):null;
+      const folders=imported?studyFolders(identity.username):null;
+      const importProjectId=folders?.folders.some(p=>p.id===imported)?imported:folders?.defaultId;
+      return {datasetId:manifest.datasetId,case:c,...(importProjectId?{importProjectId}:{})};
+    }
     if(!studies)throw Object.assign(new Error('Private study storage is not available'),{statusCode:503});
     const privateCopy=studies.copyPrepared(id,identity.username);
     return {datasetId:manifest.datasetId,case:manifest.cases.find(item=>item.id===privateCopy.caseId)};

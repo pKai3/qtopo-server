@@ -29,13 +29,14 @@ function lngLat(z, x, y) {
   return [x / n * 360 - 180, Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI];
 }
 function pixels(canvas) { return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data; }
-async function transparency() {
+async function transparency(quick=false) {
   const tile = { z: 8, x: 237, y: 149 }, renderer = createRenderer(config);
   try {
-    for (const [name, color, expected] of [
-      ['white', 'rgba(255,255,255,0.5)', [255,255,255,128]],
+    const samples=[
       ['colour', 'rgba(200,100,50,0.5)', [200,100,50,128]],
-    ]) {
+      ['white', 'rgba(255,255,255,0.5)', [255,255,255,128]],
+    ];
+    for (const [name, color, expected] of quick?samples.slice(0,1):samples) {
       const style = {version:8,sources:{},layers:[{id:'translucent',type:'background',paint:{'background-color':color}}]};
       const job = jobFor(tile, {metatileSize:1,renderBufferPx:0}, style, path.join(root,'alpha-'+name), 'alpha-'+name);
       await renderer.render(job); await idle(renderer);
@@ -135,6 +136,20 @@ async function benchmark() {
   console.log('Same-grid timing comparison:', JSON.stringify(results));
 }
 async function main() {
+  const quick=process.argv.includes('--release-smoke');
+  if(quick) {
+    let ready;
+    for(let i=0;i<60;i++){
+      try {
+        const response=await fetch(origin+'/readyz',{signal:AbortSignal.timeout(2000)});
+        if(response.ok){ready=await response.json();break;}
+      }catch{}
+      await sleep(500);
+    }
+    assert.ok(ready?.health?.ready,'the release image must reach /readyz');
+    assert.equal(ready.revision,process.env.BUILD_REVISION,'container reports the built revision');
+    await fs.access(config.dataDir,require('node:fs').constants.W_OK);
+  }
   // docker exec does not inherit the DISPLAY chosen dynamically by start.sh.
   // This CI helper runs alongside that server and must use its ready display.
   const displays = (await fs.readdir('/tmp')).filter(name => /^qtopo-display\.[A-Za-z0-9]+$/.test(name));
@@ -142,6 +157,8 @@ async function main() {
   const display = (await fs.readFile(path.join('/tmp', displays[0]), 'utf8')).trim();
   assert.match(display, /^\d+$/);
   process.env.DISPLAY = ':' + display;
-  await fs.mkdir(root, { recursive: true }); await transparency(); await labels(); await benchmark();
+  await fs.mkdir(root, { recursive: true });await transparency(quick);
+  if(!quick){await labels();if(process.argv.includes('--benchmark'))await benchmark();}
+
 }
 main().catch(err => { console.error(err); process.exitCode = 1; });

@@ -57,7 +57,7 @@ test('a released study is rebuilt only by an affirmative selection and uses the 
   const ownId='study-released',calls=[],control={}, state={manifest:{studyPicker:{releasedStudies:[{id:ownId,title:'Saved traverse'}]}}};
   let confirmed=false;
   const {switchStudy}=views(['switchStudy'],{state,$:()=>control,accountUser:'alice',accountAutosave:{flush(){}},
-    visibleCases:()=>[],accountStudies:new Map(),window:{confirm:()=>confirmed},
+    visibleCases:()=>[],accountStudies:new Map(),askStudyAction:async()=>confirmed,
     studyEditor:{async resume(rebuild){calls.push(await rebuild());}},
     accountWrite:async(path,body)=>{calls.push([path,body]);return {study:{id:ownId,state:'queued'}};}});
   await switchStudy('study-unlisted');assert.deepEqual(calls,[]);

@@ -21,7 +21,7 @@ async function verify(canvas, name) {
   }
 }
 async function main() {
-  for (const size of [256, 512, 1024]) {
+  if(!process.argv.includes('--samples-only'))for (const size of [256, 512, 1024]) {
     const canvas = createCanvas(size, size), ctx = canvas.getContext('2d');
     await verify(canvas, 'transparent');
     ctx.fillStyle = 'rgba(110, 165, 125, 0.35)'; ctx.fillRect(0, 0, size, size);
