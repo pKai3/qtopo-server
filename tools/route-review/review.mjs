@@ -16,6 +16,7 @@ import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
 import {createAccountAutosave} from './account-autosave.mjs';
 import {attachSavedPlaces} from './saved-places.mjs';
 import {attachAccountNavigation} from './account-nav.mjs';
+import {createGuestProjectsStore,GUEST_TERRAIN_CACHE_BYTES} from './guest-projects.mjs';
 import { reviewPath } from './urls.mjs';
 import {createStudyCacheTracker,studyCacheFetch} from './study-cache.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
@@ -82,6 +83,53 @@ const deletedStudyIds=new Set();
 const baseStyles=new Map();
 let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey,pendingRouteAnimation,applicationNavigation,sharedMapExtras,studyCacheTracker;
 let savedPlaces;
+const guestLoadedDemos=new Set(),guestBaselines=new Map(),guestStudyState=new Map();
+const isGuestRouting=()=>state.manifest?.application?.qtopo===true&&!accountUser;
+function guestStudyVersion(){return JSON.stringify([currentEntry(),state.review.routing,state.selected]);}
+function trackGuestStudy(force=false){
+  if(!isGuestRouting()||!state.ready||!state.c||state.applicationMode!=='routing'||studyEditor.previewing||!savedPlaces?.canSaveGuest())return false;
+  const id=state.c.id,encoded=guestStudyVersion(),previous=guestStudyState.get(id),baseline=guestBaselines.get(id);
+  if(!force&&(previous?.encoded||baseline)===encoded)return true;
+  try{
+    // Includes the stable snapshot, the editable route graph, and retained undo states.
+    const history=[...state.histories.get(id)||[],...state.redoHistories?.get(id)||[]];
+    const bytes=8*(encoded.length+(baseline?.length||0)+history.reduce((n,item)=>n+JSON.stringify(item).length,0));
+    savedPlaces.updateGuestStudy(id,state.c.title,bytes);
+    guestStudyState.set(id,{encoded});
+    return true;
+  }catch(error){
+    const last=previous?.encoded||baseline;
+    if(last){
+      const [entry,routing,selected]=JSON.parse(last);
+      state.review.cases[id]=entry;state.review.routing=routing;state.selected=selected;
+      state.drawing=alternative()?.draft??false;state.histories.delete(id);state.redoHistories?.delete(id);
+      queueMicrotask(()=>{if(state.ready&&state.c?.id===id){renderWeightControls();updateAttempts();renderRoutes();}});
+    }
+    notice(error.message,true,true);return false;
+  }
+}
+async function openGuestStudy(id){
+  if(!guestStudyState.has(id))throw new Error('This temporary study no longer exists.');
+  await applicationNavigation.navigate('routing',{newStudy:false});
+  if(studyEditor.previewing)await studyEditor.close({restore:false});
+  if(!state.ready||state.c?.id!==id)await selectCase(id);
+}
+function clearGuestRouting(expired=false){
+  const previous=state.c?.id;
+  guestLoadedDemos.clear();guestBaselines.clear();guestStudyState.clear();
+  state.histories.clear();state.redoHistories?.clear();
+  pendingStudyExports.clear();state.review=emptyReview(state.manifest);
+  renderRoutingProfiles();renderWeightControls();
+  if(expired){
+    for(const data of cache.values()){releaseCopernicusInput(data);URL.revokeObjectURL(data.shade);}
+    cache.clear();
+    if(exportUrl){URL.revokeObjectURL(exportUrl);exportUrl=null;}
+    $('export-content').value='';$('import-content').value='';
+    if(studyEditor.previewing)void studyEditor.close({restore:false});
+    if(previous||state.applicationMode==='routing')void showEmptyStudy();
+  }else if(previous&&state.applicationMode==='routing')void selectCase(previous,{preserveCamera:true});
+  else if(previous)void showEmptyStudy();
+}
 let overlays,backroads,overlayControls,routingHeatmapControls,overlayCatalog,overlayCatalogFailed=false,environmentSelectionKey,environmentDateFormKey,overlayGeneration=0,reliefUpdates,processedHeatmap,satelliteCatalogWatcher;
 const layerOpacities={},originalOpacities=new Map();
 let studyMap,studyContextView,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
@@ -431,6 +479,13 @@ function positionNotice() {
 }
 function save() {
   if(foreignStudyCaseId)return; // A preview never persists another account’s private snapshot locally.
+  if(isGuestRouting()){
+    const active=savedPlaces?.canSaveGuest()!==false;
+    if(active)trackGuestStudy();
+    $('save-state').textContent=active?'Temporary Default · sign in to keep your work':'Temporary project expired';
+    $('save-state').classList.remove('error');
+    return;
+  }
   try {
     localStorage.setItem(storageKey, JSON.stringify(state.review));
     if(!accountUser){$('save-state').textContent = state.c?.publicDemo?'Public demo · sign in to save your own copy':'Saved in this browser';$('save-state').classList.remove('error');}
@@ -457,6 +512,7 @@ function renderRoutingProfiles(selected) {
 function saveProfileLibrary(message) {
   save();
   if(accountUser){accountAutosave.schedule('profiles',JSON.stringify(state.review.routingProfiles));return;}
+  if(isGuestRouting()){profileNotice(message+' This profile is temporary.');return;}
   try {localStorage.setItem(PROFILE_STORAGE_KEY,JSON.stringify(state.review.routingProfiles));profileNotice(message);}
   catch {profileNotice('Profiles could not be saved in this browser. Export profiles to keep a copy.',true);}
 }
@@ -498,7 +554,7 @@ $('delete-routing-profile').onclick=()=>{
 };
 $('export-routing-profiles').onclick=()=>showExport('qtopo-routing-profiles.json',JSON.stringify(routingProfileExport(state.review.routingProfiles),null,2),'application/json');
 window.addEventListener('storage',event=>{
-  if(accountUser||event.key!==PROFILE_STORAGE_KEY||!state.review)return;
+  if(accountUser||isGuestRouting()||event.key!==PROFILE_STORAGE_KEY||!state.review)return;
   try {state.review.routingProfiles=validateRoutingProfiles(event.newValue?JSON.parse(event.newValue):[]);renderRoutingProfiles();save();profileNotice('Saved profiles updated from another tab.');}
   catch {profileNotice('Could not read profiles changed in another tab. Export a backup of this review.',true);}
 });
@@ -511,7 +567,7 @@ function selectedPoints() { const r=alternative();if(r)return r.points;if(!state
 function checkpoint() {
   const history = state.histories.get(state.c.id) || [];
   history.push({ entry: structuredClone(currentEntry()), selected: state.selected });
-  if (history.length > 30) history.shift();
+  if (history.length > (isGuestRouting()?8:30)) history.shift();
   state.histories.set(state.c.id, history);
   (state.redoHistories??=new Map()).delete(state.c.id);
 }
@@ -690,6 +746,10 @@ async function loadData(c, signal, {onRecording=()=>{},basemapPromise}={}) {
   signal?.throwIfAborted();
   const key=caseDataKey(c);
   const basePromise=(basemapPromise||loadBasemap([(c.bounds[0]+c.bounds[2])/2,(c.bounds[1]+c.bounds[3])/2])).then(basemap=>({basemap})).catch(error=>({basemapError:error.message}));
+  if(isGuestRouting()&&!cache.has(key)){
+    const bytes=(c.files?.['elevation.f32']?.bytes||0)+4*['full-route.json','water.geojson','glaciers.geojson'].reduce((sum,name)=>sum+(c.files?.[name]?.bytes||0),0);
+    if(bytes>GUEST_TERRAIN_CACHE_BYTES)throw new Error('This study exceeds the temporary terrain cache. Sign in to open it.');
+  }
   if (cache.has(key)) {const data=cache.get(key),base=await basePromise;signal?.throwIfAborted();cache.delete(key);cache.set(key,data);onRecording(data.recording);Object.assign(data,base);return data;}
   const recordingPromise=isEndpointCase(c)?Promise.resolve(null):fetchAsset(c,'full-route.json',signal).then(full=>{
     const recording=JSON.parse(new TextDecoder().decode(full));
@@ -719,7 +779,7 @@ async function loadData(c, signal, {onRecording=()=>{},basemapPromise}={}) {
 function trimDataCache() {
   let bytes=[...cache.values()].reduce((n,d)=>n+d.cacheBytes,0);
   for(const [id,data]of cache) {
-    if(bytes<=256*1024*1024)break;
+    if(bytes<=GUEST_TERRAIN_CACHE_BYTES)break;
     if(id===caseDataKey(state.c))continue;
     cache.delete(id);bytes-=data.cacheBytes;releaseCopernicusInput(data);URL.revokeObjectURL(data.shade);
   }
@@ -854,6 +914,8 @@ function loadMappedPolygon(kind,enabled,c,primary,fetchImpl){
   }).then(collection=>{
     primary[kind+'Status']=collection?'ready':'unsupported';
     if(!collection)return;
+    if(isGuestRouting()&&primary.cacheBytes+(collection.cacheBytes||0)>GUEST_TERRAIN_CACHE_BYTES)
+      throw new Error('Temporary terrain cache is full. Sign in to use this routing overlay.');
     primary[kind]=collection;
     primary[kind+'Key']=`${primary.routingProvider}:${kind}:mapped-routing-polygons-v1`;
     primary.cacheBytes=(primary.cacheBytes||0)+collection.cacheBytes;
@@ -866,7 +928,7 @@ function loadMappedPolygon(kind,enabled,c,primary,fetchImpl){
 }
 function loadRoutePreferences(settings=state.review.routing,data=state.data) {
   const c=state.c,primary=state.data;
-  const fetchImpl=studyCacheFetch(c.id),trailRequest=routingTrailRequest(settings);
+  const fetchImpl=studyCacheFetch(isGuestRouting()?null:c.id),trailRequest=routingTrailRequest(settings);
   if(!primary.routingProviderKnown&&state.manifest.application?.qtopo&&!primary.routingProviderPromise){
     routingEvidenceProvider(c,primary,fetchImpl).then(()=>{
       if(state.data===primary&&state.ready&&state.c?.id===c.id)renderWeightControls();
@@ -889,13 +951,21 @@ function loadRoutePreferences(settings=state.review.routing,data=state.data) {
     }):processedHeatmap?.heatmapFor(caseDataKey(c),settings.heatmapActivity,settings.heatmapSource,settings.heatmapRevision)
       ||fetchHeatmap(c.bounds,{onProgress,activity:settings.heatmapActivity,source:settings.heatmapSource,revision:settings.heatmapRevision,fetchImpl});
     data[kind+'Promise']=load;
-    load.then(value=>{if(data[kind+'Key']!==key)return;data[kind]=value;data[kind+'Status']=value===null&&['intermittentWater','vegetation'].includes(kind)?'unsupported':'ready';delete data[kind+'Error'];data.preferenceRevision++;if(value&&['vegetation','intermittentWater'].includes(kind)){data.cacheBytes=(data.cacheBytes||0)+(value.cacheBytes||0);if(state.c)trimDataCache();}}).catch(error=>{if(data[kind+'Key']!==key)return;data[kind+'Status']='error';data[kind+'Error']=error.message;})
+    load.then(value=>{
+      if(data[kind+'Key']!==key)return;
+      if(isGuestRouting()&&value?.cacheBytes&&data.cacheBytes+value.cacheBytes>GUEST_TERRAIN_CACHE_BYTES)
+        throw new Error('Temporary terrain cache is full. Sign in to use this routing overlay.');
+      data[kind]=value;data[kind+'Status']=value===null&&['intermittentWater','vegetation'].includes(kind)?'unsupported':'ready';delete data[kind+'Error'];data.preferenceRevision++;if(value&&['vegetation','intermittentWater'].includes(kind)){data.cacheBytes=(data.cacheBytes||0)+(value.cacheBytes||0);if(state.c)trimDataCache();}}).catch(error=>{if(data[kind+'Key']!==key)return;data[kind+'Status']='error';data[kind+'Error']=error.message;})
       .finally(()=>{if(state.data===primary&&state.ready){renderWeightControls();updateAttempts();renderAttempts();if(data===primary&&(kind==='trails'||kind==='heatmap'))void applyMapOverlays();}});
   }
   loadCopernicusInput(data,{bounds:c.bounds,settings,selection:copernicusInputSettings(overlayControls?.value),fetchImpl,
     source:overlayCatalog?.satelliteSources?.find(source=>source.id==='copernicus'),
     pending:(!overlayCatalog&&!overlayCatalogFailed)||overlayCatalog?.satelliteSources?.some(source=>source.id==='copernicus'&&source.pending),
-    onChange:complete=>{if(complete&&state.c)trimDataCache();if(state.data===primary&&state.ready){if(complete)updateAttempts();renderAttempts();}}});
+    onChange:complete=>{
+      if(complete&&isGuestRouting()&&data.cacheBytes>GUEST_TERRAIN_CACHE_BYTES){
+        releaseCopernicusInput(data);data.copernicusStatus='error';data.copernicusError='Temporary terrain cache is full. Sign in to use this routing overlay.';
+      }
+      if(complete&&state.c)trimDataCache();if(state.data===primary&&state.ready){if(complete)updateAttempts();renderAttempts();}}});
   const waiting=preferenceMessage(settings,data);
   if(waiting){if(data===primary)renderAttempts();return false;}
   return true;
@@ -1130,9 +1200,11 @@ async function refreshDisplay(c) {
       const bytes=await fetchAsset(c,'hillshade.png',signal);
       if(signal?.aborted||(state.data!==data&&cache.get(caseDataKey(c))!==data))return;
       if(state.data===data&&state.c.files?.['hillshade.png']?.sha256!==proof.sha256){newer=state.c;return;}
+      const nextBytes=data.cacheBytes+bytes.byteLength-(data.shadeBytes||0);
+      if(isGuestRouting()&&nextBytes>GUEST_TERRAIN_CACHE_BYTES)return;
       const previous=data.shade;
       data.shade=URL.createObjectURL(new Blob([bytes],{type:'image/png'}));data.shadeKey=proof.sha256;
-      data.cacheBytes+=bytes.byteLength-(data.shadeBytes||0);data.shadeBytes=bytes.byteLength;
+      data.cacheBytes=nextBytes;data.shadeBytes=bytes.byteLength;
       try{install();}finally{if(previous)URL.revokeObjectURL(previous);trimDataCache();}
     }catch(error){if(error.name!=='AbortError'&&generation===state.generation)$('routing-relief-status').textContent='DEM hillshade could not load. Switch studies or reload to retry.';}
     finally{data.shadeLoading=false;if(newer)void refreshDisplay(newer);}
@@ -1300,6 +1372,7 @@ let abort;
 async function selectCase(id,{preserveCamera=false}={}) {
   $('route-status').hidden=true;
   document.body.classList.remove('empty-study');$('empty-studies').hidden=true;
+  if(isGuestRouting()&&state.c?.id!==id&&!guestStudyState.has(state.c?.id))guestBaselines.delete(state.c?.id);
   const generation = ++state.generation;
   coverage.deactivate();state.coverage=null;state.assetRefresh=null;coverageAssessment=null;attemptedCoverageKey=null;attempts.reset();recordedScores.reset();
   abort?.abort(); abort = new AbortController();
@@ -1321,7 +1394,7 @@ async function selectCase(id,{preserveCamera=false}={}) {
   if(generation!==state.generation)return;
   const saved=accountStudies.get(id);
   let demoView=null;
-  if(c.publicDemo&&!saved){
+  if(c.publicDemo&&!saved&&!guestLoadedDemos.has(id)){
     try{
       const response=await fetch(reviewPath(`${caseAssetBase(c)}/demo-study.json`),{cache:'no-store',signal:abort.signal});
       if(!response.ok)throw new Error('Could not load this public demo study. Try again.');
@@ -1329,6 +1402,7 @@ async function selectCase(id,{preserveCamera=false}={}) {
       if(generation!==state.generation)return;
       state.review=validateReview({...state.review,routing:snapshot.routing,cases:{...state.review.cases,[id]:snapshot.entry}},state.manifest);
       demoView=snapshot.view;
+      if(isGuestRouting())guestLoadedDemos.add(id);
     }catch(error){if(error.name!=='AbortError'&&generation===state.generation)renderStudyLoading(error.message,true);return;}
   }
   if(saved&&openedAccountStudy?.caseId!==id&&!accountAutosave.has(id)){
@@ -1358,7 +1432,9 @@ async function selectCase(id,{preserveCamera=false}={}) {
     if (generation !== state.generation) return;
     if(state.manifest.cases.find(item=>item.id===id)?.assetRevision!==c.assetRevision)return selectCase(id,{preserveCamera});
     state.c = c; state.data = data; state.selected=defaultSelection();
-    const choice=demoView?.selected||(openedAccountStudy?.caseId===c.id&&openedAccountStudy.snapshot?.view?.selected);
+    const guestState=guestStudyState.get(id)?.encoded;
+    const guestView=guestState?JSON.parse(guestState):null;
+    const choice=guestView?.[2]||demoView?.selected||(openedAccountStudy?.caseId===c.id&&openedAccountStudy.snapshot?.view?.selected);
     if(choice){
       if(choice==='recorded'||currentEntry().routes.some(r=>r.id===choice)||currentEntry().segments.some(s=>'section:'+s.id===choice)
         ||currentEntry().comparison?.routes.some(r=>r.id===choice))state.selected=choice;
@@ -1367,16 +1443,18 @@ async function selectCase(id,{preserveCamera=false}={}) {
     syncSummits();syncComparison();
     const initialSettings=currentEntry().comparison?.routes.find(r=>r.id===selectedComparisonId())?.settings;
     if(initialSettings)state.review.routing=structuredClone(initialSettings);
+    if(guestView)state.review.routing=guestView[1];
     save();
     await setCurrentStudyStyle(c,data,abort.signal);
     if (generation !== state.generation) return;
     state.ready = true;
+    if(isGuestRouting()&&!guestBaselines.has(id))guestBaselines.set(id,guestStudyVersion());
     trimDataCache();
     notice('');renderCaseDetails(c,data);
     const initial=currentStudySnapshot();if(initial)studyBaselines.set(c.id,studyFingerprint(initial.snapshot));
     applyLayers(); updateAttempts(); renderRoutes();void refreshDisplay(c);context.end();renderStudyLoading();
     if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=c.id===foreignStudyCaseId?'Viewing another account’s saved study. Edits are not saved.':accountStudies.has(c.id)?'Saved to your account':c.publicDemo?'Public demo · edits save to your own copy':'Edits save automatically';$('save-state').classList.remove('error');}
-    try { localStorage.setItem('qtopo-review-last-case'+(accountUser?':'+accountUser:''), c.id); } catch { /* Optional preference. */ }
+    if(!isGuestRouting())try { localStorage.setItem('qtopo-review-last-case'+(accountUser?':'+accountUser:''), c.id); } catch { /* Optional preference. */ }
   } catch (error) {
     if (error.name !== 'AbortError' && generation === state.generation) renderStudyLoading(error.message,true);
   }
@@ -1853,7 +1931,7 @@ function renderRoutes() {
   $('undo').disabled = !(state.histories.get(state.c.id)?.length);
   $('reverse').disabled = !route || route.points.length < 2;
   $('export-gpx').disabled = !route || route.points.length < 2;
-  $('save-drawn-gpx').hidden=!accountUser||!route||route.points.length<2||state.c?.id===foreignStudyCaseId;
+  $('save-drawn-gpx').hidden=(!accountUser&&!savedPlaces?.canSaveGuest())||!route||route.points.length<2||state.c?.id===foreignStudyCaseId;
   $('draw-help').textContent = route ? (state.drawing ? 'Click to add points inside the terrain boundary. Drag points to adjust. Finish when ready.' : 'Drag a point to adjust the route. Add more points to extend it; reverse to compare the other direction.') : selectedSection ? `Reviewing “${selectedSection.name}”. Notes below belong to this section.` : 'The whole recording is visible. Select a section above to review it, or add a new section.';
   renderWaypoints(); renderGeometry(); renderStats(); renderAttempts();
 }
@@ -2128,11 +2206,13 @@ $('route-notes').oninput = e => { if(!state.ready)return;const route=alternative
 $('export-review').onclick = () => showExport('terrain-route-review.json',JSON.stringify(state.review,null,2),'application/json');
 $('save-drawn-gpx').onclick=async()=>{
   const button=$('save-drawn-gpx'),route=alternative();
-  if(button.disabled||!accountUser||!route||route.points.length<2||state.c?.id===foreignStudyCaseId)return;
+  if(button.disabled||(!accountUser&&!savedPlaces?.canSaveGuest())||!route||route.points.length<2||state.c?.id===foreignStudyCaseId)return;
   button.disabled=true;
   try{
     const gpx=routeGpx(route,state.data.sample,'Drawn in QTopo; not a validated walking track.');
-    await accountWrite('library/save',{kind:'route',name:route.name||'Drawn route',notes:route.notes||'',gpx});
+    const body={kind:'route',name:route.name||'Drawn route',notes:route.notes||'',gpx};
+    if(accountUser)await accountWrite('library/save',body);
+    else savedPlaces.saveGuestItem(body);
     notice('Drawing saved as a GPX snapshot. Find it in Account → Projects.',false,true);
   }catch(error){notice(error.message,true,true);}
   finally{button.disabled=false;}
@@ -2326,7 +2406,7 @@ async function start() {
   const legacyStorageKey=`qtopo-route-review-v1:${state.manifest.datasetId}`;
   storageKey=legacyStorageKey+(studySession?.username?':'+studySession.username:'');
   let saved;
-  try {
+  if(!isGuestRouting())try {
     saved=localStorage.getItem(storageKey);
     if(!saved&&!accountUser)for(const previous of state.manifest.compatibleDatasetIds||[]) {
       saved=localStorage.getItem(`qtopo-route-review-v1:${previous}`);if(saved)break;
@@ -2360,7 +2440,7 @@ async function start() {
       if(!response.ok)throw new Error('Could not load account profiles. Reload to try again.');
       const result=await response.json();state.review.routingProfiles=validateRoutingProfiles(result.profiles);profileRevision=result.revision;
     }catch(error){profileNotice(error.message,true);}
-  }else try {
+  }else if(!isGuestRouting())try {
     // The shared browser library is authoritative: an older terrain pack must
     // not resurrect a profile that was deleted while viewing another pack.
     const profiles=localStorage.getItem(PROFILE_STORAGE_KEY);
@@ -2382,7 +2462,7 @@ async function start() {
   state.initialCamera=initialCamera;
   const savedCamera=openedAccountStudy?.snapshot?.view?.camera;
   if(savedCamera)state.initialCamera={center:savedCamera.slice(0,2),zoom:savedCamera[2],bearing:savedCamera[3],pitch:savedCamera[4]};
-  const activeCacheStudy=()=>state.applicationMode==='routing'&&!studyEditor.previewing&&state.c?.id!==foreignStudyCaseId?state.c?.id:null;
+  const activeCacheStudy=()=>!isGuestRouting()&&state.applicationMode==='routing'&&!studyEditor.previewing&&state.c?.id!==foreignStudyCaseId?state.c?.id:null;
   studyCacheTracker=createStudyCacheTracker({getStudy:()=>activeCacheStudy()?{id:activeCacheStudy(),bounds:state.c.bounds}:null});
   map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:initialMap?.style||{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center,zoom:initialStudy?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
   map.on('remove',()=>studyCacheTracker.dispose());
@@ -2434,8 +2514,8 @@ async function start() {
   studyContextView=createStudyContext({map,makeMarker:({label,point})=>{
     const element=document.createElement('div');element.className=`study-draft-marker study-context-marker${label==='A'||label==='B'?' endpoint-marker':''}`;element.textContent=label;element.setAttribute('aria-label',`Route point ${label}`);
     return new maplibregl.Marker({element}).setLngLat(point).addTo(map);
-  },readPreview:id=>{try{return JSON.parse(localStorage.getItem(`qtopo-study-context:${id}`));}catch{return null;}},
-    savePreview:(id,value)=>{try{localStorage.setItem(`qtopo-study-context:${id}`,JSON.stringify(value));}catch{/* The context preview is optional. */}},
+  },readPreview:id=>{if(isGuestRouting())return null;try{return JSON.parse(localStorage.getItem(`qtopo-study-context:${id}`));}catch{return null;}},
+    savePreview:(id,value)=>{if(isGuestRouting())return;try{localStorage.setItem(`qtopo-study-context:${id}`,JSON.stringify(value));}catch{/* The context preview is optional. */}},
     onGeometry:renderLoadingProfile,
   });
   attachMapSearch({map,Marker:maplibregl.Marker,lookup:createPlaceSearch({countryCode:null}),onChoose:result=>{
@@ -2447,7 +2527,12 @@ async function start() {
   comparisonImporter=attachComparisonImport({map,getStudy:()=>state.ready&&state.applicationMode==='routing'?{
     id:state.c.id,title:state.c.title,bounds:state.c.bounds,sourceName:state.c.source?.title,marginMetres:1,
   }:null,prepareBounds:prepareComparisonBounds,addImported:addImportedComparison,onNotice:notice});
-  savedPlaces=attachSavedPlaces({map,attachAccountNavigation,Popup:maplibregl.Popup,onNotice:notice,parseCoordinate:parseStudyCoordinate,saveStudyNow:()=>{const queued=queueStudySave(true);accountAutosave.flush();return queued;},initialUsername:studySession?.username,
+  savedPlaces=attachSavedPlaces({map,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,
+    clearGuestStudies:()=>clearGuestRouting(),expireGuestStudies:()=>clearGuestRouting(true),
+    Popup:maplibregl.Popup,onNotice:notice,parseCoordinate:parseStudyCoordinate,saveStudyNow:()=>{
+      if(isGuestRouting())return trackGuestStudy(true);
+      const queued=queueStudySave(true);accountAutosave.flush();return queued;
+    },initialUsername:studySession?.username,
     canPick:()=>!studyEditor.active&&!state.picking&&!state.drawing&&!drag&&!suppressClick,
     canInsert:()=>state.applicationMode==='routing'&&state.ready&&!!section()&&!studyEditor.active&&!state.picking&&!state.drawing,
     insert:(point,name)=>{

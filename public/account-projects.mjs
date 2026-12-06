@@ -4,7 +4,7 @@ const root=globalThis.document?.querySelector('#account-projects');
 const api='/api/account/projects';
 const typeLabel={waypoint:'Waypoint',route:'GPX route',study:'Routing study'};
 const maxGpxBytes=2*1024**2;
-let username=null,epoch=0,busy=false,model,controls,mapActions,editing=null;
+let username=null,epoch=0,busy=false,model,controls,mapActions,editing=null,guestClient=null;
 
 export function setProjectMapActions(actions){
   mapActions=actions;
@@ -30,6 +30,7 @@ export function projectWaypointCoordinates(value){
   return [lon,lat];
 }
 const selected=()=>model?.projects.find(project=>project.id===model.activeId);
+const guestMode=()=>!username&&!!guestClient;
 
 function el(tag,text,className){
   const node=document.createElement(tag);
@@ -61,9 +62,16 @@ function accountRequest(url,account,body){
       return data;
     });
 }
-const projectAction=(action,body,account)=>accountRequest(api+'/'+action,account,body);
+const projectAction=(action,body,account)=>guestMode()
+  ?guestClient.request(action==='remove'?'reset':action,body):accountRequest(api+'/'+action,account,body);
+function libraryRequest(action,body,account){
+  if(guestMode())return guestClient.request(action,body);
+  return action==='get'
+    ?accountRequest('/api/account/library/'+encodeURIComponent(body.id),account)
+    :accountRequest('/api/account/library/'+action,account,body);
+}
 function action(work){
-  if(busy||!username)return;
+  if(busy||(!username&&!guestClient))return;
   const account=username,current=epoch,valid=()=>current===epoch;
   busy=true;controls.panel.setAttribute('aria-busy','true');
   void (async()=>{
@@ -73,7 +81,7 @@ function action(work){
   })();
 }
 async function reload(account,valid){
-  const [projects,storage]=await Promise.all([
+  const [projects,storage]=guestMode()?[await guestClient.request('list'),null]:await Promise.all([
     accountRequest(api,account),
     accountRequest('/api/account/study-storage',account).catch(()=>null),
   ]);
@@ -84,7 +92,7 @@ async function reload(account,valid){
 function safeFilename(name){return name.replace(/[^\p{L}\p{N}_. -]/gu,'_').trim().slice(0,120)||'route';}
 function downloadRoute(item){
   action(async(account,valid)=>{
-    const {item:record}=await accountRequest('/api/account/library/'+encodeURIComponent(item.id),account);
+    const {item:record}=await libraryRequest('get',{id:item.id},account);
     if(!valid())return;
     const href=URL.createObjectURL(new Blob([record.gpx],{type:'application/gpx+xml'}));
     const a=link('',href);
@@ -107,7 +115,7 @@ function editItem(item){
 function removeItem(item){
   if(!window.confirm('Permanently delete “'+item.name+'” from its project? This cannot be undone.'))return;
   action(async(account,valid)=>{
-    try{await accountRequest('/api/account/library/remove',account,{id:item.id,expectedUpdated:item.updated,confirm:true});}
+    try{await libraryRequest('remove',{id:item.id,expectedUpdated:item.updated,confirm:true},account);}
     finally{if(valid())await reload(account,valid);}
     if(valid()){mapActions?.onChanged?.();say('Deleted '+item.name+'.');focusFolder();}
   });
@@ -119,16 +127,19 @@ function row(item){
   let href,detail=typeLabel[item.kind];
   let handleLink;
   if(item.kind==='waypoint'&&Array.isArray(item.point)){
-    href='/?view='+encodeURIComponent([...item.point,15,0,0].join(','));
+    if(!guestMode())href='/?view='+encodeURIComponent([...item.point,15,0,0].join(','));
     if(mapActions?.showWaypoint)handleLink=[mapActions.showWaypoint,item.id];
     if(mapActions?.onAddStop)tools.append(button('Add as stop',{className:'secondary',click:()=>mapActions?.onAddStop?.(item.id)}));
   }
   if(item.kind==='route'){
-    href='/?viewRoute=saved&route='+encodeURIComponent(item.id);
+    if(!guestMode())href='/?viewRoute=saved&route='+encodeURIComponent(item.id);
     if(mapActions?.showRoute)handleLink=[mapActions.showRoute,item.id,'saved'];
     tools.append(button('Download GPX',{className:'secondary',click:()=>downloadRoute(item)}));
   }
-  if(item.kind==='study'){
+  if(item.kind==='study'&&guestMode()){
+    if(mapActions?.showGuestStudy)handleLink=[mapActions.showGuestStudy,item.id];
+    detail='Temporary routing study';
+  }else if(item.kind==='study'){
     const state=model.studyState.get(item.id);
     const unavailable=state&&!state.routingReady&&state.state!==undefined;
     if(unavailable){
@@ -142,7 +153,8 @@ function row(item){
     const anchor=link(item.name,href);
     if(handleLink)anchor.addEventListener('click',event=>projectLinkAction(event,...handleLink));
     title.append(anchor);
-  }else title.textContent=item.name;
+  }else if(handleLink)title.append(button(item.name,{className:'project-map-item',click:()=>handleLink[0](...handleLink.slice(1))}));
+  else title.textContent=item.name;
   main.append(title,el('small',detail));
   if(item.kind!=='study'){
     if(item.notes)main.append(el('small',item.notes,'project-item-notes'));
@@ -188,7 +200,7 @@ function folderIcon(open){
 }
 function focusFolder(){controls.folders.querySelector('[aria-current="true"]')?.focus();}
 function render(){
-  const {folders,foldersBar,items,folderName,importHint,rename,startRename}=controls;
+  const {folders,foldersBar,items,folderName,importHint,rename,startRename,showCreate,importPanel,restart,mapTools}=controls;
   const project=selected();
   const counts=new Map();
   for(const item of model.items)counts.set(item.projectId,(counts.get(item.projectId)||0)+1);
@@ -203,13 +215,28 @@ function render(){
     li.append(entry);return li;
   }));
   folderName.textContent=project?.name||'Projects';
-  foldersBar.hidden=!project;
+  foldersBar.hidden=!project||model.expired;
+  showCreate.hidden=guestMode();
+  importPanel.hidden=model.expired===true;
+  restart.hidden=model.expired!==true;
+  mapTools.hidden=model.expired===true||!(mapActions?.pickWaypoint||mapActions?.setShowPins||mapActions?.saveStudy);
+  mapTools.replaceChildren();
+  if(mapActions?.pickWaypoint)mapTools.append(button('Add waypoint',{className:'secondary',click:mapActions.pickWaypoint}));
+  if(mapActions?.setShowPins){
+    const pins=el('input');pins.type='checkbox';pins.checked=mapActions.showPins===true;
+    pins.onchange=()=>{mapActions.showPins=pins.checked;mapActions.setShowPins(pins.checked);};
+    const caption=label('Show waypoints',pins);caption.className='project-show-pins';
+    mapTools.append(caption);
+  }
+  if(mapActions?.saveStudy)mapTools.append(button('Save study',{className:'secondary',click:mapActions.saveStudy}));
   startRename.hidden=project?.isDefault===true;
   rename.hidden=true;
   closeItemEdit();
   const selectedItems=model.items.filter(item=>item.projectId===project?.id);
   items.replaceChildren(...(selectedItems.length?selectedItems.map(row):[
-    el('li','This folder is empty. Save a waypoint, GPX route or routing study, or move an item here from another folder.','project-empty'),
+    el('li',model.expired?'This temporary project was cleared after six hours of inactivity.':
+      guestMode()?'Use the map to save a waypoint, import a GPX below, or edit an existing demo in Routing. Preparing new terrain requires an account.':
+      'This folder is empty. Save a waypoint, GPX route or routing study, or move an item here from another folder.','project-empty'),
   ]));
   importHint.textContent='The track will be saved in '+(project?.name||'the active project')+'.';
 }
@@ -229,7 +256,8 @@ function formRow(){return el('form',null,'project-form-row');}
 function setup(){
   const panel=el('details',null,'account-project-panel');
   const heading=el('summary','Projects');
-  const info=el('p','New waypoints, GPX routes and routing studies go into the folder you select here.');
+  const info=el('p',guestMode()?'Temporary project · This tab only. Work disappears when you refresh or close the tab, or after six hours of inactivity. Sign in before starting work you want to keep.':
+    'New waypoints, GPX routes and routing studies go into the folder you select here.');
   const status=el('p',null,'project-status');
   status.setAttribute('role','status');
   const create=formRow(),name=nameField();
@@ -257,6 +285,7 @@ function setup(){
   rail.append(showCreate,create,folders);
   const folderName=el('h3');
   const headingBar=el('header',null,'project-folder-bar');
+  const mapTools=el('div',null,'project-map-tools');
   headingBar.append(folderName);
   const foldersBar=el('div',null,'project-folder-actions');
   const rename=formRow(),newName=nameField();
@@ -323,10 +352,10 @@ function setup(){
     try{if(item.kind==='waypoint')point=projectWaypointCoordinates(editor.coordinate.value);}
     catch(error){say(error.message,true);editor.coordinate.focus();return;}
     action(async(account,valid)=>{
-      const {item:record}=await accountRequest('/api/account/library/save',account,{
+      const {item:record}=await libraryRequest('save',{
         id:item.id,kind:item.kind,expectedUpdated:item.updated,name:editor.name.value,notes:editor.notes.value,
         ...(point?{point}:{})
-      });
+      },account);
       if(!valid())return;
       await reload(account,valid);
       if(valid()){mapActions?.onChanged?.();say('Saved '+record.name+'.');focusFolder();}
@@ -344,10 +373,10 @@ function setup(){
       const gpx=await picked.text();
       if(!valid())return;
       const name=picked.name.replace(/\.gpx$/i,'').trim().slice(0,120)||'Imported GPX';
-      const {item}=await accountRequest('/api/account/library/save',account,{kind:'route',name,gpx});
+      const {item}=await libraryRequest('save',{kind:'route',name,gpx},account);
       if(!valid())return;
       file.value='';
-      if(target){
+      if(target&&!guestMode()){
         try{
           await projectAction('move',{id:item.id,kind:'route',projectId:target},account);
         }catch{
@@ -368,11 +397,17 @@ function setup(){
   const content=el('div',null,'project-content');
   content.hidden=true;
   const pane=el('section',null,'project-item-pane');
+  const restart=button('Start new temporary project',{click:()=>action(async(account,valid)=>{
+    await guestClient.request('start');
+    await reload(account,valid);
+    if(valid()){say('A fresh temporary Default is ready.');mapActions?.onChanged?.();focusFolder();}
+  })});
+  restart.hidden=true;
   folderName.id='active-project-heading';
   pane.setAttribute('aria-labelledby',folderName.id);
   const importPanel=el('details',null,'project-import');
   importPanel.append(el('summary','Import GPX'),importHint,importForm);
-  pane.append(headingBar,rename,editor.form,items,importPanel);
+  pane.append(headingBar,mapTools,rename,editor.form,items,restart,importPanel);
   content.append(rail,pane);
   panel.append(heading,info,status,content);
   panel.addEventListener('toggle',()=>{
@@ -383,14 +418,18 @@ function setup(){
     });
   });
   root.append(panel);
-  return {panel,status,folders,foldersBar,folderName,items,importHint,rename,startRename,editor};
+  return {panel,status,folders,foldersBar,folderName,items,importHint,rename,startRename,editor,showCreate,importPanel,restart,mapTools};
 }
 
-export function showProjects(account){
-  if(!root||username===account)return;
-  epoch++;username=account;model=undefined;busy=false;controls=undefined;editing=null;
-  root.hidden=!account;root.replaceChildren();
-  if(!account)return;
+export function refreshGuestProjects(){
+  if(guestMode())action(async(account,valid)=>{await reload(account,valid);});
+}
+
+export function showProjects(account,{guestClient:client=null}={}){
+  if(!root||(username===account&&guestClient===client))return;
+  epoch++;username=account;guestClient=client;model=undefined;busy=false;controls=undefined;editing=null;
+  root.hidden=!account&&!guestMode();root.replaceChildren();
+  if(root.hidden)return;
   controls=setup();
   controls.panel.open=true;
   if(location.hash==='#account-projects')root.scrollIntoView({block:'start'});

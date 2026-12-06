@@ -38,3 +38,9 @@
 .project-edit-item textarea{font:inherit;font-weight:400;padding:.5rem;resize:vertical;border:1px solid #a9bcb0;border-radius:.35rem;width:100%}
 .project-edit-item label:has(textarea){flex-basis:100%}
 .project-item-notes{white-space:pre-wrap}
+
+.project-map-item{background:none;color:#285840;text-decoration:underline;padding:0;text-align:start}
+
+.project-map-tools{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin:.5rem 0}
+.project-show-pins{display:flex;align-items:center;gap:.3rem;white-space:nowrap}
+.project-show-pins input{order:-1;width:auto}
