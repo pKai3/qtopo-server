@@ -22,7 +22,7 @@ export const MAX_EXPANDED = 10000000;
 export const ANCHOR_ESCAPE_LIMITS = Object.freeze({maxLengthMetres:1000,maxExpandedNodes:100000});
 const EPSILON = 1e-7;
 const BLOCKED_REASONS=['ground-slope','route-slope','water'];
-const blockedWarning=()=>({kind:'blocked-sections',message:'No route meeting all selected limits was found. Red sections cross a routing restriction; this is not a passability or safety assessment.'});
+const blockedWarning=()=>({kind:'blocked-sections',message:'Red: outside routing limits.'});
 function recordViolation(violations,kind,from=0,to=1){
   violations.add(kind);
   violations.intervals?.push([from,to]);

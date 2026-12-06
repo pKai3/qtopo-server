@@ -33,7 +33,7 @@ import {createStudyComparisonPanel} from './study-comparison-panel.mjs';
 import {attachComparisonImport} from './comparison-import-ui.mjs';
 import { createRecordedScoreQueue } from './recorded-score.mjs';
 import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarningMessages, blockedRouteRanges, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
-import {createPendingRouteAnimation} from './pending-route.mjs';
+import {createPendingRouteAnimation,createBlockedRouteAnimation} from './pending-route.mjs';
 import { SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
 import {renderCostRows,createCostComparison} from './cost-breakdown.mjs';
 import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, routingPreferenceData, routingTrailRequest, routingEvidenceRequests } from './routing-mode.mjs';
@@ -82,7 +82,7 @@ const waypointReorder=createWaypointReorder({container:$('waypoint-list'),scroll
 const cache = new Map();
 const deletedStudyIds=new Set();
 const baseStyles=new Map();
-let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey,pendingRouteAnimation,applicationNavigation,sharedMapExtras,studyCacheTracker;
+let storageKey, map, noticeTimer, drag, exportUrl, suppressClick = false, coverageAssessment, attemptedCoverageKey,pendingRouteAnimation,blockedRouteAnimation,applicationNavigation,sharedMapExtras,studyCacheTracker;
 let savedPlaces;
 const guestLoadedDemos=new Set(),guestBaselines=new Map(),guestStudyState=new Map();
 const isGuestRouting=()=>state.manifest?.application?.qtopo===true&&!accountUser;
@@ -1146,8 +1146,10 @@ function caseStyle(c, data) {
       { id:'attempts-pending',type:'line',source:'attempts-pending',paint:{'line-color':PENDING_ROUTE_COLOR,'line-width':3.5,'line-opacity':['case',['get','selected'],1,.85],'line-dasharray':[3,3],'line-dasharray-transition':{duration:0}}},
       { id:'attempts-provisional-halo',type:'line',source:'attempts-provisional',paint:{'line-color':'white','line-width':7,'line-opacity':.95,'line-dasharray':[1.5,1.5],'line-dasharray-transition':{duration:0}}},
       { id:'attempts-provisional',type:'line',source:'attempts-provisional',paint:{'line-color':PENDING_ROUTE_COLOR,'line-width':3.5,'line-opacity':['case',['get','selected'],1,.85],'line-dasharray':[3,3],'line-dasharray-transition':{duration:0}}},
-      { id:'attempts-halo',type:'line',source:'attempts',filter:['!=',['get','travelMode'],'anchor-escape'],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff','line-width':5,'line-opacity':0.8}},
-      { id:'attempts',type:'line',source:'attempts',filter:['!=',['get','travelMode'],'anchor-escape'],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':['match',['get','travelMode'],'trail',ROUTE_COLORS.trail,'heatmap',ROUTE_COLORS.heatmap,'blocked',ROUTE_COLORS.blocked,ROUTE_COLORS.bushbash],'line-width':['case',['==',['get','travelMode'],'blocked'],4,['get','selected'],3,2],'line-opacity':['case',['==',['get','travelMode'],'blocked'],1,['get','selected'],1,0.7]}},
+      { id:'attempts-halo',type:'line',source:'attempts',filter:['!',['in',['get','travelMode'],['literal',['anchor-escape','blocked']]]],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff','line-width':5,'line-opacity':0.8}},
+      { id:'attempts',type:'line',source:'attempts',filter:['!',['in',['get','travelMode'],['literal',['anchor-escape','blocked']]]],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':['match',['get','travelMode'],'trail',ROUTE_COLORS.trail,'heatmap',ROUTE_COLORS.heatmap,ROUTE_COLORS.bushbash],'line-width':['case',['get','selected'],3,2],'line-opacity':['case',['get','selected'],1,0.7]}},
+      { id:'blocked-route',type:'line',source:'attempts',filter:['==',['get','travelMode'],'blocked'],layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':ROUTE_COLORS.blocked,'line-width':4.25,'line-width-transition':{duration:0}}},
+      { id:'blocked-route-stripe',type:'line',source:'attempts',filter:['==',['get','travelMode'],'blocked'],layout:{'line-join':'round','line-cap':'butt'},paint:{'line-color':'#fff','line-width':1.2,'line-dasharray':[5.4,5.4,0,0],'line-dasharray-transition':{duration:0}}},
       { id:'anchor-escapes-halo',type:'line',source:'attempts',filter:['==',['get','travelMode'],'anchor-escape'],paint:{'line-color':'white','line-width':6}},
       { id:'anchor-escapes',type:'line',source:'attempts',filter:['==',['get','travelMode'],'anchor-escape'],paint:{'line-color':ROUTE_COLORS['anchor-escape'],'line-width':3,'line-dasharray':[2,2]}},
       { id:'overrides-halo',type:'line',source:'overrides',paint:{'line-color':'white','line-width':6}},
@@ -1169,7 +1171,7 @@ function applyLayers() {
   if (!state.ready) {contourDetail();return;}
   updateQldContext();
   void applyMapOverlays();
-  for (const [control, layers] of [['show-contours',['contours','contour-labels']], ['show-recorded',['recorded','recorded-halo','gaps','sections','sections-halo']], ['show-attempts',['anchor-escapes','anchor-escapes-halo','attempts','attempts-halo','attempts-pending','attempts-pending-halo','attempts-provisional','attempts-provisional-halo','overrides','overrides-halo']]]) {
+  for (const [control, layers] of [['show-contours',['contours','contour-labels']], ['show-recorded',['recorded','recorded-halo','gaps','sections','sections-halo']], ['show-attempts',['anchor-escapes','anchor-escapes-halo','attempts','attempts-halo','blocked-route','blocked-route-stripe','attempts-pending','attempts-pending-halo','attempts-provisional','attempts-provisional-halo','overrides','overrides-halo']]]) {
     for (const layer of layers) {if(!map.getLayer(layer))continue;map.setLayoutProperty(layer, 'visibility', $(control).checked ? 'visible' : 'none');setLayerOpacity(layer,layerOpacities[control]?.value??1);}
   }
   renderGeometry();
@@ -1537,6 +1539,7 @@ function syncRouteLegend() {
   const showRecorded=state.ready&&$('show-recorded').checked&&(layerOpacities['show-recorded']?.value??1)>0;
   const showAttempts=state.ready&&$('show-attempts').checked&&(layerOpacities['show-attempts']?.value??1)>0;
   const modes=showAttempts?attemptGeometrySnapshot?.modes:new Set();
+  blockedRouteAnimation?.setActive(modes?.has('blocked')===true);
   const visible={full:showRecorded&&!!state.data?.recording?.points.length,section:showRecorded&&!!currentEntry().segments.length,
     gaps:showRecorded&&!!state.data?.recording?.gaps.length,drawn:state.ready&&currentEntry().routes.some(r=>r.points.length>=2),
     pending:showAttempts&&attemptGeometrySnapshot?.pending};
@@ -1555,7 +1558,7 @@ function renderRouteStatus(result,preparing) {
   const evidence=[used?.copernicus?.waterEnabled?'satellite water':null,result?.assumptions?.intermittentWater?.enabled&&result.assumptions.intermittentWater.available?'wetlands / tidal areas':null,used?.copernicus?.vegetationEnabled?'vegetation':null,used?.glaciers?.enabled?'glaciers':null,used?.vegetation?.enabled?'mapped vegetation':null,used?.copernicus?.snowEnabled?'snow/ice':null,result?.assumptions?.streamCrossings?.enabled?'stream crossings':null].filter(Boolean);
   const modeWithEvidence=evidence.length?`${completedMode==='Terrain only'?'Terrain':completedMode} + ${evidence.join(' + ')}`:completedMode;
   const costPerKm=Number.isFinite(result?.metrics?.cost)&&result.metrics.length>0?Math.round(result.metrics.cost*1000/result.metrics.length).toLocaleString():'—';
-  $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?routeAnchorMessage(result,section()?.waypoints.length??0):result?.status==='ok'?`${result.constraintFallback?'Fallback route · red sections exceed routing limits':'Route ready'} · ${modeWithEvidence} · ${(result.metrics.length/1000).toFixed(2)} km`:result?.status==='running'?`Calculating route · ${selectedMode}…`:result?.status==='queued'&&result.message?result.message:section()?`Queued for routing · ${selectedMode}…`:'Select a section to route.');
+  $('route-status-message').textContent=section()&&attemptBeingEdited(section().id)?'Release the marker to recalculate this section.':pending|| (failed?routeAnchorMessage(result,section()?.waypoints.length??0):result?.status==='ok'?`${result.constraintFallback?'Fallback route':'Route ready'} · ${modeWithEvidence} · ${(result.metrics.length/1000).toFixed(2)} km`:result?.status==='running'?`Calculating route · ${selectedMode}…`:result?.status==='queued'&&result.message?result.message:section()?`Queued for routing · ${selectedMode}…`:'Select a section to route.');
   $('route-status-message').title=result?.status==='ok'?`Cost ${Number.isFinite(result.metrics.cost)?Math.round(result.metrics.cost).toLocaleString():'partial (overrides)'} · ${costPerKm} cost/km`:'';
   if(result&&result.status!=='ok'&&section()&&!attemptBeingEdited(section().id)&&!pending) {
     const complete=result.completedLegs?.filter(leg=>leg?.status==='ok').length||0,total=section().waypoints.length+1;
@@ -2584,7 +2587,9 @@ async function start() {
     map.once('remove',()=>$('routing-map-source').removeEventListener('change',startupLocation.cameraInput));
   }
   attachRegionalTileRefresh(map);
-  pendingRouteAnimation=createPendingRouteAnimation({map,isVisible:()=>state.applicationMode!=='map'&&state.ready&&!studyEditor.previewing&&$('show-attempts').checked&&(layerOpacities['show-attempts']?.value??1)>0});
+  const routeLayerVisible=()=>state.applicationMode!=='map'&&state.ready&&!studyEditor.previewing&&$('show-attempts').checked&&(layerOpacities['show-attempts']?.value??1)>0;
+  pendingRouteAnimation=createPendingRouteAnimation({map,isVisible:routeLayerVisible});
+  blockedRouteAnimation=createBlockedRouteAnimation({map,isVisible:routeLayerVisible});
   let heatmapNotice='';
   overlays=createMapOverlays(map,{onSatelliteAcquisition:info=>overlayControls.setSatelliteAcquisition(info),onHeatmapStatus:message=>{
     if(message)notice(message,true);
@@ -2669,7 +2674,7 @@ async function start() {
     if(suppressClick){suppressClick=false;return;}
     if(state.picking)return pickSectionPoint(e);
     if(!state.drawing) {
-      const hits=map.queryRenderedFeatures(e.point,{layers:['alternatives','sections','attempts']});
+      const hits=map.queryRenderedFeatures(e.point,{layers:['alternatives','sections','attempts','blocked-route']});
       if(hits[0])selectRoute(hits[0].layer.id==='alternatives'?hits[0].properties.id:`section:${hits[0].properties.id}`);
       else backroads.click(e);
       return;

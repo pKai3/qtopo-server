@@ -14,7 +14,7 @@ test('only the out-of-limits range uses the blocked color in both map and profil
   assert.equal(ranges[1].mode,'blocked');
   assert.ok(ranges[1].endDistance>ranges[1].startDistance);
   const forming={status:'running',completedLegs:[result]};
-  assert.match(routeWarningMessages(forming,1)[0],/not verify a safe crossing/);
+  assert.equal(routeWarningMessages(forming,1)[0],'Red: route slope.');
   assert.equal(routeAttemptFeatures(forming,[points[0],points.at(-1),[1,3]]).completed[1].properties.travelMode,'blocked');
 });
 test('GPX identifies fallback sections, and missing elevation is still an error',async()=>{

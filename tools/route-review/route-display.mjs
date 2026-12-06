@@ -21,7 +21,7 @@ export function blockedRouteWarning(result) {
   if(!ranges.length)return '';
   const names={'ground-slope':'ground slope','route-slope':'route slope',water:'water exclusions'};
   const reasons=[...new Set(ranges.flatMap(range=>range.reasons||[]))].map(reason=>names[reason]).filter(Boolean);
-  return `Red sections exceed your routing limits${reasons.length?': '+reasons.join(', '):''}. This fallback does not verify a safe crossing.`;
+  return reasons.length?`Red: ${reasons.join(', ')}.`:'Red: outside routing limits.';
 }
 export function routeWarningMessages(result,waypointCount) {
   // Partial results use leg-local indices (0/1); completed results already
