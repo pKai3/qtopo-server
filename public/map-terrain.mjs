@@ -4,6 +4,14 @@ export const MAPTERHORN_DEM = Object.freeze({
   encoding: 'terrarium', tileSize: 512, maxzoom: 16,
   attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Terrain: Mapterhorn & contributors</a>',
 });
+// Match the live overlay: its original 40% alpha is the 70% control setting.
+export function mapterhornHillshadePaint(opacity) {
+  const alpha=Number((opacity*(0.4/0.7)).toFixed(6));
+  return {'hillshade-illumination-anchor':'map','hillshade-exaggeration':0.5,
+    'hillshade-shadow-color':`rgba(0,0,0,${alpha})`,
+    'hillshade-highlight-color':`rgba(255,255,255,${alpha})`,
+    'hillshade-accent-color':`rgba(0,0,0,${alpha})`};
+}
 export const TERRAIN_SOURCE = 'mapterhorn-terrain';
 export const TERRAIN_MAX_VIEW_ZOOM = 15;
 

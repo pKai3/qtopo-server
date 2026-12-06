@@ -3,7 +3,7 @@ import {attachOverlayControls} from './overlay-controls.mjs';
 import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
 import {overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
 import * as maplibregl from '/vendor/maplibre/maplibre-gl.mjs';
-import { createStateSelector, selectPreview, previewProviders, providerForPreviewMode, regionalTileURL, attachRegionalTileRefresh, basemapRasterPreviewURL, basemapRasterExportURL, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL } from './preview.mjs';
+import { createStateSelector, selectPreview, previewProviders, providerForPreviewMode, regionalTileURL, attachRegionalTileRefresh, basemapRasterPreviewURL, basemapRasterExportURL, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL, mapterhornHillshadeCopyURL } from './preview.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
 import { attachContourStatus, addAvailableProfiles } from './contour-status.mjs';
 import { attachReliefUpdates, reliefKey, reliefAttribution } from './relief-status.mjs';
@@ -158,6 +158,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       $('copy-unshaded-url').hidden=provider.type==='raster'||!profile.rasterNoHillshade;
       $('copy-vector-shade-url').hidden=provider.type==='raster'||!vectorHillshadeCopyProfile(catalog.profiles,profile);
       $('copy-computed-shade-url').hidden=!computedHillshadeCopyURL(profile,selection?.provider||provider);
+      $('copy-mapterhorn-shade-url').hidden=!mapterhornHillshadeCopyURL(profile,selection?.provider||provider,overlayControls.value.hillshadeOpacity);
       $('copy-url').textContent=provider.type==='raster'?'Copy basemap URL':basemapCopyLabel(profile);
       $('hillshade-delivery').hidden=provider.type==='raster'||!profile.rasterReady;
       $('hillshade-delivery').textContent=profile.overlay
@@ -273,6 +274,12 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
       const url=computedHillshadeCopyURL(profile,selection?.provider||provider);if(!url)return;
       try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with computed hillshade copied. It waits for finished terrain shading.';}
       catch{window.prompt('Copy basemap URL with computed hillshade:',url);}
+    };
+    $('copy-mapterhorn-shade-url').onclick=async()=>{
+      $('copy-mapterhorn-shade-url').closest('details').open=false;
+      const url=mapterhornHillshadeCopyURL(profile,selection?.provider||provider,overlayControls.value.hillshadeOpacity);if(!url)return;
+      try{await navigator.clipboard.writeText(url);$('status').textContent='Basemap URL with Mapterhorn hillshade copied.';}
+      catch{window.prompt('Copy basemap URL with Mapterhorn hillshade:',url);}
     };
     applyBasemapRegionView(map,provider);
     map.on('resize',()=>applyBasemapRegionView(map,provider));

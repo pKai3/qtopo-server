@@ -20,7 +20,7 @@ import {createGuestProjectsStore,GUEST_TERRAIN_CACHE_BYTES} from './guest-projec
 import { reviewPath } from './urls.mjs';
 import {createStudyCacheTracker,studyCacheFetch} from './study-cache.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
-import { createStateSelector, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, basemapRasterExportURL, basemapRasterPreviewURL, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL, regionalTileURL, attachRegionalTileRefresh, applyBasemapRegionView, basemapSourceLabel } from './preview.mjs';
+import { createStateSelector, basemapOverlaySettings, basemapDisplayOverlays, basemapCopyLabel, basemapRasterExportURL, basemapRasterPreviewURL, liveBasemapId, isCopyOnlyBasemap, vectorHillshadeCopyProfile, computedHillshadeCopyURL, mapterhornHillshadeCopyURL, regionalTileURL, attachRegionalTileRefresh, applyBasemapRegionView, basemapSourceLabel } from './preview.mjs';
 import { rasterPreviewStyle,splitRasterLabels } from './raster-preview.mjs';
 import { createStudyMap, composeDraftStyle, composeReviewStyle, syncStudyContours, PICK_CURSOR, studyMapProvider, studyBasemapProvider, downloadChunkLayers } from './study-map.mjs';
 import { reviewId, elevationSampler, routeStats, emptyReview, validateReview, mergeReviews, routeGpx, fixedComparisonGpx, MAX_POINTS, recordingDistances, indexAtDistance, recordingParts, selectedGpx, restoreGeometryKeepingNotes, isEndpointCase, sourceResolution, contourIntervals, visibleContourInterval, sectionEndpoints, sectionLegs, straightLegModes, pruneStraightLegs, setStraightLeg, waypointName, normalizeWaypointNames } from './core.mjs';
@@ -2144,16 +2144,19 @@ function renderBasemapCopyButtons() {
   $('routing-copy-unshaded').hidden=raster||!profile?.rasterNoHillshade;
   $('routing-copy-vector-shade').hidden=raster||!vectorHillshadeCopyProfile(overlayCatalog?.profiles,profile);
   $('routing-copy-computed-shade').hidden=!computedHillshadeCopyURL(profile,provider);
+  $('routing-copy-mapterhorn-shade').hidden=!mapterhornHillshadeCopyURL(profile,provider,overlayControls?.value.hillshadeOpacity);
   $('routing-copy-basemap').textContent=raster?'Copy basemap URL':basemapCopyLabel(profile);
 }
 copyIcon($('routing-copy-menu'),'Copy basemap URL');
-for(const [id,variant,label]of [['routing-copy-basemap','raster','Copy basemap URL'],['routing-copy-vector-shade','vector','Copy basemap URL with vector hillshade'],['routing-copy-computed-shade','compute','Copy basemap URL with computed hillshade'],['routing-copy-unshaded','none','Copy basemap URL without hillshade']]) {
+for(const [id,variant,label]of [['routing-copy-basemap','raster','Copy basemap URL'],['routing-copy-vector-shade','vector','Copy basemap URL with vector hillshade'],['routing-copy-computed-shade','compute','Copy basemap URL with computed hillshade'],['routing-copy-mapterhorn-shade','mapterhorn','Copy basemap URL with Mapterhorn hillshade'],['routing-copy-unshaded','none','Copy basemap URL without hillshade']]) {
   $(id).onclick=async()=>{
     $(id).closest('details').open=false;
     const selected=overlayCatalog?.profiles.find(p=>p.id===$('routing-basemap').value);
     const profile=variant==='vector'?vectorHillshadeCopyProfile(overlayCatalog?.profiles,selected):selected;
     const provider=routingBasemapProvider();
-    const url=variant==='compute'?computedHillshadeCopyURL(selected,provider):profile&&basemapRasterExportURL(profile,provider,location.origin,{unshaded:variant==='none'});
+    const url=variant==='compute'?computedHillshadeCopyURL(selected,provider)
+      :variant==='mapterhorn'?mapterhornHillshadeCopyURL(selected,provider,overlayControls?.value.hillshadeOpacity)
+      :profile&&basemapRasterExportURL(profile,provider,location.origin,{unshaded:variant==='none'});
     if(!url)return;
     try{await navigator.clipboard.writeText(url);notice(`${label.replace(/^Copy /,'')} copied.`,false,true);}
     catch{window.prompt(`${label}:`,url);}

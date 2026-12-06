@@ -12,6 +12,7 @@ const { usesNswContours, usesRelief, reliefProfiles, isReliefOverlay } = require
 const { createProviders, tileURL, parseTile, hash, MAX_MAP_ZOOM } = require('./lib/providers');
 const { createCache } = require('./lib/cache');
 const { createMapterhornTiles, TTL:MAPTERHORN_TTL, MAX_ZOOM:MAPTERHORN_MAX_ZOOM } = require('./lib/mapterhorn');
+const {mapterhornExportProfile,mapterhornOpacity,mapterhornRasterRevision,mapterhornRasterStyle,MAPTERHORN_EXPORT_ATTRIBUTION}=require('./lib/mapterhorn-export');
 const { createSatelliteTiles } = require('./lib/satellite');
 const { createBackroadFire } = require('./lib/backroad-fire');
 const { createAccountHttp } = require('./lib/account-http');
@@ -240,9 +241,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const profileTile = /^\/([a-z][a-z0-9-]*)\/(\d+)\/(\d+)\/(\d+)\.png$/;
   // Public map data can be used directly by Gaia and other browser clients.
   // Keep status/log endpoints outside this policy, and never enable credentials.
-  app.use(['/satellite', '/overlays', '/raster', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
+  app.use(['/satellite', '/overlays', '/raster', '/export/mapterhorn', ...reliefProfiles.map(id=>`/ready/${id}`), '/vector', '/contours', '/relief', '/relief-auto', '/api/relief', '/tiles_raster', '/tiles_vector', '/styles', '/style.json', '/fonts', '/resources', '/assets', '/api/providers', '/api/contours', shortTile, profileTile], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
-    res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain, X-QTopo-Layers');
+    res.set('Access-Control-Expose-Headers', 'ETag, Retry-After, X-QTopo-Profile, X-QTopo-Terrain, X-QTopo-Layers, X-QTopo-Hillshade, Link');
     if (req.method === 'OPTIONS') {
       res.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
       res.set('Access-Control-Allow-Headers', 'Accept, Content-Type, If-None-Match, If-Modified-Since, Range');
@@ -252,7 +253,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     next();
   });
   app.use((req, res, next) => {
-    if (shortTile.test(req.path) || profileTile.test(req.path) || /^\/(raster|ready|vector|tiles_raster|tiles_vector)\//.test(req.path)) {
+    if (shortTile.test(req.path) || profileTile.test(req.path) || /^\/(raster|ready|vector|tiles_raster|tiles_vector|export\/mapterhorn)\//.test(req.path)) {
       const started = Date.now();
       L.log('REQ', `${req.method} ${req.path}`);
       res.once('finish', () => L.log('RES', `${res.statusCode} ${req.path} (${Date.now() - started} ms)`));
@@ -404,7 +405,9 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     if(priority===PRIORITY.REQUEST && usesRelief(profile.id)) {
       for (const id of p.id === 'auto' ? rasterFootprint(tile).regions : [p.id]) if (['qld','nsw'].includes(id)) automaticRelief.requestMap(id,tile);
     }
-    const { style, revision } = await styleForRaster(p, tile, profile);
+    const {style,revision:baseRevision}=await styleForRaster(p,tile,profile);
+    const mapterhornExport=profile.mapterhornOpacity!==undefined;
+    const revision=mapterhornExport?mapterhornRasterRevision(baseRevision,profile.mapterhornOpacity):baseRevision;
     interest?.signal?.throwIfAborted();
     const outPath = path.join(config.rasterDir, 'v2', p.id, revision, String(tile.z), String(tile.x), `${tile.y}.png`);
     await holdFile(outPath);
@@ -427,13 +430,13 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         // Sparse NSW coverage can change source zoom within a grid. Only save
         // siblings that use this exact style variant; never cache reduced detail
         // under another tile's higher-resolution revision.
-        const variants = p.tileMap||p.id==='auto' ? await Promise.all(layout.tiles.map(t => styleForRaster(p, t, profile))) : layout.tiles.map(() => ({ revision }));
-        const outputs = layout.tiles.filter((_, i) => variants[i].revision === revision).map(t => ({
+        const variants = p.tileMap||p.id==='auto' ? await Promise.all(layout.tiles.map(t => styleForRaster(p, t, profile))) : layout.tiles.map(() => ({ revision:baseRevision }));
+        const outputs = layout.tiles.filter((_, i) => variants[i].revision === baseRevision).map(t => ({
           ...t, outPath: path.join(config.rasterDir, 'v2', p.id, revision, String(t.z), String(t.x), `${t.y}.png`),
         }));
         Object.assign(job, { kind: 'vector', layout, outputs,
           renderKey: path.join(config.rasterDir, 'v2', p.id, revision, 'metatile', String(tile.z), `${layout.x}-${layout.y}`),
-          origin: internalOrigin, style: absoluteStyle(renderStyle(style, config.labelScale, p.id === 'qld'), internalOrigin),
+          origin: internalOrigin, style: absoluteStyle(renderStyle(mapterhornExport?mapterhornRasterStyle(style,profile.mapterhornOpacity,p.id==='auto'):style,config.labelScale,p.id==='qld'),internalOrigin),
         });
       }
       interest?.signal?.throwIfAborted();
@@ -448,6 +451,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     headers(res, profile.styles || usesNswContours(profile.id) || usesRelief(profile.id) ? 0 : result.empty ? Math.floor(config.emptyTTL / 1000) : 3600);
     res.set('X-QTopo-Profile', profile.id);
     res.set('X-QTopo-Layers', profile.rasterLayers || 'all');
+    if(profile.mapterhornOpacity!==undefined){
+      res.set('X-QTopo-Hillshade',`mapterhorn; opacity=${profile.mapterhornOpacity}`);
+      if(profile.mapterhornOpacity)res.append('Link',`<${MAPTERHORN_EXPORT_ATTRIBUTION}>; rel="attribution"`);
+    }
     await sendFile(res, result.path, 'image/png');
   }
   async function raster(req, res) {
@@ -471,6 +478,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         const layers = rasterLayers(req.query.layers);
         if (p?.type === 'raster' && layers !== 'all') throw httpError('This provider supplies labels baked into its images', 400);
         let profile = { ...await profileFor(req), rasterLayers: layers };
+        if(req.mapterhornOpacity!==undefined){
+          if(p?.type==='raster'||!mapterhornExportProfile(profile))throw httpError('Mapterhorn export is not available for this basemap',400);
+          profile={...profile,noHillshade:true,mapterhornOpacity:req.mapterhornOpacity};
+        }
         lifetime.signal.throwIfAborted();
         if (actions.cacheBusy) throw httpError('Rendered tiles are being cleared; please retry shortly.', 503);
         const tile = coordinates(req, p || providers.qld);
@@ -494,7 +505,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         }
         activeRasterRequests++;
         const focus = requestFocus.observe(req.ip, tile), interest = { ...focus.forTile(tile), signal: lifetime.signal };
-        const finish = prefetch.begin(`${profile.noHillshade?'default-no-hillshade':profile.id}@${profile.prefetchToken||profile.token}:${p?.id || 'auto'}:${layers}`, tile, focus);
+        const finish = req.mapterhornOpacity!==undefined?()=>{}:prefetch.begin(`${profile.noHillshade?'default-no-hillshade':profile.id}@${profile.prefetchToken||profile.token}:${p?.id || 'auto'}:${layers}`, tile, focus);
         let success = false;
         try {
           const result = await (p ? rasterFile(p, tile, PRIORITY.REQUEST, 0, interest, profile) : automaticRasterFile(tile, PRIORITY.REQUEST, 0, interest, profile));
@@ -547,6 +558,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         const id = p.id === 'mobile-3x' ? 'mobile' : p.id==='readable'?'default':p.id;
         return { id, name: id === 'mobile' ? 'Mobile' : id==='default'?'Default':p.name, aliases: p.id === 'mobile-3x' ? ['mobile-3x'] : id==='default'?['readable','classic','default-no-hillshade']:[],
           hidden: hidden.has(id), factor: p.factor, refined: p.refined, raster: `${origin(req)}/${id}/{z}/{x}/{y}.png`,
+          ...(mapterhornExportProfile(p)?{
+            rasterMapterhornHillshade:`${origin(req)}/export/mapterhorn/v1/{opacity}/${id}/{z}/{x}/{y}.png`,
+            rasterMapterhornHillshadeProvider:`${origin(req)}/export/mapterhorn/v1/{opacity}/${id}/{provider}/{z}/{x}/{y}.png`,
+          }:{}),
           ...(id==='default'?{
             rasterComputeHillshade:`${origin(req)}/ready/default-computed-hillshade/{z}/{x}/{y}.png`,
             rasterComputeHillshadeProvider:`${origin(req)}/ready/default-computed-hillshade/{provider}/{z}/{x}/{y}.png`,
@@ -897,6 +912,12 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   }));
   app.get('/vector/:provider/:z/:x/:y.pbf', vector);
   app.get('/vector/:z/:x/:y.pbf', vector);
+  function exportMapterhorn(req,res){
+    if(Object.keys(req.query).length)throw httpError('Unexpected parameters on Mapterhorn export',400);
+    req.mapterhornOpacity=mapterhornOpacity(req.params.opacity);
+    return req.params.provider?raster(req,res):automaticRaster(req,res);
+  }
+  app.get(['/export/mapterhorn/v1/:opacity/:profile/:provider/:z/:x/:y.png','/export/mapterhorn/v1/:opacity/:profile/:z/:x/:y.png'],exportMapterhorn);
   app.get('/raster/:profile/:provider/:z/:x/:y.png', raster);
   for(const profile of reliefProfiles) {
     app.get(`/ready/${profile}/:provider/:z/:x/:y.png`, (req,res)=>{

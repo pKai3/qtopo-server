@@ -1,7 +1,7 @@
 import {reliefTileURL,refreshReliefTiles} from './relief-refresh.mjs';
 import {heatmapURL,overlaySettings,satelliteTileURLs,LIGHT_HILLSHADE_TILE} from './heatmap-options.mjs';
 import {isRasterLabelLayer} from './raster-preview.mjs';
-import {MAPTERHORN_DEM} from './map-terrain.mjs';
+import {MAPTERHORN_DEM,mapterhornHillshadePaint} from './map-terrain.mjs';
 import {createSatelliteAcquisition} from './satellite-acquisition.mjs';
 import vectorHillshade from './vector-hillshade.json' with {type:'json'};
 const HILLSHADE_LAYERS=new Set(['qtopo-relief','world-hillshade','global-vector-hillshade','mapterhorn-hillshade']);
@@ -168,18 +168,13 @@ export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={
       const terrainShade='mapterhorn-hillshade';
       if(settings.hillshade!=='mapterhorn')remove(terrainShade);
       else {
+        const paint=mapterhornHillshadePaint(settings.hillshadeOpacity);
         if(!map.getSource(terrainShade)) {
           // Keep the hillshade's cached shaded tiles separate from 3D terrain.
           // Above the DEM maxzoom MapLibre scales those tiles, adding no detail.
           map.addSource(terrainShade,structuredClone(MAPTERHORN_DEM));
-          map.addLayer({id:terrainShade,type:'hillshade',source:terrainShade,
-            paint:{'hillshade-illumination-anchor':'map','hillshade-exaggeration':0.5}},before);
-        }
-        // Match the Raster control: Mapterhorn's former 40% is now 70%.
-        const alpha=Number((settings.hillshadeOpacity*(0.4/0.7)).toFixed(6));
-        map.setPaintProperty(terrainShade,'hillshade-shadow-color',`rgba(0,0,0,${alpha})`);
-        map.setPaintProperty(terrainShade,'hillshade-highlight-color',`rgba(255,255,255,${alpha})`);
-        map.setPaintProperty(terrainShade,'hillshade-accent-color',`rgba(0,0,0,${alpha})`);
+          map.addLayer({id:terrainShade,type:'hillshade',source:terrainShade,paint},before);
+        }else for(const [key,value]of Object.entries(paint))map.setPaintProperty(terrainShade,key,value);
       }
       updateSatellite();
       // A style change or satellite restore can insert labels after shading
