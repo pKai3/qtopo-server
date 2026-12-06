@@ -105,12 +105,21 @@ test('admin publishes a complete independent public study, without the source id
   assert.equal((await api('/routing/api/studies/delete',owner,{caseId:copy},'http://127.0.0.1:'+server.address().port)).status,403);
   assert.equal((await api(admin+'demo-storage',owner).then(r=>r.json())).items.find(s=>s.id===copy).publishedCopy,true);
   assert.deepEqual((await api(admin+'studies/member/'+saved.id,owner).then(r=>r.json())).item,prior);
-  // A real account save makes its own independent private copy.
-  const saveResponse=await api('/account/studies/save',visitor,{caseId:copy,name:'Personal copy',snapshot:output});
+  // Guests cannot persist an edit. A member's edited save can only create
+  // a new private study; it never replaces the public starting point.
+  const edited=structuredClone(output);
+  edited.routing.weights.ascent=37;
+  assert.equal((await api('/account/studies/save',null,{caseId:copy,name:'Anonymous edit',snapshot:edited})).status,401);
+  assert.equal((await api('/routing/api/studies/delete',visitor,{caseId:legacy},'http://127.0.0.1:'+server.address().port)).status,403);
+  assert.equal((await api('/routing/api/studies/delete',visitor,{caseId:copy},'http://127.0.0.1:'+server.address().port)).status,403);
+  const saveResponse=await api('/account/studies/save',visitor,{caseId:copy,name:'Personal copy',snapshot:edited});
   const saveResult=await saveResponse.json();
   assert.equal(saveResponse.status,200,JSON.stringify(saveResult));
   const privateCopy=saveResult.item.caseId;
   assert.notEqual(privateCopy,copy);
+  const privateData=await api('/account/studies/'+saveResult.item.id,visitor).then(r=>r.json());
+  assert.equal(privateData.item.snapshot.routing.weights.ascent,37);
+  assert.deepEqual(await api(data+'/demo-study.json').then(r=>r.json()),output);
   assert.equal((await api('/routing/data/'+privateCopy+'/elevation.f32')).status,404);
   assert.equal((await api('/routing/data/'+privateCopy+'/elevation.f32',visitor)).status,200);
   assert.equal((await api('/routing/data/'+privateCopy+'/demo-study.json',visitor)).status,404);
