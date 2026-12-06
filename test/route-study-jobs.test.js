@@ -802,11 +802,14 @@ test('a whole saved study is a durable, private, independently editable copy of 
   const app=express(),server=await new Promise(resolve=>{const l=app.listen(0,'127.0.0.1',()=>resolve(l));});
   const origin='http://127.0.0.1:'+server.address().port;
   const api=createAccountHttp({dataDir:accountDir,publicUrl:origin},{studies:()=>review});
-  const opts={dataDir:base,studiesDir,vendorDir,minFreeBytes:0,statfs:ampleDisk,embedded:true,studyIdentity:api.studyIdentity};
+  const opts={dataDir:base,studiesDir,vendorDir,minFreeBytes:0,statfs:ampleDisk,embedded:true,studyIdentity:req=>{
+    const identity=api.studyIdentity(req);
+    return req.headers['x-fixture-admin']==='yes'?{...identity,admin:true}:identity;
+  }};
   let review=createReviewHandler(opts);
   app.use('/api/account',api.router);app.use('/routing',(req,res)=>review.handle(req,res));
   t.after(async()=>{review.close();api.close();server.closeAllConnections();await new Promise(r=>server.close(r));});
-  const get=(url,user)=>fetch(origin+url,{headers:user?{Cookie:'qtopo_local_session='+user.token}:{}});
+  const get=(url,user,admin=false)=>fetch(origin+url,{headers:user?{Cookie:'qtopo_local_session='+user.token,...(admin?{'x-fixture-admin':'yes'}:{})}:{}});
   const post=(url,user,value)=>fetch(origin+url,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'qtopo_local_session='+user.token},body:JSON.stringify(value)});
   const {emptyReview}=await import('../tools/route-review/core.mjs');
   const original=emptyReview({version:2,datasetId,cases:[c]}),entry=original.cases.demo;
@@ -828,6 +831,11 @@ test('a whole saved study is a durable, private, independently editable copy of 
   const manifest=async user=>(await(await get('/routing/data/manifest.json',user)).json()).cases.map(x=>x.id);
   assert.deepEqual(await manifest(),['demo']);assert.deepEqual(await manifest(bob),['demo']);
   assert.deepEqual(await manifest(alice),['demo',item.caseId]);
+  const picker=async(user,admin)=>(await(await get('/routing/data/manifest.json',user,admin)).json()).studyPicker;
+  assert.deepEqual(await picker(),{demoCaseIds:['demo'],ownCaseIds:[],releasedStudies:[]});
+  assert.deepEqual(await picker(bob),await picker());
+  assert.deepEqual(await picker(bob,true),await picker(),'administrator-readable studies do not appear under My studies or Demo routes');
+  assert.deepEqual(await picker(alice),{demoCaseIds:['demo'],ownCaseIds:[item.caseId],releasedStudies:[]});
   const asset='/routing/data/'+item.caseId+'/elevation.f32';
   assert.equal((await get(asset,alice)).status,200);assert.equal((await get(asset,bob)).status,404);
   assert.equal((await get('/routing/api/studies/'+item.caseId,bob)).status,404);
@@ -846,6 +854,14 @@ test('a whole saved study is a durable, private, independently editable copy of 
   assert.deepEqual(await manifest(bob),['demo']);
   assert.deepEqual(await manifest(alice),['demo',item.caseId]);
   assert.equal((await(await get(endpoint,alice)).json()).item.snapshot.entry.recordedNotes,'edited from another browser');
+  const release=await post('/api/account/study-storage/release',alice,{caseId:item.caseId,confirm:true});
+  assert.equal(release.status,200);
+  const released=(await(await get('/routing/data/manifest.json',alice)).json());
+  assert.deepEqual(released.cases.map(c=>c.id),['demo']);
+  assert.deepEqual(released.deletedCaseIds,[]);
+  assert.deepEqual(released.unavailableCaseIds,[item.caseId]);
+  assert.deepEqual(released.studyPicker,{demoCaseIds:['demo'],ownCaseIds:[],releasedStudies:[{id:item.caseId,title:c.title}]});
+  assert.deepEqual(await picker(bob,true),await picker(),'released private studies are not grouped for other accounts either');
 });
 
 test('releasing a private study removes cached sources but preserves its original data and study ID across restart',async t=>{

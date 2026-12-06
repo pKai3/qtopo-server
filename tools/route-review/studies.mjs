@@ -13,6 +13,18 @@ export function initialRoutingStudy(cases,{mode,newStudy,integrated,savedCaseId,
   return cases.find(c=>c.id===preferredId)||cases[0]||null;
 }
 
+// Group only cases explicitly classified for this session by the server.
+export function draftRoutingStudyGroups(cases,{demoCaseIds=[],ownCaseIds=[],releasedStudies=[]}={},savedName=()=>undefined) {
+  const demo=new Set(demoCaseIds),own=new Set(ownCaseIds),visible=new Set(cases.map(c=>c.id));
+  return [
+    {label:'Demo routes',studies:cases.filter(c=>demo.has(c.id)).map(c=>({id:c.id,title:c.title}))},
+    {label:'My studies',studies:[
+      ...cases.filter(c=>own.has(c.id)&&!demo.has(c.id)).map(c=>({id:c.id,title:savedName(c.id)||c.title})),
+      ...releasedStudies.filter(c=>!visible.has(c.id)).map(c=>({id:c.id,title:(savedName(c.id)||c.title)+' (prepare terrain)'})),
+    ]},
+  ].filter(group=>group.studies.length);
+}
+
 // The timeout also lets background tabs finish when animation frames are
 // paused. On screen, two frames allow the loading indicator to paint first.
 export function waitForStudyLoadingPaint(frame=globalThis.requestAnimationFrame?.bind(globalThis)) {
@@ -340,6 +352,16 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     clearTimeout(timer);timer=setTimeout(refresh,0);
     return result;
   }
+  async function resume(rebuild) {
+    const revision=++selectionRevision;
+    const job=await rebuild();
+    if(revision!==selectionRevision)return;
+    if(!job?.id)throw new Error('Could not prepare saved terrain.');
+    pending=job.id;
+    await close({job});
+    $('study-jobs').open=true;
+    await refresh();
+  }
   async function open(request=null,id=null,area=null) {
     if(active||!enabled)return;
     selectionRevision++;
@@ -486,7 +508,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
       await close({job:created.job||created});$('study-jobs').open=true;await refresh();
     }catch(error){if(current()){setError(error.message);onPreparation(null);}}finally{busy=false;renderDraft();}
   };
-  return {start:refresh,open,openArea:area=>open(null,null,area),changeBounds,get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
+  return {start:refresh,open,resume,openArea:area=>open(null,null,area),changeBounds,get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,
     prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }

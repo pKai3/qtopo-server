@@ -260,7 +260,22 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         } catch(error) { return fail(error.status||502,'Could not load terrain tile'); }
         finally { scope.close(); }
       }
-      if(url.pathname==='/data/manifest.json')return json(200,{...manifest,cases:manifest.cases.filter(c=>mayRead(c.id)),deletedCaseIds:studies?[...new Set([...studies.deletedCaseIds().filter(mayRead),...(identity?.username?studies.temporarilyHiddenStudies(identity.username):[])])]:[],application:{qtopo:embedded}});
+      if(url.pathname==='/data/manifest.json') {
+        const cases=manifest.cases.filter(c=>mayRead(c.id));
+        const demoCaseIds=[],ownCaseIds=[];
+        for(const c of cases) {
+          const owner=studies?.ownerOf(c.id);
+          if(!owner)demoCaseIds.push(c.id);
+          else if(owner===identity?.username)ownCaseIds.push(c.id);
+        }
+        // Restorable caches aren't permanent deletions. Keep the distinction
+        // so this same Routing page can open the newly prepared revision.
+        const unavailableCaseIds=identity?.username&&studies?studies.temporarilyHiddenStudies(identity.username):[];
+        const releasedStudies=identity?.username&&studies?studies.ownedStudies(identity.username)
+          .filter(job=>job.state==='released').map(({id,title})=>({id,title})):[];
+        return json(200,{...manifest,cases,deletedCaseIds:studies?.deletedCaseIds().filter(mayRead)||[],
+          unavailableCaseIds,application:{qtopo:embedded},...(embedded?{studyPicker:{demoCaseIds,ownCaseIds,releasedStudies}}:{})});
+      }
       const tile = /^\/data\/([a-z0-9-]+)(?:\/revisions\/([a-z0-9-]+))?\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
       if (tile) {
         const db = tileDatabases.get(tile[2]?`${tile[1]}@${tile[2]}`:tile[1]), z=Number(tile[3]), x=Number(tile[4]), y=Number(tile[5]);

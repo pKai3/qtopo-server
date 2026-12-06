@@ -39,7 +39,7 @@ import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, save
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
 import { recordedProfile, routeAttemptProfile, createElevationChart } from './profile.mjs';
 import { alignProfiles, profileWithAnchors } from './profile-alignment.mjs';
-import { createStudyEditor, initialRoutingStudy, parseStudyCoordinate, studyProgress, waitForStudyLoadingPaint } from './studies.mjs';
+import { createStudyEditor, draftRoutingStudyGroups, initialRoutingStudy, parseStudyCoordinate, studyProgress, waitForStudyLoadingPaint } from './studies.mjs';
 import { studyAreaDraft } from './study-draft.mjs';
 import { caseAssetBase, caseDataKey, coverageRequest, coveragePlan, coverageMessage, createCoverageCoordinator } from './coverage.mjs';
 import { snapWaypointToGpx, freeWaypoint, normalizeWaypointModes, waypointIsSnapped, smartWaypointIndex } from './waypoints.mjs';
@@ -244,6 +244,8 @@ function forgetStudy(id) {
 }
 function applyStudyDeletions(manifest) {
   for(const id of manifest.deletedCaseIds||[])if(!deletedStudyIds.has(id)){deletedStudyIds.add(id);forgetStudy(id);}
+  const previousUnavailable=new Set(state.manifest?.unavailableCaseIds||[]);
+  for(const id of manifest.unavailableCaseIds||[])if(!previousUnavailable.has(id)&&!deletedStudyIds.has(id))forgetStudy(id);
   return {...manifest,cases:manifest.cases.filter(c=>!deletedStudyIds.has(c.id)),deletedCaseIds:[...deletedStudyIds]};
 }
 function removeStudyFromBrowser(id) {
@@ -260,13 +262,26 @@ function renderCaseOptions() {
   picker.replaceChildren(...options());
   if(preparing)picker.append(option(`preparing:${preparing.id}`,preparing.title||'New study',true));
   picker.value=preparing?`preparing:${preparing.id}`:current;
-  $('draft-case-select').replaceChildren(...options());
-  $('draft-case-select').value='';$('draft-study-picker').hidden=!cases.length;
+  const draft=$('draft-case-select'),categories=state.manifest?.studyPicker;
+  const groups=categories?draftRoutingStudyGroups(cases,categories,id=>accountStudies.get(id)?.name):null;
+  draft.replaceChildren(...(groups?[option('','Choose an existing study',true),...groups.map(({label,studies})=>{
+    const group=document.createElement('optgroup');
+    group.label=label;group.append(...studies.map(c=>option(c.id,c.title)));return group;
+  })]:options()));
+  draft.value='';$('draft-study-picker').hidden=!(groups?groups.length:cases.length);
   picker.disabled=!cases.length;$('delete-study').disabled=!current||!!preparing;$('edit-study-area').disabled=!current||!!preparing;
 }
 async function switchStudy(id) {
   accountAutosave.flush();
-  if(!visibleCases().some(c=>c.id===id))return;
+  if(!visibleCases().some(c=>c.id===id)){
+    const released=state.manifest?.studyPicker?.releasedStudies?.find(c=>c.id===id);
+    if(!released||!accountUser)return;
+    $('draft-case-select').value='';
+    const title=accountStudies.get(id)?.name||released.title;
+    if(!window.confirm(`Prepare terrain for “${title}” and open the study?`))return;
+    await studyEditor.resume(async()=>{const {study}=await accountWrite('study-storage/rebuild',{caseId:id});return study;});
+    return;
+  }
   state.newStudyFromMap=false;
   await studyEditor.close({restore:false});
   $('case-select').value=id;

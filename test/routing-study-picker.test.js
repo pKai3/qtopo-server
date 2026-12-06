@@ -24,6 +24,54 @@ test('the integrated study picker starts blank even with a remembered study, but
   assert.equal(initialRoutingStudy(cases,{mode:'routing'}),a);
 });
 
+test('the new-study picker groups prepared demos and this account’s studies without changing selection',async()=>{
+  const {draftRoutingStudyGroups}=await import('../tools/route-review/studies.mjs');
+  const option=()=>({children:[],replaceChildren(...children){this.children=children;},append(...children){this.children.push(...children);}});
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,option());return controls.get(id);};
+  const cases=[{id:'demo',title:'Jacobsen'},{id:'mine',title:'Original copy title'},{id:'another',title:'Someone else’s study'}];
+  const accountStudies=new Map([['mine',{name:'My custom title'}]]);
+  const state={c:cases[1],manifest:{studyPicker:{demoCaseIds:['demo','no-longer-present'],ownCaseIds:['mine'],
+    releasedStudies:[{id:'released',title:'Saved traverse'}]}}};
+  const {renderCaseOptions}=views(['renderCaseOptions'],{state,$,visibleCases:()=>cases,document:{createElement:option},draftRoutingStudyGroups,accountStudies});
+  renderCaseOptions();
+  const [placeholder,demos,mine]=$('draft-case-select').children;
+  assert.equal(placeholder.textContent,'Choose an existing study');
+  assert.equal(placeholder.disabled,true);
+  assert.equal(demos.label,'Demo routes');
+  assert.deepEqual(demos.children.map(o=>[o.value,o.textContent]),[['demo','Jacobsen']]);
+  assert.equal(mine.label,'My studies');
+  assert.deepEqual(mine.children.map(o=>[o.value,o.textContent]),[['mine','My custom title'],['released','Saved traverse (prepare terrain)']]);
+  assert.equal($('draft-case-select').value,'');
+  assert.equal($('case-select').value,'mine','the open study does not change');
+  assert.equal($('draft-study-picker').hidden,false);
+  state.manifest.studyPicker={demoCaseIds:['demo']};
+  renderCaseOptions();
+  assert.deepEqual($('draft-case-select').children.map(o=>o.label),[undefined,'Demo routes']);
+});
+
+test('a released study is rebuilt only by an affirmative selection and uses the existing preparation flow',async()=>{
+  const ownId='study-released',calls=[],control={}, state={manifest:{studyPicker:{releasedStudies:[{id:ownId,title:'Saved traverse'}]}}};
+  let confirmed=false;
+  const {switchStudy}=views(['switchStudy'],{state,$:()=>control,accountUser:'alice',accountAutosave:{flush(){}},
+    visibleCases:()=>[],accountStudies:new Map(),window:{confirm:()=>confirmed},
+    studyEditor:{async resume(rebuild){calls.push(await rebuild());}},
+    accountWrite:async(path,body)=>{calls.push([path,body]);return {study:{id:ownId,state:'queued'}};}});
+  await switchStudy('study-unlisted');assert.deepEqual(calls,[]);
+  await switchStudy(ownId);assert.deepEqual(calls,[]);assert.equal(control.value,'');
+  confirmed=true;await switchStudy(ownId);
+  assert.deepEqual(calls,[['study-storage/rebuild',{caseId:ownId}],{id:ownId,state:'queued'}]);
+});
+
+test('released terrain never records a permanent deletion and a rebuilt revision can reappear',()=>{
+  const state={manifest:{}},forgotten=[],deletedStudyIds=new Set();
+  const {applyStudyDeletions}=views(['applyStudyDeletions'],{state,deletedStudyIds,forgetStudy:id=>forgotten.push(id)});
+  state.manifest=applyStudyDeletions({cases:[],unavailableCaseIds:['released']});
+  assert.deepEqual(forgotten,['released']);assert.equal(deletedStudyIds.has('released'),false);
+  assert.deepEqual(applyStudyDeletions({cases:[{id:'released'}]}).cases,[{id:'released'}]);
+  applyStudyDeletions({cases:[],deletedCaseIds:['deleted']});
+  assert.deepEqual(applyStudyDeletions({cases:[{id:'deleted'}]}).cases,[]);
+});
+
 test('refreshing the integrated library does not start a study or fit its bounds',async()=>{
   const state={applicationMode:'routing',manifest:{application:{qtopo:true}},c:null};
   const calls=[],cases=[{id:'a'}];
