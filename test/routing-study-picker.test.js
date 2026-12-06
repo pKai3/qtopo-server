@@ -31,16 +31,20 @@ test('the new-study picker groups prepared demos and this account’s studies wi
   const cases=[{id:'demo',title:'Jacobsen'},{id:'mine',title:'Original copy title'},{id:'another',title:'Someone else’s study'}];
   const accountStudies=new Map([['mine',{name:'My custom title'}]]);
   const state={c:cases[1],manifest:{studyPicker:{demoCaseIds:['demo','no-longer-present'],ownCaseIds:['mine'],
-    releasedStudies:[{id:'released',title:'Saved traverse'}]}}};
+    releasedStudies:[{id:'released',title:'Saved traverse'}],
+    projectGroups:[{name:'Default',caseIds:['mine','another']},{name:'Glaciers',caseIds:['released']}]}}};
   const {renderCaseOptions}=views(['renderCaseOptions'],{state,$,visibleCases:()=>cases,document:{createElement:option},draftRoutingStudyGroups,accountStudies,foreignStudyCaseId:null});
   renderCaseOptions();
-  const [placeholder,demos,mine]=$('draft-case-select').children;
+  const [placeholder,demos,mine,glaciers]=$('draft-case-select').children;
   assert.equal(placeholder.textContent,'Choose an existing study');
   assert.equal(placeholder.disabled,true);
   assert.equal(demos.label,'Demo routes');
   assert.deepEqual(demos.children.map(o=>[o.value,o.textContent]),[['demo','Jacobsen']]);
-  assert.equal(mine.label,'My studies');
-  assert.deepEqual(mine.children.map(o=>[o.value,o.textContent]),[['mine','My custom title'],['released','Saved traverse (prepare terrain)']]);
+  assert.equal(mine.label,'Project: Default');
+  assert.equal(glaciers.label,'Project: Glaciers');
+  assert.deepEqual(mine.children.map(o=>[o.value,o.textContent]),[['mine','My custom title']]);
+  assert.deepEqual(glaciers.children.map(o=>[o.value,o.textContent]),[['released','Saved traverse (prepare terrain)']]);
+  assert.deepEqual($('case-select').children.map(o=>o.label),[undefined,'Demo routes','Project: Default']);
   assert.equal($('draft-case-select').value,'');
   assert.equal($('case-select').value,'mine','the open study does not change');
   assert.equal($('draft-study-picker').hidden,false);

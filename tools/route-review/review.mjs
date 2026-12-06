@@ -311,16 +311,25 @@ function renderCaseOptions() {
   const current=!state.newStudyFromMap&&cases.some(c=>c.id===state.c?.id)?state.c.id:'';
   const option=(value,label,disabled=false)=>Object.assign(document.createElement('option'),{value,textContent:label,disabled});
   const options=()=>[option('','Choose an existing study',true),...cases.map(c=>option(c.id,c.title))];
-  const picker=$('case-select');
-  picker.replaceChildren(...options());
-  if(preparing)picker.append(option(`preparing:${preparing.id}`,preparing.title||'New study',true));
-  picker.value=preparing?`preparing:${preparing.id}`:current;
-  const draft=$('draft-case-select'),categories=state.manifest?.studyPicker;
+  const categories=state.manifest?.studyPicker;
   const groups=categories?draftRoutingStudyGroups(cases,categories,id=>accountStudies.get(id)?.name):null;
-  draft.replaceChildren(...(groups?[option('','Choose an existing study',true),...groups.map(({label,studies})=>{
+  const groupedOptions=groups=>[option('','Choose an existing study',true),...groups.map(({label,studies})=>{
     const group=document.createElement('optgroup');
     group.label=label;group.append(...studies.map(c=>option(c.id,c.title)));return group;
-  })]:options()));
+  })];
+  const picker=$('case-select');
+  if(groups){
+    const readyIds=new Set(cases.map(c=>c.id));
+    const readyGroups=groups.map(group=>({...group,studies:group.studies.filter(study=>readyIds.has(study.id))}))
+      .filter(group=>group.studies.length);
+    const readyOptions=groupedOptions(readyGroups);
+    if(current&&!readyGroups.some(group=>group.studies.some(study=>study.id===current)))readyOptions.push(option(current,state.c.title));
+    picker.replaceChildren(...readyOptions);
+  }else picker.replaceChildren(...options());
+  if(preparing)picker.append(option(`preparing:${preparing.id}`,preparing.title||'New study',true));
+  picker.value=preparing?`preparing:${preparing.id}`:current;
+  const draft=$('draft-case-select');
+  draft.replaceChildren(...(groups?groupedOptions(groups):options()));
   draft.value='';$('draft-study-picker').hidden=!(groups?groups.length:cases.length);
   picker.disabled=!cases.length;$('delete-study').disabled=!current||!!preparing||current===foreignStudyCaseId||!!state.c?.publicDemo;$('edit-study-area').disabled=!current||!!preparing||current===foreignStudyCaseId||!!state.c?.publicDemo;
 }
@@ -2534,6 +2543,7 @@ async function start() {
   comparisonImporter=attachComparisonImport({map,getStudy:()=>state.ready&&state.applicationMode==='routing'?{
     id:state.c.id,title:state.c.title,bounds:state.c.bounds,sourceName:state.c.source?.title,marginMetres:1,
   }:null,prepareBounds:prepareComparisonBounds,addImported:addImportedComparison,onNotice:notice});
+  window.addEventListener('qtopo-project-changed',()=>{if(accountUser)void refreshManifest().catch(()=>{});});
   savedPlaces=attachSavedPlaces({map,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,
     clearGuestStudies:()=>clearGuestRouting(),expireGuestStudies:()=>clearGuestRouting(true),
     Popup:maplibregl.Popup,onNotice:notice,parseCoordinate:parseStudyCoordinate,saveStudyNow:()=>{

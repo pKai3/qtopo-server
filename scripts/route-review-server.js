@@ -20,7 +20,7 @@ function hashFile(file) {
 }
 
 function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_modules/maplibre-gl/dist'), fontDir = path.join(ROOT, 'assets/fonts'),
-  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, studyIdentity=()=>null, requireStudyAccount=false, onStudyDeleted = () => {}, onStudyReleased = () => {}, onStorageChanged = () => {}, setStudySources=()=>true }) {
+  studiesDir, studyCacheDir, workerScript, fetcherDir, maxRetainedBytes, minFreeBytes, studyRunner, studyStatfs, embedded = false, initializeEmpty = false, hashAsset = hashFile, terrainFetch = fetch, studyIdentity=()=>null, studyFolders=()=>null, requireStudyAccount=false, onStudyDeleted = () => {}, onStudyReleased = () => {}, onStorageChanged = () => {}, setStudySources=()=>true }) {
   if(initializeEmpty) {
     fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
     const target=path.join(dataDir,'manifest.json');
@@ -277,8 +277,18 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         const unavailableCaseIds=identity?.username&&studies?studies.temporarilyHiddenStudies(identity.username):[];
         const releasedStudies=identity?.username&&studies?studies.ownedStudies(identity.username)
           .filter(job=>job.state==='released').map(({id,title})=>({id,title})):[];
+        const privateIds=[...ownCaseIds,...releasedStudies.map(c=>c.id)];
+        const projects=embedded&&identity?.username&&privateIds.length?studyFolders(identity.username):null;
+        let projectGroups;
+        if(projects){
+          const membership=new Map(projects.studies.map(({caseId,projectId})=>[caseId,projectId]));
+          const folders=new Map(projects.folders.map(({id,name})=>[id,{name,caseIds:[]}]));
+          for(const id of privateIds)(folders.get(membership.get(id))||folders.get(projects.defaultId))?.caseIds.push(id);
+          projectGroups=[folders.get(projects.defaultId),...[...folders].filter(([id])=>id!==projects.defaultId).map(([,group])=>group)]
+            .filter(group=>group?.caseIds.length);
+        }
         return json(200,{...manifest,cases,deletedCaseIds:studies?.deletedCaseIds().filter(mayRead)||[],
-          unavailableCaseIds,application:{qtopo:embedded},...(embedded?{studyPicker:{demoCaseIds,ownCaseIds,releasedStudies}}:{})});
+          unavailableCaseIds,application:{qtopo:embedded},...(embedded?{studyPicker:{demoCaseIds,ownCaseIds,releasedStudies,...(projectGroups?.length?{projectGroups}:{})}}:{})});
       }
       const tile = /^\/data\/([a-z0-9-]+)(?:\/revisions\/([a-z0-9-]+))?\/contours\/(\d+)\/(\d+)\/(\d+)\.pbf$/.exec(url.pathname);
       if (tile) {

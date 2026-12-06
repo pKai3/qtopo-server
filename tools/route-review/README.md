@@ -81,6 +81,8 @@ The collapsible key distinguishes general vegetation, rainforest, forest plantat
 
 ## Create a study in the viewer
 
+**Existing study** lists public demo routes separately from your saved studies, which are grouped by project folder. Studies whose terrain was released stay in their project and can be prepared again from the picker.
+
 **Routing settings → Saved routing profiles** remembers complete sets of weights, slope limits, mapped-trail and Strava preferences, and smoothing. Name a profile for a person, region or method, then **Save new**. **Load** applies it to the current review and recalculates routes; subsequent edits leave the saved profile unchanged until **Update**. Profiles are shared across studies in this browser, and deleting a profile leaves the current settings unchanged. They do not switch automatically by location.
 
 Review exports include the profiles. **Export profiles** produces a smaller file that can be imported through the header's **Import** button in any terrain library or another browser. Importing this file adds profiles without changing the current route; conflicting profiles are retained separately. Profiles are browser preferences, not public server accounts or shared edits.

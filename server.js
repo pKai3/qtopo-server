@@ -149,7 +149,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   }else app.get('/api/account/session',(_req,res)=>res.set('Cache-Control','no-store').json({enabled:false,username:null}));
   const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
     dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,
-    studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,studyIdentity:req=>accountHttp?.studyIdentity(req),
+    studiesDir:config.routeStudiesDir,studyCacheDir:config.routeStudyCacheDir,fetcherDir:config.routeFetcherDir,studyIdentity:req=>accountHttp?.studyIdentity(req),studyFolders:username=>accountHttp?.studyFolders(username),
     requireStudyAccount:!!accountHttp,setStudySources:(id,files,options)=>cachePins?.setStudySources(id,files,options)??true,
     maxRetainedBytes:config.routeStudiesMaxBytes,minFreeBytes:config.routeStudiesMinFreeBytes,embedded:true,
     onStudyDeleted: id => {accountHttp?.removeStudy(id);cachePins?.release(id);storageChanged();},

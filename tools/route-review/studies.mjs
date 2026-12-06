@@ -14,15 +14,22 @@ export function initialRoutingStudy(cases,{mode,newStudy,integrated,savedCaseId,
 }
 
 // Group only cases explicitly classified for this session by the server.
-export function draftRoutingStudyGroups(cases,{demoCaseIds=[],ownCaseIds=[],releasedStudies=[]}={},savedName=()=>undefined) {
+export function draftRoutingStudyGroups(cases,{demoCaseIds=[],ownCaseIds=[],releasedStudies=[],projectGroups=[]}={},savedName=()=>undefined) {
   const demo=new Set(demoCaseIds),own=new Set(ownCaseIds),visible=new Set(cases.map(c=>c.id));
-  return [
-    {label:'Demo routes',studies:cases.filter(c=>demo.has(c.id)).map(c=>({id:c.id,title:c.title}))},
-    {label:'My studies',studies:[
-      ...cases.filter(c=>own.has(c.id)&&!demo.has(c.id)).map(c=>({id:c.id,title:savedName(c.id)||c.title})),
-      ...releasedStudies.filter(c=>!visible.has(c.id)).map(c=>({id:c.id,title:(savedName(c.id)||c.title)+' (prepare terrain)'})),
-    ]},
-  ].filter(group=>group.studies.length);
+  const demos=cases.filter(c=>demo.has(c.id)).map(c=>({id:c.id,title:c.title}));
+  const mine=[
+    ...cases.filter(c=>own.has(c.id)&&!demo.has(c.id)).map(c=>({id:c.id,title:savedName(c.id)||c.title})),
+    ...releasedStudies.filter(c=>!visible.has(c.id)).map(c=>({id:c.id,title:(savedName(c.id)||c.title)+' (prepare terrain)'})),
+  ];
+  const remaining=new Map(mine.map(study=>[study.id,study]));
+  const folders=projectGroups.map(({name,caseIds})=>{
+    const studies=caseIds.flatMap(id=>{
+      const study=remaining.get(id);remaining.delete(id);return study?[study]:[];
+    });
+    return {label:'Project: '+name,studies};
+  });
+  return [{label:'Demo routes',studies:demos},...folders,{label:'My studies',studies:[...remaining.values()]}]
+    .filter(group=>group.studies.length);
 }
 
 // The timeout also lets background tabs finish when animation frames are
