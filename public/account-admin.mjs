@@ -15,6 +15,10 @@ const trackEdit=document.querySelector('#admin-library-track');
 const preview=document.querySelector('#admin-track-preview');
 const outline=document.querySelector('#admin-track-outline');
 const previewTitle=document.querySelector('#admin-track-preview-title');
+const purgeButton=document.querySelector('#admin-purge-cache');
+const purgeStatus=document.querySelector('#admin-purge-cache-status');
+let purgePoll;
+
 let original=null, originalTrack=null, studyPoll=null;
 let generation = 0, active = false, busy = false, users = [], invites = [];
 
@@ -72,6 +76,36 @@ function storageSize(bytes){
   const [divisor,unit]=bytes>=GiB?[GiB,'GiB']:bytes>=1024**2?[1024**2,'MiB']:bytes>=1024?[1024,'KiB']:[1,'B'];
   return quotaNumber.format(bytes/divisor)+' '+unit;
 }
+function renderCachePurge(data,valid) {
+  if(!valid())return;
+  clearTimeout(purgePoll);
+  const pending=data.phase==='queued'||data.phase==='running';
+  purgeButton.disabled=pending||data.phase==='unavailable';
+  const report=`${quotaNumber.format(data.removed||0)} files removed (${storageSize(data.bytes||0)})`;
+  purgeStatus.textContent=data.phase==='queued'?'Cache purge queued. Active tiles and study files are protected.'
+    :data.phase==='running'?'Purging browsing tiles… '+report+'.'
+    :data.phase==='done'?report+'.'
+    :data.phase==='error'||data.phase==='stopped'?'Purge did not finish. '+report+'.'
+    :data.phase==='unavailable'?'Browsing cache purge is unavailable.':'';
+  if(pending)purgePoll=setTimeout(()=>void refreshCachePurge(valid),2000);
+}
+async function refreshCachePurge(valid) {
+  try{renderCachePurge(await request('cache/purge'),valid);}
+  catch{
+    if(!valid())return;
+    purgeButton.disabled=true;
+    purgeStatus.textContent='Could not check the cache purge. Use Refresh to try again.';
+  }
+}
+purgeButton.addEventListener('click',()=>run(async valid=>{
+  if(!window.confirm('Purge unused browsing tiles? Demo and saved-study caches, active files and account data will be kept. Map tiles removed from the server may need to download again.'))return;
+  purgeButton.disabled=true;
+  try{renderCachePurge(await request('cache/purge',{confirm:'purge-browsing-cache'}),valid);}
+  catch(error){
+    if(valid())await refreshCachePurge(valid);
+    throw error;
+  }
+}));
 async function refreshDemoStorage(valid){
   const summary=document.querySelector('#admin-demo-storage-summary');
   try{
@@ -134,7 +168,7 @@ async function refresh(valid) {
       }, 'danger']] : [])
     ]
   )), 'No accounts yet.');
-  await refreshDemoStorage(valid);
+  await Promise.all([refreshDemoStorage(valid),refreshCachePurge(valid)]);
 }
 const routePath=(username,id='')=>'library/'+encodeURIComponent(username)+(id?'/'+encodeURIComponent(id):'');
 const locationLabel=p=>p?p[1].toFixed(5)+', '+p[0].toFixed(5):'';
@@ -410,7 +444,7 @@ document.querySelector('#copy-invite').addEventListener('click',async()=>{
 });
 inviteLink.addEventListener('focus',()=>inviteLink.select());
 export function showAccountAdmin(isOwner) {
-  clearTimeout(studyPoll);
+  clearTimeout(studyPoll);clearTimeout(purgePoll);
   generation++;
   active = isOwner;
   busy = false;
@@ -428,6 +462,7 @@ export function showAccountAdmin(isOwner) {
   libraryUser.value='';libraryUser.dataset.confirmed='';
   users = [];
   invites = [];
+  purgeButton.disabled=true;purgeStatus.textContent='';
   document.querySelector('#admin-demo-storage-summary').textContent='';
   document.querySelector('#admin-user-study-summary').textContent='';
   for (const id of lists) list(id).replaceChildren();

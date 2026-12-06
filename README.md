@@ -843,6 +843,8 @@ docker exec qtopo-server-latest node scripts/admin.js clear-cache --confirm
 docker exec qtopo-server-latest node scripts/admin.js status
 ```
 
+Signed-in site administrators can also use **Account → Administration → Purge cache** for the ordinary server browsing tile cache. This action is separate from the terminal command below: it skips pinned and in-use files and does not touch prepared studies, retained sources, styles, accounts or device caches. The page shows progress and the number and size of cache files removed.
+
 These commands use a Unix socket inside the container, in a directory accessible only to the server user and root (0700 directory, 0600 socket). It has no TCP port, proxy route, or browser API. Tests always target the same container. Ctrl+C during a test stops scheduling new requests; accepted requests finish normally. One local test can run at a time. A test continues if the terminal disconnects; `stop-test` stops it and `status` shows progress.
 
 Cache clearing pauses prefetch and new raster requests, drains accepted requests and complete metatiles, then removes rendered PNGs and sidecars only from `RASTER_DIR/v2`. Downloads, styles, user files and symlink targets are preserved. New raster requests receive temporary 503 responses with Retry-After. If workers cannot drain within five minutes, clearing fails without deleting files and normal serving resumes. Stop any local test before clearing. `--confirm` is mandatory. Gaia's saved tiles are unaffected.

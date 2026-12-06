@@ -200,3 +200,56 @@ test('readiness recovers when another program frees space, even with expiry clea
   await s.storage.probe();
   assert.equal(s.storage.stats.blocked, false); assert.equal(s.storage.stats.pressure, false);
 });
+
+test('administrator purge removes only ordinary XYZ files and skips study pins, active leases and private source packages', async t => {
+  const pins=new Set(),resourceDir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-purge-resources-'));
+  t.after(()=>fs.rm(resourceDir,{recursive:true,force:true}));
+  const packageDir=path.join(resourceDir,'v2','mapterhorn','10','1');
+  const recipe='0'.repeat(20),tile=(n,suffix='png')=>`world/${recipe}/10/1/${n}.${suffix}`;
+  const s=await setup(t,{isPinned:file=>pins.has(file),cacheMaxBytes:0,cacheMinFreeBytes:0,resourceDir,routeStudyCacheDir:packageDir},
+    {stores:[{root:path.join(resourceDir,'structured'),scan:()=>assert.fail('the purge must not read or evict a structured source store')}]});
+  const raster=await s.put(tile(2),17),marker=await s.put(tile(2)+'.empty',1);
+  const vector=await s.put(tile(3,'pbf'),31,100,s.config.vectorDir);
+  const shade=await s.put('light-hillshade/source/10/1/8.jpg',11,100,s.config.resourceDir);
+  const demo=await s.put(tile(4),20),privateStudy=await s.put(tile(5,'pbf'),30,100,s.config.vectorDir);
+  pins.add(demo);pins.add(privateStudy);
+  const active=await s.put(tile(6),33),hold=await s.files.hold(active);
+  const hardlinked=await s.put(tile(7),12),retained=path.join(s.root,'mnt-terrain-copy');
+  await fs.link(hardlinked,retained);
+  const original=await s.put('mapterhorn/10/1/2.image',45,100,s.config.resourceDir);
+  const json=await s.put(`world/${recipe}/sprite.json`,22,100,s.config.resourceDir);
+  const appdata=await s.put('accounts/heads.png',14),sqlite=await s.put('private.sqlite',61);
+  const dir=path.dirname(raster),linked=path.join(dir,'9.png');
+  await fs.symlink(retained,linked);
+  const outsideDir=path.join(s.root,'raw-original');
+  await fs.mkdir(outsideDir);
+  const outside=path.join(outsideDir,'8.png');await fs.writeFile(outside,'user original');
+  await fs.symlink(outsideDir,path.join(s.config.rasterDir,'v2','world',recipe,'10','4'));
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(s.storage.startPurge().phase,'queued');
+  assert.throws(()=>s.storage.startPurge(),{status:409});
+  for(let i=0;i<100&&['queued','running'].includes(s.storage.purgeStatus.phase);i++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(s.storage.purgeStatus.phase,'done');
+  assert.deepEqual([s.storage.purgeStatus.removed,s.storage.purgeStatus.bytes,s.storage.purgeStatus.skipped],[4,60,3]);
+  hold();
+  for(const file of [raster,marker,vector,shade])assert.equal(await exists(file),false,file);
+  for(const file of [demo,privateStudy,active,hardlinked,original,json,appdata,sqlite,linked,outside])assert.equal(await exists(file),true,file);
+  assert.equal(await fs.readFile(outside,'utf8'),'user original');
+  assert.equal(await fs.readFile(retained).then(b=>b.length),12);
+});
+
+test('browsing purge stays queued behind maintenance without blocking its active readers',async t=>{
+  let ready;
+  const wait=new Promise(resolve=>{ready=resolve;});
+  const s=await setup(t,{cacheMaxBytes:100},{statfs:async()=>{await wait;return {bavail:10000,bsize:1};}});
+  const tile=await s.put('qld/1234567890abcdef/9/3/4.png',40);
+  await new Promise(resolve=>setTimeout(resolve,10));
+  const maintenance=s.storage.check();
+  const started=s.storage.startPurge();
+  assert.equal(started.phase,'queued');
+  await Promise.resolve();assert.equal(await exists(tile),true);
+  ready();await maintenance;
+  for(let i=0;i<100&&['queued','running'].includes(s.storage.purgeStatus.phase);i++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(s.storage.purgeStatus.phase,'done');
+  assert.equal(await exists(tile),false);
+});

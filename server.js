@@ -132,7 +132,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const requestFocus = createRequestFocus({ distance: config.requestPanThreshold, reprioritize: config.requestReprioritize });
   const nativeZoom = dependencies.nativeZoom || createTileIndex(config, cache, files);
   const app = express();
-  const accountHttp=config.accountsEnabled?createAccountHttp(config,{mailer:dependencies.accountMailer??createAccountMailer(process.env,{publicUrl:config.publicUrl}),logger:L,studies:()=>routeReview,cachePins:()=>cachePins}):null;
+  const accountHttp=config.accountsEnabled?createAccountHttp(config,{mailer:dependencies.accountMailer??createAccountMailer(process.env,{publicUrl:config.publicUrl}),logger:L,studies:()=>routeReview,cachePins:()=>cachePins,browsingCache:()=>storage}):null;
   if(accountHttp){
     app.use('/api/account',accountHttp.router);
     app.get('/account',(_req,res)=>res.set({
@@ -1053,7 +1053,7 @@ async function main() {
     L.sys(`Listening on port ${server.address().port}; /raster/{z}/{x}/{y}.png serves QLD + NSW vectors automatically (${config.tilePx}px)`);
     L.sys(`Render concurrency ${config.renderConcurrency}; prefetch ${config.prefetchRadius ? `up to ${config.prefetchConcurrency} tiles, radius ${config.prefetchRadius}, zoom ${config.prefetchZoom ? '±1' : 'off'}` : 'off'}`);
     L.sys(`Vector renders ${config.metatileSize}×${config.metatileSize} tiles with ${config.renderBufferPx}px logical padding; each output remains ${config.tilePx}px`);
-    L.sys('Status is public and read-only. Tests and cache clearing require the container CLI; application logs retain their network restrictions.');
+    L.sys('Status is public and read-only. Tests and rendered-cache clearing use the container CLI; browsing tile purge requires a site administrator.');
   });
   let stopping = false;
   const stop = () => {

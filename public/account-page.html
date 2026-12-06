@@ -59,6 +59,11 @@
 <h3>Earlier signup requests</h3><ul id="admin-requests" class="account-list"></ul>
 <h3>Outstanding manual invitations</h3><ul id="admin-invites" class="account-list"></ul>
 <h3>Accounts</h3><ul id="admin-users" class="account-list"></ul>
+<section aria-labelledby="browse-cache-title">
+<div class="study-storage-heading"><h3 id="browse-cache-title">Browsing cache</h3><button id="admin-purge-cache" class="danger" type="button" aria-describedby="browse-cache-scope" disabled>Purge cache</button></div>
+<p id="browse-cache-scope">Removes unused map tiles cached on this server. In-use files, demo and saved-study caches, and account data are kept. Maps may load more slowly as tiles are downloaded again.</p>
+<p id="admin-purge-cache-status" role="status"></p>
+</section>
 <section aria-labelledby="demo-storage-title">
 <h3 id="demo-storage-title">Demo route storage</h3>
 <p id="admin-demo-storage-summary"></p>
