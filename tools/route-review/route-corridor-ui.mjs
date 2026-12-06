@@ -22,7 +22,7 @@ export async function readCorridorResponse(response,onProgress) {
         const event=JSON.parse(pending.join(''));pending=[];
         if(event.type==='error')throw new Error(event.error);
         if(event.type==='result')result=event.result;
-        else onProgress(event);
+        else await onProgress(event);
       }
       if(lines.at(-1).length)pending.push(lines.at(-1));
     }
@@ -46,7 +46,7 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
     setGeometry(features);
   }
   function clear(){
-    active?.controller.abort();active?.worker?.terminate();active=null;status.textContent='';draw();
+    active?.controller.abort();active?.tileWait?.reject(new Error('Terrain check cancelled.'));active?.worker?.terminate();active=null;status.textContent='';draw();
     setDownloadGeometry(downloadChunks());
     validate.disabled=width.disabled=source.disabled=false;refine.hidden=true;refine.disabled=false;save.hidden=cancel.hidden=true;controls.hidden=true;
   }
@@ -72,6 +72,29 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
     const job={ctx,controller:new AbortController(),width:Number(width.value)||CORRIDOR_WIDTH,chunks:new Map()};
     active=job;refresh();busy(true);status.textContent='Downloading high-resolution elevation along this route…';
     try{
+      job.worker=new Worker(new URL('./route-corridor-worker.mjs',import.meta.url),{type:'module'});
+      job.worker.onerror=()=>{if(current(job)){
+        const error=new Error('The terrain check worker stopped.');
+        job.tileWait?.reject(error);
+        status.textContent=error.message;busy(false);setDownloadGeometry(downloadChunks());
+      }};
+      job.worker.onmessage=({data:reply})=>{
+        if(!current(job))return;
+        if(reply.type==='tile-ready'){job.tileWait?.resolve();job.tileWait=null;return;}
+        if(reply.type==='error'&&job.tileWait){job.tileWait.reject(new Error(reply.message));job.tileWait=null;return;}
+        busy(false);setDownloadGeometry(downloadChunks());
+        if(reply.type==='error'){status.textContent=reply.message;return;}
+        if(reply.type==='validated'){
+          job.checked=reply.checked;refine.hidden=!(job.checked.metres.flagged>0);
+          status.textContent=checkedText(job.checked);
+        }else if(reply.type==='refined'){
+          job.refined=reply;save.hidden=!reply.points;
+          status.textContent=reply.points?'Refined '+reply.count+' section'+(reply.count===1?'':'s')+'. Original unchanged.'+
+            (reply.skipped?' '+reply.skipped+' couldn’t be improved within the checked corridor.':''):
+            'No better line found within the checked corridor. Original unchanged.';
+        }
+        draw();
+      };
       let data;
       if(ctx.canadian&&source.value==='auto'&&ctx.spacing<=2.01) {
         status.textContent='Checking whether the prepared grid already has 2 m coverage…';
@@ -90,36 +113,41 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
         status.textContent='Downloading high-resolution elevation along this route…';
         const response=await fetch(reviewPath('/api/terrain/corridor'),{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/x-ndjson'},
           body:JSON.stringify({caseId:ctx.caseId,points:ctx.points.map(p=>p.slice(0,2)),widthMetres:job.width}),signal:job.controller.signal});
-        data=await readCorridorResponse(response,event=>{
+        data=await readCorridorResponse(response,async event=>{
           if(!current(job))return;
-          if(event.type==='plan')job.chunks=new Map(event.chunks.map(chunk=>[chunk.id,chunk]));
-          if(event.type==='chunk'&&job.chunks.has(event.id))job.chunks.get(event.id).state=event.state;
-          setDownloadGeometry(downloadChunks([...job.chunks.values()]));
-          const done=[...job.chunks.values()].filter(chunk=>!['queued','downloading'].includes(chunk.state)).length;
-          status.textContent='High-resolution terrain · checked '+done+' / '+job.chunks.size+' tiles';
+          if(event.type==='tile'){
+            job.streamed=true;
+            await new Promise((resolve,reject)=>{
+              job.tileWait={resolve,reject};
+              job.worker.postMessage({type:'tile',tile:event.tile});
+            });
+            return;
+          }
+          if(event.type==='plan'){
+            if(!event.append){job.chunks.clear();job.done=0;}
+            for(const chunk of event.chunks)job.chunks.set(chunk.id,chunk);
+            job.total=event.total||job.chunks.size;
+          }
+          if(event.type==='chunk'&&job.chunks.has(event.id)){
+            const chunk=job.chunks.get(event.id);
+            const complete=s=>!['queued','downloading'].includes(s);
+            job.done+=Number(complete(event.state))-Number(complete(chunk.state));
+            chunk.state=event.state;
+          }
+          if(!job.paintPending){
+            job.paintPending=true;
+            requestAnimationFrame(()=>{
+              job.paintPending=false;
+              if(current(job)&&!job.checked&&!job.failed)setDownloadGeometry(downloadChunks([...job.chunks.values()]));
+            });
+          }
+          status.textContent='High-resolution terrain · checked '+(job.done||0)+' / '+(job.total||0)+' tiles';
         });
       }
       if(!current(job))return;
-      job.worker=new Worker(new URL('./route-corridor-worker.mjs',import.meta.url),{type:'module'});
-      job.worker.onerror=()=>{if(current(job)){status.textContent='The terrain check worker stopped.';busy(false);setDownloadGeometry(downloadChunks());}};
-      job.worker.onmessage=({data:reply})=>{
-        if(!current(job))return;
-        busy(false);setDownloadGeometry(downloadChunks());
-        if(reply.type==='error'){status.textContent=reply.message;return;}
-        if(reply.type==='validated'){
-          job.checked=reply.checked;refine.hidden=!(job.checked.metres.flagged>0);
-          status.textContent=checkedText(job.checked);
-        }else if(reply.type==='refined'){
-          job.refined=reply;save.hidden=!reply.points;
-          status.textContent=reply.points?'Refined '+reply.count+' section'+(reply.count===1?'':'s')+'. Original unchanged.'+
-            (reply.skipped?' '+reply.skipped+' couldn’t be improved within the checked corridor.':''):
-            'No better line found within the checked corridor. Original unchanged.';
-        }
-        draw();
-      };
       status.textContent='Checking the existing line against high-resolution terrain…';
-      job.worker.postMessage({type:'validate',elevation:data,points:ctx.points,settings:ctx.settings,overrides:ctx.overrides});
-    }catch(error){if(current(job)){busy(false);setDownloadGeometry(downloadChunks());status.textContent=error.message;}}
+      job.worker.postMessage({type:'validate',elevation:data,streamed:job.streamed,points:ctx.points,settings:ctx.settings,overrides:ctx.overrides});
+    }catch(error){if(current(job)){job.failed=true;job.worker?.terminate();busy(false);setDownloadGeometry(downloadChunks());status.textContent=error.message;}}
   };
   refine.onclick=()=>{
     const job=active;if(!job?.checked||!current(job))return;

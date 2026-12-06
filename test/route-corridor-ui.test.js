@@ -74,3 +74,20 @@ test('corridor progress arrives before completion across split stream boundaries
   stream.close();
   assert.deepEqual(await result,{tiles:[],missing:[]});
 });
+test('validation worker accumulates and uses independently streamed terrain tiles',async()=>{
+  const {gzipSync}=require('node:zlib');
+  const width=12,height=12,values=new Float32Array(width*height).fill(30);
+  const tile={grid:{width,height,transform:[-6,1,0,6,0,-1],nodata:-32768,encoding:'float32-le'},compression:'gzip',
+    data:gzipSync(Buffer.from(values.buffer)).toString('base64'),source:{id:'qld',spacingMetres:1}};
+  const replies=[];
+  global.self={postMessage:x=>replies.push(x)};
+  try {
+    await import('../tools/route-review/route-corridor-worker.mjs?stream-test');
+    await self.onmessage({data:{type:'tile',tile}});
+    assert.equal(replies[0].type,'tile-ready');
+    await self.onmessage({data:{type:'validate',streamed:true,elevation:{tiles:[]},points:[[0,0],[lon(2),0]],settings:{maxSlopeDegrees:40,maxRouteSlopeDegrees:30},overrides:[]}});
+    assert.equal(replies[1].type,'validated');
+    assert.ok(replies[1].checked.metres.checked>1.9);
+    assert.equal(replies[1].checked.metres.missing,0);
+  }finally{delete global.self;}
+});

@@ -31,13 +31,23 @@ class CorridorTest(unittest.TestCase):
         blocks = module.corridor_blocks(points, 20)
         self.assertTrue(any(x == -1 for x, _ in blocks))
 
-    def test_large_corridor_fails_instead_of_silently_dropping_blocks(self):
-        with self.assertRaises(module.CorridorLimit):
-            module.corridor_blocks([[153,-27.5], [153.4,-27.5]], 100)
+    def test_long_corridor_streams_more_than_64_blocks_without_filling_the_bbox(self):
+        request={'provider':'qld','widthMetres':100,'points':[[153,-27.5],[153.4,-27.5]]}
+        blocks=module.corridor_blocks(request['points'],request['widthMetres'])
+        self.assertGreater(len(blocks),64)
+        events=[]; tiles=[]
+        with patch.object(module, 'pool_for_environment', return_value=None), \
+             patch.object(module.dem_arcgis, 'list_qld_surveys', return_value=[]), \
+             patch.object(module, 'qld_sample', return_value=(object(),None)), \
+             patch.object(module, 'encode_tile', side_effect=lambda bounds,*rest:{'bounds':bounds}):
+            result=module.run(request,events.append,tiles.append)
+        self.assertEqual(len(tiles),len(blocks))
+        self.assertEqual(sum(len(e['chunks']) for e in events if e['type']=='plan'),len(blocks))
+        self.assertEqual(result['tiles'],[])
+        self.assertEqual(result['missing'],[])
 
     def test_qld_no_survey_is_explicit(self):
-        with patch.object(module, 'prepare_tools', return_value=SimpleNamespace(footprint_covers=lambda *a: False)), \
-             patch.object(module, 'pool_for_environment', return_value=None), \
+        with patch.object(module, 'pool_for_environment', return_value=None), \
              patch.object(module.dem_arcgis, 'list_qld_surveys', return_value=[]):
             result = module.run({'provider':'qld','widthMetres':20,'points':[[153,-27.5],[153.001,-27.5]]})
         self.assertFalse(result['tiles'])

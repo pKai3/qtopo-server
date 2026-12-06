@@ -16,7 +16,8 @@ test('fine corridor chooses the provider without trusting an input provider URL'
 test('fine corridor cannot leave prepared bounds or create unbounded work', () => {
   assert.throws(()=>validateCorridorRequest({...qld, widthMetres:151},studyBounds), {statusCode:400});
   assert.throws(()=>validateCorridorRequest({...qld, points:[[153,-27.5],[155,-27.5]]},studyBounds), {statusCode:400});
-  assert.throws(()=>validateCorridorRequest({...qld, points:[[153,-27.5],[153.8,-27.5]]},studyBounds), {statusCode:413});
+  assert.equal(validateCorridorRequest({...qld, points:[[153,-27.5],[153.8,-27.5]]},studyBounds).provider,'qld');
+  assert.throws(()=>validateCorridorRequest({...qld,points:[[141,-27.5],[153.8,-27.5]]},[138,-30,155,-25]), {statusCode:413});
   assert.throws(()=>validateCorridorRequest({...qld, points:[qld.points[0],qld.points[0]]},studyBounds), {statusCode:400});
 });
 
@@ -54,7 +55,8 @@ test('review server gates corridor downloads before running its terrain worker',
       if(options.onProgress){
         options.onProgress({type:'plan',chunks:[{id:0,bounds:studyBounds,state:'queued'}]});
         await new Promise(resolve=>{finishStream=resolve;});
-        options.onProgress({type:'chunk',id:0,state:'unavailable'});
+        options.onProgress({type:'chunk',id:0,state:'ready'});
+        await options.onTile({type:'tile',tile:{bounds:studyBounds}});
       }
       return {tiles:[],missing:[{reason:'no-coverage'}]};
     }});
@@ -83,6 +85,6 @@ test('review server gates corridor downloads before running its terrain worker',
   finishStream();
   let rest='';
   for(;;){const next=await reader.read();if(next.done)break;rest+=next.value;}
-  assert.deepEqual(rest.trim().split('\n').map(line=>JSON.parse(line).type),['chunk','result']);
+  assert.deepEqual(rest.trim().split('\n').map(line=>JSON.parse(line).type),['chunk','tile','result']);
 
 });

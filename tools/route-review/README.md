@@ -564,7 +564,10 @@ the prepared grid when the published 2 m footprint covers the corridor and the
 actual grid is fine enough, otherwise it checks direct NRCan HRDEM. Use **Direct
 Canadian LiDAR** to request the original survey explicitly. Footprints describe
 likely coverage, not pixel provenance. The corridor width is
-per side; widening it requires a new check. A check leaves the route intact.
+per side; widening it requires a new check. Validate uses the study downloader’s
+configured concurrency (32 by default) and 4 GiB download budget. It streams
+only the intersecting terrain blocks into a sparse browser index, with no
+separate corridor block limit. A check leaves the route intact.
 Red means a sampled slope exceeds the selected terrain limits; amber means
 unavailable elevation. Straight-line overrides are not checked. The check is
 about elevations and slopes, not approval, access, or on-the-ground safety.

@@ -1,10 +1,14 @@
-import {corridorTerrain,checkCorridor,refinementWindows,refinementGrid} from './route-corridor.mjs';
+import {createCorridorTerrain,corridorTerrain,checkCorridor,refinementWindows,refinementGrid} from './route-corridor.mjs';
 import {createTerrainRouter} from './routing.mjs';
 let terrain,checked;
 self.onmessage=async ({data})=>{
   try {
-    if(data.type==='validate'){
-      terrain=await corridorTerrain(data.elevation);
+    if(data.type==='tile'){
+      terrain??=createCorridorTerrain();
+      await terrain.add(data.tile);
+      self.postMessage({type:'tile-ready'});
+    }else if(data.type==='validate'){
+      if(!data.streamed||!terrain)terrain=await corridorTerrain(data.elevation);
       checked=checkCorridor(data.points,terrain,data.settings,data.overrides);
       self.postMessage({type:'validated',checked});
     }else if(data.type==='refine'&&checked){

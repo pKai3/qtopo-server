@@ -4,7 +4,7 @@ const R=6378137,rad=Math.PI/180;
 const xy=([x,y])=>[R*x*rad,R*Math.asinh(Math.tan(y*rad))];
 const ll=(x,y)=>[x/R/rad,Math.atan(Math.sinh(y/R))/rad];
 const mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
-const maxSamples=600000;
+const TILE_BUCKET=512;
 export function corridorBounds(points,widthMetres) {
   const b=[Infinity,Infinity,-Infinity,-Infinity];
   for(const [x,y]of points){b[0]=Math.min(b[0],x);b[1]=Math.min(b[1],y);b[2]=Math.max(b[2],x);b[3]=Math.max(b[3],y);}
@@ -15,23 +15,48 @@ export function mayReuseCanadaTerrain(coverage,spacing) {
   return Number.isFinite(spacing)&&spacing<=2.01&&coverage?.coverageZoom>=10&&coverage.sources?.some(
     source=>source.id==='cahrdem2'&&source.resolutionMetres===2&&source.percent>=99.9999);
 }
+export function createCorridorTerrain() {
+  const buckets=new Map(),wide=[],spacing=new Set(),sources=new Set();
+  const order=(a,b)=>a.spacing-b.spacing||a.key.localeCompare(b.key);
+  const key=(x,y)=>Math.floor(x/TILE_BUCKET)+':'+Math.floor(y/TILE_BUCKET);
+  return {
+    get spacing(){return [...spacing].sort((a,b)=>a-b);},get sources(){return [...sources].sort();},
+    async add(tile){
+      const grid={crs:'EPSG:3857',...tile.grid};
+      let buffer=tile.buffer;
+      if(!buffer){
+        const bytes=Uint8Array.from(atob(tile.data),c=>c.charCodeAt(0));
+        buffer=tile.compression==='gzip'?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer():bytes.buffer;
+      }
+      const [left,dx,,top,,dy]=grid.transform,right=left+grid.width*dx,bottom=top+grid.height*dy;
+      const item={sample:elevationSampler(grid,buffer),spacing:tile.source.spacingMetres,key:[tile.source.id,left,top].join(':')};
+      spacing.add(item.spacing);sources.add(tile.source.id);
+      const xmin=Math.floor(left/TILE_BUCKET),xmax=Math.floor(right/TILE_BUCKET),
+        ymin=Math.floor(bottom/TILE_BUCKET),ymax=Math.floor(top/TILE_BUCKET);
+      if((xmax-xmin+1)*(ymax-ymin+1)>16){wide.push(item);wide.sort(order);return;}
+      for(let y=ymin;y<=ymax;y++)for(let x=xmin;x<=xmax;x++){
+        const k=x+':'+y,items=buckets.get(k)||[];items.push(item);items.sort(order);buckets.set(k,items);
+      }
+    },
+    sample(point){
+      const [x,y]=xy(point),near=buckets.get(key(x,y))||[];
+      for(const tile of wide.length?[...near,...wide].sort(order):near){
+        const z=tile.sample(point);if(z!==null)return z;
+      }
+      return null;
+    },
+  };
+}
 export async function corridorTerrain(response) {
-  const tiles=(await Promise.all((response.tiles||[]).map(async tile=>{
-    if(tile.buffer)return {...tile,sample:elevationSampler(tile.grid,tile.buffer)};
-    const bytes=Uint8Array.from(atob(tile.data),c=>c.charCodeAt(0));
-    const buffer=tile.compression==='gzip'?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer():bytes.buffer;
-    return {...tile,sample:elevationSampler({crs:'EPSG:3857',...tile.grid},buffer)};
-  }))).sort((a,b)=>a.source.spacingMetres-b.source.spacingMetres);
-  return {sample:p=>{
-    for(const tile of tiles){const z=tile.sample(p);if(z!==null)return z;}
-    return null;
-  },spacing:[...new Set(tiles.map(t=>t.source.spacingMetres))],sources:[...new Set(tiles.map(t=>t.source.id))]};
+  const terrain=createCorridorTerrain();
+  for(const tile of response.tiles||[])await terrain.add(tile);
+  return terrain;
 }
 export function checkCorridor(points,terrain,settings,overrides=[]) {
   const sample=terrain.sample,step=Math.min(2,...terrain.spacing),routeLimit=Math.tan((settings.maxRouteSlopeDegrees??90)*rad),
     groundLimit=Math.tan((settings.maxSlopeDegrees??90)*rad);
   const runs=[],metres={checked:0,flagged:0,missing:0,override:0};
-  const byEdge=new Array(points.length-1);let count=0;
+  const byEdge=new Array(points.length-1);
   function record(kind,i,a,b,d){
     metres[kind]+=d;
     if(kind==='checked')return;
@@ -44,7 +69,6 @@ export function checkCorridor(points,terrain,settings,overrides=[]) {
     const a=points[i],b=points[i+1],d=distance(a,b);
     if(d<=1e-7)continue;
     const pieces=Math.ceil(d/step),unit=d/pieces;
-    if((count+=pieces)>maxSamples)throw new Error('The route exceeds the terrain check sample limit.');
     const override=overrides.some(o=>i>=o.startPointIndex&&i<o.endPointIndex);
     let pa=a,za=override?null:sample(a);
     for(let j=1;j<=pieces;j++){

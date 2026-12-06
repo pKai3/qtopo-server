@@ -1827,7 +1827,6 @@ const routeCorridor=createRouteCorridorControls({
   },
   previewTerrain(){
     const buffer=state.data.buffer;
-    if(buffer.byteLength>64*1024**2&&!(typeof SharedArrayBuffer==='function'&&buffer instanceof SharedArrayBuffer))return null;
     return {grid:state.c.grid,buffer,source:{id:'cahrdem2',spacingMetres:2}};
   },
   preferences(settings){
@@ -1972,7 +1971,7 @@ function renderWeightControls() {
   const grid=state.c?.grid?routeGridPlan(state.c.grid,state.review.routing):null;
   const gridSize=values=>{const rounded=values.map(n=>Number(n.toFixed(1)));return `${rounded[0]===rounded[1]?rounded[0]:rounded.join(' × ')} m`;};
   $('search-grid').placeholder=grid?`Auto · ${gridSize(grid.approximateGroundMetres)}`:'Auto';
-  $('search-grid-actual').textContent=grid?`Using ${gridSize(grid.approximateGroundMetres)}${grid.coarsened?' · Auto area limit':''} · DEM minimum: ${gridSize(grid.nativeGroundMetres)}`:'';
+  $('search-grid-actual').textContent=grid?`Using ${gridSize(grid.approximateGroundMetres)}${grid.coarsened?' · Auto area limit':''} · Prepared grid: ${gridSize(grid.nativeGroundMetres)}`:'';
   $('smooth-attempt').checked=state.review.routing.smoothing;
   for(const id of ['smooth-strength','smooth-strength-slider']){$(id).value=state.review.routing.smoothingStrength;$(id).disabled=!state.review.routing.smoothing;}
   renderRoutingEnvironmentStatus();

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { pipeline } = require('node:stream');
 const { createHash, randomBytes } = require('node:crypto');
 const {createStudyJobs,readStudyBody} = require('./route-study-jobs');
-const {createCorridorChecks, MAX_BODY_BYTES: MAX_CORRIDOR_BODY} = require('./route-corridor');
+const {createCorridorChecks} = require('./route-corridor');
 const {sanitizeDemoSnapshot}=require('../lib/demo-study');
 const {maxCells} = require('../tools/route-review/limits.json');
 const {createMapterhornCoverage}=require('../lib/mapterhorn-coverage');
@@ -234,14 +234,21 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         function onProgress(update){
           if(abort.signal.aborted||res.destroyed)return;
           if(!res.headersSent)res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','X-Accel-Buffering':'no','Cache-Control':'no-store, no-transform'});
-          res.write(JSON.stringify(update)+'\n');
+          return res.write(JSON.stringify(update)+'\n');
+        }
+        async function onTile(event){
+          if(onProgress(event)!==false||abort.signal.aborted)return;
+          await new Promise(resolve=>{
+            const done=()=>{res.off('drain',done);res.off('close',done);resolve();};
+            res.once('drain',done);res.once('close',done);
+          });
         }
         try {
-          const body=await readStudyBody(req,{maxBytes:MAX_CORRIDOR_BODY});
+          const body=await readStudyBody(req);
           const target=manifest.cases.find(c=>c.id===body?.caseId&&mayRead(c.id));
           if(!target)return json(404,{error:'Prepared study not found.'});
           const result=await checkCorridor(body,{studyBounds:target.bounds,
-            client:identity?.username||req.socket?.remoteAddress,signal:abort.signal,onProgress:stream?onProgress:undefined});
+            client:identity?.username||req.socket?.remoteAddress,signal:abort.signal,onProgress:stream?onProgress:undefined,onTile:stream?onTile:undefined});
           // A study can be removed while terrain downloads.
           if(abort.signal.aborted||res.destroyed)return;
           if(!manifest.cases.includes(target)||!canReadStudy(target.id,studyIdentity(req)))
