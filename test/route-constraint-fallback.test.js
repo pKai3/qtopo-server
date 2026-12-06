@@ -124,3 +124,18 @@ test('an anchor without a valid local escape stays exact on restricted terrain',
   assert.ok(result.blockedSegments.every(segment=>segment.reasons.includes('ground-slope')));
   assert.deepEqual(result.anchorEscapes,[],'a full fallback is not classified as a bounded local exit');
 });
+
+test('Backroad Status routing prefers dry roads but does not exempt them from mapped water',()=>{
+  const road=(source)=>({type:'Feature',properties:{kind:'road',source},geometry:{type:'LineString',coordinates:[ll(4,32),ll(60,32)]}});
+  const request={start:ll(4,32),end:ll(60,32)},backroad=water(road('backroadstatus'));
+  const dry=run(scene(),{trails:backroad,useTrails:true,includeRoads:false,weights:{trailCost:.1}}).route(request);
+  assert.equal(dry.status,'ok',dry.message);
+  assert.ok(dry.metrics.trailLength>20,'Backroad Status is an independent road source when Include roads is off');
+  const area=water(rect(26,-1,34,66));
+  const wet=run(scene(),{water:area,trails:backroad,useTrails:true,includeRoads:false,weights:{trailCost:.1}});
+  assert.equal(wet.route(request).status,'no-route');
+  const marked=wet.route({...request,allowConstraintFallback:true});
+  assert.equal(marked.constraintFallback,true);
+  assert.ok(marked.blockedSegments.every(s=>s.reasons.includes('water')));
+  assert.equal(run(scene(),{water:area,trails:water(road('mapped')),useTrails:true,includeRoads:true,weights:{trailCost:.1}}).route(request).status,'ok');
+});

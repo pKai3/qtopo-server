@@ -2,6 +2,7 @@ import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources} from
 import {sha256Hex} from './asset-checksum.mjs';
 import {attachOverlayControls,attachHeatmapControls,attachLayerOpacity} from './overlay-controls.mjs';
 import {attachBackroadStatus,BACKROAD_SOURCE} from './backroad-status.mjs';
+import {fetchBackroadRoads} from './backroad-routing.mjs';
 import {copyIcon} from './copy-icon.mjs';
 import {attachSiteTour} from './site-tour.mjs';
 import {heatmapInputKey,heatmapProcessingForSource,overlaysFromParams,overlaysToParams} from './heatmap-options.mjs';
@@ -15,7 +16,7 @@ import {fetchHeatmap,HEATMAP_ZOOM} from './heatmap.mjs';
 import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
 import {createAccountAutosave} from './account-autosave.mjs';
 import {attachSavedPlaces} from './saved-places.mjs';
-import {attachAccountNavigation} from './account-nav.mjs';
+import {activateProjectForOpenedItem,attachAccountNavigation} from './account-nav.mjs';
 import {createGuestProjectsStore,GUEST_TERRAIN_CACHE_BYTES} from './guest-projects.mjs';
 import { reviewPath } from './urls.mjs';
 import {createStudyCacheTracker,studyCacheFetch} from './study-cache.mjs';
@@ -216,7 +217,9 @@ async function setApplicationMode(mode,{newStudy=false}={}) {
     if(state.routingTab)sidebarTabs.select(state.routingTab,{persist:false});
     applyLayers();renderRoutes();
   }
-  syncApplicationControls();if(enteringRouting)routingLayout.openProfile();void applyMapOverlays();
+  syncApplicationControls();
+  if(enteringRouting){routingLayout.openProfile();if(state.ready)updateAttempts();}
+  void applyMapOverlays();
 }
 function adoptMapProfiles(profiles) {
   if(!overlayCatalog)return;
@@ -908,9 +911,9 @@ function profileInputs(settings){
   }else if(preferenceMessage(settings,data)){
     return null;
   }
-  const preferences=routingPreferenceData(data,settings);
+  const preferences=routingPreferenceData({...data,backroadRoads:backroads?.selected()?primary.backroadRoads:null},settings);
   return {...preferences,water:primary.water,glaciers:settings.useGlaciers||settings.useCopernicusWater?primary.glaciers:null,grid:state.c.grid,buffer:primary.buffer,
-    dataKey:JSON.stringify([routingDataIdentity(state.c),settings.useWater!==false?primary.waterKey:null,settings.useGlaciers||settings.useCopernicusWater?primary.glaciersKey:null,preferences.trails?data.trailsKey:null,preferences.streams?data.streamsKey:null,preferences.intermittentWater?data.intermittentWaterKey:null,preferences.heatmap?data.heatmapKey:null,preferences.copernicus?data.copernicusKey:null,settings.useCopernicusVegetation?'shadow-area-v2':null])};
+    dataKey:JSON.stringify([routingDataIdentity(state.c),settings.useWater!==false?primary.waterKey:null,settings.useGlaciers||settings.useCopernicusWater?primary.glaciersKey:null,preferences.trails?data.trailsKey:null,backroads?.selected()&&settings.useTrails!==false?primary.backroadRoadsStatus:null,preferences.streams?data.streamsKey:null,preferences.intermittentWater?data.intermittentWaterKey:null,preferences.heatmap?data.heatmapKey:null,preferences.copernicus?data.copernicusKey:null,settings.useCopernicusVegetation?'shadow-area-v2':null])};
 }
 function sourceData(data,key){
   return key==='water'||key==='glaciers'?state.data:data;
@@ -955,6 +958,48 @@ function loadMappedPolygon(kind,enabled,c,primary,fetchImpl){
     if(state.data===primary&&state.ready){trimDataCache();renderWeightControls();updateAttempts();renderAttempts();}
   });
 }
+function renderBackroadRoutingNote(){
+  const note=$('routing-backroad-note');
+  if(!note)return;
+  const stateText=state.data?.backroadRoadsStatus;
+  const limited=state.ready&&state.c&&state.review&&section()&&attempts.result(section().id)?.assumptions?.trails?.backroadStatusLimited;
+  note.textContent=!backroads?.selected()?'Shared with Map. Used in Trails and Both modes.'
+    :state.review?.routing?.useTrails===false?'Shown on Map. Select Trails or Both to use these roads.'
+    :stateText==='loading'?'Loading Backroad Status roads…'
+    :stateText==='unavailable'?'Backroad Status roads unavailable. Using mapped routes without them.'
+    :stateText==='outside'?'Available for Canadian studies.'
+    :stateText==='empty'?'No usable Backroad Status roads in this study.'
+    :stateText==='ready'?(limited?'Some Backroad Status roads were omitted to keep this study within routing limits.':'Backroad Status roads are included. Water and slope limits still apply.')
+    :'Shared with Map. Used in Trails and Both modes.';
+}
+function loadBackroadStudyRoads(settings,c,primary,fetchImpl){
+  if(!backroads?.selected()||settings.useTrails===false||primary.backroadRoadsStatus)return;
+  const controller=new AbortController();
+  primary.backroadRoadsController=controller;primary.backroadRoadsStatus='loading';
+  routingEvidenceProvider(c,primary,fetchImpl).then(async provider=>{
+    if(provider!=='canada')return {status:'outside'};
+    const collection=await fetchBackroadRoads(c.bounds,{signal:controller.signal,fetchImpl});
+    if(!collection.features.length)return {status:'empty'};
+    const bytes=JSON.stringify(collection).length*2;
+    if(isGuestRouting()&&(primary.cacheBytes||0)+bytes>GUEST_TERRAIN_CACHE_BYTES)return {status:'unavailable'};
+    return {status:'ready',collection,bytes};
+  }).catch(()=>({status:'unavailable'})).then(result=>{
+    if(controller.signal.aborted||primary.backroadRoadsController!==controller)return;
+    primary.backroadRoadsStatus=result.status;primary.backroadRoads=result.collection;
+    primary.cacheBytes=(primary.cacheBytes||0)+(result.bytes||0);
+    if(state.data===primary&&state.ready){trimDataCache();renderBackroadRoutingNote();updateAttempts();renderAttempts();}
+  });
+}
+function backroadSelectionChanged(selected){
+  const data=state.data;
+  if(data&&!selected){
+    data.backroadRoadsController?.abort();
+    data.backroadRoadsController=null;
+    if(data.backroadRoadsStatus==='loading'||data.backroadRoadsStatus==='unavailable')data.backroadRoadsStatus=undefined;
+  }
+  renderBackroadRoutingNote();
+  if(state.ready&&state.applicationMode==='routing'){updateAttempts();renderAttempts();}
+}
 function loadRoutePreferences(settings=state.review.routing,data=state.data) {
   const c=state.c,primary=state.data;
   const fetchImpl=studyCacheFetch(isGuestRouting()?null:c.id),trailRequest=routingTrailRequest(settings);
@@ -963,6 +1008,8 @@ function loadRoutePreferences(settings=state.review.routing,data=state.data) {
       if(state.data===primary&&state.ready&&state.c?.id===c.id)renderWeightControls();
     }).catch(()=>{});
   }
+  if(state.applicationMode==='routing')loadBackroadStudyRoads(settings,c,primary,fetchImpl);
+  if(data===primary)renderBackroadRoutingNote();
   loadMappedPolygon('water',settings.useWater!==false,c,primary,fetchImpl);
   loadMappedPolygon('glaciers',settings.useGlaciers,c,primary,fetchImpl);
   for(const [kind,enabled]of [['trails',routingTrailRequest(settings).enabled],['streams',settings.useStreamCrossings],['intermittentWater',settings.useIntermittentWater],['vegetation',settings.useVegetation],['heatmap',settings.useHeatmap]]) {
@@ -1045,18 +1092,22 @@ function renderRoutingEnvironmentStatus() {
   const p=data?.copernicusStatus==='ready'&&data.copernicus?.provenance;
   box.textContent=p?`Sentinel-2 L2A · ${p.from} to ${p.to} · cloud limit ${p.cloudCover}%. Clear indices cover ${Math.round(p.validFraction*100)}% of this study${p.snowFraction?`; snow/ice ${Math.round(p.snowFraction*100)}%`:''}. Sample spacing about ${Math.round(p.sampleSpacingMeters)} m; classification 20 m. Different parts can use different capture dates. Unknown/cloudy areas receive a bounded uncertainty cost.`:data?.copernicusStatus==='error'?data.copernicusError:`Loading satellite routing inputs · ${data?.copernicusProgress||'starting…'}`;
 }
-function routingOverlayChanged(value) {
+function routingOverlayChanged(value,{heatmapGroup}={}) {
   if(state.applicationMode)rememberMapDisplay();
   try{localStorage.setItem('qtopo-review-overlays',JSON.stringify(value));}catch{}
   const routing=state.review?.routing,heatmapProcessing=heatmapProcessingForSource(value.heatmapSource,value.heatmapView??routing?.heatmapProcessing);
   const heatChanged=routing&&(heatmapInputKey(routing)!==heatmapInputKey(value)||routing.heatmapProcessing!==heatmapProcessing);
-  if(heatChanged){state.review.routing=routingSettings({...routing,heatmapSource:value.heatmapSource,heatmapRevision:value.heatmapRevision,heatmapActivity:value.heatmapActivity,heatmapProcessing});save();}
+  const heatDisabled=routing?.useHeatmap===true&&heatmapGroup==='off';
+  if(heatChanged||heatDisabled){
+    state.review.routing=routingSettings({...routing,heatmapSource:value.heatmapSource,heatmapRevision:value.heatmapRevision,heatmapActivity:value.heatmapActivity,heatmapProcessing,...(heatDisabled?{useHeatmap:false}:{})});
+    save();
+  }
   if(state.review)renderWeightControls();
   void applyMapOverlays();
   const key=JSON.stringify(copernicusInputSettings(value)),changed=environmentSelectionKey!==key;
   environmentSelectionKey=key;
   if(state.review)renderRoutingEnvironmentStatus();
-  if(state.ready&&((changed&&satelliteRoutingEnabled(state.review.routing))||(heatChanged&&state.review.routing.useHeatmap))){updateAttempts();renderAttempts();}
+  if(state.ready&&((changed&&satelliteRoutingEnabled(state.review.routing))||(heatChanged&&state.review.routing.useHeatmap)||heatDisabled)){updateAttempts();renderAttempts();}
 }
 function setRoutingSatelliteSources(sources) {
   overlayCatalog.satelliteSources=sources;overlayControls.setSatelliteSources(sources);
@@ -1477,6 +1528,10 @@ async function selectCase(id,{preserveCamera=false}={}) {
     await setCurrentStudyStyle(c,data,abort.signal);
     if (generation !== state.generation) return;
     state.ready = true;
+    if(accountUser&&id!==foreignStudyCaseId&&(accountStudies.get(id)?.caseId===id||state.manifest.studyPicker?.ownCaseIds.includes(id))){
+      const current=()=>generation===state.generation&&state.c?.id===id&&state.applicationMode==='routing';
+      void activateProjectForOpenedItem({kind:'study',caseId:id},{account:accountUser,current}).catch(error=>{if(current())notice(error.message,true,true);});
+    }
     if(isGuestRouting()&&!guestBaselines.has(id))guestBaselines.set(id,guestStudyVersion());
     trimDataCache();
     notice('');renderCaseDetails(c,data);
@@ -1629,6 +1684,7 @@ function renderAttempts() {
   const s=section(),result=s&&attempts.result(s.id),preparing=preparationStatus();
   if(!studyEditor.previewing)renderStudyPreparation(preparing);
   renderRouteStatus(result,preparing);
+  renderBackroadRoutingNote();
   const waiting=s&&attemptBeingEdited(s.id)?'Release the marker to update route costs.':preferenceMessage()||(preparing?'Waiting for prepared terrain…':'');
   renderRouteComparison(s,result,waiting);
   const lattice=result?.assumptions?.lattice?.approximateGroundMetres;
@@ -2089,8 +2145,8 @@ $('add-waypoint').onclick=()=>{
 };
 $('restore-summits').onclick=()=>{const s=section();if(!s||isEndpointCase(state.c))return;checkpoint();s.ignoredSummits=[];changed();};
 $('retry-attempts').onclick=()=>updateAttempts(true);
-function routingHeatmapChanged(value) {
-  overlayControls.set(value);routingOverlayChanged(overlayControls.value);
+function routingHeatmapChanged(value,intent) {
+  overlayControls.set(value);routingOverlayChanged(overlayControls.value,intent);
 }
 function showRoutingHeatmap(visible=overlayControls.value.heatmap) {
   overlayControls.set({...routingOverlaySettings(overlayControls.value,state.review.routing),heatmap:visible});
@@ -2575,7 +2631,8 @@ async function start() {
   studyCacheTracker=createStudyCacheTracker({getStudy:()=>activeCacheStudy()?{id:activeCacheStudy(),bounds:state.c.bounds}:null});
   map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:initialMap?.style||{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center,zoom:initialStudy?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
   map.on('remove',()=>studyCacheTracker.dispose());
-  backroads=attachBackroadStatus(map,{container:$('backroad-status'),Popup:maplibregl.Popup,enabled:overlayCatalog?.backroadStatus?.enabled,beforeLayer:()=>['boundary','study-draft'].find(id=>map.getLayer(id))});
+  backroads=attachBackroadStatus(map,{container:$('backroad-status'),routingControl:$('routing-backroad-control'),onSelectionChange:backroadSelectionChanged,Popup:maplibregl.Popup,enabled:overlayCatalog?.backroadStatus?.enabled,beforeLayer:()=>['boundary','study-draft'].find(id=>map.getLayer(id))});
+  renderBackroadRoutingNote();
   const mapReady=new Promise(resolve=>map.once('load',resolve));
   applicationNavigation=attachMapNavigation(map,{mayWriteCamera:startupLocation.mayWriteCamera,onNavigate:({mode,newStudy})=>{
     if(mode!=='map')startupLocation.cancel();
@@ -2660,7 +2717,7 @@ async function start() {
     },initialUsername:studySession?.username,
     canPick:()=>!studyEditor.active&&!state.picking&&!state.drawing&&!drag&&!suppressClick,
     canSaveStudy:()=>state.applicationMode==='routing'&&state.ready&&!!section()&&!studyEditor.active&&!state.picking&&!state.drawing,
-    openMap:()=>applicationNavigation.navigate('map'),onStudyRenamed:applyAccountStudyRename,
+    openMap:()=>applicationNavigation.navigate('map'),onStudyRenamed:applyAccountStudyRename,onOpenProject:activateProjectForOpenedItem,
   });
   map.on('click',e=>{
     if(savedPlaces?.pick(e)||savedPlaces?.editAt(e))return;

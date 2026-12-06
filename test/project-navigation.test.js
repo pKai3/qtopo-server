@@ -95,3 +95,23 @@ test('only the trusted Account frame can request project navigation refresh',()=
   assert.equal(accountFrameMessage({origin,source:{},data},origin,source),null);
   assert.equal(accountFrameMessage({origin:'https://untrusted.test',source,data},origin,source),null);
 });
+
+test('project switches use authenticated route identity and newer route opens win',async()=>{
+  const {activateProjectForOpenedItem}=await import('../public/account-nav.mjs');
+  const calls=[],notified=[];let current=1,release;
+  const request=async(url,options)=>{
+    const body=JSON.parse(options.body);calls.push({url,body,account:options.headers['X-QTopo-Account']});
+    if(body.caseId==='study-old')await new Promise(r=>{release=r;});
+    return {ok:true,json:async()=>({activeId:body.caseId||body.id})};
+  };
+  const old=activateProjectForOpenedItem({kind:'study',caseId:'study-old'},{account:'alice',current:()=>current===1,request,onActivated:()=>notified.push('old')});
+  await new Promise(r=>setImmediate(r));current=2;
+  const fresh=activateProjectForOpenedItem({kind:'route',id:'route-new'},{account:'alice',current:()=>current===2,request,onActivated:()=>notified.push('new')});
+  assert.equal(calls.length,1,'the new activation waits until the older request completes');
+  release();
+  assert.equal(await old,false);assert.equal(await fresh,true);assert.deepEqual(notified,['new']);
+  assert.deepEqual(calls.map(({url,account})=>[url,account]),[
+    ['/api/account/projects/activate-item','alice'],['/api/account/projects/activate-item','alice']]);
+  const skipped=await activateProjectForOpenedItem({kind:'study',caseId:'demo'},{request});
+  assert.equal(skipped,false);assert.equal(calls.length,2);
+});

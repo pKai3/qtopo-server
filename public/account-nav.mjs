@@ -77,6 +77,25 @@ export function notifyProjectNavigation(target=globalThis.window){
   target?.dispatchEvent?.(new Event(PROJECT_CHANGED));
 }
 
+let pendingProjectActivation=Promise.resolve();
+export function activateProjectForOpenedItem(item,{account,current=()=>true,request=fetch,onActivated=notifyProjectNavigation}={}){
+  if(!account)return Promise.resolve(false);
+  // Serialize rapid route opens so a slow older request can't win the race.
+  const next=pendingProjectActivation.catch(()=>{}).then(async()=>{
+    if(!current())return false;
+    const response=await request('/api/account/projects/activate-item',{method:'POST',
+      headers:{'Content-Type':'application/json','X-QTopo-Account':account},body:JSON.stringify(item)});
+    if(!response.ok)throw new Error('The route opened, but its project could not be selected.');
+    if(!current())return false;
+    const {activeId}=await response.json();
+    if(!activeId||!current())return false;
+    if(globalThis.document?.querySelector('[data-project-selector]')?.value!==activeId)onActivated();
+    return true;
+  });
+  pendingProjectActivation=next;
+  return next;
+}
+
 export function attachProjectNavigation({doc=globalThis.document,target=globalThis.window,
   request=globalThis.fetch,loc=globalThis.location}={}){
   const select=doc?.querySelector('[data-project-selector]');

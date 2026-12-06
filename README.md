@@ -662,12 +662,12 @@ mapped water-area sources are unchanged.
 
 ## Backroad conditions
 
-Map and Routing can show a display-only **Backroad conditions** layer from
+Map and Routing can show an optional **Backroad conditions** layer from
 [Service Road Atlas](https://backroadstatus.com/developer/docs/tiles.html).
 Set BACKROAD_STATUS_ENABLED=1 to offer this optional layer. QTopo fetches raw
 vector tiles on demand and caches them for an hour alongside its other map
 resources. The browser draws and styles the tiles from QTopo's own URL;
-there is no browser CORS dependency, bulk download, prefetch, or PNG conversion.
+there is no browser CORS dependency, bulk download, or PNG conversion.
 Gate, bridge, and other road feature symbols use the [Service Road Atlas sprite atlas](https://tiles.backroadstatus.com/sprite/backroadstatus@2x.json), with dot markers as a fallback if it is unavailable.
 The request bounds cover Canada; current upstream map coverage is BC, Alberta, and Yukon.
 Commercial use requires provider permission.
@@ -682,16 +682,20 @@ Backroad weekly imagery requires an eligible signed-in contributor; use the
 separate QTopo satellite controls. Full in-app road bulletins require a
 registered OAuth client and read consent, and are not yet fetched.
 
-Once an operator enables it, the layer still starts off on each page load.
-Open **Map layers → Canada · Backroad conditions** in either Map or Routing.
-Both modes use the same switch and keep its setting when you switch modes.
+Once an operator enables it, Backroad Status starts off for a new browser.
+Open **Map layers → Canada · Backroad conditions** or **Routing settings → Trails & activity → Backroad Status roads (Canada)**. Both controls share one saved switch.
+In Trails and Both modes, Canadian studies can add the provider's road lines as
+supplemental routing input. Fetches are limited to one study area. Explicitly
+impassable or closed Backroad segments are not added; this does not close an
+overlapping line from another source, replace the separate closure overlay, or
+verify access. Backroad-only roads do not bypass water or slope restrictions.
+If supplemental roads are unavailable, QTopo keeps routing with the basemap.
 Zoom in on Canada (road lines from zoom 8, gate/bridge/impasse markers from
 zoom 11). Click for the source's last report
 update and a link to the road, or to the atlas when a feature has no visible
 parent road. Unknown roads are dashed; unknown or unmarked does not mean
 passable. Tiles can lag the source site by up to 24 hours, and individual
-observations may be older. This layer does not affect route calculations,
-raster tiles, or Gaia exports.
+observations may be older. The display overlay does not change raster tiles or Gaia exports.
 
 ## Configuration
 

@@ -16,7 +16,7 @@ export function attachHeatmapPalette(element,{value='bluered',onChange=()=>{}}={
   sync(value);return {set:sync};
 }
 
-export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Compute'}],study=false,heatmapOnly=false}={}) {
+export function attachOverlayControls(element,{value={},onChange=()=>{},onRefreshSatelliteSources,heatmapSources=[],satelliteSources=[],hillshadeModes=[{id:'off',label:'Off'},{id:'global-vector',label:'Vector'},{id:'light',label:'Raster'},{id:'mapterhorn',label:'Mapterhorn'},{id:'compute',label:'Compute'}],study=false,heatmapOnly=false,collapseHeatmap=!heatmapOnly}={}) {
   const doc=element.ownerDocument;let settings=overlaySettings(value),hillshadeIncluded=false,sources=[],imagerySources=satelliteSources,acquisitionInfo=null,acquisitionRecipe='',refreshingLayers=false;
   const node=(tag,className,text)=>{const el=doc.createElement(tag);if(className)el.className=className;if(text)el.textContent=text;return el;};
   element.classList.add('map-overlay-controls');
@@ -24,7 +24,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     const group=node('div','overlay-segments');group.setAttribute('role','group');group.setAttribute('aria-label',label);
     for(const item of items){const button=node('button','',item.label);button.type='button';button.dataset.value=item.id;
       if(item.swatch){const swatch=node('i','palette-swatch');swatch.style.background=item.swatch;swatch.setAttribute('aria-hidden','true');button.prepend(swatch);}
-      button.onclick=()=>{if(button.disabled)return;if(onSelect)onSelect(item.id);else settings[key]=item.id;changed();};group.append(button);
+      button.onclick=()=>{if(button.disabled)return;const intent=onSelect?onSelect(item.id):(settings[key]=item.id,undefined);changed(intent);};group.append(button);
     }return group;
   }
   function opacity(label,key) {
@@ -86,12 +86,12 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   for(const button of shade.children)button.title=shadeDescriptions[button.dataset.value]||button.textContent;
   const shadeOpacity=opacity('Hillshade opacity','hillshadeOpacity');
   const shadeCopy=copyURL('hillshade','Copy hillshade overlay URL');shadeTitle.append(shadeCopy.row);
-  const heatLabel=node('div','overlay-heading','Strava heatmap');
+  const heatLabel=node(collapseHeatmap?'summary':'div','overlay-heading','Strava heatmap');
   const heatOptions=node('div','heatmap-options');
   const sourceLabel=node('label','heatmap-source','Map source'),source=node('select');source.setAttribute('aria-label','Map Strava source');sourceLabel.append(source);
   source.onchange=()=>{const selected=sources.find(s=>s.id===source.value);if(!selected)return;settings.heatmapSource=selected.id;settings.heatmapRevision=selected.revision||'';changed();};
   const groups=segments('Strava activity group',[{id:'off',label:'Off'},...HEATMAP_GROUPS],null,id=>{
-    settings.heatmap=id!=='off';if(settings.heatmap)settings.heatmapActivity=id;
+    settings.heatmap=id!=='off';if(settings.heatmap)settings.heatmapActivity=id;return {heatmapGroup:id};
   });
   const activity=node('select');activity.setAttribute('aria-label','Strava activity');
   const aggregate=node('optgroup');aggregate.label='Activity groups';
@@ -104,12 +104,16 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   const colors=node('div');
   const palette=attachHeatmapPalette(colors,{value:settings.heatmapColor,onChange:color=>{settings.heatmapColor=color;changed();}});
   const heatOpacity=opacity('Strava opacity','heatmapOpacity');
-  const heatCopy=copyURL('strava','Copy Strava overlay URL');heatLabel.append(heatCopy.row);
+  const heatCopy=copyURL('strava','Copy Strava overlay URL');if(!collapseHeatmap)heatLabel.append(heatCopy.row);
   const heatView=segments('Strava display',[{id:'original',label:'Original'},{id:'processed',label:'Processed'}],'heatmapView');
   const heatStatus=node('small','overlay-subtitle');heatStatus.setAttribute('role','status');
   heatOptions.append(sourceLabel,activity);if(study)heatOptions.append(heatView,heatStatus);heatOptions.append(colors,heatOpacity.row);
+  let heatControls=[heatLabel,groups,heatOptions];
+  if(collapseHeatmap){
+    const disclosure=node('details','heatmap-disclosure');disclosure.append(heatLabel,heatCopy.row,groups,heatOptions);heatControls=[disclosure];
+  }
   const shadeNote=node('small','overlay-subtitle');
-  element.replaceChildren(...(heatmapOnly?[heatLabel,groups,heatOptions]:[satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,sceneKey,shadeTitle,shade,shadeOpacity.row,shadeNote,heatLabel,groups,heatOptions]));
+  element.replaceChildren(...(heatmapOnly?heatControls:[satelliteTitle,satellite,copernicusOptions,satelliteOpacity.row,acquisitionNote,satelliteNote,sceneKey,shadeTitle,shade,shadeOpacity.row,shadeNote,...heatControls]));
   function syncRefresh(){const pending=refreshingLayers||!!imagerySources.find(source=>source.id==='copernicus')?.pending;refreshLayers.disabled=pending;refreshLayers.setAttribute('aria-busy',String(pending));}
   function syncAcquisition(){acquisitionNote.hidden=settings.satellite!=='copernicus'||!acquisitionInfo;acquisitionNote.textContent=acquisitionNote.hidden?'':satelliteAcquisitionText(acquisitionInfo);}
   function sync({preserveDraft=false}={}) {
@@ -163,7 +167,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
     shadeNote.textContent=hillshadeIncluded?'Hillshade included in basemap':'';
     for(const [control,key]of [[satelliteOpacity,'satelliteOpacity'],[shadeOpacity,'hillshadeOpacity'],[heatOpacity,'heatmapOpacity']]){control.input.value=Math.round(settings[key]*100);control.output.value=`${control.input.value}%`;}
   }
-  function changed(){sync();onChange({...settings});}
+  function changed(intent){sync();onChange({...settings},intent);}
   function setHeatmapSources(value) {
     sources=(value||[]).filter(s=>isHeatmapSource(s.id));
     if(!sources.some(s=>s.id==='global'))sources=[{id:'global',name:'Global heatmap',revision:''},...sources];

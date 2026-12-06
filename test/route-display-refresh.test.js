@@ -8,7 +8,7 @@ test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={...routeInputHelpers,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},foreignStudyCaseId:null,studyDisplayName:c=>c.title,syncStudyRename(){},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},blockedRouteAnimation:undefined,...deps};
+  deps={...routeInputHelpers,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},foreignStudyCaseId:null,studyDisplayName:c=>c.title,syncStudyRename(){},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},blockedRouteAnimation:undefined,backroads:undefined,renderBackroadRoutingNote(){},loadBackroadStudyRoads(){},...deps};
   const realDependencies={loadRoutePreferences:['routingEvidenceProvider','loadMappedPolygon'],preferenceMessage:['requestedRoutingSources','sourceData'],renderRouteStatus:['requestedRoutingSources']};
   const needed=[...new Set([...names,...names.flatMap(name=>realDependencies[name]||[])])];
   const bodies=needed.map(name=>{
@@ -723,7 +723,7 @@ test('combined basemap contours have one active source per region and local revi
   const empty=()=>({type:'FeatureCollection',features:[]}),feature=(geometry,properties={})=>({type:'Feature',geometry,properties});
   const {caseStyle}=functions(['caseStyle'],{state,composeReviewStyle,downloadChunkLayers,font:['Open Sans Regular,Arial Unicode MS Regular'],
     location:{origin:'http://localhost'},reviewPath:x=>x,caseAssetBase:c=>`/data/${c.id}/revisions/${c.assetRevision}`,empty,feature,
-    line:(coordinates,properties)=>feature({type:'LineString',coordinates},properties),ROUTE_COLORS:{trail:'#123',heatmap:'#234',bushbash:'#345','anchor-escape':'#c76516'},OVERRIDE_COLOR:'#456',PENDING_ROUTE_COLOR:'#7550b3',GPX_SECTION_COLOR:'#c3356a'});
+    line:(coordinates,properties)=>feature({type:'LineString',coordinates},properties),ROUTE_COLORS:{trail:'#123',heatmap:'#234',bushbash:'#345','anchor-escape':'#c76516',blocked:'#d21e29'},OVERRIDE_COLOR:'#456',PENDING_ROUTE_COLOR:'#7550b3',GPX_SECTION_COLOR:'#c3356a'});
   const style=caseStyle(c,{basemap:base,recording:null});
   assert.equal(style.layers.find(layer=>layer.id==='sections').paint['line-color'],'#c3356a');
   assert.equal(style.layers.find(layer=>layer.id==='recorded').paint['line-color'],'#77857d');
@@ -882,6 +882,12 @@ test('Map layers shares Strava inputs with routing while display-only edits do n
   assert.equal(searches,4,'switching the curve-adjusted v20 display must not reroute');
   assert.equal(saves,4);
   routingOverlayChanged({...original,heatmapView:'processed'});assert.equal(searches,5);assert.equal(state.review.routing.heatmapProcessing,'processed','v19 still accepts Processed');
+  routingOverlayChanged({...original,heatmapView:'processed'}, {heatmapGroup:'off'});
+  assert.equal(state.review.routing.useHeatmap,false,'the explicit Strava Off button disables routing too');
+  assert.equal(searches,6);
+  routingOverlayChanged({...original,heatmapView:'processed'}, {heatmapGroup:'off'});
+  assert.equal(searches,6,'selecting Off again does not repeat routing');
+
 });
 
 test('reenabling a routing consideration shows its evidence again without changing its saved weight',async()=>{
@@ -1032,7 +1038,7 @@ test('shared mode changes preserve loaded study data and camera, and Map-to-Rout
     studyMap:{setOutside:(...args)=>calls.push(['outside',...args])},studyContextView:{clear(){}},profileMarkers:[],pendingRouteAnimation:{setPending(){}},
     syncApplicationControls:()=>calls.push('controls'),location:new URL('https://map.example/routing/?new=1'),history:{replaceState(){}},
     document:{body:{classList:{toggle:()=>{}}}},
-    applyLayers:()=>calls.push('layers'),renderRoutes:()=>calls.push('routes')});
+    applyLayers:()=>calls.push('layers'),renderRoutes:()=>calls.push('routes'),updateAttempts(){}});
   await setApplicationMode('map');assert.equal(state.data,data);assert.equal(state.ready,true);assert.equal(state.applicationMode,'map');
   assert.equal(calls.includes('new draft'),false);
   assert.equal(calls.includes('open profile'),false,'Map does not reopen the profile');

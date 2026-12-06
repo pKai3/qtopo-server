@@ -116,8 +116,15 @@ function visibleCanada(map){
   return map.getZoom()>=BACKROAD_MIN_ZOOM&&b.getWest()<=east&&b.getEast()>=west&&b.getSouth()<=north&&b.getNorth()>=south;
 }
 
-export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLayer=()=>undefined,style=backroadStyle()}={}){
-  const doc=container.ownerDocument;
+export const BACKROAD_SELECTION_KEY='qtopo-backroad-roads-v1';
+export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLayer=()=>undefined,style=backroadStyle(),
+  routingControl=null,onSelectionChange=()=>{}}={}){
+
+  const doc=container.ownerDocument,view=doc.defaultView;
+  let selected=false,published=false;
+  try{selected=view?.localStorage?.getItem(BACKROAD_SELECTION_KEY)==='1';}catch{}
+  const routingToggle=routingControl?.querySelector('input');
+
   function el(tag,content,cls){
     const node=doc.createElement(tag);
     if(content)node.textContent=content;
@@ -173,6 +180,8 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
   }
   function sync(){
     container.hidden=!allowed;details.hidden=!control.checked;context?.setEnabled(allowed);
+    if(routingControl)routingControl.hidden=!allowed;
+
     if(!allowed||!control.checked){status.textContent='';remove();return;}
     if(!visibleCanada(map)){
       status.textContent='Zoom in on Canada to see backroad conditions.';remove();return;
@@ -222,9 +231,20 @@ export function attachBackroadStatus(map,{container,Popup,enabled=false,beforeLa
     if(e.sourceId!==BACKROAD_SOURCE||!allowed||!control.checked)return;
     failed=true;status.textContent='Backroad conditions could not load. Re-enable the overlay to retry.';
   };
-  control.onchange=()=>sync();
+  function select(value,{save=false}={}){
+    selected=value===true;
+    if(save)try{view?.localStorage?.setItem(BACKROAD_SELECTION_KEY,selected?'1':'0');}catch{}
+    control.checked=allowed&&selected;
+    if(routingToggle)routingToggle.checked=control.checked;
+    sync();
+    if(published!==control.checked){published=control.checked;onSelectionChange(published);}
+  }
+  control.onchange=()=>select(control.checked,{save:true});
+  if(routingToggle)routingToggle.onchange=()=>select(routingToggle.checked,{save:true});
+  const onStorage=event=>{if(event.key===BACKROAD_SELECTION_KEY||event.key===null)select(event.newValue==='1');};
+  view?.addEventListener?.('storage',onStorage);
   map.on('style.load',onStyle);map.on('load',onStyle);map.on('moveend',onMove);map.on('error',onError);
-  map.on('remove',()=>{disposed=true;control.onchange=null;close();map.off('style.load',onStyle);map.off('load',onStyle);map.off('moveend',onMove);map.off('error',onError);});
-  sync();
-  return {click,setEnabled(value){allowed=value===true;if(!allowed)control.checked=false;sync();}};
+  map.on('remove',()=>{disposed=true;control.onchange=null;if(routingToggle)routingToggle.onchange=null;view?.removeEventListener?.('storage',onStorage);close();map.off('style.load',onStyle);map.off('load',onStyle);map.off('moveend',onMove);map.off('error',onError);});
+  select(selected);
+  return {click,selected:()=>allowed&&selected,setEnabled(value){allowed=value===true;select(selected);}};
 }

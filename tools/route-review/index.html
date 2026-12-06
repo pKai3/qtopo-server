@@ -224,6 +224,10 @@
             <div class="overlay-heading">Routing mode</div>
             <div id="routing-mode" class="overlay-segments" role="group" aria-label="Routing mode" aria-describedby="routing-mode-help" title="Strava follows heatmap traces; Both also uses mapped trails. After roughly 24 m following a trace, leaving incurs the selected exit penalty. Gradual exit penalty spreads it proportionally across the first 50 m off trace. Required stops reset this history; simply crossing a trace does not incur it. Overlay visibility and colour only change the display."></div>
             <p id="routing-mode-help" class="sr-only">Strava uses heatmap strength instead of mapped trails. After roughly 24 m following near a trace centre, leaving incurs the selected exit penalty. Gradual exit penalty spreads it proportionally across the first 50 m off trace. Required stops reset that history; simply crossing a trace does not incur it. Both enables both sources. Overlay visibility and colour only change the display.</p>
+            <div id="routing-backroad-control" class="consideration-card" hidden>
+              <label class="compact-check"><input id="routing-backroad-roads" type="checkbox" aria-describedby="routing-backroad-note"> Backroad Status roads (Canada)</label>
+              <p id="routing-backroad-note" class="fine" role="status">Shared with Map. Used in Trails and Both modes.</p>
+            </div>
             <div id="routing-heatmap-options" class="heatmap-options" hidden>
               <div id="routing-heatmap-display"></div>
               <div class="consideration-card" title="When enabled, route costs average the selected Original / Processed heat across the path, weighted most strongly at the centre, then averaged along each segment. v20 always uses Original. Map display and centre/departure controls keep their selected input.">

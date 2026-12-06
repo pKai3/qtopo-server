@@ -78,7 +78,7 @@ export function waypointPopupContent({point,account,existing,parseCoordinate,onS
   return {form,name};
 }
 
-export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyNow,initialUsername,canPick,canSaveStudy,openMap,onStudyRenamed,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,clearGuestStudies,expireGuestStudies}){
+export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyNow,initialUsername,canPick,canSaveStudy,openMap,onStudyRenamed,onOpenProject,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,clearGuestStudies,expireGuestStudies}){
   const dialog=$('account-dialog'),status=$('saved-status');
   let identity=initialUsername||null,items=[],demos=[],picking=false,pickedAt=0,route=null,sequence=0,libraryRequest=0,busy=false,accountEnabled=false,sessionKnown=false,showPins=true;
   const store=createGuestProjectsStore({validateTrack:savedTrack,onResetStudies:clearGuestStudies,onExpire:()=>{
@@ -189,6 +189,11 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
     paint();$('saved-clear-route').hidden=false;
     zoom(route.segments.flat());
     onNotice('Showing '+record.item.name,false,4000);
+    if(identity&&!owner&&(mode==='saved'||mode==='study')){
+      const opened=route,account=identity,current=()=>valid()&&route===opened&&identity===account;
+      try{await onOpenProject?.({kind:mode==='study'?'study':'route',id},{account,current});}
+      catch(error){if(current())onNotice(error.message,true,true);}
+    }
   }
   function hideRoute(){route=null;paint();$('saved-clear-route').hidden=true;}
   async function act(fn){

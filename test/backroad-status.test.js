@@ -109,8 +109,11 @@ test('overlay opts in, leaves off-area styles alone, survives style changes and 
     on:(event,callback)=>{callbacks[event]=callback;},off:event=>delete callbacks[event],
   };
   const doc={createElement:tag=>({tag,children:[],checked:false,style:{setProperty(){}},append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},setAttribute(){}})};
+  const writes=[],toggles=[];
+  doc.defaultView={localStorage:{getItem:()=>null,setItem:(...args)=>writes.push(args)}};
+  const routeToggle={checked:false},routingControl={querySelector:()=>routeToggle};
   const container={...doc.createElement(),ownerDocument:doc};
-  const instance=attachBackroadStatus(map,{container,beforeLayer:()=>'routes'});
+  const instance=attachBackroadStatus(map,{container,routingControl,onSelectionChange:selected=>toggles.push(selected),beforeLayer:()=>'routes'});
   const [dropdown]=container.children;
   assert.equal(dropdown.tag,'details');
   assert.equal(dropdown.open,undefined,'collapsed by default');
@@ -122,7 +125,8 @@ test('overlay opts in, leaves off-area styles alone, survives style changes and 
   instance.setEnabled(true);
   assert.equal(container.hidden,false);
   assert.equal(control.checked,false);
-  control.checked=true;control.onchange();
+  routeToggle.checked=true;routeToggle.onchange();
+  assert.equal(control.checked,true);assert.equal(instance.selected(),true);assert.equal(routingControl.hidden,false);
   assert.match(status.textContent,/zoom in/i);
   assert.deepEqual(requests,[]);
   Object.assign(map,{west:-125,east:-124,south:49,north:50});
@@ -138,6 +142,8 @@ test('overlay opts in, leaves off-area styles alone, survives style changes and 
   assert.equal(requests.length,2);
   assert.equal(layers.size,3);
   control.checked=false;control.onchange();
+  assert.equal(routeToggle.checked,false);assert.equal(instance.selected(),false);
+  assert.deepEqual(toggles,[true,false]);assert.deepEqual(writes.map(([,value])=>value),['1','0']);
   assert.equal(sources.size,0);
   assert.equal(layers.size,0);
   instance.setEnabled(false);

@@ -70,6 +70,7 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
   add('/asset-checksum.mjs', path.join(ROOT, 'tools/route-review'), 'asset-checksum.mjs');
   add('/map-navigation.mjs', path.join(ROOT, 'public'), 'map-navigation.mjs');
   add('/site-tour.mjs', path.join(ROOT, 'public'), 'site-tour.mjs');
+  add('/backroad-routing.mjs', path.join(ROOT, 'public'), 'backroad-routing.mjs');
   add('/startup-map-location.mjs',path.join(ROOT,'public'),'startup-map-location.mjs');
   add('/map-globe.mjs', path.join(ROOT, 'public'), 'map-globe.mjs');
   add('/study-cache.mjs', path.join(ROOT, 'public'), 'study-cache.mjs');
