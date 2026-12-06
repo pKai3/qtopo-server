@@ -2729,7 +2729,7 @@ async function start() {
     if(message)notice(message,true);
     else if($('notice-message').textContent===heatmapNotice)notice('');
     heatmapNotice=message;
-  }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{fetchImpl:(url,options)=>studyCacheFetch(activeCacheStudy())(url,options),loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);routingHeatmapControls?.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
+  }});processedHeatmap=createProcessedHeatmapDisplay(map,maplibregl,{onLayerOrder:()=>{if(state.applicationMode!=='map'&&!studyEditor.previewing)routingEvidence?.sync();},fetchImpl:(url,options)=>studyCacheFetch(activeCacheStudy())(url,options),loadHeatmap:(bounds,options)=>fetchHeatmap(bounds,{...options,fetchImpl:studyCacheFetch(activeCacheStudy())}),onStatus:text=>{overlayControls.setHeatmapStatus(text);routingHeatmapControls?.setHeatmapStatus(text);syncRoutingOverlayVisibility();}});
   routingEvidence=createRoutingEvidenceDisplay(map,{onStatus:renderEvidenceKey});
   map.on('style.load',()=>{originalOpacities.clear();void applyMapOverlays();if(state.ready&&state.c)void refreshDisplay(state.c);});
   if(state.manifest.application?.qtopo){const {createSharedMapExtras}=await import('/shared-map-extras.mjs');

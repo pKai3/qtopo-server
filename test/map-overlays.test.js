@@ -517,3 +517,36 @@ test('raster previews queue live hillshade before labels and reuse it when contr
   }
   assert.equal(withRasterHillshade(base,{hillshade:'compute'}),base,'study DEM is not baked into the initial view');
 });
+
+
+test('Strava sits above glacier, vegetation and late terrain evidence but below route lines',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const {createRoutingEvidenceDisplay}=await import('../tools/route-review/routing-evidence-display.mjs');
+  const map=fakeMap(),empty={type:'FeatureCollection',features:[]};
+  const workers=[];
+  map.style.layers.push({id:'boundary',type:'line'},{id:'attempts',type:'line'},{id:'waypoint-labels',type:'symbol'});
+  map.setLayoutProperty=(id,key,value)=>{(map.getLayer(id).layout||={})[key]=value;};
+  const view=createRoutingEvidenceDisplay(map,{
+    makeWorker(){const worker={postMessage(){},terminate(){}};workers.push(worker);return worker;},
+    urls:{createObjectURL:()=> 'blob:test',revokeObjectURL(){}},
+  });
+  const overlays=createMapOverlays(map);
+  const check=id=>{
+    const ids=map.style.layers.map(layer=>layer.id),heat=ids.indexOf(id);assert.ok(heat>=0);
+    for(const kind of ['glaciers','vegetation','satelliteVegetation','satelliteSnow']){
+      const i=ids.indexOf('routing-evidence-'+kind);assert.ok(i>=0&&i<heat,kind);
+    }
+    assert.ok(heat<ids.indexOf('labels'),'basemap labels stay legible');
+    assert.ok(heat<ids.indexOf('boundary')&&heat<ids.indexOf('attempts')&&heat<ids.indexOf('waypoint-labels'));
+  };
+  const context={key:'same-study',bounds:[0,0,1,1],vegetation:empty,glaciers:empty,copernicus:{tiles:[]},
+    settings:{useVegetation:true,useGlaciers:true,useCopernicusVegetation:true,useCopernicusSnow:true},display:{}};
+  await overlays.update({heatmap:true,heatmapBeforeId:'boundary'});
+  view.update(context);
+  workers[0].onmessage({data:{images:{satelliteVegetation:{},satelliteSnow:{}},coordinates:[[0,1],[1,1],[1,0],[0,0]]}});
+  check('strava-heatmap');
+  await overlays.update({heatmap:false});view.sync();
+  map.addLayer({id:'strava-processed',type:'raster'},'labels');view.sync();
+  check('strava-processed');
+  view.update(context);assert.equal(workers.length,1,'restacking only changes display');
+});

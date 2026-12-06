@@ -118,7 +118,12 @@ export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new 
   }
   function sync() {
     if(disposed)return;
-    const before=map.getLayer('boundary')?'boundary':undefined,s=context?.settings,d=context?.display,show=d?.all!==false;
+    const order=map.getStyle?.()?.layers.map(layer=>layer.id);
+    // The heatmap, if present, is the top of the evidence stack. Both Strava
+    // views can be replaced while the imagery for this study is still loading.
+    const anchors=['strava-heatmap','strava-processed','boundary'];
+    const before=order?order.find(id=>anchors.includes(id)):anchors.find(id=>map.getLayer(id));
+    const s=context?.settings,d=context?.display,show=d?.all!==false;
     for(const id of ['water-fill','water-shore'])if(map.getLayer(id)) {
       setVisibility(id,show&&s?.useWater&&d.water?'visible':'none');
     }
@@ -155,12 +160,12 @@ export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new 
     }
     // Repeated pan/status updates must leave the existing image layers in place.
     // Walk backwards so an already ordered group causes no style mutations.
-    const order=map.getStyle?.()?.layers.map(layer=>layer.id);
+    const currentOrder=map.getStyle?.()?.layers.map(layer=>layer.id);
     let anchor=before;
     for(const id of ['water-fill','water-shore',vegetationId,iceId,intermittentId,intermittentId+'-edge',...rasterOrder.map(key=>prefix+key),streamId,...pathLayers].reverse()) {
       if(!map.getLayer(id))continue;
-      const index=order?.indexOf(id);
-      if(!order||order[index+1]!==anchor){map.moveLayer?.(id,anchor);if(order){order.splice(index,1);order.splice(anchor?order.indexOf(anchor):order.length,0,id);}}
+      const index=currentOrder?.indexOf(id);
+      if(!currentOrder||currentOrder[index+1]!==anchor){map.moveLayer?.(id,anchor);if(currentOrder){currentOrder.splice(index,1);currentOrder.splice(anchor?currentOrder.indexOf(anchor):currentOrder.length,0,id);}}
       anchor=id;
     }
     status();
