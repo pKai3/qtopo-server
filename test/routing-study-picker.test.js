@@ -33,7 +33,7 @@ test('the new-study picker groups prepared demos and this account’s studies wi
   const state={c:cases[1],manifest:{studyPicker:{demoCaseIds:['demo','no-longer-present'],ownCaseIds:['mine'],
     releasedStudies:[{id:'released',title:'Saved traverse'}],
     projectGroups:[{name:'Default',caseIds:['mine','another']},{name:'Glaciers',caseIds:['released']}]}}};
-  const {renderCaseOptions}=views(['renderCaseOptions'],{state,$,visibleCases:()=>cases,document:{createElement:option},draftRoutingStudyGroups,accountStudies,foreignStudyCaseId:null});
+  const {renderCaseOptions}=views(['renderCaseOptions'],{state,$,visibleCases:()=>cases,document:{createElement:option},draftRoutingStudyGroups,accountStudies,foreignStudyCaseId:null,studyDisplayName:c=>accountStudies.get(c.id)?.name||c.title,syncStudyRename(){}});
   renderCaseOptions();
   const [placeholder,demos,mine,glaciers]=$('draft-case-select').children;
   assert.equal(placeholder.textContent,'Choose an existing study');
@@ -114,4 +114,19 @@ test('actual terrain loading waits for the loading indicator to paint',async()=>
   assert.equal(frames.length,1);frames.shift()();assert.equal(frames.length,1);
   await Promise.resolve();assert.equal(waiting,true);
   frames.shift()();await result;assert.equal(waiting,false);
+});
+
+test('rename is available for an owned or temporary saved study, never a demo or another owner’s study',()=>{
+  const c={id:'mine'},state={c,ready:true,applicationMode:'routing'},
+    accountStudies=new Map([[c.id,{name:'New name'}]]),guestStudyState=new Map([['temp',{name:'Temporary name'}]]);
+  const setup=(accountUser,foreignStudyCaseId=null)=>views(['canRenameStudy','studyDisplayName'],{
+    state,accountUser,foreignStudyCaseId,accountStudies,guestStudyState,studyEditor:{previewing:false},savedPlaces:{canSaveGuest:()=>true}});
+  const owned=setup('alice');
+  assert.equal(owned.canRenameStudy(),true);
+  assert.equal(owned.studyDisplayName(c),'New name');
+  assert.equal(setup('alice','mine').canRenameStudy(),false);
+  state.c={id:'demo',publicDemo:true};assert.equal(owned.canRenameStudy(),false);
+  state.c={id:'temp',publicDemo:true};assert.equal(setup(null).canRenameStudy(),true);
+  assert.equal(setup(null).studyDisplayName(state.c),'Temporary name');
+  state.preparingStudy={id:'new'};assert.equal(setup(null).canRenameStudy(),false);
 });

@@ -8,7 +8,7 @@ test.before(async()=>{routeInputHelpers={...(await import('../tools/route-review
 // Execute the real view functions with small map/network doubles, so the test
 // exercises asynchronous publication without starting a browser or downloads.
 function functions(names,deps={}) {
-  deps={...routeInputHelpers,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},foreignStudyCaseId:null,studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
+  deps={...routeInputHelpers,comparisonModel:()=>undefined,routeShown:()=>true,satelliteRoutingEnabled:()=>false,applyMapOverlays(){},state:{},routingHeatmapControls:undefined,syncApplicationLayers(){},syncApplicationControls(){},studyCacheTracker:undefined,studyEditor:{previewing:false},foreignStudyCaseId:null,studyDisplayName:c=>c.title,syncStudyRename(){},studyCacheFetch:()=>undefined,releaseCopernicusInput(){},syncRoutingEvidence(){},syncRoutingOverlayVisibility(){},syncRouteLegend(){},...deps};
   const realDependencies={loadRoutePreferences:['routingEvidenceProvider','loadMappedPolygon'],preferenceMessage:['requestedRoutingSources','sourceData'],renderRouteStatus:['requestedRoutingSources']};
   const needed=[...new Set([...names,...names.flatMap(name=>realDependencies[name]||[])])];
   const bodies=needed.map(name=>{

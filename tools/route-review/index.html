@@ -82,7 +82,12 @@
       </section>
       <section class="case-section">
         <label class="sr-only" for="case-select">Case study</label>
-        <div class="case-picker"><select id="case-select" disabled><option>Loading terrain…</option></select><button id="new-study" class="text-button" disabled>＋ New</button><button type="button" id="routing-help-open" class="routing-layer-guide-info" data-routing-only aria-haspopup="dialog" aria-controls="routing-help" aria-label="Controls" title="Controls"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+        <div class="case-picker"><select id="case-select" disabled><option>Loading terrain…</option></select><button id="rename-study" type="button" title="Rename study" aria-label="Rename study" disabled><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4zM13 7l4 4"/></svg></button><button id="new-study" class="text-button" disabled>＋ New</button><button type="button" id="routing-help-open" class="routing-layer-guide-info" data-routing-only aria-haspopup="dialog" aria-controls="routing-help" aria-label="Controls" title="Controls"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+        <form id="rename-study-form" aria-label="Rename study" hidden>
+          <label class="sr-only" for="rename-study-name">Study name</label>
+          <input id="rename-study-name" maxlength="160" required>
+          <button type="submit">Save name</button><button type="button" id="cancel-study-rename">Cancel</button>
+        </form>
         <p id="case-detail" class="muted"></p>
         <div class="study-case-actions" role="group" aria-label="Study actions">
           <button id="edit-study-area" type="button" title="Terrain area &amp; source" aria-label="Terrain area &amp; source" disabled>Terrain area</button>

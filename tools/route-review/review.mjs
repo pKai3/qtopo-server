@@ -87,7 +87,7 @@ let savedPlaces;
 const guestLoadedDemos=new Set(),guestBaselines=new Map(),guestStudyState=new Map();
 const isGuestRouting=()=>state.manifest?.application?.qtopo===true&&!accountUser;
 function guestStudyVersion(){return JSON.stringify([currentEntry(),state.review.routing,state.selected]);}
-function trackGuestStudy(force=false){
+function trackGuestStudy(force=false,rename){
   if(!isGuestRouting()||!state.ready||!state.c||state.applicationMode!=='routing'||studyEditor.previewing||!savedPlaces?.canSaveGuest())return false;
   const id=state.c.id,encoded=guestStudyVersion(),previous=guestStudyState.get(id),baseline=guestBaselines.get(id);
   if(!force&&(previous?.encoded||baseline)===encoded)return true;
@@ -95,8 +95,10 @@ function trackGuestStudy(force=false){
     // Includes the stable snapshot, the editable route graph, and retained undo states.
     const history=[...state.histories.get(id)||[],...state.redoHistories?.get(id)||[]];
     const bytes=8*(encoded.length+(baseline?.length||0)+history.reduce((n,item)=>n+JSON.stringify(item).length,0));
-    savedPlaces.updateGuestStudy(id,state.c.title,bytes);
-    guestStudyState.set(id,{encoded});
+    const name=rename||previous?.name||state.c.title;
+    savedPlaces.updateGuestStudy(id,name,bytes);
+    guestStudyState.set(id,{encoded,name});
+    if(!previous)syncStudyRename();
     return true;
   }catch(error){
     const last=previous?.encoded||baseline;
@@ -311,7 +313,7 @@ function renderCaseOptions() {
   const cases=visibleCases(),preparing=state.preparingStudy;
   const current=!state.newStudyFromMap&&cases.some(c=>c.id===state.c?.id)?state.c.id:'';
   const option=(value,label,disabled=false)=>Object.assign(document.createElement('option'),{value,textContent:label,disabled});
-  const options=()=>[option('','Choose an existing study',true),...cases.map(c=>option(c.id,c.title))];
+  const options=()=>[option('','Choose an existing study',true),...cases.map(c=>option(c.id,studyDisplayName(c)))];
   const categories=state.manifest?.studyPicker;
   const groups=categories?draftRoutingStudyGroups(cases,categories,id=>accountStudies.get(id)?.name):null;
   const groupedOptions=groups=>[option('','Choose an existing study',true),...groups.map(({label,studies})=>{
@@ -324,14 +326,16 @@ function renderCaseOptions() {
     const readyGroups=groups.map(group=>({...group,studies:group.studies.filter(study=>readyIds.has(study.id))}))
       .filter(group=>group.studies.length);
     const readyOptions=groupedOptions(readyGroups);
-    if(current&&!readyGroups.some(group=>group.studies.some(study=>study.id===current)))readyOptions.push(option(current,state.c.title));
+    if(current&&!readyGroups.some(group=>group.studies.some(study=>study.id===current)))readyOptions.push(option(current,studyDisplayName(state.c)));
     picker.replaceChildren(...readyOptions);
   }else picker.replaceChildren(...options());
   if(preparing)picker.append(option(`preparing:${preparing.id}`,preparing.title||'New study',true));
   picker.value=preparing?`preparing:${preparing.id}`:current;
+  if(current&&!preparing&&picker.selectedOptions?.[0])picker.selectedOptions[0].textContent=studyDisplayName(state.c);
   const draft=$('draft-case-select');
   draft.replaceChildren(...(groups?groupedOptions(groups):options()));
   draft.value='';$('draft-study-picker').hidden=!(groups?groups.length:cases.length);
+  syncStudyRename();
   picker.disabled=!cases.length;$('delete-study').disabled=!current||!!preparing||current===foreignStudyCaseId||!!state.c?.publicDemo;$('edit-study-area').disabled=!current||!!preparing||current===foreignStudyCaseId||!!state.c?.publicDemo;
 }
 async function switchStudy(id) {
@@ -1344,7 +1348,8 @@ function contourDetail() {
 
 function renderCaseDetails(c,data) {
   const endpoint=isEndpointCase(c);
-  document.title=`${c.title} · Bushbash review`;
+  document.title=`${studyDisplayName(c)} · Bushbash review`;
+  syncStudyRename();
   $('case-detail').textContent = endpoint?(c.userStudy?'Editable start, end and required stops':'Fixed start and end · editable required stops'):`${(data.distances.at(-1)/1000).toFixed(2)} km full recording · ${c.fullPointCount.toLocaleString()} points`;
   $('source-title').textContent = c.source.title;
   $('source-resolution').textContent=c.source.resolutionKind==='tile-grid'?c.source.resolutionNote:`${c.source.nativeSpacingMetres} m is the source grid resolution. The contour buttons choose the vertical interval; contours are unsmoothed. ${c.source.resolutionNote||''}`;
@@ -1952,6 +1957,53 @@ function renderRoutes() {
 
 $('case-select').onchange = $('draft-case-select').onchange = e => switchStudy(e.target.value).catch(error=>notice(error.message,true));
 $('edit-study-area').onclick=()=>editStudyArea().catch(error=>notice(error.message,true));
+function canRenameStudy(){
+  if(!state.c||!state.ready||state.c.id===foreignStudyCaseId||state.applicationMode!=='routing'||state.preparingStudy||state.assetRefresh||studyEditor.previewing)return false;
+  return accountUser?!state.c.publicDemo&&!!(accountStudies.has(state.c.id)||state.c.userStudy):guestStudyState.has(state.c.id)&&!!savedPlaces?.canSaveGuest();
+}
+function studyDisplayName(c){
+  return accountStudies.get(c.id)?.name||guestStudyState.get(c.id)?.name||c.title;
+}
+let renamingStudyId=null;
+function syncStudyRename(){
+  const enabled=canRenameStudy();
+  $('rename-study').disabled=!enabled;
+  if(!enabled||renamingStudyId!==state.c?.id){$('rename-study-form').hidden=true;renamingStudyId=null;}
+}
+function closeStudyRename(){
+  $('rename-study-form').hidden=true;renamingStudyId=null;$('rename-study').focus();
+}
+$('rename-study').onclick=()=>{
+  if(!canRenameStudy())return;
+  renamingStudyId=state.c.id;
+  const input=$('rename-study-name');input.value=pendingStudyNames.get(renamingStudyId)||studyDisplayName(state.c);input.setCustomValidity('');
+  $('rename-study-form').hidden=false;input.focus();input.select();
+};
+$('cancel-study-rename').onclick=closeStudyRename;
+$('rename-study-form').onkeydown=e=>{
+  if(e.key==='Escape'){e.stopPropagation();closeStudyRename();}
+};
+$('rename-study-name').oninput=e=>e.currentTarget.setCustomValidity('');
+$('rename-study-form').onsubmit=e=>{
+  e.preventDefault();
+  if(!canRenameStudy()||renamingStudyId!==state.c.id)return;
+  const input=$('rename-study-name'),name=input.value.trim();
+  if(!name||/[\x00-\x1f\x7f]/.test(name)){input.setCustomValidity('Enter a study name.');input.reportValidity();return;}
+  if(name===studyDisplayName(state.c)&&!pendingStudyNames.has(state.c.id)){closeStudyRename();return;}
+  if(accountUser){
+    const value=currentStudySnapshot();
+    if(!value)return;
+    pendingStudyNames.set(value.caseId,name);
+    value.name=name;
+    const gpx=pendingStudyExports.get(value.caseId);if(gpx)value.gpx=gpx;
+    accountAutosave.schedule(value.caseId,JSON.stringify(value));accountAutosave.flush();
+  }else {
+    if(!trackGuestStudy(true,name))return;
+    $('case-select').selectedOptions[0].textContent=name;
+    document.title=`${name} · Bushbash review`;
+  }
+  closeStudyRename();
+};
 $('delete-study').onclick=async()=>{
   const id=$('case-select').value;if(!id||id===foreignStudyCaseId||state.c?.publicDemo)return;
   $('delete-study').disabled=true;
@@ -2053,7 +2105,7 @@ $('export-attempt').onclick=()=>{
   catch(error){notice(error.message,true,true);}
 };
 let openedAccountStudy=null,foreignStudyCaseId=null,accountUser=null,profileRevision=null;
-const accountStudies=new Map(),studyBaselines=new Map(),pendingStudyExports=new Map(),seenStudyExports=new WeakMap();
+const accountStudies=new Map(),studyBaselines=new Map(),pendingStudyExports=new Map(),pendingStudyNames=new Map(),seenStudyExports=new WeakMap();
 function captureStudyExport(allowNew=false){
   const id=state.c?.id;
   if(!accountUser||!id||id===foreignStudyCaseId||!state.ready||state.applicationMode!=='routing'||studyEditor.previewing||
@@ -2093,10 +2145,16 @@ const accountAutosave=createAccountAutosave({async write(key,value){
     const result=await accountWrite('routing-profiles',{revision:profileRevision,profiles:value});profileRevision=result.revision;return;
   }
   const previous=accountStudies.get(key);
-  const {item}=await accountWrite('studies/save',{id:previous?.id,caseId:previous?.caseId||key,expectedUpdated:previous?.updated,name:previous?.name||value.name,snapshot:value.snapshot,...(value.gpx?{gpx:value.gpx}:{})});
+  const rename=pendingStudyNames.get(key);
+  const {item}=await accountWrite('studies/save',{id:previous?.id,caseId:previous?.caseId||key,expectedUpdated:previous?.updated,name:rename||previous?.name||value.name,snapshot:value.snapshot,...(value.gpx?{gpx:value.gpx}:{})});
+  if(rename&&pendingStudyNames.get(key)===rename)pendingStudyNames.delete(key);
   if(value.gpx&&pendingStudyExports.get(key)===value.gpx)pendingStudyExports.delete(key);
   accountStudies.set(key,item);accountStudies.set(item.caseId,item);
   studyBaselines.set(key,studyFingerprint(value.snapshot));
+  if(rename){
+    renderCaseOptions();
+    if(state.c?.id===key&&state.applicationMode==='routing')document.title=`${item.name} · Bushbash review`;
+  }
 },status(key,message,error){
   if(key==='profiles')profileNotice(message,error);
   else if(state.c?.id===key){$('save-state').textContent=message;$('save-state').classList.toggle('error',error);}
@@ -2116,7 +2174,7 @@ window.addEventListener('beforeunload',event=>{if(accountAutosave.pending()){eve
 function currentStudySnapshot(){
   if(!state.ready||state.c?.id===foreignStudyCaseId||state.applicationMode!=='routing'||studyEditor.previewing||state.assetRefresh)return null;
   const center=map.getCenter(),saved=openedAccountStudy?.caseId===state.c.id?openedAccountStudy:null;
-  return {id:saved?.id,updated:saved?.updated,caseId:state.c.id,name:saved?.name||state.c.title,
+  return {id:saved?.id,updated:saved?.updated,caseId:state.c.id,name:pendingStudyNames.get(state.c.id)||studyDisplayName(state.c),
     snapshot:{entry:structuredClone(currentEntry()),routing:structuredClone(state.review.routing),
       view:{selected:state.selected,camera:[center.lng,center.lat,map.getZoom(),map.getBearing(),map.getPitch()]}}};
 }
