@@ -332,9 +332,9 @@ async function refreshLibrary(valid){
       ['Delete GPX snapshot',()=>deleteRouteSnapshot(username,item),'danger'],
     ]:[['Show on map',()=>{
       const p=item.point;
-      if(p)location.assign('/?view='+[p[0],p[1],15,0,0].join(','));
+      if(p)window.top.location.assign('/?view='+[p[0],p[1],15,0,0].join(','));
     },'secondary']]),
-    ['Copy to my Saved',()=>copyItem(username,item,false),'secondary'],
+    ['Copy to my projects',()=>copyItem(username,item,false),'secondary'],
   ],item.kind==='route'?'/?viewRoute=member&route='+encodeURIComponent(item.id)+'&owner='+encodeURIComponent(username):null)),username?'No standalone waypoints or GPX snapshots. Routing studies are listed separately.':'Choose an account to inspect its routes and waypoints.');
   render('library-demos',demos.items.map(item=>row(item.name,'Public demo copy · '+time(item.updated),[['Unpublish',()=>removeDemo(item),'danger']],'/?viewRoute=demo&route='+encodeURIComponent(item.id))), 'No newly published demo copies.');
   render('library-log',log.items.map(entry=>row(entry.action,entry.actor+' → '+entry.username+' · '+time(entry.updated),[])),'No administrator changes recorded.');

@@ -53,3 +53,10 @@ button.secondary{background:#e7eee8;color:#244b38}button.danger{background:#f8e9
 #email-invite[hidden]{display:none}
 
 .account-content form[hidden]{display:none}
+
+/* One account page, both as a standalone page and inside the map dialog. */
+.account-embedded main{margin:0;width:100%;max-width:none;padding:0 .7rem 1rem}
+.account-embedded main>nav,.account-embedded main>header{display:none}
+.account-embedded .account-content{max-width:none}
+.account-embedded #account-notice{margin:.25rem 0 .6rem}
+.account-embedded #account-notice:empty{display:none}

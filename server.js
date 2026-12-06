@@ -135,11 +135,16 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const accountHttp=config.accountsEnabled?createAccountHttp(config,{mailer:dependencies.accountMailer??createAccountMailer(process.env,{publicUrl:config.publicUrl}),logger:L,studies:()=>routeReview,cachePins:()=>cachePins,browsingCache:()=>storage}):null;
   if(accountHttp){
     app.use('/api/account',accountHttp.router);
-    app.get('/account',(_req,res)=>res.set({
-      'Cache-Control':'no-store',
-      'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
-      'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
-    }).sendFile(path.join(config.root,'public','account-page.html')));
+    app.get(['/account','/account-page.html','/account/embed'],(req,res)=>{
+      const embedded=/^\/account\/embed\/?$/i.test(req.path);
+      res.set({
+        'Cache-Control':'no-store',
+        'Content-Security-Policy':"default-src 'self'; frame-ancestors "+(embedded?"'self'":"'none'")+"; form-action 'self'; base-uri 'none'",
+        'X-Frame-Options':embedded?'SAMEORIGIN':'DENY',
+        'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+        ...(embedded?{'Cross-Origin-Resource-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp'}:{}),
+      }).sendFile(path.join(config.root,'public','account-page.html'));
+    });
   }else app.get('/api/account/session',(_req,res)=>res.set('Cache-Control','no-store').json({enabled:false,username:null}));
   const routeReview=config.routeReviewEnabled?require('./scripts/route-review-server').createReviewHandler({
     dataDir:config.routeReviewDataDir||path.join(config.dataDir,'routing/base'),initializeEmpty:!config.routeReviewDataDir,

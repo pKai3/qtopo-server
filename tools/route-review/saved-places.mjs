@@ -1,4 +1,4 @@
-const endpoint='/api/account/library',studiesEndpoint='/api/account/studies',sourceId='qtopo-saved-private';
+const endpoint='/api/account/library',sourceId='qtopo-saved-private';
 const $=id=>document.getElementById(id);
 const make=(tag,text)=>{const node=document.createElement(tag);if(text)node.textContent=text;return node;};
 const normalizeLon=lon=>((lon+180)%360+360)%360-180;
@@ -36,7 +36,7 @@ export function handleWaypointEscape(event, { isOpen, isPicking, close, cancel }
   else cancel();
   return true;
 }
-export function waypointPopupContent({point,account,existing,parseCoordinate,onSave,onDelete,writeClipboard=text=>navigator.clipboard.writeText(text)}){
+export function waypointPopupContent({point,account,existing,parseCoordinate,onSave,onDelete,onSignIn,writeClipboard=text=>navigator.clipboard.writeText(text)}){
   const form=make('form');form.className='standalone-waypoint-popup';
   const coordinates=itemButton(shownPoint(point),async()=>{
     try{await writeClipboard(shownPoint(point));feedback.textContent='Coordinates copied.';}
@@ -46,7 +46,9 @@ export function waypointPopupContent({point,account,existing,parseCoordinate,onS
   const feedback=make('small');feedback.setAttribute('role','status');
   form.append(make('strong',existing?'Edit waypoint':'New waypoint'),coordinates);
   if(!account){
-    const signIn=make('a','Sign in to save');signIn.href='/account/';form.append(signIn,feedback);return {form};
+    const signIn=make('a','Sign in to save');signIn.href='/account/';
+    if(onSignIn)signIn.addEventListener('click',event=>{event.preventDefault();onSignIn();});
+    form.append(signIn,feedback);return {form};
   }
   const name=make('input');name.required=true;name.maxLength=120;name.placeholder='Waypoint name';name.setAttribute('aria-label','Waypoint name');
   name.value=existing?.name||'';
@@ -76,9 +78,30 @@ export function waypointPopupContent({point,account,existing,parseCoordinate,onS
   return {form,name};
 }
 
-export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyNow,initialUsername,canPick,canInsert,insert}){
-  const trigger=$('saved-places'),dialog=$('saved-dialog'),form=$('saved-edit'),status=$('saved-status'),pins=$('saved-show-pins');
-  let identity=initialUsername||null,items=[],studies=[],demos=[],edit=null,picking=false,pickedAt=0,route=null,sequence=0,busy=false;
+export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyNow,initialUsername,canPick,canInsert,insert,attachAccountNavigation}){
+  const dialog=$('account-dialog'),status=$('saved-status'),pins=$('saved-show-pins'),saveNow=$('saved-current-route');
+  let identity=initialUsername||null,items=[],demos=[],picking=false,pickedAt=0,route=null,sequence=0,libraryRequest=0,busy=false,accountEnabled=false;
+  const nav=attachAccountNavigation({beforeOpen(){
+    closeWaypointPopup();status.textContent='';saveNow.hidden=!canInsert();refreshLibrary();
+  },afterClose(){if(identity)refreshLibrary();},canAddStop:canInsert,
+  onChanged:refreshLibrary,onSession:()=>void checkSession({reopen:true}),
+  onItem:(action,id)=>act(async valid=>{
+    if(!identity)throw new Error('Sign in to view your saved items.');
+    if(action==='route'||action==='study'){
+      await openRouteLink(action==='study'?'study':'saved',id,null,valid);
+      if(valid())dialog.close();return;
+    }
+    const {item}=await json('/'+encodeURIComponent(id));if(!valid())return;
+    if(item?.kind!=='waypoint'||!item.point)throw new Error('This waypoint is unavailable.');
+    if(action==='stop'){
+      if(!canInsert())throw new Error('Select a route section before adding a saved stop.');
+      insert(item.point,item.name);
+    }else{
+      items=[item,...items.filter(previous=>previous.id!==item.id)];
+      pins.checked=true;paint();zoom([item.point]);
+    }
+    dialog.close();
+  })});
   let waypointPopup,waypointTimer;
   function paint(){
     if(!map.getStyle()?.layers)return;
@@ -95,15 +118,6 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
       map.addLayer({id:sourceId+'-labels',source:sourceId,type:'symbol',filter:['==',['geometry-type'],'Point'],layout:{'text-field':['get','name'],'text-offset':[0,1],'text-anchor':'top','text-size':12,'text-font':['Open Sans Regular','Arial Unicode MS Regular']},paint:{'text-color':'#681548','text-halo-color':'#fff','text-halo-width':2}});
     }
   }
-  function clearEdit(){edit=null;form.reset();form.hidden=true;}
-  function startEdit(item){
-    edit=item;form.hidden=false;form.elements.name.value=item.name||'';form.elements.notes.value=item.notes||'';
-    $('saved-edit-title').textContent=item.id?'Update '+item.kind:'Save '+item.kind;
-    $('saved-coordinate-label').hidden=item.kind!=='waypoint';
-    form.elements.coordinate.required=item.kind==='waypoint';
-    form.elements.coordinate.value=item.point?shownPoint(item.point):'';
-    form.elements.name.focus();
-  }
   function zoom(points){
     if(points.length===1)map.easeTo({center:points[0],zoom:Math.max(13,map.getZoom())});
     else {
@@ -116,7 +130,7 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
       map.fitBounds(bounds,{padding:60,maxZoom:16});
     }
   }
-  async function openRouteLink(mode,id,owner){
+  async function openRouteLink(mode,id,owner,valid=()=>true){
     if(!/^[0-9a-f-]{36}$/i.test(id||''))throw new Error('This route link is invalid.');
     const segment='/'+encodeURIComponent(id), adminOwner=owner?'/'+encodeURIComponent(owner):'';
     const record=mode==='demo'?await json(segment,undefined,'/api/account/demos')
@@ -124,8 +138,9 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
       :mode==='saved'?await json(segment)
       :mode==='study'?await json(adminOwner+segment,undefined,owner?'/api/account/admin/study-route':'/api/account/study-route')
       :null;
+    if(!valid())return;
     if(!record?.item?.gpx)throw new Error('This route has no saved GPX yet.');
-    route={id,...savedTrack(record.item.gpx)};
+    route={id,mode,...savedTrack(record.item.gpx)};
     paint();$('saved-clear-route').hidden=false;
     zoom(route.segments.flat());
     onNotice('Showing '+record.item.name,false,4000);
@@ -140,93 +155,67 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
   }
   function render(){
     $('saved-private-controls').hidden=!identity;
-    $('saved-private-lists').hidden=!identity;
-    const row=x=>{
-      const li=make('li'),caption=make('div'),actions=make('div');
-      caption.append(make('strong',x.name));
-      if(x.point)caption.append(make('small',shownPoint(x.point)));
-      if(x.notes)caption.append(make('small',x.notes));
-      actions.append(itemButton('Show',()=>act(async valid=>{
-        if(x.point){pins.checked=true;paint();dialog.close();zoom([x.point]);return;}
-        const {item}=await json('/'+x.id,undefined,x.demo?'/api/account/demos':endpoint);if(!valid())return;
-        route={id:x.id,...savedTrack(item.gpx)};paint();$('saved-clear-route').hidden=false;
-        dialog.close();zoom(route.segments.flat());onNotice('Showing saved reference: '+x.name,false,4000);
-      })));
-      if(x.kind==='route'){
-        actions.append(itemButton('GPX',()=>act(async valid=>{
-          const {item}=await json('/'+x.id,undefined,x.demo?'/api/account/demos':endpoint);if(!valid())return;
-          const href=URL.createObjectURL(new Blob([item.gpx],{type:'application/gpx+xml'}));
-          const link=make('a');link.href=href;link.download=item.name.replace(/[^\p{L}\p{N}_. -]/gu,'_')+'.gpx';link.click();
-          setTimeout(()=>URL.revokeObjectURL(href),1000);
-        })));
-      }else if(canInsert())actions.append(itemButton('Add as stop',()=>{
-        try{if(!canInsert())throw new Error('Select a route section before adding a saved stop.');insert(x.point,x.name);dialog.close();}
-        catch(e){status.textContent=e.message;}
-      }));
-      if(!x.demo)actions.append(itemButton('Edit',()=>startEdit(x)),itemButton('Delete',()=>{
-        if(!window.confirm('Delete "'+x.name+'" from your saved places?'))return;
-        void act(async valid=>{await json('/remove',{id:x.id});if(!valid())return;if(route?.id===x.id)hideRoute();clearEdit();await refresh(valid);if(valid())status.textContent='Deleted.';});
-      }));
-      li.append(caption,actions);return li;
-    };
-    for(const [kind,id,fallback] of [['route','saved-routes','No older GPX references.'],['waypoint','saved-waypoints','No saved waypoints yet.']]){
-      const rows=items.filter(x=>x.kind===kind).map(row);$(id).replaceChildren(...(rows.length?rows:[make('li',fallback)]));
-    }
-    $('saved-studies').replaceChildren(...(studies.length?studies.map(x=>{
-      const li=make('li'),open=make('a','Open study');open.href='/routing/?savedStudy='+encodeURIComponent(x.id);
-      li.append(make('strong',x.name),open);return li;
-    }):[make('li','No saved studies yet.')]));
     $('published-demo-section').hidden=!demos.length;
-    $('published-demos').replaceChildren(...demos.map(x=>row({...x,demo:true})));
-
+    $('published-demos').replaceChildren(...demos.map(x=>{
+      const li=make('li'),caption=make('strong',x.name),actions=make('div');
+      actions.append(itemButton('Show',()=>act(async valid=>{
+        await openRouteLink('demo',x.id,null,valid);
+        if(valid())dialog.close();
+      })),itemButton('GPX',()=>act(async valid=>{
+        const {item}=await json('/'+x.id,undefined,'/api/account/demos');if(!valid())return;
+        const href=URL.createObjectURL(new Blob([item.gpx],{type:'application/gpx+xml'}));
+        const link=make('a');link.href=href;link.download=item.name.replace(/[^\p{L}\p{N}_. -]/gu,'_')+'.gpx';link.click();
+        setTimeout(()=>URL.revokeObjectURL(href),1000);
+      })));
+      li.append(caption,actions);return li;
+    }));
+  }
+  function refreshLibrary(){
+    const current=sequence;
+    void refresh(()=>current===sequence).catch(error=>{if(current===sequence&&dialog.open)status.textContent=error.message;});
   }
   async function refresh(valid=()=>true){
-    const [mine,workspaces,published]=await Promise.all([identity?json():{items:[]},identity?json('',undefined,studiesEndpoint):{items:[]},json('',undefined,'/api/account/demos').catch(()=>({items:[]}))]);
-    if(!valid())return;
-    items=mine.items;studies=workspaces.items;demos=published.items;trigger.hidden=!identity&&!demos.length;
-    trigger.textContent=identity?'Saved':'Demos';paint();render();
+    const current=++libraryRequest;
+    const [mine,published]=await Promise.all([identity?json():{items:[]},json('',undefined,'/api/account/demos').catch(()=>({items:[]}))]);
+    if(!valid()||current!==libraryRequest)return;
+    items=mine.items;demos=published.items;
+    if(route?.mode==='saved'&&!items.some(item=>item.id===route.id))hideRoute();
+    paint();render();
   }
   function closeWaypointPopup(){clearTimeout(waypointTimer);waypointPopup?.remove();waypointPopup=null;}
-  async function checkSession(){
-    const current=++sequence;const valid=()=>current===sequence;
+  async function checkSession({reopen=false}={}){
+    const current=++sequence,valid=()=>current===sequence;
     try{
       const response=await fetch('/api/account/session',{cache:'no-store'}),data=await response.json();
       if(!valid())return;
-      const next=response.ok?data.username:null;
-      if(response.ok&&(next||null)!==(initialUsername||null)){location.reload();return;}
-      if(next!==identity){closeWaypointPopup();picking=false;items=[];studies=[];hideRoute();clearEdit();identity=next;if(dialog.open)dialog.close();}
+      if(!response.ok)throw new Error('Account service unavailable.');
+      accountEnabled=data.enabled===true;
+      const next=data.username||null;
+      if(next!==identity){
+        closeWaypointPopup();picking=false;items=[];hideRoute();identity=next;render();
+      }
+      if(next!==(initialUsername||null)){
+        if(accountEnabled&&reopen)nav?.reopenAfterReload();
+        location.reload();return;
+      }
+      nav?.show(accountEnabled);
       await refresh(valid);
-    }catch{if(valid()){identity=null;picking=false;items=[];studies=[];hideRoute();clearEdit();if(dialog.open)dialog.close();trigger.hidden=!demos.length;trigger.textContent='Demos';render();}}
+    }catch{
+      if(valid()){identity=null;picking=false;items=[];hideRoute();render();}
+    }
   }
-  trigger.onclick=()=>{
-    closeWaypointPopup();dialog.showModal();clearEdit();status.textContent='';
-    void act(refresh);
-  };
   $('saved-pick').onclick=()=>{
     if(!canPick()){status.textContent='Finish the current map edit first.';return;}
     picking=true;dialog.close();onNotice('Click the map to place a saved waypoint. Escape cancels.');
   };
-  $('saved-current-route').onclick=()=>{
+  saveNow.onclick=()=>{
     try{
       if(!saveStudyNow())throw new Error('Open a prepared study in Routing first.');
       dialog.close();
     }catch(e){status.textContent=e.message;}
   };
-  $('saved-cancel-edit').onclick=clearEdit;
   $('saved-clear-route').onclick=hideRoute;
   pins.onchange=paint;
-  form.onsubmit=e=>{
-    e.preventDefault();
-    if(!edit)return;
-    void act(async valid=>{
-      const data=new FormData(form),kind=edit.kind;
-      const item={id:edit.id,kind,name:data.get('name'),notes:data.get('notes')};
-      if(kind==='waypoint')item.point=parseCoordinate(data.get('coordinate'));
-      else if(edit.gpx)item.gpx=edit.gpx;
-      await json('/save',item);if(!valid())return;clearEdit();await refresh(valid);
-      if(valid())status.textContent=kind==='route'?'Route saved privately.':'Waypoint saved privately.';
-    });
-  };
   window.addEventListener('focus',checkSession);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkSession();});
   // Own Escape before the map drawer's bubbling listener sees it.
@@ -247,7 +236,7 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
   function openWaypoint(location,existing=null){
     closeWaypointPopup();
     const point=[normalizeLon(location.lng),location.lat],account=identity;
-    const {form,name}=waypointPopupContent({point,account,existing,parseCoordinate,async onSave(title,nextPoint){
+    const {form,name}=waypointPopupContent({point,account,existing,parseCoordinate,...(accountEnabled?{onSignIn:()=>nav?.open()}:{}),async onSave(title,nextPoint){
       if(!account||account!==identity)throw new Error('Sign in to save this waypoint.');
       const {item}=await json('/save',{kind:'waypoint',id:existing?.id,name:title,point:nextPoint,notes:existing?.notes},endpoint,account);
       if(account!==identity)return;

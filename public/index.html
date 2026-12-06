@@ -22,7 +22,7 @@
     <nav class="app-navigation" aria-label="QTopo pages">
       <a href="/" aria-current="page">Map</a>
       <a id="routing-link" href="/routing/" title="Create and review bushbash routes">Routing</a>
-      <a href="/status">Status</a><a href="/account/" hidden data-account-link>Sign in</a>
+      <a href="/status">Status</a><button type="button" data-account-trigger="standalone" aria-haspopup="dialog" aria-controls="account-dialog" hidden>Account</button>
     </nav>
     <div id="map-search-shell" class="map-search-shell">
       <form id="map-search" class="map-search-panel" role="search">
@@ -95,5 +95,10 @@
   </aside>
   </div>
   <div id="coordinates" aria-live="off"></div>
+<dialog id="account-dialog" aria-labelledby="account-dialog-title">
+  <header class="account-dialog-header"><h2 id="account-dialog-title">Account</h2><form method="dialog"><button autofocus>Close</button></form></header>
+  <iframe title="QTopo account and project folders" referrerpolicy="no-referrer"></iframe>
+  <a class="account-dialog-fallback" href="/account/">Open full account page</a>
+</dialog>
 </body>
 </html>

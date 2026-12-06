@@ -1,6 +1,32 @@
 import { showAccountAdmin } from './account-admin.mjs';
 import { showStudyStorage } from './account-study-storage.mjs';
-import { showProjects } from './account-projects.mjs';
+import * as projectModule from './account-projects.mjs';
+import { accountMessage } from './account-nav.mjs';
+const embedded=location.pathname.replace(/\/$/,'')==='/account/embed'&&window.parent!==window;
+const notifyParent=(type,details)=>{if(embedded)window.parent.postMessage(accountMessage(type,details),location.origin);};
+if(embedded){
+  document.body.classList.add('account-embedded');
+  const item=(action,id)=>notifyParent('item',{action,id});
+  const params=new URLSearchParams(location.search);
+  if(params.get('map')==='1')projectModule.setProjectMapActions({
+    showWaypoint:id=>item('waypoint',id),
+    showRoute:(id,mode)=>item(mode==='study'?'study':'route',id),
+    onChanged:()=>notifyParent('changed'),
+    ...(params.get('addStop')==='1'?{onAddStop:id=>item('stop',id)}:{}),
+  });
+  // Fragments and downloads stay here; linked maps and routing studies open on the main screen.
+  document.addEventListener('click',event=>{
+    const link=event.target.closest?.('a[href]');
+    if(!link||link.hasAttribute('download')||link.getAttribute('href').startsWith('#'))return;
+    const url=new URL(link.href);
+    if(url.origin===location.origin&&/^\/(?:routing\/?|account\/?)?$/.test(url.pathname))link.target='_top';
+  });
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&!event.defaultPrevented&&!event.repeat){
+      event.preventDefault();notifyParent('close');
+    }
+  });
+}
 const guest=document.querySelector('#guest'),signedIn=document.querySelector('#signed-in'),notice=document.querySelector('#account-notice');
 const message=(text,error=false)=>{notice.textContent=text;notice.dataset.error=String(error);};
 const passwordPanel=document.querySelector('#change-password');
@@ -27,7 +53,7 @@ const update=(username,admin=false)=>{
   signInPanel.hidden=invitePanel.hidden=verifying;
   showAccountAdmin(!!username && admin === true);
   void showStudyStorage(username);
-  showProjects(username);
+  projectModule.showProjects(username);
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
 };
 for(const form of document.querySelectorAll('[data-action]')){
@@ -56,6 +82,7 @@ for(const form of document.querySelectorAll('[data-action]')){
       else {
         if(action==='verify-registration')verificationToken=null;
         update(data.username,data.admin);
+        if(action!=='password')notifyParent('session');
         message(action==='password'?'Password changed. Other devices were signed out.':action==='verify-registration'?'Email verified. Your account is ready.':'Signed in.');
       }
     }catch(err){message(err.message||'Could not connect to QTopo.',true);}
@@ -67,7 +94,7 @@ document.querySelector('#sign-out').addEventListener('click',async event=>{
   try{
     const res=await fetch('/api/account/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
     if(!res.ok)throw new Error('Sign-out failed. Try again.');
-    update(null);message('Signed out.');
+    update(null);message('Signed out.');notifyParent('session');
   }catch(err){message(err.message,true);}finally{button.disabled=false;}
 });
 try{

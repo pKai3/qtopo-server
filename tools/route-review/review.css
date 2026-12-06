@@ -323,9 +323,6 @@ aside>.attempt-section { padding:10px 16px;min-height:0;overflow:visible; }
 .search-grid-input { display:flex;gap:6px; }.search-grid-input input { width:90px;min-width:0; }.search-grid-input button { padding:5px 10px; }
 .search-grid-control small { grid-column:1/-1;color:var(--muted); }
 
-#saved-dialog{width:min(620px,calc(100vw - 2rem));max-height:88vh;overflow:auto}
-#saved-dialog label:not(.compact-check){display:grid;gap:.25rem;margin:.55rem 0}
-#saved-edit:not([hidden]){border:1px solid #9eb2a6;border-radius:.55rem;padding:.7rem;margin-top:.8rem}
 .saved-items{list-style:none;padding:0;margin:.5rem 0}
 .saved-items li{padding:.55rem 0;border-block-end:1px solid #9eb2a65c;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem}
 .saved-items span,.saved-items small{display:block;overflow-wrap:anywhere}

@@ -15,6 +15,7 @@ import {fetchHeatmap,HEATMAP_ZOOM} from './heatmap.mjs';
 import {createProcessedHeatmapDisplay} from './processed-heatmap-display.mjs';
 import {createAccountAutosave} from './account-autosave.mjs';
 import {attachSavedPlaces} from './saved-places.mjs';
+import {attachAccountNavigation} from './account-nav.mjs';
 import { reviewPath } from './urls.mjs';
 import {createStudyCacheTracker,studyCacheFetch} from './study-cache.mjs';
 import { attachMapSearch, createPlaceSearch } from './map-search.mjs';
@@ -2433,7 +2434,7 @@ async function start() {
   comparisonImporter=attachComparisonImport({map,getStudy:()=>state.ready&&state.applicationMode==='routing'?{
     id:state.c.id,title:state.c.title,bounds:state.c.bounds,sourceName:state.c.source?.title,marginMetres:1,
   }:null,prepareBounds:prepareComparisonBounds,addImported:addImportedComparison,onNotice:notice});
-  savedPlaces=attachSavedPlaces({map,Popup:maplibregl.Popup,onNotice:notice,parseCoordinate:parseStudyCoordinate,saveStudyNow:()=>{const queued=queueStudySave(true);accountAutosave.flush();return queued;},initialUsername:studySession?.username,
+  savedPlaces=attachSavedPlaces({map,attachAccountNavigation,Popup:maplibregl.Popup,onNotice:notice,parseCoordinate:parseStudyCoordinate,saveStudyNow:()=>{const queued=queueStudySave(true);accountAutosave.flush();return queued;},initialUsername:studySession?.username,
     canPick:()=>!studyEditor.active&&!state.picking&&!state.drawing&&!drag&&!suppressClick,
     canInsert:()=>state.applicationMode==='routing'&&state.ready&&!!section()&&!studyEditor.active&&!state.picking&&!state.drawing,
     insert:(point,name)=>{

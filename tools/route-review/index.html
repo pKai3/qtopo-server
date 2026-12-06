@@ -12,11 +12,10 @@
   <link rel="stylesheet" href="./map-shell.css">
   <link rel="stylesheet" href="./navigation.css">
   <link rel="stylesheet" href="/shared-map-extras.css">
-<script type="module" src="./account-nav.mjs"></script>
 </head>
 <body class="routing-page">
   <div id="map-toolbar" class="map-toolbar">
-    <nav id="qtopo-navigation" class="app-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/routing/" aria-current="page">Routing</a><a href="/status">Status</a><a href="/account/" hidden data-account-link>Sign in</a><button type="button" id="saved-places" aria-haspopup="dialog" aria-controls="saved-dialog" hidden>Saved</button></nav>
+    <nav id="qtopo-navigation" class="app-navigation" aria-label="QTopo pages" hidden><a href="/">Map</a><a href="/routing/" aria-current="page">Routing</a><a href="/status">Status</a><button type="button" data-account-trigger aria-haspopup="dialog" aria-controls="account-dialog" hidden>Account</button></nav>
     <div id="map-search-shell" class="map-search-shell">
       <form id="map-search" class="map-search-panel" role="search">
         <div class="map-search-fields">
@@ -368,25 +367,19 @@
     <p><strong>Separate sources:</strong> Copernicus Sentinel-2 supplies satellite water, vegetation and snow/ice. Strava supplies activity traces. The study’s elevation data supplies slope and terrain costs.</p>
     <p class="fine">“Not wired” means there is no verified, suitable routing layer from that basemap in QTopo, not that the feature is absent. Mapped features do not verify current conditions or access.</p>
   </dialog>
-  <dialog id="saved-dialog" aria-labelledby="saved-title">
-    <h2 id="saved-title">Saved routes and waypoints</h2>
-    <p id="saved-status" class="fine" role="status"></p>
-    <div class="dialog-actions"><span id="saved-private-controls" hidden><button type="button" id="saved-pick">Pick waypoint on map</button><button type="button" id="saved-current-route">Save study now</button></span><button type="button" id="saved-clear-route" hidden>Hide saved route</button></div>
-    <div id="saved-private-lists" hidden><p class="fine">Other users cannot see your saved items. The site administrator can view and edit them.</p>
-    <p><a href="/account/#account-projects">Open project folders</a></p>
-    <label class="compact-check"><input type="checkbox" id="saved-show-pins" checked> Show standalone waypoints on map</label>
-    <form id="saved-edit" hidden>
-      <h3 id="saved-edit-title"></h3>
-      <label>Name<input name="name" required maxlength="120"></label>
-      <label id="saved-coordinate-label">Latitude, longitude<input name="coordinate" placeholder="-28.28, 152.69"></label>
-      <label>Notes<textarea name="notes" rows="2" maxlength="1000"></textarea></label>
-      <div class="dialog-actions"><button class="primary" type="submit">Save</button><button id="saved-cancel-edit" type="button">Cancel</button></div>
-    </form>
-    <h3>Standalone waypoints</h3><ul id="saved-waypoints" class="saved-items"></ul>
-    <h3>Saved studies</h3><ul id="saved-studies" class="saved-items"></ul>
-    <h3>Older GPX references</h3><ul id="saved-routes" class="saved-items"></ul></div>
-    <div id="published-demo-section" hidden><h3>Published demo routes</h3><ul id="published-demos" class="saved-items"></ul></div>
-    <form method="dialog" class="dialog-actions"><button>Close</button></form>
+  <dialog id="account-dialog" aria-labelledby="account-dialog-title">
+    <header class="account-dialog-header"><h2 id="account-dialog-title">Account</h2><form method="dialog"><button autofocus>Close</button></form></header>
+    <div class="account-dialog-tools">
+      <div id="saved-private-controls" hidden>
+        <button type="button" id="saved-pick">Pick waypoint on map</button><button type="button" id="saved-current-route">Save study now</button>
+        <label><input type="checkbox" id="saved-show-pins" checked> Show saved waypoints</label>
+      </div>
+      <button type="button" id="saved-clear-route" hidden>Hide saved route</button>
+      <p id="saved-status" class="fine" role="status"></p>
+      <details id="published-demo-section" hidden><summary>Public demo routes</summary><ul id="published-demos" class="saved-items"></ul></details>
+    </div>
+    <iframe title="QTopo account and project folders" referrerpolicy="no-referrer"></iframe>
+    <a class="account-dialog-fallback" href="/account/">Open full account page</a>
   </dialog>
   <dialog id="export-dialog" aria-labelledby="export-title">
     <h2 id="export-title">Export review</h2><p class="muted">Download the file, or copy its contents if your browser does not save downloads.</p>
