@@ -301,6 +301,7 @@ function renderStudyPreparation(job) {
     if(progress.percent===null)bar.removeAttribute('value');else bar.value=progress.percent;
 }
 function forgetStudy(id) {
+  costComparison.forget(id);
   if(state.review?.cases)delete state.review.cases[id];
   state.histories.delete(id);
   for(const [key,data]of cache)if(key.startsWith(`${id}@`)){cache.delete(key);releaseCopernicusInput(data);if(data.shade)URL.revokeObjectURL(data.shade);}
@@ -1672,9 +1673,9 @@ function renderCostBreakdown(id,metrics) {
 }
 function renderRouteComparison(s,result,waiting) {
   const rows=[],hasRecording=!!(s&&state.data.recording),proposed=!waiting&&result?.status==='ok'?result:null;
-  const comparisonKey=JSON.stringify([state.c.id,s?.id]),recordedScore=hasRecording&&!waiting?recordedScores.result(s.id):null;
+  const recordedScore=hasRecording&&!waiting?recordedScores.result(s.id):null;
   const comparable=proposed?comparisonRouteResult(proposed,calculatedStats(proposed)):null;
-  costComparison.update({key:comparisonKey,settings:state.review.routing,
+  costComparison.update({studyKey:state.c.id,sectionKey:s?.id,sectionLabel:s?.name,result:proposed,settings:state.review.routing,
     proposed:comparable,
     recorded:recordedScore?.metrics?{metrics:recordedScore.metrics,feasible:recordedScore.feasible}:null});
   $('recorded-cost-panel').hidden=!hasRecording;
@@ -1689,8 +1690,7 @@ function renderRouteComparison(s,result,waiting) {
   }
   if(s)rows.push([comparable?.fallback?'Fallback route':'Proposed Route',comparable?{...comparable.stats,cost:comparable.fallback?null:proposed.metrics?.cost}:null,
     !!waiting||!result||['queued','running'].includes(result.status)]);
-  const held=costComparison.heldFor(comparisonKey);
-  if(held)rows.push([held.fallback?'Kept fallback (outside limits)':held.partial?'Kept result (partial)':'Kept result',
+  for(const held of costComparison.heldFor(state.c.id,s?.id))rows.push([held.label+(held.fallback?' (outside limits)':held.partial?' (partial)':''),
     {...held.stats,cost:held.metrics?.cost},false]);
   $('attempt-comparison').hidden=!rows.length;
   $('attempt-comparison').querySelector('tbody').replaceChildren(...rows.map(([label,stats,pending])=>{

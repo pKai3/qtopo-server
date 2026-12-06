@@ -130,6 +130,8 @@ button.cost-plot-info:hover{background:#e4eddf}
 @media(pointer:coarse){button.cost-plot-info{width:36px;min-height:36px;line-height:36px;top:0;right:0}.has-cost-plot>.consideration-heading,.has-cost-plot>.overlay-heading,.has-cost-plot>label{padding-right:36px}.has-cost-plot>.consideration-heading:has(.consideration-display){padding-right:68px}.has-cost-plot .consideration-heading>.consideration-display{right:40px}}
 .cost-chart-actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .cost-chart-actions button{font-size:12px;padding:6px 8px}
+.kept-route-actions{margin:8px 0 0}
+.kept-route-actions select{min-width:0;max-width:100%;flex:1 1 150px}
 .cost-chart-legend{display:grid;gap:5px;font-size:12px;margin-bottom:12px}
 .cost-chart-key{display:flex;align-items:center;gap:6px}
 .cost-chart-swatch{width:14px;height:5px;flex:none;border-radius:2px}

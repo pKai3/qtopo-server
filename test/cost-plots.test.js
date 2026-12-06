@@ -48,13 +48,7 @@ test('comparison bars share a scale and distinguish missing costs from real zero
   assert.deepEqual(costComparisonData([]),{groups:[],max:1});
 });
 
-test('a completed fallback can be kept and compared by geometry stats without charting its cost',async()=>{
-  const {comparisonRouteResult,createCostComparison}=await import('../tools/route-review/cost-breakdown.mjs');
-  const stats={length:1200,ascent:90,descent:17},metrics={cost:9999,breakdown:{distance:9999}};
-  const result={status:'ok',constraintFallback:true,blockedSegments:[{reasons:['water']}],metrics};
-  const fallback=comparisonRouteResult(result,stats);
-  assert.equal(comparisonRouteResult({...result,status:'running'},stats),null);
-  assert.deepEqual(fallback,{stats,metrics:null,fallback:true,feasible:false,warning:'Red: water exclusions.'});
+function comparisonFixture(createCostComparison) {
   const doc={createElement(tag){
     return {tag,ownerDocument:doc,style:{},children:[],attrs:{},listeners:{},
       append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},
@@ -62,20 +56,70 @@ test('a completed fallback can be kept and compared by geometry stats without ch
       addEventListener(k,v){this.listeners[k]=v;}};
   }};
   const root=doc.createElement('div'),view=createCostComparison(root);
-  const [,actions,legend,chart,,heldPanel]=root.children,[keep]=actions.children;
-  view.update({key:'study:route',proposed:fallback,settings:{water:100}});
+  const [,actions,legend,chart,,heldPanel]=root.children,[keep,clear]=actions.children;
+  const [heading,heldActions,heldNote,heldTable]=heldPanel.children,[picker,remove]=heldActions.children;
+  return {view,legend,chart,keep,clear,heading,heldNote,heldTable,picker,remove};
+}
+test('a completed fallback can be kept and compared by geometry stats without charting its cost',async()=>{
+  const {comparisonRouteResult,createCostComparison}=await import('../tools/route-review/cost-breakdown.mjs');
+  const stats={length:1200,ascent:90,descent:17},metrics={cost:9999,breakdown:{distance:9999}};
+  const result={status:'ok',constraintFallback:true,blockedSegments:[{reasons:['water']}],metrics};
+  const fallback=comparisonRouteResult(result,stats);
+  assert.equal(comparisonRouteResult({...result,status:'running'},stats),null);
+  assert.deepEqual(fallback,{stats,metrics:null,fallback:true,feasible:false,warning:'Red: water exclusions.'});
+  const {view,legend,chart,keep,heldNote,heldTable}=comparisonFixture(createCostComparison);
+  view.update({studyKey:'study',sectionKey:'route',result,proposed:fallback,settings:{water:100}});
   assert.equal(keep.disabled,false);
   keep.listeners.click();
-  assert.equal(view.heldFor('different-study'),null);
-  assert.equal(view.heldFor('study:route').stats.length,1200);
-  assert.match(legend.children[1].children[1].textContent,/Kept fallback.*no cost/);
+  assert.deepEqual(view.heldFor('different-study','route'),[]);
+  assert.equal(view.heldFor('study','route')[0].stats.length,1200);
+  assert.match(legend.children[1].children[1].textContent,/Kept fallback 1.*no cost/);
   assert.equal(chart.children[0].textContent,'No comparable routing costs.');
-  assert.equal(heldPanel.children[2].hidden,true);
-  assert.match(heldPanel.children[1].textContent,/Red: water exclusions/);
-  view.update({key:'study:route',proposed:comparisonRouteResult({status:'ok',metrics:{cost:100,breakdown:{distance:100}}},stats),settings:{water:90}});
-  assert.equal(keep.textContent,'Replace kept result');
-  assert.equal(view.heldFor('study:route').settings.water,100);
+  assert.equal(heldTable.hidden,true);
+  assert.match(heldNote.textContent,/Red: water exclusions/);
+  view.update({studyKey:'study',sectionKey:'route',result:{},proposed:comparisonRouteResult({status:'ok',metrics:{cost:100,breakdown:{distance:100}}},stats),settings:{water:90}});
+  assert.equal(keep.textContent,'Keep for comparison');
+  assert.equal(view.heldFor('study','route')[0].settings.water,100);
   const chartText=node=>[node.textContent||'',...node.children.flatMap(chartText)];
   assert.ok(chartText(chart).includes('100'));
   assert.ok(!chartText(chart).includes('9999'));
+});
+
+
+test('keep accumulates five snapshots per study without overwriting or double-keeping a result',async()=>{
+  const {createCostComparison,MAX_KEPT_ROUTES}=await import('../tools/route-review/cost-breakdown.mjs');
+  const {view,keep,clear,heading,picker,remove,legend}=comparisonFixture(createCostComparison);
+  const update=(length,{studyKey='study',sectionKey='route',result={}}={})=>{
+    const settings={slope:length};
+    view.update({studyKey,sectionKey,sectionLabel:sectionKey,result,settings,
+      proposed:{stats:{length},metrics:{cost:length,breakdown:{distance:length}}}});
+    return settings;
+  };
+  const first={};
+  const settings=update(100,{result:first});keep.listeners.click();
+  settings.slope=90;
+  update(100,{result:first});keep.listeners.click();
+  assert.equal(view.heldFor('study','route').length,1);
+  for(let i=1;i<MAX_KEPT_ROUTES;i++){
+    update(100+i,{sectionKey:i===1?'other section':'route'});keep.listeners.click();
+  }
+  assert.equal(heading.textContent,'Kept routes (5/5)');
+  assert.equal(keep.disabled,true);
+  update(200);keep.listeners.click();
+  assert.deepEqual(view.heldFor('study','route').map(route=>route.stats.length),[100,102,103,104]);
+  assert.equal(view.heldFor('study','route')[0].settings.slope,100);
+  assert.equal(view.heldFor('study','other section')[0].stats.length,101);
+  assert.ok(!legend.children.some(item=>item.children[1].textContent.includes('Kept route 2')));
+  picker.value='2';picker.listeners.change();remove.listeners.click();
+  assert.equal(keep.disabled,false);
+  keep.listeners.click();
+  assert.equal(view.heldFor('study','route').at(-1).stats.length,200);
+  assert.equal(new Set(view.heldFor('study','route').map(route=>route.colour)).size,5);
+  update(300,{studyKey:'another'});keep.listeners.click();
+  assert.equal(view.heldFor('another','route').length,1);
+  update(400);clear.listeners.click();
+  assert.deepEqual(view.heldFor('study','route'),[]);
+  assert.equal(view.heldFor('another','route').length,1);
+  view.forget('another');
+  assert.deepEqual(view.heldFor('another','route'),[]);
 });

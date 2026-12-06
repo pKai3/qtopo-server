@@ -498,10 +498,10 @@ rounding; the final total remains the router's reported total.
 
 
 **Route comparison** includes component bars with a shared scale alongside the
-cost tables. **Keep for comparison** holds one result and its original scoring
-settings in memory while the route or settings change. A second click replaces
-it; **Clear kept result** removes it. The snapshot belongs to its study/section
-and lasts only for the page session. The legend distinguishes proposed, kept
+cost tables. **Keep for comparison** holds up to five results per study with
+their original scoring settings. **Kept routes** lets you inspect or remove one
+result; **Clear kept routes** removes them all. Cost comparisons are scoped to
+the same section. Kept routes last for the page session. The legend distinguishes proposed, kept
 and recorded routes. Completed fallbacks with red sections can be kept for
 distance and elevation comparison; their routing cost is excluded. Partial
 and infeasible scores remain labelled. Changed
