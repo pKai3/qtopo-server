@@ -28,8 +28,8 @@ if(embedded){
       ...(params.get('saveStudy')==='1'?{saveStudy:()=>notifyParent('map-tool',{action:'save-study'})}:{}),
       ...(params.get('addStop')==='1'?{onAddStop:id=>item('stop',id)}:{}),
     });
-    for(const name of ['pointerdown','keydown','input','wheel'])document.addEventListener(name,event=>{
-      if(event.isTrusted&&!document.hidden)notifyParent('guest-activity');
+    for(const name of ['pointerdown','pointermove','keydown','input','wheel'])document.addEventListener(name,event=>{
+      if(event.isTrusted&&!document.hidden&&(event.type!=='pointermove'||event.buttons))notifyParent('guest-activity');
     },{capture:true,passive:true});
   }
   // Fragments and downloads stay here; linked maps and routing studies open on the main screen.

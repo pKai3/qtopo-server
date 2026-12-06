@@ -44,3 +44,37 @@ test('Account dialog opens lazily, resumes once after reload, and accepts only i
   nav.reopenAfterReload();nav.show(true);assert.equal(dialog.open,true);
   dialog.close();nav.show(true);assert.equal(dialog.open,false,'the reload flag is consumed');
 });
+
+test('only the Account embed URL accepts same-origin frames and serves the canonical account view',async t=>{
+  const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+  const {loadConfig}=require('../lib/config'),{createApp}=require('../server');
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-account-dialog-'));
+  let app,listener;
+  t.after(async()=>{
+    if(listener){listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));}
+    app?.close();
+    await fs.rm(dir,{recursive:true,force:true});
+  });
+  app=await createApp(loadConfig({
+    DATA_DIR:dir,PUBLIC_URL:'http://127.0.0.1:8797',ACCOUNTS_ENABLED:'1',REVIEW_ENABLED:'0',NSW_CONTOURS_ENABLED:'0',
+    RELIEF_AUTO_ENABLED:'0',CACHE_MAX_GIB:'0',CACHE_MIN_FREE_GIB:'0',CLEANUP_INTERVAL_MINUTES:'0',
+  }),{renderer:{stats:{},close(){}}});
+  listener=await new Promise(resolve=>{const s=app.app.listen(0,'127.0.0.1',()=>resolve(s));});
+  const origin='http://127.0.0.1:'+listener.address().port;
+  const [direct,embed,staticAlias]=await Promise.all(['/account/','/account/embed?map=1','/account-page.html'].map(url=>fetch(origin+url)));
+  for(const response of [direct,embed,staticAlias]){
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+  }
+  for(const response of [direct,staticAlias]){
+    assert.match(response.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+    assert.equal(response.headers.get('x-frame-options'),'DENY');
+  }
+  assert.match(embed.headers.get('content-security-policy'),/frame-ancestors 'self'/);
+  assert.equal(embed.headers.get('x-frame-options'),'SAMEORIGIN');
+  const [source,embedded,alias]=await Promise.all([direct.text(),embed.text(),staticAlias.text()]);
+  assert.equal(source,embedded);assert.equal(source,alias);
+  assert.match(source,/id="verify-registration"/);
+  assert.match(source,/id="account-projects"/);
+  assert.match(source,/id="admin"/);
+});

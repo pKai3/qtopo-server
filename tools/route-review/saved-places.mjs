@@ -250,8 +250,8 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
   }
   $('saved-clear-route').onclick=hideRoute;
   const visibility=()=>{if(!document.hidden)void checkSession();};
-  const activity=event=>{if(event.isTrusted&&guest()&&!document.hidden)store.activity();};
-  const activityEvents=['pointerdown','keydown','input','wheel'];
+  const activity=event=>{if(event.isTrusted&&guest()&&!document.hidden&&(event.type!=='pointermove'||event.buttons))store.activity();};
+  const activityEvents=['pointerdown','pointermove','keydown','input','wheel'];
   window.addEventListener('focus',checkSession);
   document.addEventListener('visibilitychange',visibility);
   for(const name of activityEvents)document.addEventListener(name,activity,{capture:true,passive:true});

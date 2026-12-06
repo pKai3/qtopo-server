@@ -10,7 +10,7 @@ export function accountFrameMessage(event,origin,source){
     return null;
   }
   if(data.type==='guest-request'&&data.request&&typeof data.request==='object')return {type:data.type,request:data.request};
-  if(data.type==='item'&&['waypoint','stop','route','study','guest-study'].includes(data.action)&&typeof data.id==='string'&&/^[a-f0-9-]{36}$/i.test(data.id))
+  if(data.type==='item'&&['waypoint','stop','route','study','guest-study'].includes(data.action)&&typeof data.id==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(data.id))
     return {type:'item',action:data.action,id:data.id};
   return null;
 }
