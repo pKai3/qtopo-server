@@ -131,7 +131,7 @@ test('only the bootstrapped owner can view signup requests or change accounts',a
   assert.equal((await post('admin/study-cache-limit',{username:'brogan',limitGiB:0},ownerCookie)).status,400);
   assert.equal((await post('admin/study-cache-limit',{username:'mapfriend',limitGiB:-1},ownerCookie)).status,400);
   assert.equal((await post('admin/study-cache-limit',{username:'mapfriend',limitGiB:0},ownerCookie)).status,200);
-  assert.deepEqual(await get('study-storage',memberCookie).then(r=>r.json()),{items:[],usedBytes:0,limitBytes:0});
+  assert.deepEqual(await get('study-storage',memberCookie).then(r=>r.json()),{items:[],usedBytes:0,limitBytes:0,cacheBytes:0,rawStudyBytes:0,libraryBytes:0,studyDataBytes:0});
   assert.equal((await post('admin/study-cache-limit',{username:'mapfriend',limitGiB:null},ownerCookie)).status,200);
   assert.equal((await get('study-storage',memberCookie).then(r=>r.json())).limitBytes,5*1024**3);
   assert.equal((await post('admin/invite',{username:'newmapper'},ownerCookie,'https://external.example.test')).status,403);

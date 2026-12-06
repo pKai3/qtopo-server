@@ -64,7 +64,14 @@ test('a completed GPX is kept independently of terrain and edits, privately and 
   assert.equal(store.save('mapper',{...update,gpx:exportRoute('another device')},terrain).status,409);
   const edited=store.save('mapper',{...update,expectedUpdated:retained.updated,name:'Updated title'},terrain).item;
   assert.equal(edited.hasGpx,true);
+  // Legacy databases did not store GPX byte counts. Recover them without
+  // modifying the archived GPX text, including UTF-8 rather than UTF-16 sizes.
+  db.exec(`ALTER TABLE account_study_exports RENAME TO exports_old;
+    CREATE TABLE account_study_exports (study_id TEXT PRIMARY KEY REFERENCES account_studies(id) ON DELETE CASCADE,gpx TEXT NOT NULL);
+    INSERT INTO account_study_exports SELECT study_id,gpx FROM exports_old;
+    DROP TABLE exports_old;`);
   db.close();db=open();store=createAccountStudies(db);
+  assert.equal(db.prepare('SELECT bytes FROM account_study_exports').get().bytes,Buffer.byteLength(gpx));
   assert.equal(store.getGpx('mapper',initial.id),gpx);
   assert.equal(store.getGpx('other',initial.id),null);
   assert.equal(store.getGpx('mapper','not-a-study-id'),null);
