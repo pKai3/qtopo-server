@@ -51,7 +51,7 @@ test('Don’t show next time survives a fresh document without disabling replay'
   b.click('next');assert.equal(b.dialog.open,false);
   assert.equal((await setup(a.jar)).tour.enter(),true,'unchecking opts back in');
 });
-test('the tour does not stack over another dialog and Escape preserves native cancel',async()=>{
+test('the tour does not stack over another dialog and Escape closes it without reaching the map',async()=>{
   const a=await setup();a.doc.modals=[{}];
   assert.equal(a.tour.enter(),false);
   assert.equal(a.tour.open(),false);
@@ -60,9 +60,16 @@ test('the tour does not stack over another dialog and Escape preserves native ca
   let stopped=false;
   Object.assign(event,{key:'Escape',stopPropagation(){stopped=true;}});
   a.dialog.dispatchEvent(event);
-  assert.equal(stopped,true);assert.equal(event.defaultPrevented,false);
+  assert.equal(stopped,true);assert.equal(event.defaultPrevented,true);
+  assert.equal(a.dialog.open,false);
+  assert.equal(a.jar.value,'');
+  assert.equal(a.tour.enter(),false,'Escape does not reopen the tour in this document');
+  assert.equal(a.tour.open(),true);
   a.controls.hide.checked=true;
-  a.dialog.dispatchEvent(new Event('cancel'));
+  const cancel=new Event('cancel',{cancelable:true});
+  a.dialog.dispatchEvent(cancel);
+  assert.equal(cancel.defaultPrevented,true);
+  assert.equal(a.dialog.open,false);
   assert.ok(a.jar.value.includes('hidden'));
 });
 test('the Map/Routing tour reuses existing controls and the lower-left attribution popup can replay it',async()=>{

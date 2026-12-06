@@ -33,8 +33,14 @@ export function attachSiteTour({dialog,button,doc=globalThis.document,secure=glo
   back.addEventListener('click',()=>{if(index>0){index--;paint(true);}});
   next.addEventListener('click',()=>{if(index+1>=panels.length)close();else{index++;paint(true);}});
   dontShow.addEventListener('change',remember);
-  dialog.addEventListener('cancel',remember);
-  dialog.addEventListener('keydown',event=>{if(event.key==='Escape')event.stopPropagation();});
+  const dismiss=event=>{
+    if(!dialog.open)return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  };
+  dialog.addEventListener('cancel',dismiss);
+  dialog.addEventListener('keydown',event=>{if(event.key==='Escape')dismiss(event);});
   button?.addEventListener('click',open);
   return {open,enter:()=>!shown&&!optedOut()&&open()};
 }
