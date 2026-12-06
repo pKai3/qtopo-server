@@ -1,0 +1,19 @@
+#account-projects{scroll-margin-top:6rem}
+.account-project-panel{margin:1.25rem 0;padding:1rem;border:1px solid #cdd9d0;border-radius:.5rem;background:#f8faf7}
+.account-project-panel summary{color:#244b38}
+.account-project-panel>p{margin:.65rem 0}
+.project-status:empty{display:none}
+.project-status[data-error="true"]{color:#9a3228}
+.project-folder-bar,.project-folder-actions{display:flex;align-items:end;gap:.55rem;flex-wrap:wrap}
+.project-folder-bar{margin-top:1rem}
+.project-folder-bar>label{min-width:min(12rem,100%)}
+.project-folder-actions[hidden],.account-project-panel [hidden]{display:none}
+.project-form-row:not([hidden]),.project-move{display:flex;align-items:end;gap:.55rem;flex-wrap:wrap}
+.project-form-row label{flex:1 1 12rem;min-width:0}
+.project-form-row input{min-width:0}
+.project-move{margin:0}
+.account-project-panel select{font:inherit;padding:.45rem;max-width:min(18rem,100%);border:1px solid #a9bcb0;border-radius:.35rem;background:white;color:inherit}
+.account-project-panel select:focus-visible{outline:3px solid #6695ab;outline-offset:3px}
+.project-items .account-actions{row-gap:.4rem}
+.project-hint{color:#466454}
+.account-project-panel h4{margin-bottom:.4rem}

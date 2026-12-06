@@ -1,5 +1,6 @@
 import { showAccountAdmin } from './account-admin.mjs';
 import { showStudyStorage } from './account-study-storage.mjs';
+import { showProjects } from './account-projects.mjs';
 const guest=document.querySelector('#guest'),signedIn=document.querySelector('#signed-in'),notice=document.querySelector('#account-notice');
 const message=(text,error=false)=>{notice.textContent=text;notice.dataset.error=String(error);};
 const passwordPanel=document.querySelector('#change-password');
@@ -26,6 +27,7 @@ const update=(username,admin=false)=>{
   signInPanel.hidden=invitePanel.hidden=verifying;
   showAccountAdmin(!!username && admin === true);
   void showStudyStorage(username);
+  showProjects(username);
   document.querySelector('#signed-in-title').textContent=username?'Signed in as '+username:'';
 };
 for(const form of document.querySelectorAll('[data-action]')){
