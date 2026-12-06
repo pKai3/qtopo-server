@@ -210,6 +210,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     link.href=mapterhorn?mapterhornCoverageURL(bounds):layer.url;
     link.textContent=mapterhorn?'Open coverage map ↗':'Open provider coverage ↗';
     status.textContent='Checking '+layer.label+' source footprints…';
+    status.title='';
     const controller=new AbortController();coverageAbort=controller;
     coverageTimer=setTimeout(async()=>{
       try {
@@ -221,7 +222,8 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
         coverageMap=coverage.map||null;drawCoverage();
         if(mapterhorn){
           const {fallback,estimate}=mapterhornCoverageSummary(coverage);
-          status.textContent=fallback+' Footprints may overlap; they don’t confirm the source of individual pixels.';
+          status.textContent=fallback;
+          status.title='Footprints may overlap; they don’t confirm the source of individual pixels.';
           grid.textContent=estimate+' Vertical accuracy is not available from the coverage map.';
         }else{
           const percent=coverage.coveredPercent;
@@ -240,10 +242,12 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
           swatch.className='study-coverage-swatch';swatch.style?.setProperty('--coverage-color',coverageColor(row.resolutionMetres));swatch.setAttribute('aria-hidden','true');
           const label=mapterhorn?document.createElement('a'):document.createElement('span');
           if(mapterhorn){label.href='https://mapterhorn.com/attribution/#'+encodeURIComponent(row.id);label.target='_blank';label.rel='noopener noreferrer';}
-          label.textContent=(row.producer?row.producer+' · ':'')+row.name;
+          const baseline=mapterhorn&&row.id==='glo30';
+          label.textContent=baseline?'Copernicus GLO-30':(row.producer?row.producer+' · ':'')+row.name;
           const resolution=Number.isFinite(row.resolutionMetres)?row.resolutionMetres+' m source grid':'Source spacing not published';
           const amount=row.percent>0&&row.percent<1?'<1%':Math.round(row.percent)+'%';
-          li.append(swatch,label,document.createTextNode(' · '+resolution+' · '+amount+' of area'));
+          li.append(swatch,label);
+          if(!baseline)li.append(document.createTextNode(' · '+resolution+' · '+amount+' of area'));
           const accuracy=row.surveys?.filter(survey=>survey.accuracy);
           if(accuracy?.length){
             const detail=document.createElement('details'),summary=document.createElement('summary');

@@ -56,7 +56,7 @@ export function mapterhornCoverageSummary({sources=[],finerPercent,grid}={}) {
     return {id:source.id,title,detail:spacing+' · '+percent(source.percent)+' of area'};
   });
   const fallback=finer===null?'Regional detail could not be determined.'
-    :finer>=99.95?'Finer source footprints span the area.':'About '+percent(100-finer)+' of the area has no mapped source finer than the Copernicus 30 m baseline.';
+    :finer>=99.95?'Finer source footprints span the area.':'Copernicus GLO-30'+(finer===0?'':' · '+percent(100-finer)+' fallback');
   const estimate=Number.isFinite(grid?.spacingMetres)?`Routing tile grid: about ${format(grid.spacingMetres,2)} m at the centre if zoom ${grid.zoom} is available throughout. It may be coarser and does not add native terrain detail.`:'';
   return {sourceRows,fallback,estimate};
 }

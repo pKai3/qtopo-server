@@ -59,7 +59,8 @@ test('coverage summary distinguishes overlapping source grids and planned downlo
   assert.equal(shown.sourceRows.length,2);
   assert.match(shown.sourceRows[0].detail,/5 m source grid.*75%/);
   assert.match(shown.sourceRows[1].detail,/not published.*<1%/);
-  assert.match(shown.fallback,/25%.*30 m baseline/);
+  assert.equal(shown.fallback,'Copernicus GLO-30 · 25% fallback');
+  assert.equal(mapterhornCoverageSummary({finerPercent:0}).fallback,'Copernicus GLO-30');
   assert.match(shown.estimate,/Routing tile grid: about 2[.,]11 m.*zoom 15/);
 });
 
@@ -127,7 +128,7 @@ test('the picker previews the chosen area, discards stale view results, and keep
     $('study-mapterhorn-coverage-retry').onclick();
     const third=await lookup();third.resolve({ok:true,json:async()=>({sources:[],finerPercent:0,grid:{zoom:14,spacingMetres:4.2}})});
     await third.completion;
-    assert.match($('study-mapterhorn-coverage-status').textContent,/100%.*Copernicus/);
+    assert.equal($('study-mapterhorn-coverage-status').textContent,'Copernicus GLO-30');
     assert.match($('study-mapterhorn-coverage-grid').textContent,/4[.,]2 m.*Vertical accuracy/);
     assert.equal($('study-mapterhorn-coverage-retry').hidden,true);
   } finally {
