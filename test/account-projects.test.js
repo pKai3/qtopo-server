@@ -366,9 +366,12 @@ test('an imported study keeps the confirmed project across an active-project cha
   const pack={datasetId:'d'.repeat(64),importProjectId:target.id,case:{id:caseId,kind:'endpoints',endpoints:{start:coordinate,end}}};
   const review=emptyReview({datasetId:pack.datasetId,cases:[pack.case]});
   const body={caseId,name:'Imported study',snapshot:{entry:review.cases[caseId],routing:review.routing}};
+  assert.equal(projects.activateItem('alice',{kind:'study',caseId}).status,404,'prepared terrain is not yet a project item');
   const {item}=accounts.studies.save('alice',body,()=>pack);
   assert.equal(projects.list('alice').items.find(p=>p.id===item.id).projectId,target.id);
-  assert.equal(projects.list('alice').activeId,later.id);
+  assert.equal(projects.list('alice').activeId,later.id,'saving alone does not steal the active project');
+  assert.deepEqual(projects.activateItem('alice',{kind:'study',caseId}),{activeId:target.id});
+  assert.equal(projects.list('alice').activeId,target.id,'opening selects the confirmed project after saving');
   projects.move('alice',{kind:'study',id:item.id,projectId:later.id});
   const updated=accounts.studies.save('alice',{...body,id:item.id,expectedUpdated:item.updated},()=>pack);
   assert.ok(updated.item);

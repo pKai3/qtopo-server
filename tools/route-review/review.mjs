@@ -1504,6 +1504,18 @@ function renderStudyLoading(message='',failed=false) {
 }
 $('study-loading-retry').onclick=()=>selectCase(state.c.id);
 let abort;
+function activateOpenedStudyProject(id,item=accountStudies.get(id)) {
+  // Prepared terrain is not a saved library row. The first save must commit
+  // the study's project membership before activate-item can look it up.
+  const account=accountUser,generation=state.generation;
+  if(!account||item?.caseId!==id||!item.id||id===foreignStudyCaseId)return Promise.resolve(false);
+  const current=()=>state.ready&&generation===state.generation&&state.c?.id===id&&
+    account===accountUser&&state.applicationMode==='routing';
+  return activateProjectForOpenedItem({kind:'study',caseId:id},{account,current}).catch(error=>{
+    if(current())notice(error.message,true,true);
+    return false;
+  });
+}
 async function selectCase(id,{preserveCamera=false}={}) {
   $('route-status').hidden=true;
   document.body.classList.remove('empty-study');$('empty-studies').hidden=true;
@@ -1592,16 +1604,16 @@ async function selectCase(id,{preserveCamera=false}={}) {
     await setCurrentStudyStyle(c,data,abort.signal);
     if (generation !== state.generation) return;
     state.ready = true;
-    if(accountUser&&id!==foreignStudyCaseId&&(accountStudies.get(id)?.caseId===id||state.manifest.studyPicker?.ownCaseIds.includes(id))){
-      const current=()=>generation===state.generation&&state.c?.id===id&&state.applicationMode==='routing';
-      void activateProjectForOpenedItem({kind:'study',caseId:id},{account:accountUser,current}).catch(error=>{if(current())notice(error.message,true,true);});
-    }
+    void activateOpenedStudyProject(id);
     if(isGuestRouting()&&!guestBaselines.has(id))guestBaselines.set(id,guestStudyVersion());
     trimDataCache();
     notice('');renderCaseDetails(c,data);
     const initial=currentStudySnapshot();if(initial)studyBaselines.set(c.id,studyFingerprint(initial.snapshot));
     applyLayers(); updateAttempts(); renderRoutes();void refreshDisplay(c);context.end();renderStudyLoading();
-    if(accountUser&&c.portableImport&&!saved&&!accountAutosave.has(c.id))queueStudySave(true);
+    if(accountUser&&c.portableImport&&!saved){
+      if(!accountAutosave.has(c.id))queueStudySave(true);
+      accountAutosave.flush();
+    }
     if(accountUser&&!accountAutosave.has(c.id)){$('save-state').textContent=c.id===foreignStudyCaseId?'Viewing another account’s saved study. Edits are not saved.':accountStudies.has(c.id)?'Saved to your account':isPublicDemoStudy(c.id)?'Public demo · save your own copy to keep edits':'Edits save automatically';$('save-state').classList.remove('error');}
     if(!isGuestRouting())try { localStorage.setItem('qtopo-review-last-case'+(accountUser?':'+accountUser:''), c.id); } catch { /* Optional preference. */ }
   } catch (error) {
@@ -2363,11 +2375,7 @@ const accountAutosave=createAccountAutosave({async write(key,value){
   if(rename&&pendingStudyNames.get(key)===rename)pendingStudyNames.delete(key);
   if(value.gpx&&pendingStudyExports.get(key)===value.gpx)pendingStudyExports.delete(key);
   accountStudies.set(key,item);accountStudies.set(item.caseId,item);
-  if(!previous&&state.c?.id===key&&state.c.portableImport) {
-    const account=accountUser,generation=state.generation;
-    const current=()=>generation===state.generation&&state.c?.id===key&&account===accountUser&&state.applicationMode==='routing';
-    void activateProjectForOpenedItem({kind:'study',caseId:item.caseId},{account,current}).catch(error=>{if(current())notice(error.message,true);});
-  }
+  if(!previous&&state.c?.id===key)void activateOpenedStudyProject(key,item);
   if(item.caseId!==key&&isPublicDemoStudy(key)){
     demoCopies.set(key,item);
     if(state.c?.id===key){window.setTimeout(syncDemoCopy,0);notice('Private copy saved. Open my copy to keep editing it.',false,true);}

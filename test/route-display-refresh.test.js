@@ -1161,3 +1161,45 @@ test('moving a route endpoint outside the displayed boundary requires confirmati
   state.generation++;decide(true);assert.equal(await pending,false);
   assert.deepEqual(s.endpoints.end,[152.98,-28.9]);
 });
+
+test('first open activates an imported study project only after the shelf row is committed',async()=>{
+  const {activateProjectForOpenedItem}=await import('../public/account-nav.mjs');
+  const {createAccountAutosave}=await import('../tools/route-review/account-autosave.mjs');
+  const caseId='portable-copy',state={ready:true,generation:5,c:{id:caseId},applicationMode:'routing',
+    manifest:{studyPicker:{ownCaseIds:[caseId]}}},accountStudies=new Map();
+  const requests=[],warnings=[],folderRefreshes=[];
+  const realActivation=(item,options)=>activateProjectForOpenedItem(item,{...options,onActivated:()=>folderRefreshes.push('active project changed'),
+    request:async(_url,request)=>{
+      requests.push(JSON.parse(request.body));
+      return accountStudies.has(caseId)?{ok:true,json:async()=>({activeId:'new-project'})}:{ok:false};
+    }});
+  const {activateOpenedStudyProject}=functions(['activateOpenedStudyProject'],{state,accountStudies,accountUser:'alice',
+    activateProjectForOpenedItem:realActivation,notice:message=>warnings.push(message)});
+  assert.equal(await activateOpenedStudyProject(caseId),false,'terrain already owned, but its saved item is not in the project yet');
+  assert.deepEqual(requests,[]);
+  let saveCompleted;
+  const completion=new Promise(resolve=>{saveCompleted=resolve;});
+  const autosave=createAccountAutosave({async write(key){
+    await completion;
+    const item={id:'new-shelf-item',caseId};
+    accountStudies.set(key,item);
+    await activateOpenedStudyProject(key,item);
+  }});
+  autosave.schedule(caseId,JSON.stringify({name:'New import'}));autosave.flush();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,[],'do not POST activate-item while save is in flight');
+  saveCompleted();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,[{kind:'study',caseId}]);
+  assert.deepEqual(folderRefreshes,['active project changed']);
+  assert.deepEqual(warnings,[]);
+});
+
+test('a saved import finishing after navigation does not activate its previously opened project',async()=>{
+  const {activateProjectForOpenedItem}=await import('../public/account-nav.mjs'),requests=[];
+  const id='portable-copy',state={ready:true,generation:5,c:{id:'another-study'},applicationMode:'routing'};
+  const {activateOpenedStudyProject}=functions(['activateOpenedStudyProject'],{state,accountUser:'alice',accountStudies:new Map(),
+    activateProjectForOpenedItem:(item,options)=>activateProjectForOpenedItem(item,{...options,request:async()=>requests.push(item)})});
+  assert.equal(await activateOpenedStudyProject(id,{id:'shelf-item',caseId:id}),false);
+  assert.deepEqual(requests,[]);
+});
