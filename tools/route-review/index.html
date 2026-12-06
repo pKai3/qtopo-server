@@ -399,6 +399,17 @@
     </div>
     <iframe title="QTopo account and project folders" referrerpolicy="no-referrer"></iframe>
   </dialog>
+  <dialog id="study-confirmation" aria-labelledby="study-confirmation-title" aria-describedby="study-confirmation-message">
+    <div class="study-confirmation-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19 10 6l4 7 2-3 5 9H3Z"/><path d="m8 10 2 2 2-2"/></svg>
+    </div>
+    <h2 id="study-confirmation-title"></h2>
+    <p id="study-confirmation-message"></p>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" autofocus>Cancel</button>
+      <button id="study-confirmation-accept" value="accept" class="primary"></button>
+    </form>
+  </dialog>
   <dialog id="export-dialog" aria-labelledby="export-title">
     <h2 id="export-title">Export review</h2><p class="muted">Download the file, or copy its contents if your browser does not save downloads.</p>
     <label class="sr-only" for="export-content">Export contents</label><textarea id="export-content" rows="12" readonly spellcheck="false"></textarea>

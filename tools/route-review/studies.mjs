@@ -107,7 +107,25 @@ export function estimatedStudySpacing(plannedSource,knownSpacing,retainedSource)
   return null;
 }
 
-export function createStudyEditor({onReady,confirmDelete=message=>window.confirm(message),onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
+export function confirmStudyAction(dialog,{title,message,action,danger=false}) {
+  if(!dialog||dialog.open)return Promise.resolve(false);
+  dialog.querySelector('#study-confirmation-title').textContent=title;
+  dialog.querySelector('#study-confirmation-message').textContent=message;
+  dialog.querySelector('#study-confirmation-accept').textContent=action;
+  dialog.toggleAttribute('data-danger',danger);
+  dialog.returnValue='';
+  return new Promise(resolve=>{
+    const onKey=event=>{if(event.key==='Escape')event.stopPropagation();};
+    dialog.addEventListener('keydown',onKey);
+    dialog.addEventListener('close',()=>{
+      dialog.removeEventListener('keydown',onKey);
+      resolve(dialog.returnValue==='accept');
+    },{once:true});
+    dialog.showModal();
+  });
+}
+
+export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefresh=()=>false,onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
   onPreparation=()=>{},onLibraryChange=async()=>{},onDelete=()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{},onEditArea=async()=>{}}) {
   const $=id=>document.getElementById(id),panel=$('study-editor');
   let timer,busy=false,pending=null,enabled=null,refreshing=null,refreshAgain=false,active=false,preparing=false,editingId=null;
@@ -255,17 +273,18 @@ export function createStudyEditor({onReady,confirmDelete=message=>window.confirm
   function removeCase(id,title) {
     if(removing.has(id))return removing.get(id);
     const name=title||latestJobs.find(job=>(job.caseId||job.id)===id)?.title;
-    if(!confirmDelete(`Permanently delete ${name?'“'+name+'”':'this study'}? Its waypoints, route exports and prepared terrain will be removed. This cannot be undone.`))
-      return Promise.resolve({cancelled:true});
     const operation=(async()=>{
-      pollRevision++;clearTimeout(timer);
+      let confirmed=false;
       try {
+        confirmed=await confirmDelete(`Permanently delete ${name?'“'+name+'”':'this study'}? Its waypoints, route exports and prepared terrain will be removed. This cannot be undone.`);
+        if(!confirmed)return {cancelled:true};
+        pollRevision++;clearTimeout(timer);
         const result=await api('/api/studies/delete',{caseId:id});
         pollRevision++;await forgetCase(id);librarySignature=undefined;
         try{await onLibraryChange();}catch(error){jobError(`Study deleted. ${error.message}`);}
         return result;
       } finally {
-        removing.delete(id);await refresh();
+        removing.delete(id);if(confirmed)await refresh();
       }
     })();
     removing.set(id,operation);return operation;
@@ -509,9 +528,9 @@ export function createStudyEditor({onReady,confirmDelete=message=>window.confirm
   }
   $('study-refresh-sources').onclick=async()=>{
     if(!active||busy||!areaContext||!enabled)return;
-    if(!window.confirm('Refresh basemap tiles for the saved study area? Unsaved area or source edits will not be applied.'))return;
-    const request={caseId:areaContext.request.caseId,segments:structuredClone(areaContext.savedSegments||areaContext.request.segments),refreshSources:true};
     const selection=selectionRevision,current=()=>selection===selectionRevision&&active;
+    if(!await confirmRefresh('Refresh tiles for the saved study area. Unsaved area or source edits won’t be applied.')||!current()||busy)return;
+    const request={caseId:areaContext.request.caseId,segments:structuredClone(areaContext.savedSegments||areaContext.request.segments),refreshSources:true};
     busy=true;setError('');renderDraft();
     try{
       let created=await api('/api/studies/coverage',request);
