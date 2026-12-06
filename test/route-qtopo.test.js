@@ -4,6 +4,7 @@ const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
 const http=require('node:http');
+const {setTimeout:delay}=require('node:timers/promises');
 const {validateStyleMin}=require('@maplibre/maplibre-gl-style-spec');
 const {createApp}=require('../server');
 const {loadConfig}=require('../lib/config');
@@ -73,6 +74,17 @@ async function app(t,{enabled=true,empty=false,networks='',env={},tileBytes=Buff
   return {url,config,storage:instance.storage,fetches:()=>fetches};
 }
 
+async function waitForStudyCleanup(url) {
+  const expiry=Date.now()+5000;
+  do {
+    const {deletionCleanup}=await (await fetch(url+'/routing/api/studies')).json();
+    assert.equal(deletionCleanup.failed,0,'deletion remains retryable if disk cleanup fails');
+    if(!deletionCleanup.pending)return;
+    await delay(25);
+  }while(Date.now()<expiry);
+  assert.fail('Study cleanup did not finish in time');
+}
+
 test('saved-study HTTP tiles stay protected through cleanup and deletion only releases their reference',async t=>{
   const s=await app(t,{env:{CACHE_MAX_GIB:String(1/1024**3)}});
   await s.storage.check();
@@ -86,7 +98,9 @@ test('saved-study HTTP tiles stay protected through cleanup and deletion only re
   const outside=await fetch(s.url+'/vector/qld/16/1/1.pbf',{headers:{'X-QTopo-Study':'one'}});await outside.arrayBuffer();
   assert.equal((await s.storage.check()).pinnedBytes,2,'outside-study requests cannot grow pinned storage');
   const deletion=await fetch(s.url+'/routing/api/studies/delete',{method:'POST',headers:{Origin:s.url,'Content-Type':'application/json'},body:JSON.stringify({caseId:'one'})});
-  assert.equal(deletion.status,200);await deletion.json();
+  assert.equal(deletion.status,202);
+  assert.deepEqual(await deletion.json(),{id:'one',deleted:true,permanent:true,pending:true});
+  await waitForStudyCleanup(s.url);
   const files=await fs.readdir(path.join(s.config.vectorDir,'v2/qld'));
   const file=path.join(s.config.vectorDir,'v2/qld',files[0],'16/60500/37950.pbf');
   // Release queues ordinary cleanup even when scheduled expiry is disabled.
@@ -126,11 +140,12 @@ test('public routing supports studies without management access and shares the n
   const rejected=await fetch(s.url+'/routing/api/studies',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});assert.equal(rejected.status,403);
   const post=(action,origin=s.url)=>fetch(s.url+'/routing/api/studies/'+action,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({caseId:'one'})});
   assert.equal((await post('delete','https://foreign.example')).status,403);
-  assert.equal((await post('delete')).status,200);
+  const deletion=await post('delete');assert.equal(deletion.status,202);assert.equal((await deletion.json()).pending,true);
   const removed=await(await get('/routing/data/manifest.json')).json();assert.deepEqual(removed.deletedCaseIds,['one']);assert.deepEqual(removed.cases,[]);
   assert.equal(removed.deletedStudies,undefined);assert.equal((await get('/routing/data/one/elevation.f32')).status,404);
   assert.equal((await post('restore')).status,410);
-  assert.equal((await post('delete')).status,200,'permanent deletion is idempotent');
+  await waitForStudyCleanup(s.url);
+  assert.equal((await post('delete')).status,200,'completed permanent deletion is idempotent');
   const style=await (await get('/styles/readable/qld.json')).json(),{qldContextStyle}=await context;
   const c=qldContextStyle(style,s.url),raw='/vector/qld/14/15162/9531.pbf';
   assert.equal((await get(raw)).status,200);

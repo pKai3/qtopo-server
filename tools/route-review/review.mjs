@@ -3014,7 +3014,7 @@ async function start() {
   }:null,prepareBounds:prepareComparisonBounds,addImported:addImportedComparison,onNotice:notice});
   window.addEventListener('qtopo-project-changed',()=>{if(accountUser)void refreshManifest().catch(()=>{});});
   if(accountUser)listenRoutingProfilesChanged(()=>void accountProfileRefresh.refresh());
-  savedPlaces=attachSavedPlaces({map,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,
+  savedPlaces=attachSavedPlaces({map,confirmAction:askStudyAction,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,
     clearGuestStudies:()=>clearGuestRouting(),expireGuestStudies:()=>clearGuestRouting(true),
     Popup:maplibregl.Popup,onNotice:notice,parseCoordinate:parseStudyCoordinate,saveStudyNow:()=>{
       if(isGuestRouting())return trackGuestStudy(true);
