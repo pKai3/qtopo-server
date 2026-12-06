@@ -185,12 +185,16 @@ def encode_tile(bounds, details, tools):
             'compression': 'gzip', 'data': base64.b64encode(compressed).decode('ascii')}
 
 
-def run(request):
+def run(request, progress=lambda update: None):
     blocks = corridor_blocks(request['points'], request['widthMetres'])
     provider = request['provider']
     if provider not in ('qld', 'canada'):
         raise ValueError('Unexpected terrain provider')
     coverage = [dem_arcgis._geographic(projected_box(block)) for block in blocks]
+    progress({'type': 'plan', 'chunks': [{'id': i, 'bounds': bbox, 'state': 'queued'}
+                                         for i, bbox in enumerate(coverage)]})
+    def update(i, state):
+        progress({'type': 'chunk', 'id': i, 'state': state})
     result = {'crs': 'EPSG:3857', 'widthMetres': request['widthMetres'], 'tiles': [], 'missing': []}
     tools = prepare_tools()
     pool = pool_for_environment()
@@ -204,6 +208,8 @@ def run(request):
                        and s['native_spacing_metres'] == 1]
         except (dem_arcgis.ArcGISError, ValueError):
             result['missing'] = [{'bounds': bbox, 'reason': 'unavailable'} for bbox in coverage]
+            for i in range(len(coverage)):
+                update(i, 'error')
             return result
 
     with tempfile.TemporaryDirectory(prefix='qtopo-route-corridor-') as temp:
@@ -214,14 +220,17 @@ def run(request):
             padded_bounds = dem_arcgis._geographic(tile)
             directory = Path(temp) / str(i)
             directory.mkdir()
+            update(i, 'downloading')
             try:
                 details, reason = (qld_sample(padded_bounds, directory, surveys, tools, pool) if provider == 'qld'
                                    else canadian_sample(padded_bounds, tile, directory))
                 encoded = encode_tile(bbox, details, tools) if details else None
+                update(i, 'ready' if encoded else 'error' if reason == 'unavailable' else 'unavailable')
                 return encoded, {'bounds': bbox, 'reason': reason or 'no-coverage'} if not encoded else None
             except CorridorLimit:
                 raise
             except (OSError, ValueError, RuntimeError):
+                update(i, 'error')
                 return None, {'bounds': bbox, 'reason': 'unavailable'}
             finally:
                 shutil.rmtree(directory, ignore_errors=True)
@@ -241,7 +250,9 @@ def run(request):
 
 if __name__ == '__main__':
     try:
-        print(json.dumps(run(json.load(sys.stdin)), allow_nan=False, separators=(',', ':')))
+        def report(update):
+            print(json.dumps(update, allow_nan=False, separators=(',', ':')), file=sys.stderr, flush=True)
+        print(json.dumps(run(json.load(sys.stdin), report), allow_nan=False, separators=(',', ':')))
     except CorridorLimit:
         print('{"code":"corridor-limit"}')
         sys.exit(1)

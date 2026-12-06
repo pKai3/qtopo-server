@@ -47,10 +47,15 @@ test('review server gates corridor downloads before running its terrain worker',
   await fs.writeFile(path.join(root,'manifest.json'),JSON.stringify({version:1,datasetId:'a'.repeat(64),cases:[
     {id:qld.caseId,bounds:studyBounds,source:{nativeSpacingMetres:5}},
   ]}));
-  const calls=[];
+  const calls=[];let finishStream;
   const server=createReviewServer({dataDir:root,vendorDir:vendor,requireStudyAccount:true,
     studyIdentity:req=>req.headers['x-test-identity']?{username:'tester'}:null,
     corridorRunner:async (request, options)=>{calls.push(request);assert.ok(options.signal instanceof AbortSignal);
+      if(options.onProgress){
+        options.onProgress({type:'plan',chunks:[{id:0,bounds:studyBounds,state:'queued'}]});
+        await new Promise(resolve=>{finishStream=resolve;});
+        options.onProgress({type:'chunk',id:0,state:'unavailable'});
+      }
       return {tiles:[],missing:[{reason:'no-coverage'}]};
     }});
   t.after(()=>new Promise(resolve=>server.close(resolve)));
@@ -69,4 +74,15 @@ test('review server gates corridor downloads before running its terrain worker',
   assert.equal(result.headers.get('cache-control'),'no-store');
   assert.deepEqual(await result.json(),{tiles:[],missing:[{reason:'no-coverage'}]});
   assert.deepEqual(calls,[{provider:'qld',points:qld.points,widthMetres:35}]);
+  const streamed=await post(qld,{'x-test-identity':'1',accept:'application/x-ndjson'});
+  assert.match(streamed.headers.get('content-type'),/x-ndjson/);
+  assert.equal(streamed.headers.get('x-accel-buffering'),'no');
+  const reader=streamed.body.pipeThrough(new TextDecoderStream()).getReader();
+  const first=await reader.read();
+  assert.equal(JSON.parse(first.value).chunks[0].state,'queued');
+  finishStream();
+  let rest='';
+  for(;;){const next=await reader.read();if(next.done)break;rest+=next.value;}
+  assert.deepEqual(rest.trim().split('\n').map(line=>JSON.parse(line).type),['chunk','result']);
+
 });

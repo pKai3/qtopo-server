@@ -60,3 +60,17 @@ test('worker preserves the original and finds a local detour around a synthetic 
     assert.ok(result.points.some(p=>Math.abs(p[1])>lon(15)));assert.ok(points.every(p=>p[1]===0));
   }finally{delete global.self;}
 });
+test('corridor progress arrives before completion across split stream boundaries',async()=>{
+  const {readCorridorResponse}=await import('../tools/route-review/route-corridor-ui.mjs');
+  let stream;
+  const packet=text=>stream.enqueue(new TextEncoder().encode(text));
+  const response=new Response(new ReadableStream({start(controller){stream=controller;}}),{headers:{'Content-Type':'application/x-ndjson'}});
+  let seen;const progress=new Promise(resolve=>{seen=resolve;});
+  const result=readCorridorResponse(response,seen);
+  packet('{"type":"ch');
+  packet('unk","id":4,"state":"downloading"}\n');
+  assert.deepEqual(await progress,{type:'chunk',id:4,state:'downloading'});
+  packet('{"type":"result","result":{"tiles":[],"missing":[]}}\n');
+  stream.close();
+  assert.deepEqual(await result,{tiles:[],missing:[]});
+});

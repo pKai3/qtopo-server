@@ -55,12 +55,12 @@ function validateCorridorRequest(body, studyBounds) {
   return {provider, points, widthMetres};
 }
 
-function runCorridorWorker(input, {signal, studyCacheDir} = {}) {
+function runCorridorWorker(input, {signal, studyCacheDir, onProgress} = {}) {
   if (signal?.aborted) return Promise.reject(serviceError('Terrain check cancelled.', 499));
   return new Promise((resolve, reject) => {
     const posix = process.platform !== 'win32';
     const child = spawn('python3', [path.join(__dirname, 'prepare-route-corridor.py')], {
-      detached: posix, stdio: ['pipe', 'pipe', 'ignore'], env: {
+      detached: posix, stdio: ['pipe', 'pipe', 'pipe'], env: {
         ...process.env, PYTHONDONTWRITEBYTECODE: '1',
         ...(studyCacheDir ? {QTOPO_STUDY_CACHE_DIR: studyCacheDir} : {}),
       },
@@ -81,6 +81,24 @@ function runCorridorWorker(input, {signal, studyCacheDir} = {}) {
       bytes += chunk.length;
       if (bytes > MAX_REPLY_BYTES) stop(serviceError('Checked terrain exceeds the transfer limit. Try a shorter corridor.', 413));
       else if (!terminalError) chunks.push(chunk);
+    });
+    let pending = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', text => {
+      if (!onProgress || terminalError) return;
+      pending += text;
+      let newline;
+      while ((newline = pending.indexOf('\n')) !== -1) {
+        const line = pending.slice(0, newline);
+        pending = pending.slice(newline + 1);
+        if (line.length > 32_768) continue;
+        try {
+          const update = JSON.parse(line);
+          if (update?.type === 'plan' && Array.isArray(update.chunks) ||
+              update?.type === 'chunk' && Number.isInteger(update.id)) onProgress(update);
+        } catch { /* Native provider diagnostics are not progress events. */ }
+      }
+      if (pending.length > 32_768) pending = '';
     });
     child.on('error', () => { terminalError ||= serviceError('Terrain check worker is unavailable.', 503); });
     child.on('close', code => {
@@ -105,11 +123,11 @@ function runCorridorWorker(input, {signal, studyCacheDir} = {}) {
 function createCorridorChecks({studyCacheDir, runner = runCorridorWorker} = {}) {
   let active = 0;
   const users = new Set();
-  return async (request, {studyBounds, client = '', signal} = {}) => {
+  return async (request, {studyBounds, client = '', signal, onProgress} = {}) => {
     const input = validateCorridorRequest(request, studyBounds);
     if (active >= 2 || users.has(client)) throw serviceError('Terrain checks are busy. Try again shortly.', 429);
     active++; users.add(client);
-    try { return await runner(input, {signal, studyCacheDir}); }
+    try { return await runner(input, {signal, studyCacheDir, onProgress}); }
     finally { active--; users.delete(client); }
   };
 }

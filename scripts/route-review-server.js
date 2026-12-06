@@ -224,20 +224,30 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         if(requireStudyAccount&&!identity?.username)return json(401,{error:'Sign in to validate terrain for a study.'});
         const abort=new AbortController(),close=()=>abort.abort();
         res.once('close',close);
+        const stream=req.headers.accept==='application/x-ndjson';
+        const send=(status,event)=>{
+          if(!stream||!res.headersSent)return json(status,event.error?{error:event.error}:event.result);
+          res.end(JSON.stringify(event)+'\n');
+        };
+        function onProgress(update){
+          if(abort.signal.aborted||res.destroyed)return;
+          if(!res.headersSent)res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','X-Accel-Buffering':'no','Cache-Control':'no-store, no-transform'});
+          res.write(JSON.stringify(update)+'\n');
+        }
         try {
           const body=await readStudyBody(req,{maxBytes:MAX_CORRIDOR_BODY});
           const target=manifest.cases.find(c=>c.id===body?.caseId&&mayRead(c.id));
           if(!target)return json(404,{error:'Prepared study not found.'});
           const result=await checkCorridor(body,{studyBounds:target.bounds,
-            client:identity?.username||req.socket?.remoteAddress,signal:abort.signal});
+            client:identity?.username||req.socket?.remoteAddress,signal:abort.signal,onProgress:stream?onProgress:undefined});
           // A study can be removed while terrain downloads.
           if(abort.signal.aborted||res.destroyed)return;
           if(!manifest.cases.includes(target)||!canReadStudy(target.id,studyIdentity(req)))
-            return json(404,{error:'Prepared study not found.'});
-          return json(200,result);
+            return send(404,{type:'error',error:'Prepared study not found.'});
+          return send(200,{type:'result',result});
         }catch(error) {
           if(abort.signal.aborted||res.destroyed)return;
-          return json(error.statusCode||500,{error:error.statusCode?error.message:'Could not check route terrain.'});
+          return send(error.statusCode||500,{type:'error',error:error.statusCode?error.message:'Could not check route terrain.'});
         }finally{res.off('close',close);}
       }
       if(url.pathname==='/api/terrain/mapterhorn-coverage'&&readOnly) {

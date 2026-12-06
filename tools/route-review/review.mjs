@@ -147,7 +147,7 @@ const layerOpacities={},originalOpacities=new Map();
 let studyMap,studyContextView,draftReturnReady=false,draftReturnId,draftReturnTab,stateSelector,routingLayout;
 let manifestRefresh=Promise.resolve();
 const modeHiddenLayers=new Map();
-const routingModeSources=new Set(['water','boundary','recorded','gaps','sections','attempts','attempts-pending','attempts-provisional','route-corridor','overrides','waypoints','alternatives','vertices','ends']);
+const routingModeSources=new Set(['water','boundary','recorded','gaps','sections','attempts','attempts-pending','attempts-provisional','route-corridor','corridor-downloads','overrides','waypoints','alternatives','vertices','ends']);
 let layerSyncFrame;
 const mapShell=attachMapShell({panel:'#map-panel',toggle:'#map-panel-toggle',fullscreen:'#map-fullscreen-toggle',
   storageKey:'qtopo-routing-panel',onResize:()=>map?.resize(),onChange:()=>routingLayout?.syncFullscreen()});
@@ -1260,6 +1260,7 @@ function caseStyle(c, data) {
       'attempts-pending': {type:'geojson',data:empty()},
       'attempts-provisional': {type:'geojson',data:empty()},
       'route-corridor': {type:'geojson',data:empty()},
+      'corridor-downloads': {type:'geojson',data:empty()},
       overrides: {type:'geojson',data:empty()},
       waypoints: {type:'geojson',data:empty()},
       alternatives: { type: 'geojson', data: empty() },
@@ -1278,6 +1279,7 @@ function caseStyle(c, data) {
         paint: { 'text-color':'#6b6647', 'text-halo-color':'#f7f7ee', 'text-halo-width':1.3 } },
       { id:'boundary', type:'line', source:'boundary', paint:{'line-color':'#70815c','line-width':1.2,'line-dasharray':[4,3]} },
       ...downloadChunkLayers(),
+      ...downloadChunkLayers('corridor-downloads','corridor-download'),
       { id:'recorded-halo', type:'line', source:'recorded', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'white','line-width':4,'line-opacity':0.8} },
       { id:'recorded', type:'line', source:'recorded', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'#77857d','line-width':2} },
       { id:'gaps',type:'line',source:'gaps',paint:{'line-color':'#9a668d','line-width':2,'line-dasharray':[2,3]}},
@@ -1833,6 +1835,7 @@ const routeCorridor=createRouteCorridorControls({
     const {grid,buffer,dataKey,...rest}=input;return rest;
   },
   setGeometry(features){map?.getSource('route-corridor')?.setData({type:'FeatureCollection',features});},
+  setDownloadGeometry(data){map?.getSource('corridor-downloads')?.setData(data);},
   keep(ctx,points){
     const entry=currentEntry(),id=reviewId();
     const next=addRoute(entry.comparison,{id,kind:'imported',name:(ctx.name+' · Refined').slice(0,160),geometry:[points],settings:ctx.settings});

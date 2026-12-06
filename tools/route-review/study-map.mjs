@@ -14,10 +14,10 @@ export function withStudyContourExclusion(url,bounds) {
   if(query.getAll('excludeContours').some(value=>value.split(',').map(Number).join(',')===bounds.join(',')))return url;
   return `${url}${url.includes('?')?'&':'?'}excludeContours=${bounds.join(',')}`;
 }
-export function downloadChunkLayers() {
+export function downloadChunkLayers(source='study-downloads',prefix='study-download') {
   const color=['match',['get','state'],'ready','#318958','downloading','#168eaf','unavailable','#b78b32','error','#ba573b','#87928b'];
-  return [{id:'study-download-fill',type:'fill',source:'study-downloads',paint:{'fill-color':color,'fill-opacity':.14}},
-    {id:'study-download-outline',type:'line',source:'study-downloads',paint:{'line-color':color,'line-width':1,'line-opacity':.7}}];
+  return [{id:prefix+'-fill',type:'fill',source,paint:{'fill-color':color,'fill-opacity':.14}},
+    {id:prefix+'-outline',type:'line',source,paint:{'line-color':color,'line-width':1,'line-opacity':.7}}];
 }
 export function studyMapProvider([lng,lat]) {
   // Regional hint for choosing separate routing evidence, not display ownership.
