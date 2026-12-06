@@ -143,10 +143,11 @@
         <label class="overlay-opacity">Contour opacity<input id="contour-opacity" type="range" min="0" max="100" value="100"><output id="contour-opacity-value">100%</output></label></div>
         <p id="contour-detail" class="fine"></p></div>
         <div id="routing-map-overlays" role="group" aria-label="Overlays"></div>
-        <div id="backroad-status" class="backroad-control" hidden></div>
         <div id="routing-relief-status" class="fine" data-routing-only hidden></div>
         <div id="shared-map-extras"></div>
         <details id="dem-coverage-standalone"><summary>Show on map</summary>
+        <div id="geographic-map-overlays">
+        <div id="backroad-status" class="backroad-control" hidden></div>
         <div id="dem-coverage-browser" class="dem-coverage-browser">
           <label class="study-field" for="dem-coverage-provider">DEM coverage</label>
           <select id="dem-coverage-provider"><option value="">Off</option></select>
@@ -154,6 +155,7 @@
           <ul id="dem-coverage-legend" class="fine" aria-label="Terrain coverage legend" hidden></ul>
           <a id="dem-coverage-source" target="_blank" rel="noopener noreferrer" hidden>Open provider map ↗</a>
           <button id="dem-coverage-retry" type="button" class="text-button" hidden>Retry coverage</button>
+        </div>
         </div>
         </details>
 
