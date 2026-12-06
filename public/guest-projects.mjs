@@ -9,7 +9,7 @@ const visibleText=(value,maximum)=>{
   return text.length<=maximum&&!/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text)?text:null;
 };
 const validPoint=point=>Array.isArray(point)&&point.length===2&&point.every(Number.isFinite)&&Math.abs(point[0])<=180&&Math.abs(point[1])<85.051129;
-const actions=new Set(['list','save','get','remove','reset','start']);
+const actions=new Set(['list','save','get','remove','reset','start','rename-study']);
 const inactivityMs=6*60*60*1000;
 const MAX_GUEST_ITEMS=500;
 const encoder=new TextEncoder();
@@ -71,6 +71,17 @@ export function createGuestProjectsStore({
     if(action==='get'){
       if(!existing)throw new Error('Temporary saved item not found.');
       const {bytes:_bytes,...item}=existing;return {item:structuredClone(item)};
+    }
+    if(action==='rename-study'){
+      if(existing?.kind!=='study')throw new Error('Temporary study not found.');
+      if(body.expectedUpdated!==existing.updated)throw new Error('The study changed. Reopen it before saving.');
+      const name=visibleText(body.name,160);
+      if(!name)throw new Error('Enter a study name up to 160 characters.');
+      const bytes=existing.bytes+2*(name.length-existing.name.length);
+      ensureBudget(bytes,existing);
+      const item={...existing,name,bytes,updated:++revision};
+      records.set(id,item);
+      return {item:publicItem(item)};
     }
     if(action==='remove'){
       if(!existing)throw new Error('Temporary saved item not found.');

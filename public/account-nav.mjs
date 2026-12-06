@@ -10,12 +10,19 @@ export function accountFrameMessage(event,origin,source){
     return null;
   }
   if(data.type==='guest-request'&&data.request&&typeof data.request==='object')return {type:data.type,request:data.request};
-  if(data.type==='item'&&['waypoint','stop','route','study','guest-study'].includes(data.action)&&typeof data.id==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(data.id))
+  if(data.type==='item'&&['waypoint','route','study','guest-study'].includes(data.action)&&typeof data.id==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(data.id))
     return {type:'item',action:data.action,id:data.id};
+  if(data.type==='study-renamed'){
+    const {item,expectedUpdated}=data;
+    if(typeof item?.id==='string'&&/^[a-f0-9-]{36}$/.test(item.id)&&typeof item.caseId==='string'&&/^[a-z0-9-]{1,100}$/.test(item.caseId)&&
+      typeof item.name==='string'&&item.name.length>0&&item.name.length<=160&&Number.isSafeInteger(expectedUpdated)&&
+      Number.isSafeInteger(item.updated)&&item.updated>=expectedUpdated)
+      return {type:data.type,item:{id:item.id,caseId:item.caseId,name:item.name,updated:item.updated,...(item.hasGpx===true?{hasGpx:true}:{})},expectedUpdated};
+  }
   return null;
 }
 
-export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onSession=()=>{},onChanged=()=>{},onItem,onGuestRequest,onGuestActivity=()=>{},canAddStop=()=>false,mapTools=()=>({}),onMapTool=()=>{}}={}){
+export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onSession=()=>{},onChanged=()=>{},onItem,onGuestRequest,onGuestActivity=()=>{},onStudyRenamed=()=>{},mapTools=()=>({}),onMapTool=()=>{}}={}){
   const trigger=document.querySelector('[data-account-trigger]'),dialog=document.getElementById('account-dialog');
   if(!trigger||!dialog)return null;
   const iframe=dialog.querySelector('iframe');
@@ -31,7 +38,6 @@ export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onS
     if(onItem){
       const tools=mapTools();
       query.set('map','1');
-      if(canAddStop())query.set('addStop','1');
       if(tools.showPins===false)query.set('showPins','0');
       if(tools.canSaveStudy===true)query.set('saveStudy','1');
     }
@@ -50,6 +56,7 @@ export function attachAccountNavigation({beforeOpen=()=>{},afterClose=()=>{},onS
     else if(message?.type==='session')onSession();
     else if(message?.type==='changed')onChanged();
     else if(message?.type==='projects')notifyProjectNavigation();
+    else if(message?.type==='study-renamed')onStudyRenamed(message.item,message.expectedUpdated);
     else if(message?.type==='item')void onItem?.(message.action,message.id);
     else if(message?.type==='map-tool')onMapTool(message.action,message.checked);
     else if(message?.type==='guest-activity')onGuestActivity();

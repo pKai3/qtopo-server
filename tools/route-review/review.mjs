@@ -1961,6 +1961,24 @@ function canRenameStudy(){
   if(!state.c||!state.ready||state.c.id===foreignStudyCaseId||state.applicationMode!=='routing'||state.preparingStudy||state.assetRefresh||studyEditor.previewing)return false;
   return accountUser?!state.c.publicDemo&&!!(accountStudies.has(state.c.id)||state.c.userStudy):guestStudyState.has(state.c.id)&&!!savedPlaces?.canSaveGuest();
 }
+function applyAccountStudyRename(item,expectedUpdated){
+  if(accountUser){
+    const current=accountStudies.get(item.caseId);
+    if(current&&(current.id!==item.id||current.updated!==expectedUpdated))return false;
+    for(const [id,record] of accountStudies)if(record.id===item.id&&record.updated===expectedUpdated)
+      accountStudies.set(id,{...record,...item});
+    accountStudies.set(item.caseId,{...current,...item});
+    if(openedAccountStudy?.id===item.id&&openedAccountStudy.updated===expectedUpdated)
+      openedAccountStudy={...openedAccountStudy,...item};
+  }else{
+    const current=guestStudyState.get(item.caseId);
+    if(!current)return false;
+    guestStudyState.set(item.caseId,{...current,name:item.name});
+  }
+  renderCaseOptions();
+  if(state.c?.id===item.caseId&&state.applicationMode==='routing')document.title=`${item.name} · Bushbash review`;
+  return true;
+}
 function studyDisplayName(c){
   return accountStudies.get(c.id)?.name||guestStudyState.get(c.id)?.name||c.title;
 }
@@ -2005,11 +2023,11 @@ $('rename-study-form').onsubmit=e=>{
   closeStudyRename();
 };
 $('delete-study').onclick=async()=>{
-  const id=$('case-select').value;if(!id||id===foreignStudyCaseId||state.c?.publicDemo)return;
+  const id=$('case-select').value;if(!id||state.c?.id!==id||id===foreignStudyCaseId||state.c.publicDemo)return;
   $('delete-study').disabled=true;
-  try{const result=await studyEditor.deleteCase(id);notice(result.pending?'Study removed. File cleanup will finish after current preparation.':'Study deleted.',false,true);}
+  try{const result=await studyEditor.deleteCase(id,studyDisplayName(state.c));if(!result.cancelled)notice(result.pending?'Study removed. File cleanup will finish after current preparation.':'Study deleted.',false,true);}
   catch(error){notice(error.message,true);}
-  finally{$('delete-study').disabled=!state.c||!!state.preparingStudy;}
+  finally{$('delete-study').disabled=!state.c||!!state.preparingStudy||state.c.id===foreignStudyCaseId||!!state.c.publicDemo;}
 };
 $('fit').onclick = ()=>{if(mapShell.isPhone)routingLayout.beginMapInteraction();fit();};
 $('fit-recording').onclick=()=>{if(isEndpointCase(state.c))return;if(mapShell.isPhone)routingLayout.beginMapInteraction();selectRoute('recorded');fitBounds(state.c.fullBounds);};
@@ -2620,12 +2638,8 @@ async function start() {
       const queued=queueStudySave(true);accountAutosave.flush();return queued;
     },initialUsername:studySession?.username,
     canPick:()=>!studyEditor.active&&!state.picking&&!state.drawing&&!drag&&!suppressClick,
-    canInsert:()=>state.applicationMode==='routing'&&state.ready&&!!section()&&!studyEditor.active&&!state.picking&&!state.drawing,
-    insert:(point,name)=>{
-      if(!section()||section().waypoints.length>=20)throw new Error('This route already has the maximum number of required stops.');
-      if(state.data.sample(point)===null)throw new Error('This waypoint is outside the prepared terrain. Open or extend a study that covers it.');
-      addSmartWaypoint(point,'free',name);
-    },
+    canSaveStudy:()=>state.applicationMode==='routing'&&state.ready&&!!section()&&!studyEditor.active&&!state.picking&&!state.drawing,
+    openMap:()=>applicationNavigation.navigate('map'),onStudyRenamed:applyAccountStudyRename,
   });
   map.on('click',e=>{
     if(savedPlaces?.pick(e)||savedPlaces?.editAt(e))return;

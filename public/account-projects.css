@@ -39,7 +39,6 @@
 .project-edit-item label:has(textarea){flex-basis:100%}
 .project-item-notes{white-space:pre-wrap}
 
-.project-map-item{background:none;color:#285840;text-decoration:underline;padding:0;text-align:start}
 
 .project-map-tools{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin:.5rem 0}
 .project-show-pins{display:flex;align-items:center;gap:.3rem;white-space:nowrap}

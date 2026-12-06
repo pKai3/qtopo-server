@@ -85,7 +85,7 @@ export function estimatedStudySpacing(plannedSource,knownSpacing,retainedSource)
   return null;
 }
 
-export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
+export function createStudyEditor({onReady,confirmDelete=message=>window.confirm(message),onCoverageJobs=async()=>{},onCoverageReady=async()=>{},
   onPreparation=()=>{},onLibraryChange=async()=>{},onDelete=()=>{},onDraftStart=async()=>{},onDraftEnd=async()=>{},onDraftChange=()=>{},onEditArea=async()=>{}}) {
   const $=id=>document.getElementById(id),panel=$('study-editor');
   let timer,busy=false,pending=null,enabled=false,refreshing=null,refreshAgain=false,active=false,preparing=false,editingId=null;
@@ -230,8 +230,11 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
     if(editingDeleted||pendingDeleted&&preparing&&!active)await close();
     if(editingDeleted){editingId=null;areaContext=null;}
   }
-  function removeCase(id) {
+  function removeCase(id,title) {
     if(removing.has(id))return removing.get(id);
+    const name=title||latestJobs.find(job=>(job.caseId||job.id)===id)?.title;
+    if(!confirmDelete(`Permanently delete ${name?'“'+name+'”':'this study'}? Its waypoints, route exports and prepared terrain will be removed. This cannot be undone.`))
+      return Promise.resolve({cancelled:true});
     const operation=(async()=>{
       pollRevision++;clearTimeout(timer);
       try {
@@ -280,7 +283,7 @@ export function createStudyEditor({onReady,onCoverageJobs=async()=>{},onCoverage
         }catch(e){jobError(e.message);}finally{edit.disabled=false;}};item.append(edit);
       }
       const remove=document.createElement('button');remove.className='text-button danger';remove.textContent='Delete study';remove.setAttribute('aria-label',`Delete study ${job.title}`);
-      remove.onclick=async()=>{remove.disabled=true;try{await removeCase(job.caseId||job.id);}catch(e){jobError(e.message);remove.disabled=false;}};
+      remove.onclick=async()=>{remove.disabled=true;try{await removeCase(job.caseId||job.id,job.title);}catch(e){jobError(e.message);}finally{remove.disabled=false;}};
       item.append(remove);
     }
     return item;

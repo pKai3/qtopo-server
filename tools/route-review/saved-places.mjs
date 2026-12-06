@@ -78,7 +78,7 @@ export function waypointPopupContent({point,account,existing,parseCoordinate,onS
   return {form,name};
 }
 
-export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyNow,initialUsername,canPick,canInsert,insert,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,clearGuestStudies,expireGuestStudies}){
+export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyNow,initialUsername,canPick,canSaveStudy,openMap,onStudyRenamed,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,clearGuestStudies,expireGuestStudies}){
   const dialog=$('account-dialog'),status=$('saved-status');
   let identity=initialUsername||null,items=[],demos=[],picking=false,pickedAt=0,route=null,sequence=0,libraryRequest=0,busy=false,accountEnabled=false,sessionKnown=false,showPins=true;
   const store=createGuestProjectsStore({validateTrack:savedTrack,onResetStudies:clearGuestStudies,onExpire:()=>{
@@ -101,8 +101,8 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
   }
   const nav=attachAccountNavigation({beforeOpen(){
     closeWaypointPopup();status.textContent='';refreshLibrary();
-  },afterClose(){if(identity)refreshLibrary();},canAddStop:canInsert,
-  mapTools:()=>({showPins,canSaveStudy:canInsert()&&(!!identity||useGuest())}),
+  },afterClose(){if(identity)refreshLibrary();},onStudyRenamed,
+  mapTools:()=>({showPins,canSaveStudy:canSaveStudy()&&(!!identity||useGuest())}),
   onMapTool:(action,checked)=>{
     if(!identity&&!useGuest())return;
     if(action==='show-waypoints'){showPins=checked;paint();return;}
@@ -111,7 +111,7 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
       picking=true;dialog.close();onNotice('Click the map to place a waypoint. Escape cancels.');return;
     }
     try{
-      if(!canInsert()||!saveStudyNow())throw new Error('Open a prepared study in Routing first.');
+      if(!canSaveStudy()||!saveStudyNow())throw new Error('Open a prepared study in Routing first.');
       dialog.close();
     }catch(error){status.textContent=error.message;}
   },
@@ -119,7 +119,11 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
   onGuestRequest(request){
     if(!guest())return null;
     const response=store.respond(request);
-    if(response)syncGuest();
+    if(response){
+      syncGuest();
+      if(request.action==='rename-study'&&response.result?.item)
+        onStudyRenamed?.(response.result.item,request.body.expectedUpdated);
+    }
     return response;
   },
   onChanged:refreshLibrary,onSession:()=>void checkSession({reopen:true}),
@@ -131,18 +135,15 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
     }
     if(!identity&&!useGuest())throw new Error('Sign in to view your saved items.');
     if(action==='route'||action==='study'){
+      await openMap();if(!valid())return;
       await openRouteLink(action==='study'?'study':identity?'saved':'guest',id,null,valid);
       if(valid())dialog.close();return;
     }
     const {item}=identity?await json('/'+encodeURIComponent(id)):guestRequest('get',{id});if(!valid())return;
     if(item?.kind!=='waypoint'||!item.point)throw new Error('This waypoint is unavailable.');
-    if(action==='stop'){
-      if(!canInsert())throw new Error('Select a route section before adding a saved stop.');
-      insert(item.point,item.name);
-    }else{
-      items=[item,...items.filter(previous=>previous.id!==item.id)];
-      showPins=true;paint();zoom([item.point]);
-    }
+    await openMap();if(!valid())return;
+    items=[item,...items.filter(previous=>previous.id!==item.id)];
+    showPins=true;paint();zoom([item.point]);
     dialog.close();
   })});
   let waypointPopup,waypointTimer;

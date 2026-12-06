@@ -12,7 +12,7 @@ body{--map-panel-top:calc(var(--map-toolbar-top) + var(--map-toolbar-height,150p
 @media(max-width:460px){.app-navigation{gap:2px}.app-navigation :is(a,button){padding-inline:5px}}
 .page-navigation{position:fixed;top:var(--map-toolbar-top);left:14px;max-width:calc(100vw - 28px);margin:0;z-index:18}
 
-#account-dialog{box-sizing:border-box;width:min(820px,calc(100% - 24px));height:min(800px,calc(100dvh - 24px));max-height:none;overflow:auto;padding:1rem;border:1px solid #cbd6c4;border-radius:12px;background:#fcfdf8;color:#26392f;box-shadow:0 15px 60px #263c3040;font:14px/1.4 system-ui,sans-serif}
+#account-dialog{box-sizing:border-box;width:min(940px,calc(100% - 24px));height:min(800px,calc(100dvh - 24px));max-height:none;overflow:auto;padding:1rem;border:1px solid #cbd6c4;border-radius:12px;background:#fcfdf8;color:#26392f;box-shadow:0 15px 60px #263c3040;font:14px/1.4 system-ui,sans-serif}
 #account-dialog[open]{display:flex;flex-direction:column;gap:.5rem}
 #account-dialog::backdrop{background:#24392d66}
 .account-dialog-header{display:flex;align-items:center;justify-content:space-between;gap:.8rem}

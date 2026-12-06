@@ -107,3 +107,15 @@ test('guest project request bridge correlates concurrent results and propagates 
   assert.equal(store.respond({id:messages[0].id,action:'updateStudy'}),null);
   store.dispose();
 });
+
+test('renaming a guest study preserves its case and uses the existing in-tab budget',()=>{
+  const store=createGuestProjectsStore();
+  const {item}=store.updateStudy('demo-route','First',335);
+  try{
+    assert.throws(()=>store.request('rename-study',{id:item.id,name:'East ridge',expectedUpdated:item.updated+1}),/study changed/);
+    const {item:renamed}=store.request('rename-study',{id:item.id,name:'East ridge',expectedUpdated:item.updated});
+    assert.equal(renamed.name,'East ridge');
+    assert.equal(renamed.id,item.id);assert.equal(renamed.caseId,item.caseId);assert.ok(renamed.updated>item.updated);
+    assert.equal(store.request('get',{id:item.id}).item.name,'East ridge');
+  }finally{store.dispose();}
+});

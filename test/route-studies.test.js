@@ -126,7 +126,7 @@ test('preparation retains failed studies and retries until all terrain and displ
   for(const state of ['queued','running','error'])assert.equal(studyNeedsAttention({state:'ready',routingReady:true,display:{contours:{state}}}),true);
 });
 
-async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async()=>{},onCoverageRequest,onCreateRequest,onReady=async()=>{}}={}) {
+async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async()=>{},onCoverageRequest,onCreateRequest,onReady=async()=>{},confirmDelete=()=>true}={}) {
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
   const elements=new Map(),requests=[],deleted=[],opened=[],ended=[],observed=[],coverageReady=[],preparations=[],scheduled=[];
@@ -148,7 +148,7 @@ async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async(
     if(getOverride){const get=getOverride;getOverride=null;return get();}
     return response(structuredClone(list));
   };
-  const editor=createStudyEditor({onDelete:id=>deleted.push(id),onReady:async id=>{opened.push(id);await onReady(id);},onDraftEnd:async opts=>{ended.push(opts);await onDraftEnd(opts);},
+  const editor=createStudyEditor({confirmDelete,onDelete:id=>deleted.push(id),onReady:async id=>{opened.push(id);await onReady(id);},onDraftEnd:async opts=>{ended.push(opts);await onDraftEnd(opts);},
     onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>{coverageReady.push(job);await onCoverageReady(job);},onPreparation:job=>preparations.push(job)});
   try{await editor.start();await run({editor,$,elements,requests,deleted,opened,ended,observed,coverageReady,preparations,scheduled,
     setList:value=>{list={...list,...value};},setDeletion:value=>{deletion=value;},nextGet:fn=>{getOverride=fn;},response});}
@@ -467,4 +467,18 @@ test('a retained-map draft adds and cleans up editing geometry without rebuildin
     assert.equal(style.layers.filter(layer=>layer.id==='study-draft-line').length,1);
     assert.equal(map.getCenter(),camera);assert.ok(sources.has('study-draft'));await editor.end({restore:false});
   }finally{if(savedDocument===undefined)delete global.document;else global.document=savedDocument;}
+});
+
+test('declining the named permanent deletion sends no request and leaves the draft open',async()=>{
+  const prompts=[];
+  await deletionEditor(async({editor,requests,deleted})=>{
+    await editor.open();
+    const before=requests.length;
+    assert.deepEqual(await editor.deleteCase('case-a','East ridge'),{cancelled:true});
+    assert.equal(requests.length,before);
+    assert.deepEqual(deleted,[]);
+    assert.equal(editor.active,true);
+    assert.match(prompts[0],/Permanently delete “East ridge”/);
+    assert.match(prompts[0],/cannot be undone/);
+  },{confirmDelete:message=>{prompts.push(message);return false;}});
 });

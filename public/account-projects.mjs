@@ -108,6 +108,8 @@ function editItem(item){
   const fields=controls.editor;
   editing=item;fields.form.hidden=false;
   fields.name.value=item.name;fields.notes.value=item.notes||'';
+  fields.name.maxLength=item.kind==='study'?160:120;
+  fields.notes.parentElement.hidden=item.kind!=='waypoint';
   fields.coordinate.parentElement.hidden=item.kind!=='waypoint';
   fields.coordinate.required=item.kind==='waypoint';
   fields.coordinate.value=item.point?[item.point[1],item.point[0]].join(', '):'';
@@ -130,7 +132,6 @@ function row(item){
   if(item.kind==='waypoint'&&Array.isArray(item.point)){
     if(!guestMode())href='/?view='+encodeURIComponent([...item.point,15,0,0].join(','));
     if(mapActions?.showWaypoint)handleLink=[mapActions.showWaypoint,item.id];
-    if(mapActions?.onAddStop)tools.append(button('Add as stop',{className:'secondary',click:()=>mapActions?.onAddStop?.(item.id)}));
   }
   if(item.kind==='route'){
     if(!guestMode())href='/?viewRoute=saved&route='+encodeURIComponent(item.id);
@@ -149,19 +150,18 @@ function row(item){
       detail+=state.state==='released'?' · terrain released':' · terrain not ready';
     }else href='/routing/?savedStudy='+encodeURIComponent(item.id);
   }
-  const title=el('strong');
-  if(href){
-    const anchor=link(item.name,href);
-    if(handleLink)anchor.addEventListener('click',event=>projectLinkAction(event,...handleLink));
-    title.append(anchor);
-  }else if(handleLink)title.append(button(item.name,{className:'project-map-item',click:()=>handleLink[0](...handleLink.slice(1))}));
-  else title.textContent=item.name;
-  main.append(title,el('small',detail));
-  if(item.kind!=='study'){
-    if(item.notes)main.append(el('small',item.notes,'project-item-notes'));
-    tools.append(button('Edit',{className:'secondary',click:()=>editItem(item)}),
-      button('Delete',{className:'danger',click:()=>removeItem(item)}));
+  main.append(el('strong',item.name),el('small',detail));
+  if(item.notes)main.append(el('small',item.notes,'project-item-notes'));
+  const labelOpen=href?.startsWith('#')?'Manage':'Open';
+  if(href||handleLink){
+    const open=href?link(labelOpen,href):button(labelOpen,{className:'secondary',click:()=>handleLink[0](...handleLink.slice(1))});
+    if(href){open.className='project-open';if(handleLink)open.addEventListener('click',event=>projectLinkAction(event,...handleLink));}
+    open.setAttribute('aria-label',labelOpen+' '+item.name);tools.prepend(open);
   }
+  const edit=button('Edit',{className:'secondary',click:()=>editItem(item)});
+  edit.setAttribute('aria-label','Edit '+item.name);
+  tools.append(edit);
+  if(item.kind!=='study')tools.append(button('Delete',{className:'danger',click:()=>removeItem(item)}));
   if(model.projects.length>1){
     const move=el('form',null,'project-move');
     const target=el('select');
@@ -354,13 +354,17 @@ function setup(){
     try{if(item.kind==='waypoint')point=projectWaypointCoordinates(editor.coordinate.value);}
     catch(error){say(error.message,true);editor.coordinate.focus();return;}
     action(async(account,valid)=>{
-      const {item:record}=await libraryRequest('save',{
-        id:item.id,kind:item.kind,expectedUpdated:item.updated,name:editor.name.value,notes:editor.notes.value,
-        ...(point?{point}:{})
-      },account);
+      const rename={id:item.id,expectedUpdated:item.updated,name:editor.name.value};
+      const {item:record}=item.kind==='study'
+        ?guestMode()?await guestClient.request('rename-study',rename):await accountRequest('/api/account/studies/rename',account,rename)
+        :await libraryRequest('save',{...rename,kind:item.kind,notes:editor.notes.value,...(point?{point}:{})},account);
       if(!valid())return;
+      if(item.kind==='study'&&!guestMode())mapActions?.onStudyRenamed?.(record,item.updated);
       await reload(account,valid);
-      if(valid()){mapActions?.onChanged?.();say('Saved '+record.name+'.');focusFolder();}
+      if(valid()){
+        if(item.kind==='study'&&!guestMode())void refreshActiveStudyStorage(account);
+        mapActions?.onChanged?.();say('Saved '+record.name+'.');focusFolder();
+      }
     });
   };
   const importHint=el('p',null,'project-hint');
