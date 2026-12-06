@@ -289,3 +289,69 @@ test('project interactive map links preserve normal and modified browser navigat
   for(const point of ['','1','-86, 152','-28, 181','Infinity, 152','-28, 0xff','-28,,152'])
     assert.throws(()=>projectWaypointCoordinates(point));
 });
+
+test('opening an assigned own route or study activates its current project without accepting other items or accounts',async t=>{
+  const dir=directory(t),seed=createAccounts(dir),origin='http://127.0.0.1:8797';
+  const {alice,bob,owner}=await members(seed);
+  const defaultId=seed.projects.list('alice').defaultId;
+  const routeProject=seed.projects.create('alice','Imported routes').activeId;
+  const route=seed.library.save('alice',{kind:'route',name:'Imported',gpx}).item;
+  const point=seed.library.save('alice',{kind:'waypoint',name:'Trailhead',point:coordinate}).item;
+  const studyProject=seed.projects.create('alice','Prepared studies').activeId;
+  const study=saveStudy(seed);
+  const unassigned=seed.library.save('alice',{kind:'route',name:'Legacy',gpx}).item;
+  const publicDemo=seed.library.copyToDemo('owner','alice',{id:route.id,name:'Public demo',expectedUpdated:route.updated,confirmPublic:true}).item;
+  seed.projects.activate('alice',defaultId);
+  seed.close();
+  const http=createAccountHttp({publicUrl:origin,dataDir:dir});
+  // Model a record with no project after migration has finished. Opening it
+  // should be a no-op, not silently assign it to the viewer’s current folder.
+  const raw=new DatabaseSync(path.join(dir,'accounts','accounts.sqlite'));
+  raw.prepare('DELETE FROM account_project_items WHERE item_id=?').run(unassigned.id);
+  raw.close();
+  const app=express();
+  app.use('/api/account',http.router);
+  const listener=await new Promise(resolve=>{const server=app.listen(0,'127.0.0.1',()=>resolve(server));});
+  t.after(async()=>{listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));http.close();});
+  const root='http://127.0.0.1:'+listener.address().port+'/api/account/projects';
+  const headers=session=>session?{Cookie:'qtopo_local_session='+session.token}:{};
+  const activate=(session,username,body,requestOrigin=origin)=>fetch(root+'/activate-item',{
+    method:'POST',headers:{...headers(session),...(username?{'X-QTopo-Account':username}:{}),Origin:requestOrigin,'Content-Type':'application/json'},
+    body:JSON.stringify(body),
+  });
+  const list=session=>fetch(root,{headers:headers(session)}).then(r=>r.json());
+  const ownRoute={kind:'route',id:route.id},ownStudy={kind:'study',id:study.id};
+  assert.equal((await activate(null,'alice',ownRoute)).status,401);
+  assert.equal((await activate(alice,'',ownRoute)).status,409);
+  assert.equal((await activate(bob,'alice',ownRoute)).status,409);
+  assert.equal((await activate(alice,'alice',ownRoute,'https://other.example.test')).status,403);
+  for(const body of [{kind:'waypoint',id:point.id},{kind:'route',caseId:study.caseId},
+    {kind:'study',id:study.id,caseId:study.caseId},{kind:'study',caseId:'../routing'}])
+    assert.equal((await activate(alice,'alice',body)).status,400);
+  for(const [session,username,body]of [
+    [bob,'bob',ownRoute],[bob,'bob',ownStudy],[owner,'owner',{kind:'study',caseId:study.caseId}],
+    [alice,'alice',{kind:'route',id:publicDemo.id}],[alice,'alice',{kind:'study',caseId:'public-demo'}],
+    [alice,'alice',{kind:'route',id:unassigned.id}],[alice,'alice',{kind:'route',id:point.id}],
+  ]){
+    const missing=await activate(session,username,body);
+    assert.equal(missing.status,404);
+    assert.deepEqual(await missing.json(),{error:'Saved item not found.'});
+  }
+  assert.equal((await list(alice)).activeId,defaultId);
+  for(const session of [bob,owner]){
+    const state=await list(session);
+    assert.equal(state.activeId,state.defaultId);
+  }
+  for(const [body,activeId]of [[ownRoute,routeProject],[ownStudy,studyProject],[ownRoute,routeProject],
+    [{kind:'study',caseId:study.caseId},studyProject],[{kind:'study',caseId:study.caseId},studyProject]]){
+    const success=await activate(alice,'alice',body);
+    assert.equal(success.status,200);
+    assert.deepEqual(await success.json(),{activeId});
+    assert.equal((await list(alice)).activeId,activeId);
+  }
+  const move=await fetch(root+'/move',{method:'POST',
+    headers:{...headers(alice),Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({...ownRoute,projectId:defaultId})});
+  assert.equal(move.status,200);
+  assert.deepEqual(await activate(alice,'alice',ownRoute).then(r=>r.json()),{activeId:defaultId},'uses latest assignment');
+});
