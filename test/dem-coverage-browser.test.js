@@ -45,7 +45,13 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
   assert.deepEqual(layers,[['dem-coverage-browser-fill','places'],['dem-coverage-browser-outline','places']]);
   viewport=[152,-28,153,-27];events.moveend();await settled();assert.equal(calls.length,2);
   suspended=true;mounted.sync();assert.equal(source.data.features.length,0);assert.equal(status.hidden,true);
-  suspended=false;mounted.sync();await settled();assert.equal(calls.length,3);
+  suspended=false;mounted.sync();
+  assert.deepEqual(source.data.features,[feature],'cached polygons draw synchronously after leaving terrain edit');
+  await settled();assert.equal(calls.length,2,'reopening a cached viewport does not fetch');
+  viewport=[152.1,-27.9,152.9,-27.1];events.moveend();await settled();
+  assert.equal(calls.length,2,'a window entirely inside a cached view needs no request');
+  viewport=[151,-28,152,-27];events.moveend();
+  assert.deepEqual(source.data.features,[feature],'returning to a previous viewport draws immediately');
   source=null;events['style.load']();assert.deepEqual(source.data.features,[feature]);
   for(const provider of ['qld','nsw','canada-hrdem']){
     viewport=provider==='canada-hrdem'?[-139,46,-115,53]:[145,-34,154,-26];providerSelect.value=provider;providerSelect.events.change();await settled();
@@ -59,5 +65,9 @@ test('coverage browser is opt-in, follows the map and pauses in the terrain edit
     assert.equal(lookup().get('overview'),null,'zooming in requests detailed footprints');
   }
   providerSelect.value='';providerSelect.events.change();assert.deepEqual(source.data.features,[]);
+  const count=calls.length;
+  providerSelect.value='canada-hrdem';providerSelect.events.change();
+  assert.deepEqual(source.data.features,[feature],'switching the provider back on draws its own cached polygons immediately');
+  await settled();assert.equal(calls.length,count);
   events.remove();assert.deepEqual(events,{});
 });

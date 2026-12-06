@@ -4,6 +4,8 @@ import {reviewPath} from './urls.mjs';
 const OVERLAY='dem-coverage-browser';
 const MAX_LATITUDE=85.051128;
 const VIEW_PROVIDERS=studyCoverageLayers([-180,-85,180,85],'mapterhorn');
+const MAX_CACHED_VIEWS=12;
+const covers=(a,b)=>a[0]<=b[0]&&a[1]<=b[1]&&a[2]>=b[2]&&a[3]>=b[3];
 const empty=()=>({type:'FeatureCollection',features:[]});
 const roundOut=(value,fn)=>fn(value*1e5)/1e5;
 const intersects=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
@@ -34,6 +36,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
     option.textContent=provider.id==='canada-hrdem'?'Canada HRDEM':provider.label;
     providerSelect.append(option);
   }
+  const cachedViews=new Map();
   let selected='',lastKey='',timer,controller,data=empty(),disposed=false;
   const updateDisplay=()=>{
     const source=map.getSource(OVERLAY);
@@ -57,6 +60,20 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       item.append(swatch,doc.createTextNode(name+detail));
       return item;
     }));
+  }
+  function applyView(view){
+    data=view.data;
+    updateDisplay();
+    setLegend(view.rows);
+    status.textContent=view.label;
+  }
+  function cachedCandidate(provider,windows,overview){
+    const candidates=[...cachedViews.values()].reverse().filter(view=>view.provider===provider);
+    // A previously fetched window can serve a more closely zoomed view.
+    // Do not substitute detailed coverage for a requested overview or vice versa.
+    const complete=candidates.find(view=>view.overview===overview&&windows.every(w=>view.windows.some(c=>covers(c,w)))&&view.expires>Date.now());
+    const fallback=candidates.find(view=>view.data.features.length&&view.windows.some(c=>windows.some(w=>intersects(c,w))));
+    return {complete,fallback};
   }
   function sync({force=false}={}) {
     if(disposed)return;
@@ -88,7 +105,16 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       status.textContent='This provider does not cover the area in view.';
       return;
     }
-    status.textContent='Checking coverage…';
+    const exact=cachedViews.get(key);
+    const {complete,fallback}=cachedCandidate(next,windows,overview);
+    const hit=exact?.expires>Date.now()?exact:complete;
+    if(hit&&!force){
+      cachedViews.delete(hit.key);cachedViews.set(hit.key,hit);
+      applyView(hit);
+      return;
+    }
+    if(exact||fallback)applyView(exact||fallback);
+    status.textContent=data.features.length?'Updating coverage…':'Checking coverage…';
     controller=new AbortController();
     const {signal}=controller;
     timer=setTimeout(async()=>{
@@ -102,9 +128,16 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
           }});
         }));
         if(signal.aborted)return;
-        data={type:'FeatureCollection',features:results.flatMap(result=>result.map?.features||[])};
-        updateDisplay();setLegend(coverageLegendRows(results));
-        status.textContent=!data.features.length?'No published footprints in this view.':overview?(results.some(result=>result.stale)?'Showing cached survey footprints.':'Survey footprint overview. Zoom in for detail.'):results.some(result=>result.coarseFootprint)?'Approximate catalogue extent.':'Published source footprints.';
+        const features=results.flatMap(result=>result.map?.features||[]);
+        const stale=results.some(result=>result.stale);
+        const label=!features.length?'No published footprints in this view.':overview?(stale?'Showing cached survey footprints.':'Survey footprint overview. Zoom in for detail.'):results.some(result=>result.coarseFootprint)?'Approximate catalogue extent.':'Published source footprints.';
+        const view={key,provider:next,overview,windows,label,rows:coverageLegendRows(results),
+          data:{type:'FeatureCollection',features},
+          expires:Date.now()+(stale?0:overview?6*60:30)*60*1000};
+        cachedViews.delete(key);
+        if(cachedViews.size>=MAX_CACHED_VIEWS)cachedViews.delete(cachedViews.keys().next().value);
+        cachedViews.set(key,view);
+        applyView(view);
       }catch(error){
         if(signal.aborted)return;
         // A failed detail request should not erase the last successful view.
@@ -116,7 +149,7 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
   }
   const move=()=>sync(),restyle=()=>updateDisplay(),retryLookup=()=>sync({force:true});
   const dispose=()=>{
-    disposed=true;controller?.abort();clearTimeout(timer);
+    disposed=true;controller?.abort();clearTimeout(timer);cachedViews.clear();
     providerSelect.removeEventListener('change',move);retry.removeEventListener('click',retryLookup);
     map.off('moveend',move);map.off('resize',move);map.off('style.load',restyle);map.off('remove',dispose);
   };
