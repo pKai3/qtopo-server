@@ -36,7 +36,7 @@ import { createRecordedScoreQueue } from './recorded-score.mjs';
 import { routeAttemptFeatures, routeProfileRanges, routeAnchorMessage, routeWarningMessages, blockedRouteRanges, ROUTE_COLORS, OVERRIDE_COLOR, PENDING_ROUTE_COLOR, ENDPOINT_COLOR, GPX_SECTION_COLOR } from './route-display.mjs';
 import {createPendingRouteAnimation,createBlockedRouteAnimation} from './pending-route.mjs';
 import { SLOPE_LIMIT, routingSettings, routeGridPlan } from './routing-config.mjs';
-import {renderCostRows,createCostComparison} from './cost-breakdown.mjs';
+import {renderCostRows,createCostComparison,comparisonRouteResult} from './cost-breakdown.mjs';
 import { ROUTING_MODES, routingMode, withRoutingMode, routingOverlaySettings, visibleRoutingHeatmap, routingPreferenceData, routingTrailRequest, routingEvidenceRequests } from './routing-mode.mjs';
 import { PROFILE_STORAGE_KEY, PROFILE_EXPORT_TYPE, validateRoutingProfiles, saveRoutingProfile, mergeRoutingProfiles, routingProfileExport, readRoutingProfileExport } from './routing-profiles.mjs';
 import { findRecordedSummits, applySummitWaypoints, removeRequiredWaypoint } from './summits.mjs';
@@ -1660,8 +1660,9 @@ function renderCostBreakdown(id,metrics) {
 function renderRouteComparison(s,result,waiting) {
   const rows=[],hasRecording=!!(s&&state.data.recording),proposed=!waiting&&result?.status==='ok'?result:null;
   const comparisonKey=JSON.stringify([state.c.id,s?.id]),recordedScore=hasRecording&&!waiting?recordedScores.result(s.id):null;
+  const comparable=proposed?comparisonRouteResult(proposed,calculatedStats(proposed)):null;
   costComparison.update({key:comparisonKey,settings:state.review.routing,
-    proposed:proposed&&!proposed.constraintFallback?{metrics:proposed.verifiedTerrainMetrics||proposed.metrics,partial:!!proposed.overrides?.length}:null,
+    proposed:comparable,
     recorded:recordedScore?.metrics?{metrics:recordedScore.metrics,feasible:recordedScore.feasible}:null});
   $('recorded-cost-panel').hidden=!hasRecording;
   if(hasRecording) {
@@ -1673,10 +1674,11 @@ function renderRouteComparison(s,result,waiting) {
     $('recorded-cost-note').textContent=waiting||score?.message||'Scoring the plotted GPX with the current routing settings…';
     $('recorded-cost-note').classList.toggle('error',!!score&&(!['ok','queued','running'].includes(score.status)||score.feasible===false));
   }
-  if(s)rows.push([proposed?.constraintFallback?'Fallback route':'Proposed Route',proposed?{...calculatedStats(proposed),cost:proposed.constraintFallback?null:proposed.metrics.cost}:null,
+  if(s)rows.push([comparable?.fallback?'Fallback route':'Proposed Route',comparable?{...comparable.stats,cost:comparable.fallback?null:proposed.metrics?.cost}:null,
     !!waiting||!result||['queued','running'].includes(result.status)]);
   const held=costComparison.heldFor(comparisonKey);
-  if(held)rows.push([held.partial?'Kept result (partial)':'Kept result',held.metrics,false]);
+  if(held)rows.push([held.fallback?'Kept fallback (outside limits)':held.partial?'Kept result (partial)':'Kept result',
+    {...held.stats,cost:held.metrics?.cost},false]);
   $('attempt-comparison').hidden=!rows.length;
   $('attempt-comparison').querySelector('tbody').replaceChildren(...rows.map(([label,stats,pending])=>{
     const row=document.createElement('tr');
@@ -1686,11 +1688,11 @@ function renderRouteComparison(s,result,waiting) {
     for(const text of texts){const cell=document.createElement('td');cell.textContent=text;row.append(cell);}
     return row;
   }));
-  renderCostBreakdown('cost-breakdown',proposed?.constraintFallback?null:proposed?.verifiedTerrainMetrics||proposed?.metrics);
+  renderCostBreakdown('cost-breakdown',comparable?.metrics);
   const trailLength=proposed?.metrics.trailLength||proposed?.verifiedTerrainMetrics?.trailLength||0;
   const environment=proposed?.verifiedTerrainMetrics||proposed?.metrics;
   const satelliteNote=satelliteRoutingEnabled(state.review.routing)&&Number.isFinite(environment?.copernicusCoveragePercent)?` Satellite coverage along route: ${Math.round(environment.copernicusCoveragePercent)}%; ${(environment.copernicusUnknownLength/1000).toFixed(2)} km unknown/cloudy.`:'';
-  $('cost-note').textContent=proposed?.constraintFallback?'This fallback crosses routing exclusions. Its score is not comparable to routes within the limits.':proposed?`Relative score under the current settings; lower is preferred. ${proposed.overrides?.length?'Only verified legs have a cost; straight overrides are excluded. ':''}${(trailLength/1000).toFixed(2)} km follows mapped ${state.review.routing.includeRoads?'trails and roads':'trails'}.${satelliteNote}`:'Full-route cost is unavailable until all legs finish.';
+  $('cost-note').textContent=comparable?.fallback?'This fallback crosses routing exclusions. Its score is not comparable to routes within the limits.':proposed?`Relative score under the current settings; lower is preferred. ${proposed.overrides?.length?'Only verified legs have a cost; straight overrides are excluded. ':''}${(trailLength/1000).toFixed(2)} km follows mapped ${state.review.routing.includeRoads?'trails and roads':'trails'}.${satelliteNote}`:'Full-route cost is unavailable until all legs finish.';
 }
 function renderAttempts() {
   if (!state.ready) return;

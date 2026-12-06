@@ -1,4 +1,5 @@
 import {WEIGHT_FIELDS} from './routing-config.mjs';
+import {blockedRouteRanges,blockedRouteWarning,ROUTE_COLORS} from './route-display.mjs';
 
 const categories=[
   ['Travel',['distance','ascent','descent']],
@@ -51,6 +52,17 @@ export function costComparisonData(routes) {
   return {groups,max:Math.max(1,...groups.flatMap(group=>group.entries.flatMap(entry=>entry.values.filter(Number.isFinite))))};
 }
 
+// Completed fallbacks are comparable by distance and elevation, but their
+// costs were calculated outside the selected limits and cannot be ranked.
+export function comparisonRouteResult(result,{length,ascent,descent}={}) {
+  if(result?.status!=='ok')return null;
+  const fallback=!!result.constraintFallback||blockedRouteRanges(result).length>0;
+  const stats={length,ascent,descent};
+  if(fallback)return {stats,metrics:null,fallback:true,feasible:false,warning:blockedRouteWarning(result)};
+  const metrics=result.verifiedTerrainMetrics||result.metrics;
+  return metrics?{stats,metrics,partial:!!result.overrides?.length}:null;
+}
+
 // A held result is an in-memory snapshot only. It never writes a review or
 // changes the active route. One snapshot bounds memory and is scoped to the
 // current study/section, so unrelated studies are never compared silently.
@@ -64,34 +76,38 @@ export function createCostComparison(container,{onChange=()=>{}}={}) {
   const heldPanel=make('details','route-cost'),heldTitle=make('summary','','Kept result'),heldTable=make('table','cost-breakdown-table');
   heldTable.setAttribute('aria-label','Kept result cost breakdown');
   const thead=make('thead',''),header=make('tr','');header.append(make('th','','Component'),make('th','','Cost'));thead.append(header);
-  const heldBody=make('tbody','');heldTable.append(thead,heldBody);heldPanel.append(heldTitle,heldTable);
+  const heldBody=make('tbody',''),heldNote=make('p','fine');heldTable.append(thead,heldBody);heldPanel.append(heldTitle,heldNote,heldTable);
   container.append(heading,actions,legend,chart,note,heldPanel);
   let current=null,held=null;
   const heldFor=key=>held?.key===key?held:null;
   keep.addEventListener('click',()=>{
-    if(!current?.proposed?.metrics)return;
+    if(!current?.proposed)return;
     held=structuredClone({key:current.key,...current.proposed,settings:current.settings});
     render();onChange();
   });
   clear.addEventListener('click',()=>{held=null;render();onChange();});
   function render() {
     const snapshot=heldFor(current?.key),routes=[];
-    if(current?.proposed?.metrics)routes.push({...current.proposed,label:'Proposed Route',colour:'#7751b5'});
-    if(snapshot)routes.push({...snapshot,label:'Kept result',colour:'#bc752b'});
+    if(current?.proposed)routes.push({...current.proposed,label:current.proposed.fallback?'Fallback route':'Proposed Route',colour:current.proposed.fallback?ROUTE_COLORS.blocked:'#7751b5'});
+    if(snapshot)routes.push({...snapshot,label:snapshot.fallback?'Kept fallback':'Kept result',colour:'#bc752b'});
     if(current?.recorded?.metrics)routes.push({...current.recorded,label:'Recorded',colour:'#287e94'});
-    keep.disabled=!current?.proposed?.metrics;keep.textContent=snapshot?'Replace kept result':'Keep for comparison';
+    keep.disabled=!current?.proposed;keep.textContent=snapshot?'Replace kept result':'Keep for comparison';
     clear.hidden=!snapshot;heldPanel.hidden=!snapshot;
+    heldTable.hidden=!snapshot?.metrics;
+    heldNote.hidden=!snapshot?.fallback;
+    heldNote.textContent=snapshot?.fallback?'Outside routing limits. Distance and elevation are retained, but no comparable cost.'+(snapshot.warning?' '+snapshot.warning:''):'';
     renderCostRows(heldBody,snapshot?.metrics);
     legend.replaceChildren(...routes.map(route=>{
       const item=make('div','cost-chart-key'),swatch=make('span','cost-chart-swatch');swatch.style.backgroundColor=route.colour;
-      item.append(swatch,make('span','',`${route.label} · ${Number.isFinite(route.metrics.cost)?Math.round(route.metrics.cost).toLocaleString():'—'}${route.partial?' · partial':route.feasible===false?' · violates constraints':''}`));return item;
+      const summary=route.fallback?'outside limits · no cost':(Number.isFinite(route.metrics?.cost)?Math.round(route.metrics.cost).toLocaleString():'—')+(route.partial?' · partial':route.feasible===false?' · violates constraints':'');
+      item.append(swatch,make('span','',`${route.label} · ${summary}`));return item;
     }));
-    const {groups,max}=costComparisonData(routes),sections=[];
+    const scored=routes.filter(route=>route.metrics),{groups,max}=costComparisonData(scored),sections=[];
     for(const group of groups) {
       const section=make('section','cost-chart-category');section.append(make('h4','',group.label));
       for(const entry of group.entries) {
         const row=make('div','cost-chart-component');row.append(make('div','cost-chart-label',entry.label));
-        routes.forEach((route,index)=>{
+        scored.forEach((route,index)=>{
           const value=entry.values[index],line=make('div','cost-chart-line'),track=make('div','cost-chart-track'),bar=make('div','cost-chart-bar');
           bar.style.width=`${100*(value??0)/max}%`;bar.style.backgroundColor=route.colour;
           track.append(bar);line.setAttribute('aria-label',`${route.label}, ${entry.label}: ${value===null?'unavailable':value}`);
@@ -99,7 +115,7 @@ export function createCostComparison(container,{onChange=()=>{}}={}) {
         });section.append(row);
       }sections.push(section);
     }
-    if(!sections.length)sections.push(make('p','fine',routes.length?'All reported cost components are zero.':'Calculate a route to see its costs.'));
+    if(!sections.length)sections.push(make('p','fine',scored.length?'All reported cost components are zero.':routes.length?'No comparable routing costs.':'Calculate a route to see its costs.'));
     chart.replaceChildren(...sections);
     const changed=snapshot&&JSON.stringify(snapshot.settings)!==JSON.stringify(current.settings);
     note.textContent='Bars share one scale. Zero-only components are omitted; unavailable costs show —. Kept results last for this page session.'+(changed?' Settings have changed since the kept result; its costs retain the previous weights.':'')+(routes.some(route=>route.partial)?' Partial totals exclude unverified legs.':'');

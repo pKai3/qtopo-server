@@ -502,7 +502,9 @@ cost tables. **Keep for comparison** holds one result and its original scoring
 settings in memory while the route or settings change. A second click replaces
 it; **Clear kept result** removes it. The snapshot belongs to its study/section
 and lasts only for the page session. The legend distinguishes proposed, kept
-and recorded routes; partial and infeasible scores remain labelled. Changed
+and recorded routes. Completed fallbacks with red sections can be kept for
+distance and elevation comparison; their routing cost is excluded. Partial
+and infeasible scores remain labelled. Changed
 settings are called out because the held costs retain their original weights.
 Zero-only components are omitted from the graph, but remain in the tables;
 unknown costs are never replaced with zero.
