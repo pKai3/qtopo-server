@@ -498,10 +498,10 @@ rounding; the final total remains the router's reported total.
 
 
 **Route comparison** includes component bars with a shared scale alongside the
-cost tables. **Keep for comparison** holds one result and its original scoring
-settings in memory while the route or settings change. A second click replaces
-it; **Clear kept result** removes it. The snapshot belongs to its study/section
-and lasts only for the page session. The legend distinguishes proposed, kept
+cost tables. **Keep for comparison** holds up to five results per study with
+their original scoring settings. **Kept routes** lets you inspect or remove one
+result; **Clear kept routes** removes them all. Cost comparisons are scoped to
+the same section. Kept routes last for the page session. The legend distinguishes proposed, kept
 and recorded routes. Completed fallbacks with red sections can be kept for
 distance and elevation comparison; their routing cost is excluded. Partial
 and infeasible scores remain labelled. Changed
@@ -541,4 +541,4 @@ private study inputs or provider data.
 
 ### Moving a study between servers
 
-In Routing, open the source study and choose **Save backup**. On the other server, sign in and choose **Load backup → Import as new study**, then confirm an existing or new destination project. The file contains the editable routes, stops, alternatives, notes and routing settings, plus the source track with its segment gaps if present. It does not contain downloaded terrain, saved route results, or other studies. The destination prepares terrain under a new study ID. Older review backups can still merge into the original terrain pack but cannot create a new study.
+In Routing, open the source study and choose **Export study**. On the other server, sign in and choose **New → Import study backup**, then confirm an existing or new destination project. After confirmation the map opens the imported study’s area and shows terrain preparation progress, then opens its route editor automatically. The file contains the editable routes, stops, alternatives, notes and routing settings, plus the source track with its segment gaps if present. It does not contain downloaded terrain, saved route results, or other studies. The destination prepares terrain under a new study ID. Legacy review files are not accepted. Routing profile JSONs can be loaded from **Saved routing profiles → Import profiles**.

@@ -104,7 +104,12 @@ test('the loading scrim blocks map focus and releases it on completion, error an
   assert.equal($('study-loading').hidden,false);assert.equal($('study-loading').classList.loading,false);
   assert.equal($('map').inert,false);assert.equal($('study-loading-spinner').hidden,true);
   assert.equal($('study-loading-retry').hidden,false);
+  assert.equal($('route-recenter-control').hidden,true,'do not show a fit control for a failed study');
+  state.ready=true;
   renderStudyLoading();assert.equal($('study-loading').hidden,true);assert.equal($('map')['aria-busy'],'false');
+  assert.equal($('route-recenter-control').hidden,false,'the map keeps a fit control after the scrim disappears');
+  state.applicationMode='map';syncStudyLoadingMap();
+  assert.equal($('route-recenter-control').hidden,true);
 });
 
 test('actual terrain loading waits for the loading indicator to paint',async()=>{
@@ -129,4 +134,23 @@ test('rename is available for an owned or temporary saved study, never a demo or
   state.c={id:'temp',publicDemo:true};assert.equal(setup(null).canRenameStudy(),true);
   assert.equal(setup(null).studyDisplayName(state.c),'Temporary name');
   state.preparingStudy={id:'new'};assert.equal(setup(null).canRenameStudy(),false);
+});
+
+test('recenter terrain fits the current visible boundary without dismissing drawers or changing the route',()=>{
+  const terrain=[1,2,5,6],state={applicationMode:'routing',ready:true,
+    c:{id:'study',requestedBounds:terrain,bounds:[0,0,7,8]},selected:'imported'};
+  const fitted=[],studyEditor={previewing:false},surface={};
+  let padding={left:405,right:20,top:60,bottom:180};
+  const {recenterTerrain}=views(['fitBounds','fit','recenterTerrain'],{state,studyEditor,
+    $:()=>surface, displayedStudyBounds:c=>c.requestedBounds,
+    routingFitPadding:element=>{assert.equal(element,surface);return padding;},
+    map:{fitBounds:(bounds,options)=>fitted.push({bounds,padding:options.padding})}});
+  recenterTerrain();
+  assert.deepEqual(fitted[0],{bounds:[[1,2],[5,6]],padding});
+  assert.equal(state.selected,'imported');
+  padding={left:20,right:20,top:60,bottom:20};
+  recenterTerrain();
+  assert.deepEqual(fitted[1],{bounds:[[1,2],[5,6]],padding});
+  studyEditor.previewing=true;recenterTerrain();
+  assert.equal(fitted.length,2,'do not fit saved bounds over an active terrain edit');
 });

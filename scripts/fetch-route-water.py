@@ -479,7 +479,7 @@ def checked_jurisdiction(proof,bounds):
 def cbmt_command(*args):
     result=subprocess.run(['node',str(CBMT_TOOL),*map(str,args)],capture_output=True,text=True,timeout=120)
     if result.returncode:
-        raise WaterError('Canadian basemap water validation failed: '+result.stderr.strip()[-1500:])
+        raise WaterError('Basemap feature validation failed: '+result.stderr.strip()[-1500:])
     return json.loads(result.stdout)
 
 

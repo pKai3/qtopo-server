@@ -597,11 +597,11 @@ test('coverage publications preserve route identity, old revision URLs and repla
   const afterRestart=(await request('/data/manifest.json')).json();assert.equal(afterRestart.cases[0].assetRevision,b.id);assert.equal(afterRestart.cases.length,1);
   assert.equal((await request(`/data/route/revisions/${a.id}/contours/12/1/2.pbf`)).text,'tile revision 1');
   assert.equal((await request('/data/route/contours/12/1/2.pbf')).text,'tile revision 2');assert.equal(calls,2);
-  const removal=await request('/api/studies/delete',{caseId:'route'});assert.equal(removal.status,200);assert.equal(removal.json().permanent,true);
+  const removal=await request('/api/studies/delete',{caseId:'route'});assert.equal(removal.status,202);assert.equal(removal.json().permanent,true);
   const removed=(await request('/data/manifest.json')).json();assert.deepEqual(removed.cases,[]);assert.deepEqual(removed.deletedCaseIds,['route']);assert.equal(removed.deletedStudies,undefined);
   for(const url of ['/data/route/hillshade.png','/data/route/contours/12/1/2.pbf',`/data/route/revisions/${a.id}/hillshade.png`,
     `/data/route/revisions/${a.id}/contours/12/1/2.pbf`,`/data/route/revisions/base-${pack.datasetId}/elevation.f32`])assert.equal((await request(url)).status,404);
-  assert.equal(fss.existsSync(path.join(studies,a.id)),false);assert.equal(fss.existsSync(path.join(studies,b.id)),false);
+  await until(()=>!fss.existsSync(path.join(studies,a.id))&&!fss.existsSync(path.join(studies,b.id)));
   assert.equal(await fs.readFile(path.join(base,'route','hillshade.png'),'utf8'),'fixture','immutable pack files remain intact');
   assert.equal((await request('/api/studies/restore',{caseId:'route'})).status,410);
   await new Promise(r=>server.close(r));server=createReviewServer(options);await listen();
@@ -640,6 +640,33 @@ test('deleting a routing-ready study returns pending until background display se
   assert.deepEqual((await(await request('/data/manifest.json')).json()).cases,[]);
   assert.deepEqual((await(await request('/api/studies')).json()).deletionCleanup,{pending:0,failed:0});
   assert.equal((await request('/api/studies/delete',{caseId:created.id})).status,200);
+});
+
+test('failed ownerless preparation is admin-only without hiding the owner’s private failures',async t=>{
+  const root=await directory(t),base=path.join(root,'base'),studiesDir=path.join(root,'jobs'),vendorDir=path.join(root,'vendor');
+  await fs.mkdir(base);await fs.mkdir(vendorDir);
+  for(const name of ['maplibre-gl.mjs','maplibre-gl-worker.mjs','maplibre-gl.css'])await fs.writeFile(path.join(vendorDir,name),'fixture');
+  await fs.writeFile(path.join(base,'manifest.json'),JSON.stringify({version:2,datasetId:'e'.repeat(64),cases:[]}));
+  const server=createReviewServer({dataDir:base,vendorDir,studiesDir,studyStatfs:ampleDisk,embedded:true,
+    studyIdentity:req=>req.headers['x-fixture-user']?{username:req.headers['x-fixture-user'],admin:req.headers['x-fixture-user']==='admin'}:null,
+    studyRunner:async()=>1,
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  const request=(url,user,body)=>fetch(origin+url,{...(body?{method:'POST',body:JSON.stringify(body)}:{}),
+    headers:{Origin:origin,'Content-Type':'application/json',...(user?{'x-fixture-user':user}:{})}});
+  const publicJob=await (await request('/api/studies',null,{...endpoint,title:'Public draft'})).json();
+  const privateJob=await (await request('/api/studies','owner',{...endpoint,title:'Private draft'})).json();
+  const list=async user=>(await (await request('/api/studies',user)).json()).jobs;
+  await until(async()=>(await list('admin')).filter(j=>j.state==='error').length===2);
+  assert.deepEqual(await list(null),[]);
+  assert.deepEqual((await list('owner')).map(j=>j.id),[privateJob.id]);
+  assert.deepEqual(await list('other'),[]);
+  assert.equal((await request('/api/studies/'+publicJob.id,'owner')).status,404);
+  assert.equal((await request('/api/studies/'+publicJob.id+'/draft',null)).status,404);
+  assert.equal((await request('/api/studies/'+publicJob.id+'/retry','owner',{})).status,404);
+  assert.equal((await request('/api/studies/'+publicJob.id+'/draft','admin')).status,200);
+  assert.equal((await request('/api/studies/'+privateJob.id,'owner')).status,200);
 });
 
 test('numeric routing publishes before display finishes and display refresh does not rehash the DEM',async t=>{

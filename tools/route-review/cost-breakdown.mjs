@@ -63,40 +63,78 @@ export function comparisonRouteResult(result,{length,ascent,descent}={}) {
   return metrics?{stats,metrics,partial:!!result.overrides?.length}:null;
 }
 
-// A held result is an in-memory snapshot only. It never writes a review or
-// changes the active route. One snapshot bounds memory and is scoped to the
-// current study/section, so unrelated studies are never compared silently.
+export const MAX_KEPT_ROUTES=5;
+const heldColours=['#bc752b','#4671aa','#667b38','#a64f83','#4c6475'];
+
+// Kept results retain small snapshots of scores and settings for this page
+// session, not route geometry. Only results for the current section are scored
+// side by side; the study-wide list lets users manage its five slots.
 export function createCostComparison(container,{onChange=()=>{}}={}) {
   const doc=container.ownerDocument;
   const make=(tag,className,text)=>{const node=doc.createElement(tag);node.className=className;if(text!==undefined)node.textContent=text;return node;};
   const heading=make('h3','','Cost comparison'),actions=make('div','cost-chart-actions');
-  const keep=make('button','','Keep for comparison'),clear=make('button','text-button','Clear kept result');
+  const keep=make('button','','Keep for comparison'),clear=make('button','text-button','Clear kept routes');
   keep.type=clear.type='button';actions.append(keep,clear);
   const legend=make('div','cost-chart-legend'),chart=make('div','cost-comparison-chart'),note=make('p','fine');
-  const heldPanel=make('details','route-cost'),heldTitle=make('summary','','Kept result'),heldTable=make('table','cost-breakdown-table');
-  heldTable.setAttribute('aria-label','Kept result cost breakdown');
+  const heldPanel=make('details','route-cost'),heldTitle=make('summary','','Kept routes');
+  const heldPicker=make('select',''),remove=make('button','','Remove'),heldActions=make('div','cost-chart-actions kept-route-actions');
+  heldPicker.setAttribute('aria-label','Kept route to inspect');remove.type='button';heldActions.append(heldPicker,remove);
+  const heldTable=make('table','cost-breakdown-table');heldTable.setAttribute('aria-label','Kept route cost breakdown');
   const thead=make('thead',''),header=make('tr','');header.append(make('th','','Component'),make('th','','Cost'));thead.append(header);
-  const heldBody=make('tbody',''),heldNote=make('p','fine');heldTable.append(thead,heldBody);heldPanel.append(heldTitle,heldNote,heldTable);
+  const heldBody=make('tbody',''),heldNote=make('p','fine');heldTable.append(thead,heldBody);heldPanel.append(heldTitle,heldActions,heldNote,heldTable);
   container.append(heading,actions,legend,chart,note,heldPanel);
-  let current=null,held=null;
-  const heldFor=key=>held?.key===key?held:null;
+  let current=null,nextResult=0;
+  const studies=new Map(),resultIds=new WeakMap();
+  const heldFor=(studyKey,sectionKey)=>studies.get(studyKey)?.routes.filter(route=>route.sectionKey===sectionKey)||[];
+  const study=()=>studies.get(current?.studyKey);
+  const resultIdentity=()=>{
+    const result=current?.result;
+    if(!result)return null;
+    if(!resultIds.has(result))resultIds.set(result,++nextResult);
+    return resultIds.get(result);
+  };
+  const keptCurrent=routes=>{
+    const resultId=resultIdentity();
+    return resultId!==null&&routes.some(route=>route.resultId===resultId&&route.sectionKey===current.sectionKey);
+  };
   keep.addEventListener('click',()=>{
-    if(!current?.proposed)return;
-    held=structuredClone({key:current.key,...current.proposed,settings:current.settings});
+    if(!current?.proposed||current.studyKey==null)return;
+    const kept=study()||{routes:[],nextId:0};
+    if(kept.routes.length>=MAX_KEPT_ROUTES||keptCurrent(kept.routes))return;
+    const id=++kept.nextId;
+    kept.routes.push({...structuredClone(current.proposed),settings:structuredClone(current.settings),id,
+      label:current.proposed.fallback?`Kept fallback ${id}`:`Kept route ${id}`,
+      colour:heldColours.find(colour=>!kept.routes.some(route=>route.colour===colour)),
+      sectionKey:current.sectionKey,sectionLabel:current.sectionLabel,resultId:resultIdentity()});
+    kept.selected=id;studies.set(current.studyKey,kept);render();onChange();
+  });
+  clear.addEventListener('click',()=>{studies.delete(current?.studyKey);render();onChange();});
+  heldPicker.addEventListener('change',()=>{const kept=study();if(kept){kept.selected=Number(heldPicker.value);render();}});
+  remove.addEventListener('click',()=>{
+    const kept=study();if(!kept)return;
+    kept.routes=kept.routes.filter(route=>route.id!==kept.selected);
+    kept.selected=kept.routes[0]?.id;
+    if(!kept.routes.length)studies.delete(current.studyKey);
     render();onChange();
   });
-  clear.addEventListener('click',()=>{held=null;render();onChange();});
   function render() {
-    const snapshot=heldFor(current?.key),routes=[];
+    const kept=study(),allHeld=kept?.routes||[],snapshots=heldFor(current?.studyKey,current?.sectionKey),routes=[];
+    const inspected=allHeld.find(route=>route.id===kept.selected);
     if(current?.proposed)routes.push({...current.proposed,label:current.proposed.fallback?'Fallback route':'Proposed Route',colour:current.proposed.fallback?ROUTE_COLORS.blocked:'#7751b5'});
-    if(snapshot)routes.push({...snapshot,label:snapshot.fallback?'Kept fallback':'Kept result',colour:'#bc752b'});
+    routes.push(...snapshots);
     if(current?.recorded?.metrics)routes.push({...current.recorded,label:'Recorded',colour:'#287e94'});
-    keep.disabled=!current?.proposed;keep.textContent=snapshot?'Replace kept result':'Keep for comparison';
-    clear.hidden=!snapshot;heldPanel.hidden=!snapshot;
-    heldTable.hidden=!snapshot?.metrics;
-    heldNote.hidden=!snapshot?.fallback;
-    heldNote.textContent=snapshot?.fallback?'Outside routing limits. Distance and elevation are retained, but no comparable cost.'+(snapshot.warning?' '+snapshot.warning:''):'';
-    renderCostRows(heldBody,snapshot?.metrics);
+    const full=allHeld.length>=MAX_KEPT_ROUTES,alreadyKept=keptCurrent(allHeld);
+    keep.disabled=!current?.proposed||full||alreadyKept;keep.textContent=full?'Comparison full (5/5)':alreadyKept?'Already kept':'Keep for comparison';
+    clear.hidden=heldPanel.hidden=!allHeld.length;
+    heldTitle.textContent=`Kept routes (${allHeld.length}/${MAX_KEPT_ROUTES})`;
+    heldPicker.replaceChildren(...allHeld.map(route=>{
+      const option=make('option','',route.label+(route.sectionLabel?` · ${route.sectionLabel}`:''));option.value=String(route.id);return option;
+    }));
+    if(inspected)heldPicker.value=String(inspected.id);
+    heldTable.hidden=!inspected?.metrics;
+    heldNote.hidden=!inspected?.fallback;
+    heldNote.textContent=inspected?.fallback?'Outside routing limits. Distance and elevation are retained, but no comparable cost.'+(inspected.warning?' '+inspected.warning:''):'';
+    renderCostRows(heldBody,inspected?.metrics);
     legend.replaceChildren(...routes.map(route=>{
       const item=make('div','cost-chart-key'),swatch=make('span','cost-chart-swatch');swatch.style.backgroundColor=route.colour;
       const summary=route.fallback?'outside limits · no cost':(Number.isFinite(route.metrics?.cost)?Math.round(route.metrics.cost).toLocaleString():'—')+(route.partial?' · partial':route.feasible===false?' · violates constraints':'');
@@ -117,8 +155,8 @@ export function createCostComparison(container,{onChange=()=>{}}={}) {
     }
     if(!sections.length)sections.push(make('p','fine',scored.length?'All reported cost components are zero.':routes.length?'No comparable routing costs.':'Calculate a route to see its costs.'));
     chart.replaceChildren(...sections);
-    const changed=snapshot&&JSON.stringify(snapshot.settings)!==JSON.stringify(current.settings);
-    note.textContent='Bars share one scale. Zero-only components are omitted; unavailable costs show —. Kept results last for this page session.'+(changed?' Settings have changed since the kept result; its costs retain the previous weights.':'')+(routes.some(route=>route.partial)?' Partial totals exclude unverified legs.':'');
+    const changed=snapshots.some(snapshot=>JSON.stringify(snapshot.settings)!==JSON.stringify(current.settings));
+    note.textContent='Bars share one scale. Zero-only components are omitted; unavailable costs show —. Kept routes last for this page session.'+(allHeld.length!==snapshots.length?' Costs compare routes for the current section only.':'')+(changed?' Some kept costs retain their original settings.':'')+(routes.some(route=>route.partial)?' Partial totals exclude unverified legs.':'');
   }
-  return {update(value){current=value;render();},heldFor};
+  return {update(value){current=value;render();},heldFor,forget(studyKey){studies.delete(studyKey);}};
 }

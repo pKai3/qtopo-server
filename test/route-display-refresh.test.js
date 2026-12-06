@@ -14,7 +14,7 @@ function functions(names,deps={}) {
   const bodies=needed.map(name=>{
     const match=new RegExp(`^(?:async )?function ${name}\\(`,'m').exec(source);
     assert.ok(match,`${name} exists`);
-    const following=/\n(?:async )?function [A-Za-z]/g;following.lastIndex=match.index+match[0].length;
+    const following=/\n(?:(?:async )?function |(?:const|let) )[A-Za-z]/g;following.lastIndex=match.index+match[0].length;
     const end=following.exec(source)?.index??source.length;
     return source.slice(match.index,end);
   });
@@ -583,12 +583,15 @@ test('successful study deletion removes only its browser work and cached assets,
   const deletedStudyIds=new Set(),cache=new Map([['removed@one',{shade:'blob:one'}],['removed@two',{shade:'blob:two'}],['kept@one',{shade:'blob:keep'}]]);
   const values=new Map([['qtopo-study-context:removed','old'],['qtopo-study-context:kept','keep'],['qtopo-review-last-case','removed'],['routing-preferences','keep']]);
   const localStorage={getItem:key=>values.get(key),removeItem:key=>values.delete(key)},revoked=[],stopped=[];let saved=0;
-  const {removeStudyFromBrowser,applyStudyDeletions}=functions(['forgetStudy','applyStudyDeletions','removeStudyFromBrowser'],{state,cache,deletedStudyIds,demoCopies:new Map(),localStorage,
-    URL:{revokeObjectURL:url=>revoked.push(url)},draftReturnId:'removed',draftReturnReady:true,abort:{abort:()=>stopped.push('load')},coverage:{deactivate:()=>stopped.push('coverage')},attempts:{reset:()=>stopped.push('route')},recordedScores:{reset:()=>stopped.push('recorded-score')},waypointReorder:{cancel(){}},studyContextView:{clear(){}},
+  let persist;const {removeStudyFromBrowser,applyStudyDeletions}=functions(['forgetStudy','applyStudyDeletions','removeStudyFromBrowser','saveDeletedReviewWhenIdle'],{
+    state,cache,deletedStudyIds,demoCopies:new Map(),localStorage,storageKey:'review-owner',
+    globalThis:{requestIdleCallback:fn=>{persist=fn;}},
+    costComparison:{forget(){}},releaseCopernicusInput(){},URL:{revokeObjectURL:url=>revoked.push(url)},draftReturnId:'removed',draftReturnReady:true,abort:{abort:()=>stopped.push('load')},coverage:{deactivate:()=>stopped.push('coverage')},attempts:{reset:()=>stopped.push('route')},recordedScores:{reset:()=>stopped.push('recorded-score')},waypointReorder:{cancel(){}},studyContextView:{clear(){}},
     processedHeatmap:{update:(_settings,context)=>{assert.deepEqual(context,{});stopped.push('processed');}},overlayControls:{value:{}},
     profileMarkers:[{remove:()=>stopped.push('profile')}],$:()=>({}),renderCaseOptions(){},save(){saved++;}});
   removeStudyFromBrowser('removed');
-  assert.deepEqual(state.manifest.cases,[kept]);assert.deepEqual(state.review.cases,{kept:{notes:'Keep'}});assert.equal(saved,1);
+  assert.deepEqual(state.manifest.cases,[kept]);assert.deepEqual(state.review.cases,{kept:{notes:'Keep'}});assert.equal(saved,0);
+  persist();assert.equal(saved,1);
   assert.deepEqual([...state.histories.keys()],['kept']);assert.deepEqual([...cache.keys()],['kept@one']);assert.deepEqual(revoked,['blob:one','blob:two']);
   assert.deepEqual([...values.keys()],['qtopo-study-context:kept','routing-preferences']);assert.equal(state.c,null);assert.equal(state.data,null);assert.equal(state.ready,false);assert.equal(state.generation,5);
   assert.deepEqual(stopped,['load','coverage','route','recorded-score','processed','profile']);
@@ -605,6 +608,36 @@ test('deleting the selected study chooses a remaining case or empty view while a
   studyEditor.previewing=true;cases=[{id:'other'}];await refreshLibrary();assert.deepEqual(selected,['kept']);
   studyEditor.previewing=false;fail=true;await assert.rejects(refreshLibrary(),/Offline/);
   assert.deepEqual(selected,['kept','other'],'a successful deletion can still fall back from its local manifest if the refresh fails');
+});
+
+test('study deletion restores unclipped basemap contours without reloading the map',async()=>{
+  const {syncStudyContours}=await import('../tools/route-review/study-map.mjs');
+  const full='study-base-contours',outside=full+'-outside-study';
+  const layersById={
+    [full]:{id:full,metadata:{'qtopo:study-contour':true,'qtopo:base-visibility':'visible'}},
+    [outside]:{id:outside,metadata:{'qtopo:study-contour':true,'qtopo:base-visibility':'visible','qtopo:outside-contour':true}},
+  };
+  const visibility={[full]:'none',[outside]:'visible'};
+  const controls=new Map(),$=id=>{if(!controls.has(id))controls.set(id,{});return controls.get(id);};
+  const state={c:null,ready:false,applicationMode:'routing',manifest:{application:{qtopo:true},cases:[]},generation:4};
+  let layers=0,options=0,manifestRefreshes=0;
+  const {showEmptyStudy,refreshLibrary}=functions(['showEmptyStudy','refreshLibrary','renderEmptyStudyMessage'],{
+    state,$,studyContextView:{clear:()=>assert.fail('already cleared')},renderStudyLoading(){},studyMap:{setOutside(){}},
+    document:{body:{classList:{toggle(){}}}},visibleCases:()=>state.manifest.cases,
+    renderCaseOptions(){options++;},syncApplicationLayers(){layers++;},refreshManifest:async()=>{manifestRefreshes++;},syncStudyContours,
+    map:{getStyle:()=>assert.fail('Do not serialize the live map style'),setStyle:()=>assert.fail('Do not replace the live basemap'),
+      getLayersOrder:()=>Object.keys(layersById),getLayer:id=>layersById[id],
+      getLayoutProperty:id=>visibility[id],setLayoutProperty:(id,key,value)=>{assert.equal(key,'visibility');visibility[id]=value;}},
+  });
+  showEmptyStudy({retainBasemap:true,alreadyCleared:true});
+  assert.equal(state.generation,4);
+  assert.deepEqual(visibility,{[full]:'visible',[outside]:'none'});
+  assert.equal(layers,1);assert.equal(options,1);
+  assert.match($('empty-studies').textContent,/No studies/);
+  state.manifest.cases=[{id:'remaining'}];
+  await refreshLibrary();
+  assert.equal(manifestRefreshes,1);assert.equal(layers,1);assert.equal(options,1);
+  assert.match($('empty-studies').textContent,/Choose a study/);
 });
 
 function displayHarness({fetchAsset=async()=>new ArrayBuffer(32),data:initial={}}={}) {
@@ -1160,4 +1193,46 @@ test('moving a route endpoint outside the displayed boundary requires confirmati
   pending=commitStudyEndpoint(s,'end',[152.99,-28.9]);
   state.generation++;decide(true);assert.equal(await pending,false);
   assert.deepEqual(s.endpoints.end,[152.98,-28.9]);
+});
+
+test('first open activates an imported study project only after the shelf row is committed',async()=>{
+  const {activateProjectForOpenedItem}=await import('../public/account-nav.mjs');
+  const {createAccountAutosave}=await import('../tools/route-review/account-autosave.mjs');
+  const caseId='portable-copy',state={ready:true,generation:5,c:{id:caseId},applicationMode:'routing',
+    manifest:{studyPicker:{ownCaseIds:[caseId]}}},accountStudies=new Map();
+  const requests=[],warnings=[],folderRefreshes=[];
+  const realActivation=(item,options)=>activateProjectForOpenedItem(item,{...options,onActivated:()=>folderRefreshes.push('active project changed'),
+    request:async(_url,request)=>{
+      requests.push(JSON.parse(request.body));
+      return accountStudies.has(caseId)?{ok:true,json:async()=>({activeId:'new-project'})}:{ok:false};
+    }});
+  const {activateOpenedStudyProject}=functions(['activateOpenedStudyProject'],{state,accountStudies,accountUser:'alice',
+    activateProjectForOpenedItem:realActivation,notice:message=>warnings.push(message)});
+  assert.equal(await activateOpenedStudyProject(caseId),false,'terrain already owned, but its saved item is not in the project yet');
+  assert.deepEqual(requests,[]);
+  let saveCompleted;
+  const completion=new Promise(resolve=>{saveCompleted=resolve;});
+  const autosave=createAccountAutosave({async write(key){
+    await completion;
+    const item={id:'new-shelf-item',caseId};
+    accountStudies.set(key,item);
+    await activateOpenedStudyProject(key,item);
+  }});
+  autosave.schedule(caseId,JSON.stringify({name:'New import'}));autosave.flush();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,[],'do not POST activate-item while save is in flight');
+  saveCompleted();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,[{kind:'study',caseId}]);
+  assert.deepEqual(folderRefreshes,['active project changed']);
+  assert.deepEqual(warnings,[]);
+});
+
+test('a saved import finishing after navigation does not activate its previously opened project',async()=>{
+  const {activateProjectForOpenedItem}=await import('../public/account-nav.mjs'),requests=[];
+  const id='portable-copy',state={ready:true,generation:5,c:{id:'another-study'},applicationMode:'routing'};
+  const {activateOpenedStudyProject}=functions(['activateOpenedStudyProject'],{state,accountUser:'alice',accountStudies:new Map(),
+    activateProjectForOpenedItem:(item,options)=>activateProjectForOpenedItem(item,{...options,request:async()=>requests.push(item)})});
+  assert.equal(await activateOpenedStudyProject(id,{id:'shelf-item',caseId:id}),false);
+  assert.deepEqual(requests,[]);
 });

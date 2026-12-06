@@ -68,11 +68,15 @@ const studyStageLabels=new Map([
   ['ready','Terrain ready'],
   ['released','Terrain cache released'],
 ]);
+function preparationError(message) {
+  if(/basemap area exceeds \d+ coverage cells/i.test(message))return 'Terrain area is too large for basemap feature checks. Use a smaller terrain box.';
+  return message.replace('Canadian basemap water validation failed','Basemap feature validation failed');
+}
 export function studyProgress(job) {
   const measurable=Number.isFinite(job.completed)&&job.total>0&&['download','water','processing'].includes(job.phase);
   const percent=measurable&&job.state!=='error'?Math.min(100,Math.floor(100*job.completed/job.total)):null;
   const localStage=job.phase==='request'||job.phase==='loading';
-  const label=job.state==='error'?(job.message||'Preparation failed')
+  const label=job.state==='error'?preparationError(job.message||'Preparation failed')
     :localStage&&job.message?job.message
     :studyStageLabels.get(job.phase)||studyStageLabels.get(job.state)||studyStageLabels.get('preparing');
   const unit=['tiles','layers','chunks','sources'].includes(job.unit)?job.unit:job.phase==='water'?'sources':'chunks';
@@ -89,14 +93,26 @@ export function studyNeedsAttention(job) {
     ||Object.values(job.display||{}).some(item=>['queued','running','error'].includes(item?.state));
 }
 
+export function studyPreparationRows(jobs) {
+  // A later ready job also supersedes earlier failed attempts. Determine the
+  // latest before filtering by attention; revision history stays on disk.
+  const key=job=>JSON.stringify([job.caseId,!!job.refreshSources]);
+  const latest=new Map();
+  for(const job of jobs)if(job.mode==='coverage'){
+    const group=key(job),previous=latest.get(group);
+    if(!previous||(job.createdAt||'')>=(previous.createdAt||''))latest.set(group,job);
+  }
+  return jobs.filter(job=>studyNeedsAttention(job)&&(job.mode!=='coverage'||latest.get(key(job))===job));
+}
+
 export function studyFetchHelp({supportedFetchProviders=[],fetchingConfigured}={}) {
   const connected=[];
   if(supportedFetchProviders.includes('qld'))connected.push('QLD');
   if(supportedFetchProviders.includes('nsw'))connected.push('NSW');
   if(supportedFetchProviders.includes('canada-mrdem-30'))connected.push('BC and Alberta (30 m terrain)');
-  if(supportedFetchProviders.includes('mapterhorn'))return `Automatic uses ${connected.length?'regional terrain in '+connected.join(', ')+', then ':''}Mapterhorn worldwide. Mapped water coverage varies by region.`;
-  if(connected.length)return `Terrain and mapped water download automatically in ${connected.join(', ')}. Prepared terrain can also be reused.`;
-  return fetchingConfigured?'Terrain and mapped water download automatically where supported. Prepared terrain can also be reused.'
+  if(supportedFetchProviders.includes('mapterhorn'))return `Automatic uses ${connected.length?'regional terrain in '+connected.join(', ')+', then ':''}Mapterhorn worldwide. Basemap coverage varies by region.`;
+  if(connected.length)return `Terrain and basemap data download automatically in ${connected.join(', ')}. Prepared terrain can also be reused.`;
+  return fetchingConfigured?'Terrain and basemap data download automatically where supported. Prepared terrain can also be reused.'
     :'Prepared terrain can be reused. Automatic terrain downloads are not configured.';
 }
 
@@ -214,6 +230,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     }
     $('study-refresh-source-controls').hidden=!areaContext;
     $('study-refresh-sources').disabled=busy||!enabled;
+    $('new-study-import-actions').hidden=!!(areaContext||editingId);$('new-study-import').disabled=busy;
     $('study-geometry-fields').hidden=!!areaContext;$('study-title').disabled=!!areaContext||failedRecording;
     $('study-gpx-fields').hidden=!recording;$('study-endpoint-fields').hidden=recording;
     $('study-gpx').required=recording&&!failedRecording&&!areaContext;$('study-gpx-upload').hidden=failedRecording;
@@ -254,6 +271,11 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     if(!active&&!preparing){if(!keepPreparation)onPreparation(null);return;}
     active=false;gpxRevision++;panel.hidden=true;preparing=!!job;
     if(!job){pending=null;pendingArea=null;}
+    if(job){
+      $('study-job-list').replaceChildren();
+      $('study-job-count').textContent='';
+      $('study-jobs').hidden=true;
+    }
     const ending=onDraftEnd({preparing,restore,...(cancelled?{cancelled:true}:{})});
     if(job)onPreparation(job);else if(!keepPreparation)onPreparation(null);
     await ending;
@@ -281,10 +303,11 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
         pollRevision++;clearTimeout(timer);
         const result=await api('/api/studies/delete',{caseId:id});
         pollRevision++;await forgetCase(id);librarySignature=undefined;
-        try{await onLibraryChange();}catch(error){jobError(`Study deleted. ${error.message}`);}
         return result;
       } finally {
-        removing.delete(id);if(confirmed)await refresh();
+        // Reconcile once, off the delete button's critical path. The
+        // acknowledged tombstone already removes the local entry.
+        removing.delete(id);if(confirmed)void refresh();
       }
     })();
     removing.set(id,operation);return operation;
@@ -354,10 +377,13 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
       const preparingJob=preparing&&jobs.find(job=>job.id===pending);
       if(preparingJob)onPreparation(preparingJob.state==='ready'||preparingJob.routingReady
         ?{...preparingJob,state:'running',phase:'loading',message:preparingJob.mode==='coverage'?'Loading prepared terrain…':'Opening study…'}:preparingJob);
-      const attention=jobs.filter(studyNeedsAttention),running=attention.filter(j=>['queued','running'].includes(j.state)||Object.values(j.display||{}).some(item=>['queued','running'].includes(item?.state)));
-      const cleanup=result.deletionCleanup||{},cleaning=cleanup.pending>0||cleanup.failed>0;
-      $('study-job-list').replaceChildren(...attention.slice().reverse().map(show));$('study-jobs').hidden=!attention.length&&!cleaning;
-      $('study-job-count').textContent=running.length?` · ${running.length} preparing`:'';
+      const attention=studyPreparationRows(jobs),running=jobs.filter(j=>['queued','running'].includes(j.state)||Object.values(j.display||{}).some(item=>['queued','running'].includes(item?.state)));
+      // The map HUD already follows a newly opened study. Only reveal its
+      // error actions here on failure, never other studies' background work.
+      const visible=preparing?attention.filter(job=>job.id===pending&&(job.state==='error'||Object.values(job.display||{}).some(layer=>layer?.state==='error'))):attention;
+      const cleanup=preparing?{}:result.deletionCleanup||{},cleaning=cleanup.pending>0||cleanup.failed>0;
+      $('study-job-list').replaceChildren(...visible.slice().reverse().map(show));$('study-jobs').hidden=!visible.length&&!cleaning;
+      $('study-job-count').textContent=!preparing&&running.length?` · ${running.length} preparing`:'';
       $('study-job-error').textContent=cleanup.failed>0?`Study removed; file cleanup needs attention. ${cleanup.message||''}`:cleanup.pending>0?'Study removed; file cleanup will finish after current preparation.':'';
       $('retry-study-cleanup').hidden=!(cleanup.failed>0);$('retry-study-cleanup').disabled=retryingCleanup;
       $('study-fetch-help').textContent=studyFetchHelp(result);
@@ -417,15 +443,27 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     clearTimeout(timer);timer=setTimeout(refresh,0);
     return result;
   }
-  async function resume(rebuild) {
+  async function resume(rebuild,{preview}={}) {
     const revision=++selectionRevision;
     const job=await rebuild();
     if(revision!==selectionRevision)return;
     if(!job?.id)throw new Error('Could not prepare saved terrain.');
+    if(preview){
+      // An import can begin in a draft or in another ready study. Enter the
+      // same map/progress state as Create study, but only after acceptance.
+      pendingArea=null;areaContext=null;
+      if(!active&&!preparing){
+        active=true;
+        Promise.resolve(onDraftStart()).catch(error=>{if(pending===job.id)jobError(error.message);});
+      }
+      onDraftChange(preview.endpoints?[preview.endpoints.start,preview.endpoints.end]:[],{
+        bounds:preview.bounds,fit:true,picking:false,boundsEditing:false,greyOutside:true,
+      });
+    }
     pending=job.id;
     await close({job});
     $('study-jobs').open=true;
-    await refresh();
+    if(preview)void refresh();else await refresh();
   }
   function open(request=null,id=null,area=null) {
     if(active||enabled===false)return;
@@ -594,7 +632,7 @@ export function createStudyEditor({onReady,confirmDelete=()=>false,confirmRefres
     $('new-study').disabled=enabled===false||active;
     if(enabled===null)$('study-fetch-help').textContent='You can place route points while terrain options load.';
     return refresh();
-  },open,resume,importPortable:body=>resume(()=>api('/api/studies',body)),openArea:area=>open(null,null,area),changeBounds,moveAreaWaypoint:(id,p)=>moveAreaPoint('moveWaypoint',id,p),moveAreaEndpoint:(id,p)=>moveAreaPoint('moveEndpoint',id,p),get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
+  },open,resume,importPortable:body=>resume(()=>api('/api/studies',body),{preview:body}),openArea:area=>open(null,null,area),changeBounds,moveAreaWaypoint:(id,p)=>moveAreaPoint('moveWaypoint',id,p),moveAreaEndpoint:(id,p)=>moveAreaPoint('moveEndpoint',id,p),get active(){return active;},get previewing(){return active||preparing;},get editingArea(){return !!areaContext&&(active||preparing);},pick,move:(index,point)=>edit({type:'move',index,point}),close,
     chooseSearch:result=>{searchResult=result;if(active)renderDraft();},deleteCase:removeCase,
     prepareCoverage:body=>coverageRequest('/api/studies/coverage',body),retryCoverage:id=>coverageRequest(`/api/studies/${id}/retry`,{})};
 }

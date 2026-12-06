@@ -70,7 +70,9 @@ export function composeReviewStyle(base,review={version:8,sources:{},layers:[]},
 // Replace contours only inside the prepared crop. Boundary-crossing lines are
 // clipped by the tile proxy, so their outside portions and labels remain visible.
 export function syncStudyContours(map, localVisible) {
-  const layers=map.getStyle().layers;
+  // Read live layers without cloning the map's sources or study geometry.
+  const ids=map.getLayersOrder?.();
+  const layers=(ids?ids.filter(id=>id.startsWith('study-base-')).map(id=>map.getLayer(id)):map.getStyle()?.layers||[]).filter(Boolean);
   const outsideIds=new Set(layers.filter(l=>l.metadata?.['qtopo:outside-contour']).map(l=>l.id));
   for(const layer of layers)if(layer.metadata?.['qtopo:study-contour']) {
     // MapLibre retains an existing layer's metadata during a style diff. The

@@ -1,3 +1,4 @@
+import { confirmAction } from './action-dialog.mjs';
 import { showAccountAdmin } from './account-admin.mjs';
 import { attachAccountRoutingProfiles } from './account-routing-profiles.mjs';
 import { showStudyStorage } from './account-study-storage.mjs';
@@ -161,7 +162,7 @@ for(const form of document.querySelectorAll('[data-action]')){
     const mail=mailForms[action];
     if(mail){
       const kind=action==='register'?'verification':action==='owner-recovery-email'?'recovery email verification':'password reset';
-      if(!window.confirm('Send a QTopo '+kind+' link to '+body.email.trim()+'?'))return;
+      if(!await confirmAction({title:'Send '+kind+' link?',message:'QTopo will email a link to '+body.email.trim()+'.',action:'Send email'})||button.disabled||!form.isConnected)return;
       mail.sending(true);
       body.confirm=true;
     }

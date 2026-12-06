@@ -78,7 +78,7 @@ export function waypointPopupContent({point,account,existing,parseCoordinate,onS
   return {form,name};
 }
 
-export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyNow,initialUsername,canPick,canSaveStudy,openMap,onStudyRenamed,onOpenProject,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,clearGuestStudies,expireGuestStudies}){
+export function attachSavedPlaces({map,Popup,confirmAction,onNotice,parseCoordinate,saveStudyNow,initialUsername,canPick,canSaveStudy,openMap,onStudyRenamed,onOpenProject,attachAccountNavigation,createGuestProjectsStore,openGuestStudy,clearGuestStudies,expireGuestStudies}){
   const dialog=$('account-dialog'),status=$('saved-status');
   let identity=initialUsername||null,items=[],demos=[],picking=false,pickedAt=0,route=null,sequence=0,libraryRequest=0,busy=false,accountEnabled=false,sessionKnown=false,showPins=true;
   const store=createGuestProjectsStore({validateTrack:savedTrack,onResetStudies:clearGuestStudies,onExpire:()=>{
@@ -295,7 +295,7 @@ export function attachSavedPlaces({map,Popup,onNotice,parseCoordinate,saveStudyN
       onNotice('Waypoint saved: '+item.name);
     },async onDelete(){
       if(!existing||account!==identity||(!account&&!temporary))throw new Error('Sign in to delete this waypoint.');
-      if(!window.confirm('Delete "'+existing.name+'" from your saved places?'))return;
+      if(!await confirmAction({title:'Delete waypoint?',message:'“'+existing.name+'” will be removed from your saved places.',action:'Delete waypoint',danger:true})||account!==identity)return;
       if(temporary)guestRequest('remove',{id:existing.id,confirm:true,expectedUpdated:existing.updated});
       else await json('/remove',{id:existing.id},endpoint,account);
       if(account!==identity)return;

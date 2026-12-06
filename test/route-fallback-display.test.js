@@ -29,14 +29,16 @@ test('the user must confirm before exporting a fallback',async()=>{
   const {blockedRouteRanges,routeWarningMessages}=await import('../tools/route-review/route-display.mjs');
   const source=fs.readFileSync(require.resolve('../tools/route-review/review.mjs'),'utf8');
   const block=source.slice(source.indexOf('function proposedRouteSnapshot(){'),source.indexOf('\nlet openedAccountStudy'));
-  const control={},calls=[];let confirm=false;
+  const control={},calls=[],prompts=[];let confirm=false;
   const deps={blockedRouteRanges,routeWarningMessages,$:()=>control,section:()=>({name:'Ridge',notes:'',waypoints:[]}),attempts:{result:()=>result},
     state:{c:{id:'ridge',source:{title:'DEM'}},review:{routing:{}},data:{sample:()=>100}},satelliteRoutingEnabled:()=>false,
-    sourceResolution:()=> '1 m DEM',routeGpx:(_route,_sample,_description,options)=>options,window:{confirm:()=>confirm},
+    sourceResolution:()=> '1 m DEM',routeGpx:(_route,_sample,_description,options)=>options,
+    askStudyAction:async options=>{prompts.push(options);return confirm;},
     showExport:(...args)=>calls.push(args),notice:err=>assert.fail(err)};
   new Function(...Object.keys(deps),block)(...Object.values(deps));
-  control.onclick();assert.deepEqual(calls,[]);
-  confirm=true;control.onclick();
+  await control.onclick();assert.deepEqual(calls,[]);
+  assert.equal(prompts[0].title,'Export fallback route?');
+  confirm=true;await control.onclick();
   assert.equal(calls[0][0],'ridge-fallback-route.gpx');
   assert.deepEqual(calls[0][1].blockedSegments,[blocked]);
 });

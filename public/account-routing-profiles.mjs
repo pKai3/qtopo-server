@@ -1,3 +1,4 @@
+import { confirmAction } from './action-dialog.mjs';
 const endpoint='/api/account/routing-profiles';
 
 export async function accountRoutingProfiles(username,{request=fetch,body}={}){
@@ -16,7 +17,7 @@ export function routingProfilesFile(profiles){
 }
 
 export function createRoutingProfileLibrary({read=(user,body)=>accountRoutingProfiles(user,{body}),
-  confirm=name=>window.confirm('Delete the routing profile “'+name+'”? Current routing settings and saved studies will not change.'),
+  confirm=name=>confirmAction({title:'Delete routing profile?',message:'“'+name+'” will be removed. Current routing settings and saved studies won’t change.',action:'Delete profile',danger:true}),
   onChanged=()=>{},render=()=>{},download=()=>{}}={}){
   let user=null,epoch=0,model=null,busy=false,pending=false,notice='';
   const draw=()=>render({user,profiles:model?.profiles??[],busy,notice});
@@ -43,10 +44,12 @@ export function createRoutingProfileLibrary({read=(user,body)=>accountRoutingPro
   }
   async function remove(id){
     const profile=model?.profiles.find(item=>item.id===id);
-    if(busy||!user||!profile||!confirm(profile.name))return false;
+    if(busy||!user||!profile)return false;
     const turn=++epoch,identity=user;
-    busy=true;notice='Deleting profile…';draw();
+    busy=true;
     try{
+      if(!await confirm(profile.name)||turn!==epoch)return false;
+      notice='Deleting profile…';draw();
       const data=await read(identity,{revision:model.revision,profiles:model.profiles.filter(item=>item.id!==id)});
       if(turn!==epoch)return false;
       model=data;notice='Deleted “'+profile.name+'”.';onChanged();

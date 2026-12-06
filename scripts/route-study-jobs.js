@@ -699,6 +699,12 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       for(const item of deleted.values())if(['pending','error'].includes(item.state))this.remove({caseId:item.id}).catch(()=>{});
       return {deletionCleanup:deletionCleanup()};
     },
+    beginRemoval(value) {
+      // remove() records the permanent deletion and unpublishes the study
+      // synchronously. Worker settlement and disk cleanup need not block HTTP.
+      this.remove(value);
+      return {id:value.caseId,deleted:true,permanent:true,pending:deleted.get(value.caseId)?.state!=='complete'};
+    },
     remove(value) {
       if(!value||Object.keys(value).join(',')!=='caseId'||!(/^[a-z0-9-]{1,100}$/).test(value.caseId))throw error('Invalid study deletion');
       const id=value.caseId,snapshot=getCaseSnapshot(id),job=jobs.get(id);
@@ -785,9 +791,11 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       if(deleted.has(value?.caseId))throw error('Study not found',404);
       const snapshot=getCaseSnapshot(value?.caseId),planned=coverageRequest(value,snapshot);
       const response=job=>({...summary(job),requestedFingerprint:planned.fingerprint,requestMatched:job.fingerprint===planned.fingerprint});
-      if(planned.ready)return {id:null,mode:'coverage',caseId:value.caseId,state:'ready',phase:'ready',message:'Terrain and mapped water are ready',assetRevision:snapshot.case.assetRevision,
+      if(planned.ready)return {id:null,mode:'coverage',caseId:value.caseId,state:'ready',phase:'ready',message:'Terrain and basemap data are ready',assetRevision:snapshot.case.assetRevision,
         requestFingerprint:planned.fingerprint,requestedFingerprint:planned.fingerprint,requestMatched:true};
-      const matching=[...jobs.values()].find(j=>j.mode==='coverage'&&j.fingerprint===planned.fingerprint&&['queued','running','error'].includes(j.state));
+      const related=[...jobs.values()].filter(j=>j.mode==='coverage'&&j.targetCaseId===value.caseId&&!!j.refreshSources===!!planned.request.refreshSources);
+      const latest=related.reduce((previous,j)=>!previous||j.createdAt>=previous.createdAt?j:previous,null);
+      const matching=related.find(j=>j.fingerprint===planned.fingerprint&&(['queued','running'].includes(j.state)||j===latest&&j.state==='error'));
       if(matching)return response(matching);
       // Section edits can arrive while one region is downloading. Finish that
       // publication before the browser asks again for its current selection.
@@ -800,7 +808,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       fs.mkdirSync(directory,{mode:0o700});
       atomicJson(path.join(directory,'request.json'),request);
       atomicJson(path.join(directory,'input-case.json'),{case:snapshot.case,directory:snapshot.directory});
-      const job={id,...planned.request,fingerprint:planned.fingerprint,waterRequired:true,state:'queued',phase:'queued',message:planned.request.refreshSources?'Waiting to refresh mapped water sources':'Waiting to expand terrain and mapped water',createdAt:now,updatedAt:now};
+      const job={id,...planned.request,fingerprint:planned.fingerprint,waterRequired:true,state:'queued',phase:'queued',message:planned.request.refreshSources?'Waiting to refresh basemap sources':'Waiting to expand terrain and basemap coverage',createdAt:now,updatedAt:now};
       atomicJson(path.join(directory,'status.json'),job);jobs.set(id,job);queue.push(id);setImmediate(drain);
       return response(job);
     },

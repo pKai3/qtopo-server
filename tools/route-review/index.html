@@ -37,6 +37,9 @@
         <div id="draft-study-picker" hidden><label class="study-field">Existing study<select id="draft-case-select"><option value="">Choose an existing study</option></select></label></div>
         <form id="study-form">
           <div class="section-title"><h2 id="study-editor-title">New route study</h2><button type="button" id="close-study" class="text-button">Cancel</button></div>
+          <div id="new-study-import-actions" class="edit-actions">
+            <button type="button" id="new-study-import" aria-haspopup="dialog" aria-controls="import-dialog">Import study backup</button>
+          </div>
           <div id="study-geometry-fields">
           <label class="study-field study-inline-field">Name<input id="study-title" maxlength="160" required placeholder="Ridge traverse"></label>
           <div class="study-field study-inline-field"><span id="study-kind-label">Points</span><div id="study-kind" class="overlay-segments" role="group" aria-labelledby="study-kind-label"><button id="study-kind-endpoints" type="button" aria-pressed="true">Map points</button><button id="study-kind-recording" type="button" aria-pressed="false">GPX recording</button></div></div>
@@ -91,8 +94,7 @@
         <p id="case-detail" class="muted"></p>
         <div class="study-case-actions" role="group" aria-label="Study actions">
           <button id="edit-study-area" type="button" title="Terrain area &amp; source" aria-label="Terrain area &amp; source" disabled>Terrain area</button>
-          <button id="export-review" type="button" title="Export a portable copy of this study." disabled>Save backup</button>
-          <button id="open-import" type="button" title="Load a backup without removing existing work." disabled>Load backup</button>
+          <button id="export-review" type="button" title="Export a portable copy of this study." disabled>Export study</button>
           <button id="delete-study" class="danger" type="button" disabled>Delete study</button>
         </div>
         <div id="demo-study-actions" hidden>
@@ -222,7 +224,7 @@
             <div class="routing-profile-picker"><select id="routing-profile"><option value="">Choose a profile…</option></select><button id="load-routing-profile" disabled>Load</button></div>
             <label class="sr-only" for="routing-profile-name">Routing profile name</label>
             <input id="routing-profile-name" maxlength="80" placeholder="Name · e.g. QLD rainforest">
-            <div class="routing-profile-actions"><button id="save-routing-profile">Save new</button><button id="update-routing-profile" disabled>Update</button><button id="delete-routing-profile" class="text-button danger" disabled>Delete</button><button id="export-routing-profiles" class="text-button" disabled>Export profiles ↓</button></div>
+            <div class="routing-profile-actions"><button id="save-routing-profile">Save new</button><button id="update-routing-profile" disabled>Update</button><button id="delete-routing-profile" class="text-button danger" disabled>Delete</button><button id="export-routing-profiles" class="text-button" disabled>Export profiles ↓</button><button type="button" id="import-routing-profiles" aria-haspopup="dialog" aria-controls="import-dialog">Import profiles</button></div>
             <p id="routing-profile-status" class="fine" role="status">Reuse settings across studies. Sign in to keep profiles in your account, or export them to share.</p>
           </details><div id="routing-activity-controls" class="trail-options">
             <div class="overlay-heading">Routing mode</div>
@@ -417,9 +419,9 @@
     <p id="export-status" class="muted" role="status"></p>
   </dialog>
   <dialog id="import-dialog" aria-labelledby="import-title">
-    <h2 id="import-title">Load a study backup or routing profiles</h2><p class="muted">A portable study backup creates a new editable study and prepares its terrain. Older review files still merge into their original studies. Profile files add presets without changing the current route. Accept backups only from sources you trust.</p>
+    <h2 id="import-title">Import study backup</h2><p id="import-help" class="muted"></p>
     <label class="button" for="import-review">Choose file<input id="import-review" type="file" accept=".json,application/json"></label>
-    <label class="eyebrow import-label" for="import-content">JSON</label><textarea id="import-content" rows="10" spellcheck="false" placeholder="Paste an exported review or profiles here…"></textarea>
+    <label class="eyebrow import-label" for="import-content">JSON</label><textarea id="import-content" rows="10" spellcheck="false" placeholder="Or paste JSON…"></textarea>
     <fieldset id="import-study-destination" hidden>
       <legend>Destination project</legend>
       <p id="import-study-name" class="muted"></p>
@@ -429,7 +431,7 @@
         <input id="import-new-project" maxlength="100" autocomplete="off">
       </label>
     </fieldset>
-    <div class="dialog-actions"><button id="merge-import" class="primary">Load</button><button id="close-import">Cancel</button></div><p id="import-status" class="muted" role="status"></p>
+    <div class="dialog-actions"><button id="merge-import" class="primary">Import</button><button id="close-import">Cancel</button></div><p id="import-status" class="muted" role="status"></p>
   </dialog>
   <script type="module" src="./review.mjs"></script>
 </body>

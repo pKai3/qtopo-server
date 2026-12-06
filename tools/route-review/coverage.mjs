@@ -120,7 +120,7 @@ export function createCoverageCoordinator({prepare,retry,onReady,onChange=()=>{}
     notify();
   }
   async function submit(entry,retryJob=false) {
-    delete entry.timer;entry.state='requesting';entry.message='Requesting terrain and mapped water…';notify();
+    delete entry.timer;entry.state='requesting';entry.message='Requesting terrain and basemap data…';notify();
     try {
       const job=retryJob?await retry(entry.id):await prepare(entry.request);
       if(retryJob){entry.requestedFingerprint=job.requestFingerprint;job.requestMatched=true;}
@@ -152,7 +152,7 @@ export function createCoverageCoordinator({prepare,retry,onReady,onChange=()=>{}
       }
       if(entry?.state==='settled') {
         if(entry.matched===false){entries.delete(plan.key);entry=null;}
-        else {entry.state='error';entry.message='Preparation finished, but this selection still has missing terrain or water coverage. Adjust the selection or retry preparation.';}
+        else {entry.state='error';entry.message='Preparation finished, but this selection still has missing terrain or basemap coverage. Adjust the selection or retry preparation.';}
       }
       if(!entry||entry.state==='paused')entry=schedule(plan);
       return entry;

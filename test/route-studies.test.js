@@ -126,7 +126,17 @@ test('preparation retains failed studies and retries until all terrain and displ
   for(const state of ['queued','running','error'])assert.equal(studyNeedsAttention({state:'ready',routingReady:true,display:{contours:{state}}}),true);
 });
 
-async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async()=>{},onCoverageRequest,onCreateRequest,onReady=async()=>{},confirmDelete=()=>true}={}) {
+test('newest terrain expansion replaces older failures even after it finishes',async()=>{
+  const {studyPreparationRows}=await import('../tools/route-review/studies.mjs');
+  const job=(id,state,createdAt,caseId='study-a',refreshSources=false)=>({id,caseId,mode:'coverage',state,createdAt,refreshSources});
+  const older=job('first','error','2026-12-05T00:01:00Z'),latest=job('second','running','2026-12-05T00:02:00Z');
+  const refresh=job('separate','error','2026-12-05T00:00:00Z','study-a',true),other=job('other','error','2026-12-05T00:00:00Z','study-b');
+  assert.deepEqual(studyPreparationRows([latest,other,older,refresh]),[latest,other,refresh]);
+  assert.deepEqual(studyPreparationRows([{...latest,state:'ready'},other,older,refresh]),[other,refresh]);
+  assert.deepEqual(studyPreparationRows([older,{...latest,state:'error'}]).map(j=>j.id),['second']);
+});
+
+async function deletionEditor(run,{onDraftStart=()=>{},onDraftChange=()=>{},onDraftEnd=async()=>{},onCoverageReady=async()=>{},onCoverageRequest,onLibraryChange=async()=>{},onCreateRequest,onReady=async()=>{},confirmDelete=()=>true}={}) {
   const {createStudyEditor}=await import('../tools/route-review/studies.mjs');
   const originals={document:global.document,fetch:global.fetch,setTimeout:global.setTimeout,clearTimeout:global.clearTimeout};
   const elements=new Map(),requests=[],deleted=[],opened=[],ended=[],observed=[],coverageReady=[],preparations=[],scheduled=[];
@@ -148,12 +158,55 @@ async function deletionEditor(run,{onDraftEnd=async()=>{},onCoverageReady=async(
     if(getOverride){const get=getOverride;getOverride=null;return get();}
     return response(structuredClone(list));
   };
-  const editor=createStudyEditor({confirmDelete,onDelete:id=>deleted.push(id),onReady:async id=>{opened.push(id);await onReady(id);},onDraftEnd:async opts=>{ended.push(opts);await onDraftEnd(opts);},
-    onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>{coverageReady.push(job);await onCoverageReady(job);},onPreparation:job=>preparations.push(job)});
+  const editor=createStudyEditor({confirmDelete,onDraftStart,onDraftChange,onDelete:id=>deleted.push(id),onReady:async id=>{opened.push(id);await onReady(id);},onDraftEnd:async opts=>{ended.push(opts);await onDraftEnd(opts);},
+    onLibraryChange,onCoverageJobs:async jobs=>observed.push(jobs),onCoverageReady:async job=>{coverageReady.push(job);await onCoverageReady(job);},onPreparation:job=>preparations.push(job)});
   try{await editor.start();await run({editor,$,elements,requests,deleted,opened,ended,observed,coverageReady,preparations,scheduled,
     setList:value=>{list={...list,...value};},setDeletion:value=>{deletion=value;},nextGet:fn=>{getOverride=fn;},response});}
   finally{for(const [key,value]of Object.entries(originals)){if(value===undefined)delete global[key];else global[key]=value;}}
 }
+
+test('portable imports select the terrain progress view before the new case is ready',async()=>{
+  for(const inDraft of [false,true]){
+    const events=[];
+    await deletionEditor(async({editor,$,requests,opened,ended,setList,preparations})=>{
+      const backup={title:'Imported ridge',bounds:[152,-28.03,152.03,-28],
+        endpoints:{start:[152.01,-28.01],end:[152.02,-28.02]},targetProjectId:'project-2',portableReview:{}};
+      if(inDraft)editor.open();
+      await editor.importPortable(backup);
+      await new Promise(resolve=>setImmediate(resolve)); // Let the initial background poll settle.
+      assert.equal(editor.active,false);
+      assert.equal(editor.previewing,true);
+      assert.deepEqual(events[0],['start']);
+      assert.deepEqual(events.filter(e=>e[0]==='start'),[['start']],'reuse an existing draft map');
+      assert.deepEqual(events.at(-1),['preview',Object.values(backup.endpoints),backup.bounds,false]);
+      assert.deepEqual(requests.find(r=>r.body).body,backup);
+      assert.equal($('study-editor').hidden,true);
+      assert.equal($('study-jobs').open,true);
+      assert.equal(ended[0].preparing,true);
+      assert.equal(preparations.at(-1).title,backup.title);
+      assert.deepEqual(opened,[],'do not load unprepared routing assets');
+
+      const job={id:'new-study',caseId:'new-study',title:backup.title};
+      setList({jobs:[{...job,state:'running',phase:'download',completed:1,total:4}]});
+      await editor.start();
+      assert.equal(preparations.at(-1).phase,'download');
+      assert.equal($('study-jobs').hidden,true,'the map already shows download progress');
+      const unrelated={id:'other-study',title:'Other study',state:'error'};
+      setList({jobs:[unrelated,{...job,state:'error'}]});
+      await editor.start();
+      assert.deepEqual($('study-job-list').children.map(item=>item.dataset.jobId),['new-study']);
+      assert.equal($('study-jobs').hidden,false,'retain Retry only for the current failure');
+      setList({jobs:[{...job,state:'ready',routingReady:true}]});
+      await editor.start();
+      assert.deepEqual(opened,['new-study']);
+      assert.equal(editor.previewing,false);
+      assert.equal(preparations.at(-1),null);
+    },{
+      onDraftStart:()=>events.push(['start']),
+      onDraftChange:(points,{bounds,fit,picking})=>{if(fit)events.push(['preview',points,bounds,picking]);},
+    });
+  }
+});
 
 test('leaving preparation keeps its background job without reopening it when it finishes',async()=>{
   await deletionEditor(async({editor,$,opened,ended,setList})=>{
@@ -345,11 +398,28 @@ test('deleting a case ends its differently named pending coverage job and report
     await $('study-form').onsubmit({preventDefault(){}});assert.equal(editor.previewing,true);
     setDeletion({deleted:true,permanent:true,pending:true});
     const result=await editor.deleteCase('case-a');assert.equal(result.pending,true);assert.equal(editor.previewing,false);assert.deepEqual(deleted,['case-a']);
+    await new Promise(resolve=>setImmediate(resolve));
     assert.deepEqual(ended.map(value=>value.preparing),[true,false]);
     setList({enabled:true,jobs:[{id:'coverage-job',caseId:'case-a',mode:'coverage',state:'ready',routingReady:true}],deletedCaseIds:['case-a'],deletionCleanup:{pending:1,failed:0}});
     await editor.start();assert.deepEqual(coverageReady,[]);assert.equal($('study-jobs').hidden,false);assert.match($('study-job-error').textContent,/cleanup will finish/);
     setList({enabled:true,jobs:[],deletedCaseIds:['case-a'],deletionCleanup:{pending:0,failed:0}});await editor.start();assert.equal($('study-jobs').hidden,true);
   });
+});
+
+test('confirmed deletion completes while the library refresh is still blocked',async()=>{
+  let refreshed=0,finishLibrary,announceRefresh;
+  const started=new Promise(resolve=>announceRefresh=resolve);
+  await deletionEditor(async({editor,deleted})=>{
+    const notified=editor.deleteCase('case-a','Selected');
+    try{
+      await started;
+      assert.equal(await Promise.race([notified.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]),true);
+      assert.deepEqual(deleted,['case-a']);
+    }finally{finishLibrary?.();}
+    await editor.start();
+  },{onLibraryChange:async()=>{
+    if(++refreshed===2)await new Promise(resolve=>{finishLibrary=resolve;announceRefresh();});
+  }});
 });
 
 test('failed deletion keeps the study and its active draft intact',async()=>{

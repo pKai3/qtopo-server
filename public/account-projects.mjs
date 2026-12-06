@@ -1,3 +1,5 @@
+import { preparationBadge, readStudyPreparations, studyPreparationFailure } from './account-study-preparation.mjs';
+import { confirmAction } from './action-dialog.mjs';
 import {announceProjectNavigation,PROJECT_CHANGED} from './account-nav.mjs';
 import { refreshActiveStudyStorage } from './account-study-storage.mjs';
 import { MAX_PROJECT_IMPORT_BYTES, PROJECT_IMPORT_SIZE_ERROR, parseProjectImport, saveProjectImport } from './project-import.mjs';
@@ -82,12 +84,13 @@ function action(work){
   })();
 }
 async function reload(account,valid){
-  const [projects,storage]=guestMode()?[await guestClient.request('list'),null]:await Promise.all([
+  const [projects,storage,preparations]=guestMode()?[await guestClient.request('list'),null,new Map()]:await Promise.all([
     accountRequest(api,account),
     accountRequest('/api/account/study-storage',account).catch(()=>null),
+    readStudyPreparations(account),
   ]);
   if(!valid())return;
-  model={...projects,studyState:new Map(storage?.items?.map(item=>[item.id,item])||[])};
+  model={...projects,preparations,studyState:new Map(storage?.items?.map(item=>[item.id,item])||[])};
   render();
   controls.content.hidden=false;
   if(controls.status.textContent==='Loading project folders…')say('');
@@ -121,8 +124,8 @@ function removeItem(item){
   const study=item.kind==='study';
   if(study&&guestMode())return;
   const details=study?' Its saved waypoints, route exports and prepared terrain will also be removed.':'';
-  if(!window.confirm('Permanently delete “'+item.name+'” from its project?'+details+' This cannot be undone.'))return;
   action(async(account,valid)=>{
+    if(!await confirmAction({title:study?'Delete study?':'Delete project item?',message:'“'+item.name+'” will be removed from its project.'+details+' This cannot be undone.',action:'Delete',danger:true})||!valid())return;
     let result;
     try{
       result=study?await accountRequest('/api/account/study-storage/delete',account,{caseId:item.caseId,confirm:true})
@@ -166,6 +169,10 @@ function row(item){
     }else href='/routing/?savedStudy='+encodeURIComponent(item.id);
   }
   main.append(el('strong',item.name),el('small',detail));
+  if(item.kind==='study'&&!guestMode()){
+    const failure=studyPreparationFailure(model.preparations?.get(item.caseId),model.studyState.get(item.id));
+    if(failure)main.append(preparationBadge(failure));
+  }
   if(item.notes)main.append(el('small',item.notes,'project-item-notes'));
   const labelOpen=href?.startsWith('#')?'Manage':'Open';
   if(href||handleLink){
@@ -333,9 +340,9 @@ function setup(){
       const count=contents.filter(item=>item.kind===kind).length;
       return count+' '+label+(count===1?'':'s');
     });
-    if(!window.confirm('Permanently delete the folder “'+project.name+'” and everything in it?\n\n'+
-      counts.join(', ')+'.\n\n'+(project.isDefault?'An empty Default folder will be active. ':'')+'This cannot be undone.'))return;
     action(async(account,valid)=>{
+      if(!await confirmAction({title:'Delete project folder?',message:'“'+project.name+'” and everything in it will be deleted permanently.\n\n'+
+        counts.join(', ')+'.'+(project.isDefault?' An empty Default folder will be active.':''),action:'Delete folder',danger:true})||!valid())return;
       let result;
       try{
         result=await projectAction('remove',{id:project.id,confirm:true,token:project.removalToken},account);

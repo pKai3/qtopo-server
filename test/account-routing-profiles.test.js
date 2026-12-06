@@ -85,3 +85,19 @@ test('the profile API refuses a switched account and revision conflicts cannot r
   assert.deepEqual(await removed.json(),{profiles:[fresh],revision:3});
   assert.deepEqual(await api(mine,'mapper').then(r=>r.json()),{profiles:[fresh],revision:3});
 });
+
+test('accepting an open profile deletion dialog cannot write after switching accounts',async()=>{
+  const {createRoutingProfileLibrary}=await import('../public/account-routing-profiles.mjs');
+  const writes=[];
+  let answer;
+  const library=createRoutingProfileLibrary({
+    read:async(user,body)=>{if(body)writes.push([user,body]);return {revision:1,profiles:[{id:'saved',name:user+'-profile'}]};},
+    confirm:()=>new Promise(resolve=>{answer=resolve;}),
+  });
+  library.setUser('first');await tick();
+  const removal=library.remove('saved');
+  library.setUser('second');await tick();
+  answer(true);
+  assert.equal(await removal,false);
+  assert.deepEqual(writes,[]);
+});
