@@ -13,6 +13,17 @@ test('fine corridor chooses the provider without trusting an input provider URL'
   assert.throws(()=>validateCorridorRequest({caseId:'test-fr',points:[[3,45],[3,45.01]]},[2,44,4,46]), {statusCode:422});
 });
 
+test('ELVIS is an independent NSW refinement source without automatic substitution',()=>{
+  const bounds=[150,-34,151,-33],request={caseId:'nsw-study',points:[[150.25,-33.7],[150.26,-33.7]]};
+  assert.equal(validateCorridorRequest({...request,source:'nsw-lidar'},bounds,true).provider,'nsw-lidar');
+  assert.throws(()=>validateCorridorRequest(request,bounds,true),{statusCode:422});
+  assert.throws(()=>validateCorridorRequest({...request,source:'nsw-lidar'},bounds,false),{statusCode:422});
+  assert.throws(()=>validateCorridorRequest(request,bounds,false,true),{statusCode:422});
+  assert.equal(validateCorridorRequest({...request,source:'nsw-lidar'},bounds,false,true).provider,'nsw-lidar');
+  assert.throws(()=>validateCorridorRequest({...qld,source:'nsw-lidar'},studyBounds,true),{statusCode:422});
+  assert.throws(()=>validateCorridorRequest({...request,source:'file:///dem.tif'},bounds,true),{statusCode:400});
+});
+
 test('fine corridor cannot leave prepared bounds or create unbounded work', () => {
   assert.throws(()=>validateCorridorRequest({...qld, widthMetres:151},studyBounds), {statusCode:400});
   assert.throws(()=>validateCorridorRequest({...qld, points:[[153,-27.5],[155,-27.5]]},studyBounds), {statusCode:400});
@@ -52,6 +63,7 @@ test('review server gates corridor downloads before running its terrain worker',
   const server=createReviewServer({dataDir:root,vendorDir:vendor,requireStudyAccount:true,
     studyIdentity:req=>req.headers['x-test-identity']?{username:'tester'}:null,
     corridorRunner:async (request, options)=>{calls.push(request);assert.ok(options.signal instanceof AbortSignal);
+      if(request.preview)return {chunks:[{id:0,bounds:studyBounds,state:'queued'}],corridor:{type:'Polygon',coordinates:[]}};
       if(options.onProgress){
         options.onProgress({type:'plan',chunks:[{id:0,bounds:studyBounds,state:'queued'}]});
         await new Promise(resolve=>{finishStream=resolve;});
@@ -76,6 +88,10 @@ test('review server gates corridor downloads before running its terrain worker',
   assert.equal(result.headers.get('cache-control'),'no-store');
   assert.deepEqual(await result.json(),{tiles:[],missing:[{reason:'no-coverage'}]});
   assert.deepEqual(calls,[{provider:'qld',points:qld.points,widthMetres:35}]);
+  const plan=await fetch(url+'-plan',{method:'POST',headers:{'content-type':'application/json',origin,'x-test-identity':'1'},body:JSON.stringify(qld)});
+  assert.equal(plan.status,200);
+  assert.equal((await plan.json()).chunks.length,1);
+  assert.equal(calls[1].preview,true);
   const streamed=await post(qld,{'x-test-identity':'1',accept:'application/x-ndjson'});
   assert.match(streamed.headers.get('content-type'),/x-ndjson/);
   assert.equal(streamed.headers.get('x-accel-buffering'),'no');

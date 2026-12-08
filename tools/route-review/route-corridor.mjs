@@ -1,5 +1,13 @@
 import {distance,elevationSampler} from './core.mjs';
-export const CORRIDOR_WIDTH=100;
+export const CORRIDOR_WIDTH=150;
+// The draft is a display-only Mercator stroke; the server computes the exact
+// metric buffer for the planned tiles. The stroke uses the route's midpoint scale.
+export function corridorPreview(points,widthMetres){
+  if(points.length<2)return null;
+  const lat=points[Math.floor(points.length/2)][1]*Math.PI/180;
+  return {type:'Feature',geometry:{type:'LineString',coordinates:points.map(p=>p.slice(0,2))},
+    properties:{kind:'draft-offset',widthAtZoomZero:2*widthMetres*512/(2*Math.PI*6378137*Math.cos(lat))}};
+}
 const R=6378137,rad=Math.PI/180;
 const xy=([x,y])=>[R*x*rad,R*Math.asinh(Math.tan(y*rad))];
 const ll=(x,y)=>[x/R/rad,Math.atan(Math.sinh(y/R))/rad];

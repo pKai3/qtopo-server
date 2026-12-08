@@ -73,13 +73,15 @@
           <label class="study-field">Elevation dataset<select id="study-dem-source" required disabled aria-describedby="study-dem-plan study-routing-coverage study-dem-links study-dem-grid" title="Mapterhorn is the default for new studies. Automatic selects a regional source first."><option value="" disabled selected>Set route bounds first</option></select></label>
           <p id="study-dem-plan" class="fine" role="status">Set route bounds first.</p>
           <p id="study-routing-coverage" class="fine" role="status" hidden></p>
-          <div id="study-mapterhorn-preview" class="fine" hidden>
+          <div class="fine">
             <label class="study-field">Coverage layer<select id="study-coverage-layer"></select></label>
             <div id="study-viewport-coverage">
-              <label class="compact-check"><input id="study-coverage-visible" type="checkbox" checked>Show coverage on map</label>
+              <label class="compact-check"><input id="study-coverage-visible" type="checkbox">Show coverage on map</label>
               <p id="study-viewport-coverage-status" role="status" hidden></p>
               <button id="study-viewport-coverage-retry" type="button" hidden>Retry map coverage</button>
             </div>
+          </div>
+          <div id="study-mapterhorn-preview" class="fine" hidden>
             <a id="study-mapterhorn-coverage-link" target="_blank" rel="noopener noreferrer">Open coverage map ↗</a>
             <p id="study-mapterhorn-coverage-status" role="status"></p>
             <ul id="study-mapterhorn-coverage-sources" hidden></ul>
@@ -313,13 +315,17 @@
         <div class="route-status-actions">
           <div id="route-corridor-controls" class="route-corridor-controls" hidden>
             <div class="route-corridor-actions">
+              <button id="route-corridor-open" type="button" aria-expanded="false" aria-controls="route-corridor-setup">Validate &amp; Refine</button>
+              <div id="route-corridor-setup" class="route-corridor-actions" hidden>
               <label title="Distance on each side of the preview route"><select id="route-corridor-width" aria-label="Corridor width">
-                <option value="50">±50 m</option><option value="100" selected>±100 m</option><option value="150">±150 m</option>
+                <option value="50">±50 m</option><option value="100">±100 m</option><option value="150" selected>±150 m</option>
               </select></label>
               <label id="route-corridor-source-control" hidden><select id="route-corridor-source" aria-label="Terrain check source">
-                <option value="auto" selected>Automatic</option><option value="direct">Direct Canadian LiDAR</option>
+                <option value="auto" selected>Automatic</option><option value="direct" hidden>Direct Canadian LiDAR</option>
               </select></label>
-              <button id="route-validate" type="button" title="Check this route against direct high-resolution elevation. Does not change the line.">Validate</button>
+              </div>
+              <button id="route-validate" type="button" hidden title="Show published DEM coverage and planned tile outlines without downloading elevation.">Preview tiles</button>
+              <button id="route-corridor-confirm" type="button" hidden>Download &amp; validate</button>
               <button id="route-refine" type="button" hidden title="Find a better line around flagged slopes inside the checked corridor.">Refine</button>
               <button id="route-refine-keep" type="button" hidden>Keep for comparison</button>
               <button id="route-corridor-cancel" type="button" hidden>Cancel</button>

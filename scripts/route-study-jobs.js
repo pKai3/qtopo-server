@@ -60,7 +60,7 @@ function plannedBounds(points,margin=500) {
 }
 function sourceIdentity(c) {return c.kind==='endpoints'?digest(c.endpoints):c.recorded?.sourceSha256||c.files?.['full-route.json']?.sha256;}
 function demChoice(value='auto') {
-  if(!['auto','mapterhorn'].includes(value))throw error('Choose Automatic or Mapterhorn terrain');
+  if(!['auto','mapterhorn','nsw-5m','nsw-lidar'].includes(value))throw error('Choose Automatic, Mapterhorn, NSW 5 m, or NSW LiDAR terrain');
   return value;
 }
 function hasTerrain(c,directory,points) {
@@ -131,7 +131,7 @@ function coverageRequest(value,snapshot) {
   }
   const identity=sourceIdentity(c);
   if(!identity)throw error('Study has no verified original source identity',409);
-  const choice={...(demSource==='mapterhorn'?{demSource}:{}),...(refreshSources?{refreshSources:true}:{})};
+  const choice={...(demSource!=='auto'?{demSource}:{}),...(refreshSources?{refreshSources:true}:{})};
   const request={mode:'coverage',targetCaseId:c.id,title:c.title,kind:endpoint?'endpoints':'recording',marginMetres,bounds,ranges:merged,requiredPoints:unique,sourceIdentity:identity,...(explicitChoice?{requestedBounds}:{}),...choice};
   const fingerprint=digest({caseId:c.id,sourceIdentity:identity,ranges:merged,requiredPoints:unique,marginMetres,...(explicitChoice?{bounds:requestedBounds}:{}),...choice});
   return {request,fingerprint,ready:!refreshSources&&!sourceChanged&&terrainReady&&waterReady&&(!requestedBounds||contains(c.bounds,requestedBounds))&&(!explicitChoice||JSON.stringify(requestedBounds)===JSON.stringify(c.requestedBounds??null))};
@@ -196,7 +196,7 @@ function validateRequest(value,{maxGpxBytes=MAX_GPX_IMPORT_BYTES,allowPortable=f
     try{portableReview=validatePortableReview(input,{kind:recording?'recording':'endpoints',bounds,fullPointCount,endpoints:value.endpoints});}
     catch(e){throw error(e.message);}
   }
-  return {title:value.title.trim(),kind:recording?'recording':'endpoints',marginMetres,...(portableReview?{portableReview}:{}),...(bounds?{bounds}:{}),...(demSource==='mapterhorn'?{demSource}:{}),
+  return {title:value.title.trim(),kind:recording?'recording':'endpoints',marginMetres,...(portableReview?{portableReview}:{}),...(bounds?{bounds}:{}),...(demSource!=='auto'?{demSource}:{}),
     ...(recording?{gpx:value.gpx}:{endpoints:{start:[...value.endpoints.start],end:[...value.endpoints.end]},...(value.waypoints?.length?{waypoints:value.waypoints.map(p=>[...p])}:{})})};
 }
 
@@ -284,6 +284,11 @@ async function settleSavedWorker(directory) {
   fs.unlinkSync(file);
 }
 
+function hasProvisionedNswLidar() {
+  const file=process.env.NSW_ROUTING_LIDAR_TIF||'';
+  if(!path.isAbsolute(file)||!/^\d{4}-\d{2}-\d{2}$/.test(process.env.NSW_ROUTING_LIDAR_EXTRACTED||''))return false;
+  try{return fs.statSync(file,{throwIfNoEntry:false})?.isFile()??false;}catch{return false;}
+}
 function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'prepare-route-study.py'),fetcherDir,studyCacheDir=path.join(path.dirname(studiesDir),'study-cache'),
   maxRetainedBytes=20*GiB,minFreeBytes=5*GiB,maxStudies=50,onReady=()=>{},onDelete=()=>{},onStorageChanged=()=>{},admitRawStudyBytes=()=>true,runner=defaultRunner,retainSources=retainStudySources,
   statfs=directory=>fs.statfsSync(directory),initialCaseCount=0,initialCaseIds=[],getCaseSnapshot=()=>null,maxCoverageJobs=200,onRelease=()=>{},setStudySources=()=>true}) {
@@ -396,7 +401,8 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
     if(!snapshot)return;
     const current=snapshot.case, raw=path.join(directory,'original.gpx');
     const updated={...request,bounds:current.requestedBounds||current.bounds};
-    if((current.demSource??current.source?.id)==='mapterhorn')updated.demSource='mapterhorn';
+    const currentChoice=current.demSource??(current.source?.id==='mapterhorn'?'mapterhorn':'auto');
+    if(currentChoice!=='auto')updated.demSource=currentChoice;
     else delete updated.demSource;
     if(job.kind==='endpoints')updated.endpoints||=current.endpoints;
     if(job.kind==='recording'&&!fs.existsSync(raw)){
@@ -489,7 +495,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
         if(request.refreshSources){
           request.bounds=[...b];
           const source=snapshot.case.demSource??(snapshot.case.source?.id==='mapterhorn'?'mapterhorn':'auto');
-          if(source==='mapterhorn')request.demSource=source;else delete request.demSource;
+          if(source!=='auto')request.demSource=source;else delete request.demSource;
         }else request.bounds=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])];
         atomicJson(file,request);atomicJson(path.join(jobDir(job.id),'input-case.json'),snapshot);
       }
@@ -691,7 +697,9 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       }catch(e){jobs.delete(copyId);fs.rmSync(directory,{recursive:true,force:true});throw e;}
     },
     list(canRead=()=>true){return {enabled:true,jobs:[...jobs.values()].filter(j=>!deletedCase(j)&&canRead(j.targetCaseId||j.id)).map(summary),deletedCaseIds:[...deleted.keys()].filter(canRead),deletionCleanup:deletionCleanup(),
-      fetchingConfigured:true,supportedFetchProviders:[...(fetcherDir?['qld','nsw']:[]),'canada-mrdem-30','mapterhorn'],reusePreparedTerrain:true,
+      fetchingConfigured:true,supportedFetchProviders:[...(fetcherDir?['qld','nsw']:[]),
+        ...(hasProvisionedNswLidar()?['nsw-lidar']:[]),
+        'canada-mrdem-30','mapterhorn'],reusePreparedTerrain:true,
       limits:{maxRequestBytes:MAX_REQUEST_BYTES,maxGpxBytes:MAX_GPX_IMPORT_BYTES,maxStudies:Math.max(0,maxStudies-baseCount()),maxRetainedBytes,minFreeBytes}};},
     deletedCaseIds(){return [...deleted.keys()];},
     retryCleanup(value) {
@@ -771,7 +779,7 @@ function createStudyJobs({studiesDir,basePack,workerScript=path.join(__dirname,'
       // bound to the old area just like an explicitly selected Mapterhorn crop.
       // Preserve it in the revision archive before preparing changed inputs.
       const retainedMapterhorn=fs.existsSync(terrainMetadata)&&readJson(terrainMetadata)?.source?.id==='mapterhorn';
-      if((previous.demSource==='mapterhorn'||input.demSource==='mapterhorn'||retainedMapterhorn)&&fs.existsSync(path.join(directory,'terrain')))
+      if((previous.demSource==='mapterhorn'||input.demSource==='mapterhorn'||retainedMapterhorn||(previous.demSource??'auto')!==(input.demSource??'auto'))&&fs.existsSync(path.join(directory,'terrain')))
         fs.renameSync(path.join(directory,'terrain'),path.join(archive,'terrain'));
       for(const name of ['output','terrain/download-budget.json','terrain/selection.json']) {
         const file=path.join(directory,name);
@@ -856,4 +864,4 @@ async function readStudyBody(req,{maxBytes=MAX_REQUEST_BYTES}={}) {
   }
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error('Invalid study JSON');}
 }
-module.exports={createStudyJobs,validateRequest,coverageRequest,sourceIdentity,readStudyBody,MAX_REQUEST_BYTES};
+module.exports={createStudyJobs,validateRequest,coverageRequest,sourceIdentity,readStudyBody,hasProvisionedNswLidar,MAX_REQUEST_BYTES};

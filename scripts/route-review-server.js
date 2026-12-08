@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pipeline } = require('node:stream');
 const { createHash, randomBytes } = require('node:crypto');
-const {createStudyJobs,readStudyBody} = require('./route-study-jobs');
+const {createStudyJobs,readStudyBody,hasProvisionedNswLidar} = require('./route-study-jobs');
 const {createCorridorChecks} = require('./route-corridor');
 const {sanitizeDemoSnapshot}=require('../lib/demo-study');
 const {maxCells} = require('../tools/route-review/limits.json');
@@ -221,13 +221,16 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
         ||(!['error','cancelled'].includes(job.state)&&!Object.values(job.display||{}).some(layer=>layer?.state==='error'));
       const dataCase=/^\/data\/([a-z0-9-]+)\//.exec(decodeURIComponent(url.pathname));
       if(dataCase&&!mayRead(dataCase[1]))return fail(404,'Not found');
-      if(url.pathname==='/api/terrain/corridor') {
+      if(url.pathname==='/api/terrain/corridor-options'&&readOnly)
+        return json(200,{elvis:hasProvisionedNswLidar()});
+      if(['/api/terrain/corridor','/api/terrain/corridor-plan'].includes(url.pathname)) {
+        const preview=url.pathname.endsWith('-plan');
         if(req.method!=='POST')return json(405,{error:'Use Validate on a completed route.'});
         if(req.headers.origin!==origin.origin)return json(403,{error:'Terrain checks require the same origin.'});
         if(requireStudyAccount&&!identity?.username)return json(401,{error:'Sign in to validate terrain for a study.'});
         const abort=new AbortController(),close=()=>abort.abort();
         res.once('close',close);
-        const stream=req.headers.accept==='application/x-ndjson';
+        const stream=!preview&&req.headers.accept==='application/x-ndjson';
         const send=(status,event)=>{
           if(!stream||!res.headersSent)return json(status,event.error?{error:event.error}:event.result);
           res.end(JSON.stringify(event)+'\n');
@@ -248,8 +251,20 @@ function createReviewHandler({ dataDir, vendorDir = path.join(ROOT, 'node_module
           const body=await readStudyBody(req);
           const target=manifest.cases.find(c=>c.id===body?.caseId&&mayRead(c.id));
           if(!target)return json(404,{error:'Prepared study not found.'});
-          const result=await checkCorridor(body,{studyBounds:target.bounds,
+          const result=await checkCorridor(body,{studyBounds:target.bounds,preview,
             client:identity?.username||req.socket?.remoteAddress,signal:abort.signal,onProgress:stream?onProgress:undefined,onTile:stream?onTile:undefined});
+          if(preview&&result.bounds){
+            const provider=result.provider==='canada'?'canada-hrdem':result.provider;
+            result.label=provider==='nsw-lidar'?'NSW ELVIS LiDAR DEM':provider==='qld'?'Queensland 1 m LiDAR':'NRCan HRDEM';
+            if(provider==='qld'||provider==='canada-hrdem'){
+              try{
+                const catalogue=await regionalDemCoverage(provider==='qld'?'qld-routing':provider,result.bounds.join(','));
+                result.coverage=provider==='qld'?catalogue.footprints.map(coordinates=>({type:'MultiPolygon',coordinates})):
+                  catalogue.map?.features.map(f=>f.geometry)||[];
+                result.coverageNote=result.coverage.length?'Published survey footprints; usable cells are checked during validation.':'No published survey footprint in these blocks.';
+              }catch{result.coverageNote='Survey footprint lookup unavailable. Coverage is not confirmed.';}
+            }
+          }
           // A study can be removed while terrain downloads.
           if(abort.signal.aborted||res.destroyed)return;
           if(!manifest.cases.includes(target)||!canReadStudy(target.id,studyIdentity(req)))

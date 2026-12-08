@@ -10,7 +10,7 @@ The reusable [benchmark toolkit](scripts/benchmark/README.md) includes sequentia
 
 ## Terrain route review
 
-The [bushbash routing viewer](tools/route-review/README.md) runs inside QTopo at `/routing/` for all visitors. Create studies by clicking the map, searching for places/coordinates or importing a GPX. It fetches supported terrain and mapped water, with editable sections, required waypoints, elevation profiles and provisional terrain routing. Personal recordings and studies stay in persistent storage outside the image.
+The [bushbash routing viewer](tools/route-review/README.md) runs inside QTopo at `/routing/` for all visitors. Create studies by clicking the map, searching for places/coordinates or importing a GPX. It fetches supported terrain and mapped water, with editable sections, required waypoints, elevation profiles and provisional terrain routing. Personal recordings and studies stay in persistent storage outside the image. See the [DEM source list](docs/dem-sources.md) for coverage and access.
 
 ## Release channels
 

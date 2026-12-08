@@ -24,6 +24,12 @@ The pack contains numeric Float32 elevations, relief PNGs, full recorded coordin
 
 Contours use `gdal_contour`. Tippecanoe simplifies only below maximum zoom; contours are not smoothed. Tiles progressively show 50 m at z12–13, 10 m at z14 and all 1 m lines from z15 through z18. The 5 m and 10 m buttons can reduce line density. Rebuild older packs to enable the finer lines at z15–16. Zoom is capped at 18. Relief uses [GDAL hillshade](https://gdal.org/en/stable/programs/gdaldem.html#hillshade) with local Mercator scale compensation; elevation values stay unchanged. Browser loading verifies asset sizes/checksums (plain-HTTP fallback hashing yields through scheduler/message tasks to avoid background timer throttling; this does not bypass browser page freezing), and the server verifies the MBTiles checksum before opening it read-only.
 
+### NSW routing terrain
+
+Pick **NSW 5 m DEM** in the terrain-source menu to use the NSW elevation service directly. Automatic and Mapterhorn retain their previous behavior. Grid spacing is horizontal (XY), not the vertical contour interval or accuracy.
+
+See [DEM sources](../../docs/dem-sources.md) for provider coverage and manual sources. In the study editor, **Show coverage on map** is off by default and can be enabled before placing any route points. It follows the viewport and stays independent of the baseline selected for the study.
+
 ## Endpoint cases
 
 `scripts/add-endpoint-review.py` appends an endpoint study to an existing pack using a previously downloaded numeric DEM and provenance. It preserves the old cases and assets. Run the script with `--help` for its input contract. Endpoint entries declare `kind: "endpoints"`, `endpoints: {start: [longitude, latitude], end: [longitude, latitude]}`, normal grid/bounds/files/source metadata, and `source.nativeSpacingMetres`. They contain no fabricated GPX or recording assets. `contourIntervalMetres`, `contourMinZoom`, `contourMaxZoom` and `contourLevels: [{minZoom, intervalMetres}]` describe the actual tiles; omitted fields retain Queensland defaults.
@@ -578,3 +584,22 @@ only accepted replacements; it does not overwrite the original. **Keep for
 comparison** stores the refined geometry as a fixed comparison route. A failed
 local search does not rule out a route beyond the corridor. Checks and refinement
 previews are temporary; a change to the preview line invalidates them.
+
+### Preview and confirm refinement terrain
+
+Open **Validate & Refine** on a completed route, select the corridor half-width and
+terrain source, and inspect the map before selecting **Download & validate**.
+**Validate & Refine** first opens the corridor setup at ±150 m and draws a
+dashed blue width preview. **Preview tiles** then checks the catalogue and shows the
+download plan. After a one-second guard, the same action area offers **Download
+& validate**, or **Validate** when the existing grid can be reused. **Refine**
+is offered after validation flags slope; **Cancel** stays available throughout.
+
+The dashed blue line shows the ground-distance offsets. Outlined squares
+show planned terrain tiles. The regular coverage map switches to the intended
+DEM during preview, and turns off when the download starts. Closing the panel
+restores the previous coverage choice.
+Published survey footprints are not a guarantee of usable elevation cells.
+Validation identifies missing readings and reports the dataset and native grid
+spacing actually used. Changing the width or source invalidates the previous
+check. Refine works only on the checked grid and leaves the original route intact.

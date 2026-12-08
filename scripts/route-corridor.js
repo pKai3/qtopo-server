@@ -2,6 +2,7 @@
 const path = require('node:path');
 const {spawn} = require('node:child_process');
 const {createInterface}=require('node:readline');
+const {hasProvisionedNswLidar}=require('./route-study-jobs');
 const {maxRouteMetres}=require('../tools/route-review/limits.json');
 
 const MAX_REPLY_BYTES = 44 * 1024 ** 2;
@@ -10,6 +11,7 @@ const RADIUS = 6_371_008.8;
 const REGION_BOUNDS = Object.freeze({
   qld: [138, -29.5, 155, -9],
   canada: [-141, 41, -52, 83],
+  nsw: [140.9,-37.6,154,-28.15],
 });
 const inside = (bounds, [x, y], pad = 0) =>
   x >= bounds[0] - pad && x <= bounds[2] + pad && y >= bounds[1] - pad && y <= bounds[3] + pad;
@@ -17,13 +19,14 @@ function serviceError(message, statusCode = 400) {
   return Object.assign(new Error(message), {statusCode});
 }
 
-function validateCorridorRequest(body, studyBounds) {
+function validateCorridorRequest(body, studyBounds, elvisAvailable=hasProvisionedNswLidar(), preview=false) {
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
-      Object.keys(body).some(key => !['caseId', 'points', 'widthMetres'].includes(key)) ||
+      Object.keys(body).some(key => !['caseId', 'points', 'widthMetres', 'source'].includes(key)) ||
       typeof body.caseId !== 'string' || !/^[a-z0-9-]{1,128}$/.test(body.caseId)) {
     throw serviceError('Choose an open study to validate its route.');
   }
-  const {points, widthMetres = 40} = body;
+  const {points, widthMetres = 40, source='auto'} = body;
+  if(!['auto','nsw-lidar'].includes(source))throw serviceError('Choose a supported refinement dataset.');
   if (!Number.isFinite(widthMetres) || widthMetres < 10 || widthMetres > 150) {
     throw serviceError('Choose a corridor width of 10–150 m on each side.');
   }
@@ -49,8 +52,11 @@ function validateCorridorRequest(body, studyBounds) {
     previous = point;
   }
   if (length < 1) throw serviceError('The route needs at least two distinct points.');
-  const provider = Object.keys(REGION_BOUNDS).find(id => points.every(point => inside(REGION_BOUNDS[id], point)));
-  if (!provider) throw serviceError('Direct high-resolution terrain checks are available for Queensland and Canada.', 422);
+  const inRegion=id=>points.every(point=>inside(REGION_BOUNDS[id],point));
+  if(source==='nsw-lidar'&&((!elvisAvailable&&!preview)||!inRegion('nsw')))
+    throw serviceError('NSW ELVIS LiDAR requires an installed survey in the route region.',422);
+  const provider=source==='nsw-lidar'?'nsw-lidar':['qld','canada'].find(inRegion);
+  if(!provider) throw serviceError('No high-resolution refinement dataset is configured for this route.',422);
   return {provider, points, widthMetres};
 }
 
@@ -119,6 +125,7 @@ function runCorridorWorker(input, {signal, studyCacheDir, onProgress, onTile} = 
       if (terminalError) return reject(terminalError);
       try {
         const result = reading?final:JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if(input.preview&&!code&&Array.isArray(result?.chunks))return resolve(result);
         if (code || !Array.isArray(result?.tiles) || !Array.isArray(result?.missing)) {
           if (result?.code === 'corridor-limit') return reject(serviceError(result.message || 'One terrain block exceeded the provider grid limit.', 413));
           throw new Error('Terrain worker returned an invalid result');
@@ -135,11 +142,11 @@ function runCorridorWorker(input, {signal, studyCacheDir, onProgress, onTile} = 
 function createCorridorChecks({studyCacheDir, runner = runCorridorWorker} = {}) {
   let active = 0;
   const users = new Set();
-  return async (request, {studyBounds, client = '', signal, onProgress, onTile} = {}) => {
-    const input = validateCorridorRequest(request, studyBounds);
+  return async (request, {studyBounds, client = '', signal, onProgress, onTile, preview=false} = {}) => {
+    const input = validateCorridorRequest(request, studyBounds, hasProvisionedNswLidar(), preview);
     if (active >= 2 || users.has(client)) throw serviceError('Terrain checks are busy. Try again shortly.', 429);
     active++; users.add(client);
-    try { return await runner(input, {signal, studyCacheDir, onProgress, onTile}); }
+    try { return await runner(preview?{...input,preview}:input, {signal, studyCacheDir, onProgress, onTile}); }
     finally { active--; users.delete(client); }
   };
 }

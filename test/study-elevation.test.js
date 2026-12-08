@@ -29,7 +29,7 @@ test('Australian plans identify official datasets without promising an undiscove
   const qld=plan([152,-28,152.1,-27.9],'auto',all);
   assert.match(qld.message,/Survey and coverage selected during preparation/);assert.doesNotMatch(qld.message,/1 m|lidar/i);
   const border=plan([152,-28.4,152.1,-28.3],'auto',all);
-  assert.equal(border.id,'qld');assert.match(border.message,/NSW elevation may be used/);
+  assert.equal(border.id,'qld');assert.match(border.message,/NSW 5 m DEM may be used/);
   assert.deepEqual(border.available.map(dataset=>dataset.id),['qld','nsw','mapterhorn']);
   assert.match(qld.available[0].url,/DEM_TimeSeries_AllUsers/);
   assert.match(plan([-126.34,52.09,-126.17,52.23],'auto',all).available[0].url,/18752265-bda3-498c-a4ba-9dfe68cb98da/);
@@ -93,4 +93,23 @@ test('changing the coverage view cancels a retry that is waiting on Retry-After'
   },onRetry:()=>controller.abort()});
   await assert.rejects(request,{name:'AbortError'});
   assert.equal(calls,1);
+});
+
+test('NSW 5 m stays selectable while ELVIS is hidden even when provisioned',async()=>{
+  const {studyElevationPlan:plan}=await helper;
+  const border=[152,-28.4,152.1,-28.3],configured=[...all,'nsw-lidar'];
+  assert.equal(plan(border,'nsw-5m',all).id,'nsw');
+  assert.equal(plan(border,'nsw-lidar',all).id,undefined);
+  assert.equal(plan(border,'nsw-lidar',configured).id,undefined);
+  assert.ok(!plan(border,'auto',configured).choices.some(choice=>choice.id==='nsw-lidar'));
+  assert.ok(!plan(border,'auto',configured).available.some(dataset=>dataset.id==='nsw-lidar'));
+  assert.equal(plan(border,'auto',configured).id,'qld');
+  assert.equal(plan([150,-34,150.1,-33.9],'auto',configured).id,'nsw');
+  assert.equal(plan([7,45,8,46],'nsw-lidar',configured).id,undefined);
+});
+
+test('study requests preserve both explicit NSW DEM choices',()=>{
+  const {validateRequest}=require('../scripts/route-study-jobs');
+  const request={title:'NSW test',endpoints:{start:[150.2,-33.7],end:[150.21,-33.71]}};
+  for(const demSource of ['nsw-5m','nsw-lidar'])assert.equal(validateRequest({...request,demSource}).demSource,demSource);
 });
