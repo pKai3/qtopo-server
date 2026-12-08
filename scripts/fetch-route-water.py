@@ -168,7 +168,7 @@ def water_features(collection):
     return collection['features']
 
 
-def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES, *, strip_nsw_z=False):
+def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES, *, source_bounds=None):
     vertices = 0
     for feature in water_features(collection):
         geometry = feature.get('geometry') if isinstance(feature,dict) else None
@@ -177,6 +177,7 @@ def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES, *, strip_n
         parts = [geometry.get('coordinates')] if geometry['type']=='Polygon' else geometry.get('coordinates')
         if not isinstance(parts,list) or not parts:
             raise WaterError('Empty water geometry')
+        normalized_xyz = False
         for rings in parts:
             if not isinstance(rings,list) or not rings:
                 raise WaterError('Empty water polygon')
@@ -184,11 +185,12 @@ def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES, *, strip_n
                 if not isinstance(ring,list) or len(ring)<4:
                     raise WaterError('Water ring must be closed and have at least four coordinates')
                 for index,p in enumerate(ring):
-                    # NSW HydroArea can return XYZ even with returnZ=false.
-                    # Routing barriers are horizontal. Keep the polygon and
-                    # validate XY as usual; don't relax saved or other inputs.
-                    if (strip_nsw_z and isinstance(p,list) and len(p)==3 and
+                    # Feature services can return XYZ even with returnZ=false.
+                    # GeoJSON specifies lon, lat, then altitude (RFC 7946).
+                    # Never infer a different column order from the numbers.
+                    if (source_bounds is not None and isinstance(p,list) and len(p)==3 and
                             type(p[2]) in (int,float) and math.isfinite(p[2])):
+                        normalized_xyz=True
                         p=ring[index]=p[:2]
                     if (not isinstance(p,list) or len(p)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) for v in p)
                             or abs(p[0])>180 or abs(p[1])>=85.05112878):
@@ -198,6 +200,16 @@ def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES, *, strip_n
                 vertices += len(ring)
                 if vertices>max_vertices:
                     raise WaterError('Mapped water exceeds the bounded local vertex limit')
+        if normalized_xyz:
+            # Query uses intersects: polygons can extend outside (or enclose)
+            # the rectangle, but at least one exterior must overlap it.
+            west,south,east,north=source_bounds
+            for rings in parts:
+                xs,ys=zip(*rings[0])
+                if min(xs)<=east and max(xs)>=west and min(ys)<=north and max(ys)>=south:
+                    break
+            else:
+                raise WaterError('Water polygon coordinates miss the requested area; check provider coordinate order or CRS')
     return vertices
 
 
@@ -535,7 +547,7 @@ def fetch_layer(client,provider,layer_id,name,bounds):
         wanted=ids[offset:offset+batch]
         collection=client.get(url+'/query',{'f':'geojson','objectIds':','.join(map(str,wanted)),
             'where':query['where'],'outFields':'*','returnGeometry':'true','outSR':4326,'returnZ':'false','returnM':'false'})
-        validate_collection(collection,strip_nsw_z=(url==NSW+'/10'))
+        validate_collection(collection,source_bounds=bounds)
         got=[]
         for feature in collection['features']:
             properties=feature.get('properties',{})

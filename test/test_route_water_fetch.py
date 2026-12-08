@@ -97,24 +97,37 @@ class QueryTests(unittest.TestCase):
         self.assertNotIn('geometryPrecision',geometry_query)
         self.assertEqual(client.calls[1][1]['spatialRel'],'esriSpatialRelIntersects')
 
-    def test_nsw_hydroarea_drops_extra_z_but_preserves_parts_holes_and_ids(self):
-        layer=(10,'HydroArea')
-        metadata={**METADATA,'id':layer[0],'name':layer[1]}
+    def test_feature_services_drop_z_without_changing_parts_holes_or_ids(self):
         xyz=copy.deepcopy(FEATURE)
-        xyz['geometry']['coordinates']=[[[point+[0] for point in ring] for ring in poly]
+        xyz['geometry']['coordinates']=[[[point+[40] for point in ring] for ring in poly]
                                         for poly in FEATURE['geometry']['coordinates']]
-        (features,proof),client=self.fetch(features=[xyz],metadata=metadata,
-                                            provider=water.PROVIDERS['nsw'],layer=layer)
-        self.assertEqual(features[0]['geometry'],FEATURE['geometry'])
-        self.assertEqual(proof['objectIds'],[7])
-        self.assertEqual(client.calls[3][1]['returnZ'],'false')
+        for provider,layer in ((PROVIDER,(27,'Lake')),(water.PROVIDERS['nsw'],(10,'HydroArea'))):
+            with self.subTest(layer=layer):
+                metadata={**METADATA,'id':layer[0],'name':layer[1]}
+                (features,proof),client=self.fetch(features=[xyz],metadata=metadata,provider=provider,layer=layer)
+                self.assertEqual(features[0]['geometry'],FEATURE['geometry'])
+                self.assertEqual(proof['objectIds'],[7])
+                self.assertEqual(client.calls[3][1]['returnZ'],'false')
         with self.assertRaisesRegex(water.WaterError,'Invalid water polygon coordinates'):
-            self.fetch(features=[xyz])
-        for point in ([153,float('nan'),0],[181,-28,0],[153,-28,0,0],[153,-28,None]):
+            water.validate_collection({'type':'FeatureCollection','features':[xyz]})
+
+    def test_provider_import_still_rejects_invalid_coordinates(self):
+        for point in ([153,float('nan'),0],[181,-28,0],[153,-28,0,0],
+                      [153,-28,None],[153,-28,float('inf')],[153,-28,True]):
             with self.subTest(point=point),self.assertRaisesRegex(water.WaterError,'Invalid water polygon coordinates'):
-                broken=copy.deepcopy(xyz)
+                broken=copy.deepcopy(FEATURE)
                 broken['geometry']['coordinates'][0][0][1]=point
-                self.fetch(features=[broken],metadata=metadata,provider=water.PROVIDERS['nsw'],layer=layer)
+                self.fetch(features=[broken])
+
+    def test_xyz_import_rejects_misordered_axes_instead_of_guessing(self):
+        for reorder,error in (
+                (lambda x,y: [40,x,y], 'Invalid water polygon coordinates'),
+                (lambda x,y: [x,40,y], 'miss the requested area')):
+            with self.subTest(error=error),self.assertRaisesRegex(water.WaterError,error):
+                wrong=copy.deepcopy(FEATURE)
+                wrong['geometry']['coordinates']=[[[reorder(*p) for p in ring] for ring in poly]
+                                                   for poly in FEATURE['geometry']['coordinates']]
+                self.fetch(features=[wrong])
 
     def test_zero_water_requires_independent_count_and_final_id_check(self):
         (features,proof),client=self.fetch(ids=[])
