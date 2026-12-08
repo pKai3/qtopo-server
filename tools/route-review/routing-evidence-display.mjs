@@ -24,6 +24,13 @@ const displayKey={waterMargin:'water',intermittentWaterMargin:'intermittentWater
 const marginKey={waterMargin:'waterBufferMeters',intermittentWaterMargin:'intermittentWaterBufferMeters'};
 const rasterOrder=['satelliteVegetation','satelliteVegetationEstimated','satelliteSnow','waterMargin','intermittentWaterMargin','satelliteWater'];
 
+function isBasemapTransportLine(layer) {
+  const metadata=layer.metadata;
+  return layer.id.startsWith('study-base-')&&layer.type==='line'&&
+    (metadata?.['qtopo:trail-original']||metadata?.['qtopo:trail-contrast']||metadata?.['qtopo:road-casing']||
+     /road|trail|path|highway|street|transportation|track/i.test(layer.id+' '+(layer['source-layer']||'')));
+}
+
 const renderedEvidenceKeys=new WeakMap();
 export function renderRoutingEvidenceKey(key,{entries=[],message='',detail=''}={},doc=key.ownerDocument) {
   const signature=JSON.stringify([entries,message,detail]);
@@ -118,32 +125,35 @@ export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new 
   }
   function sync() {
     if(disposed)return;
-    const order=map.getStyle?.()?.layers.map(layer=>layer.id);
+    const styleLayers=map.getStyle?.()?.layers;
     // The heatmap, if present, is the top of the evidence stack. Both Strava
     // views can be replaced while the imagery for this study is still loading.
     const anchors=['strava-heatmap','strava-processed','boundary'];
-    const before=order?order.find(id=>anchors.includes(id)):anchors.find(id=>map.getLayer(id));
+    const before=styleLayers?styleLayers.find(layer=>anchors.includes(layer.id))?.id:anchors.find(id=>map.getLayer(id));
+    // Area overlays belong under the basemap's trail/road strokes and casings.
+    // Evidence lines stay higher, below Strava and the actual route/waypoints.
+    const areaBefore=styleLayers?.find(layer=>anchors.includes(layer.id)||isBasemapTransportLine(layer))?.id??before;
     const s=context?.settings,d=context?.display,show=d?.all!==false;
     for(const id of ['water-fill','water-shore'])if(map.getLayer(id)) {
       setVisibility(id,show&&s?.useWater&&d.water?'visible':'none');
     }
     const vegetationId=prefix+'vegetation';
-    if(context?.vegetation&&!map.getSource(vegetationId)){map.addSource(vegetationId,{type:'geojson',data:context.vegetation});map.addLayer({id:vegetationId,type:'fill',source:vegetationId,paint:{'fill-color':EVIDENCE_COLORS.vegetation,'fill-opacity':.32,'fill-outline-color':'#52621b'}},before);}
+    if(context?.vegetation&&!map.getSource(vegetationId)){map.addSource(vegetationId,{type:'geojson',data:context.vegetation});map.addLayer({id:vegetationId,type:'fill',source:vegetationId,paint:{'fill-color':EVIDENCE_COLORS.vegetation,'fill-opacity':.32,'fill-outline-color':'#52621b'}},areaBefore);}
     if(map.getLayer(vegetationId))setVisibility(vegetationId,show&&s?.useVegetation&&d.vegetation?'visible':'none');
     const iceId=prefix+'glaciers';
-    if(context?.glaciers&&!map.getSource(iceId)){map.addSource(iceId,{type:'geojson',data:context.glaciers});map.addLayer({id:iceId,type:'fill',source:iceId,paint:{'fill-color':EVIDENCE_COLORS.glaciers,'fill-opacity':.35,'fill-outline-color':'#2894b6'}},before);}
+    if(context?.glaciers&&!map.getSource(iceId)){map.addSource(iceId,{type:'geojson',data:context.glaciers});map.addLayer({id:iceId,type:'fill',source:iceId,paint:{'fill-color':EVIDENCE_COLORS.glaciers,'fill-opacity':.35,'fill-outline-color':'#2894b6'}},areaBefore);}
     if(map.getLayer(iceId))setVisibility(iceId,show&&s?.useGlaciers&&d.glaciers?'visible':'none');
     const intermittentId=prefix+'intermittentWater';
     if(context?.intermittentWater&&!map.getSource(intermittentId))map.addSource(intermittentId,{type:'geojson',data:context.intermittentWater});
     if(map.getSource(intermittentId)) {
-      if(!map.getLayer(intermittentId))map.addLayer({id:intermittentId,type:'fill',source:intermittentId,paint:{'fill-color':EVIDENCE_COLORS.intermittentWater,'fill-opacity':.32}},before);
-      if(!map.getLayer(intermittentId+'-edge'))map.addLayer({id:intermittentId+'-edge',type:'line',source:intermittentId,paint:{'line-color':EVIDENCE_COLORS.intermittentWater,'line-width':1.3,'line-dasharray':[2,2]}},before);
+      if(!map.getLayer(intermittentId))map.addLayer({id:intermittentId,type:'fill',source:intermittentId,paint:{'fill-color':EVIDENCE_COLORS.intermittentWater,'fill-opacity':.32}},areaBefore);
+      if(!map.getLayer(intermittentId+'-edge'))map.addLayer({id:intermittentId+'-edge',type:'line',source:intermittentId,paint:{'line-color':EVIDENCE_COLORS.intermittentWater,'line-width':1.3,'line-dasharray':[2,2]}},areaBefore);
       for(const id of [intermittentId,intermittentId+'-edge'])setVisibility(id,show&&s?.useIntermittentWater&&d.intermittentWater?'visible':'none');
     }
     // Vegetation below water, and all evidence below route geometry.
     for(const key of rasterOrder) {
       const id=prefix+key,url=images.get(key);
-      if(url&&result&&!map.getSource(id)){map.addSource(id,{type:'image',url,coordinates:result.coordinates});map.addLayer({id,type:'raster',source:id,paint:{'raster-opacity':1,'raster-fade-duration':0,'raster-resampling':'nearest'}},before);}
+      if(url&&result&&!map.getSource(id)){map.addSource(id,{type:'image',url,coordinates:result.coordinates});map.addLayer({id,type:'raster',source:id,paint:{'raster-opacity':1,'raster-fade-duration':0,'raster-resampling':'nearest'}},areaBefore);}
       if(map.getLayer(id))setVisibility(id,visible(key)?'visible':'none');
     }
     const streamId=prefix+'streams';
@@ -161,13 +171,17 @@ export function createRoutingEvidenceDisplay(map,{makeWorker=()=>new Worker(new 
     // Repeated pan/status updates must leave the existing image layers in place.
     // Walk backwards so an already ordered group causes no style mutations.
     const currentOrder=map.getStyle?.()?.layers.map(layer=>layer.id);
-    let anchor=before;
-    for(const id of ['water-fill','water-shore',vegetationId,iceId,intermittentId,intermittentId+'-edge',...rasterOrder.map(key=>prefix+key),streamId,...pathLayers].reverse()) {
-      if(!map.getLayer(id))continue;
-      const index=currentOrder?.indexOf(id);
-      if(!currentOrder||currentOrder[index+1]!==anchor){map.moveLayer?.(id,anchor);if(currentOrder){currentOrder.splice(index,1);currentOrder.splice(anchor?currentOrder.indexOf(anchor):currentOrder.length,0,id);}}
-      anchor=id;
+    function orderLayers(ids,anchor) {
+      for(const id of ids.reverse()) {
+        if(!map.getLayer(id))continue;
+        const index=currentOrder?.indexOf(id);
+        if(!currentOrder||currentOrder[index+1]!==anchor){map.moveLayer?.(id,anchor);if(currentOrder){currentOrder.splice(index,1);currentOrder.splice(anchor?currentOrder.indexOf(anchor):currentOrder.length,0,id);}}
+        anchor=id;
+      }
     }
+    orderLayers([streamId,...pathLayers],before);
+    orderLayers(['water-fill','water-shore',vegetationId,iceId,intermittentId,intermittentId+'-edge',...rasterOrder.map(key=>prefix+key)],
+      areaBefore===before?([streamId,...pathLayers].find(id=>map.getLayer(id))??before):areaBefore);
     status();
   }
   return {
