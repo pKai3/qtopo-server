@@ -168,7 +168,7 @@ def water_features(collection):
     return collection['features']
 
 
-def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES):
+def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES, *, strip_nsw_z=False):
     vertices = 0
     for feature in water_features(collection):
         geometry = feature.get('geometry') if isinstance(feature,dict) else None
@@ -183,7 +183,13 @@ def validate_collection(collection, max_vertices=MAX_SOURCE_VERTICES):
             for ring in rings:
                 if not isinstance(ring,list) or len(ring)<4:
                     raise WaterError('Water ring must be closed and have at least four coordinates')
-                for p in ring:
+                for index,p in enumerate(ring):
+                    # NSW HydroArea can return XYZ even with returnZ=false.
+                    # Routing barriers are horizontal. Keep the polygon and
+                    # validate XY as usual; don't relax saved or other inputs.
+                    if (strip_nsw_z and isinstance(p,list) and len(p)==3 and
+                            type(p[2]) in (int,float) and math.isfinite(p[2])):
+                        p=ring[index]=p[:2]
                     if (not isinstance(p,list) or len(p)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) for v in p)
                             or abs(p[0])>180 or abs(p[1])>=85.05112878):
                         raise WaterError('Invalid water polygon coordinates')
@@ -529,7 +535,7 @@ def fetch_layer(client,provider,layer_id,name,bounds):
         wanted=ids[offset:offset+batch]
         collection=client.get(url+'/query',{'f':'geojson','objectIds':','.join(map(str,wanted)),
             'where':query['where'],'outFields':'*','returnGeometry':'true','outSR':4326,'returnZ':'false','returnM':'false'})
-        validate_collection(collection)
+        validate_collection(collection,strip_nsw_z=(url==NSW+'/10'))
         got=[]
         for feature in collection['features']:
             properties=feature.get('properties',{})

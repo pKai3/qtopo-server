@@ -72,7 +72,7 @@ class ClippedWaterTests(unittest.TestCase):
 
 
 class QueryTests(unittest.TestCase):
-    def fetch(self,ids=None,count=None,features=None,after=None,final_count=None,metadata=None):
+    def fetch(self,ids=None,count=None,features=None,after=None,final_count=None,metadata=None,provider=PROVIDER,layer=(27,'Lake')):
         ids=[7] if ids is None else ids
         count=len(ids) if count is None else count
         replies=[metadata or METADATA,{'count':count},{'objectIdFieldName':'objectid','objectIds':ids}]
@@ -84,7 +84,7 @@ class QueryTests(unittest.TestCase):
             def get(self,url,params):
                 self.calls.append((url,params));return copy.deepcopy(replies.pop(0))
         client=Client();client.calls=[]
-        return water.fetch_layer(client,PROVIDER,27,'Lake',BOUNDS),client
+        return water.fetch_layer(client,provider,*layer,BOUNDS),client
 
     def test_full_multipolygon_and_hole_preserved_with_id_proof(self):
         (features,proof),client=self.fetch()
@@ -96,6 +96,25 @@ class QueryTests(unittest.TestCase):
         self.assertNotIn('maxAllowableOffset',geometry_query)
         self.assertNotIn('geometryPrecision',geometry_query)
         self.assertEqual(client.calls[1][1]['spatialRel'],'esriSpatialRelIntersects')
+
+    def test_nsw_hydroarea_drops_extra_z_but_preserves_parts_holes_and_ids(self):
+        layer=(10,'HydroArea')
+        metadata={**METADATA,'id':layer[0],'name':layer[1]}
+        xyz=copy.deepcopy(FEATURE)
+        xyz['geometry']['coordinates']=[[[point+[0] for point in ring] for ring in poly]
+                                        for poly in FEATURE['geometry']['coordinates']]
+        (features,proof),client=self.fetch(features=[xyz],metadata=metadata,
+                                            provider=water.PROVIDERS['nsw'],layer=layer)
+        self.assertEqual(features[0]['geometry'],FEATURE['geometry'])
+        self.assertEqual(proof['objectIds'],[7])
+        self.assertEqual(client.calls[3][1]['returnZ'],'false')
+        with self.assertRaisesRegex(water.WaterError,'Invalid water polygon coordinates'):
+            self.fetch(features=[xyz])
+        for point in ([153,float('nan'),0],[181,-28,0],[153,-28,0,0],[153,-28,None]):
+            with self.subTest(point=point),self.assertRaisesRegex(water.WaterError,'Invalid water polygon coordinates'):
+                broken=copy.deepcopy(xyz)
+                broken['geometry']['coordinates'][0][0][1]=point
+                self.fetch(features=[broken],metadata=metadata,provider=water.PROVIDERS['nsw'],layer=layer)
 
     def test_zero_water_requires_independent_count_and_final_id_check(self):
         (features,proof),client=self.fetch(ids=[])
