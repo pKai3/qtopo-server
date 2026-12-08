@@ -616,6 +616,73 @@ async function waitForActions(s, predicate) {
   }
   assert.fail('Status action did not reach the expected state');
 }
+
+test('browser Vector mode warms a wider raw cache and one adjacent zoom without recursive fetches', async t => {
+  const raw = Buffer.from([26, 8, 120, 2, 10, 4, 114, 111, 97, 100]);
+  const seen = [];
+  const cache = require('../lib/cache').createCache({ fetchImpl: async url => {
+    seen.push(new URL(url).pathname.split('/').slice(-3).join('/'));
+    return new Response(raw, { headers: { 'Content-Type': 'application/x-protobuf' } });
+  } });
+  const s = await server(t, { cache, renderer: { stats: {}, close() {} } }, {
+    PREFETCH_RADIUS: '1', PREFETCH_CONCURRENCY: '2', NSW_CONTOURS_ENABLED: '0', RELIEF_AUTO_ENABLED: '0',
+  });
+  const get = (tile, options, query = '') => fetch(s.url + '/vector/qld/' + tile + '.pbf' + query, options);
+  // Simulate an internal renderer read and a HEAD probe. Neither may warm peers.
+  assert.equal((await get('13/7558/4752', { headers: { 'X-QTopo-Priority': '0' } })).status, 200);
+  assert.equal((await get('13/7559/4752', { method: 'HEAD' })).status, 200);
+  const status = async () => (await fetch(s.url + '/readyz')).json();
+  assert.equal((await status()).prefetch.queued, 0);
+  const response = await get('13/7553/4748', undefined, '?region=qld&values=2');
+  assert.equal(response.status, 200);
+  await response.arrayBuffer();
+  let state;
+  for (let i = 0; i < 250; i++) {
+    state = await status();
+    if (state.prefetch.completed === 29 && !state.prefetch.active && !state.prefetch.queued) break;
+    await sleep(20);
+  }
+  assert.equal(state.settings.prefetchRadius, 1);
+  assert.equal(state.settings.vectorPrefetchRadius, 2);
+  assert.equal(state.prefetch.completed, 29); // Twenty-four neighbours plus one parent and four children.
+  assert.equal(state.prefetch.completedZoom, 5);
+  assert.equal(seen.slice(3).filter(tile => tile.startsWith('13/')).length, 24);
+  assert.ok(seen.includes('12/2374/3776.pbf'));
+  assert.ok(seen.includes('14/9496/15106.pbf'));
+  assert.ok(seen.includes('13/4748/7555.pbf'), 'the second ring is warmed');
+  const upstreamReads = seen.length;
+  assert.deepEqual(Buffer.from(await (await get('13/7555/4748')).arrayBuffer()), raw);
+  assert.equal(seen.length, upstreamReads, 'foreground requests reuse raw prefetched tiles');
+});
+
+test('vector prefetch obeys the radius override, global off switch and zoom toggle', async t => {
+  assert.equal(loadConfig({ PREFETCH_RADIUS: '2' }).vectorPrefetchRadius, 3);
+  assert.equal(loadConfig({ PREFETCH_RADIUS: '10' }).vectorPrefetchRadius, 10);
+  assert.equal(loadConfig({ PREFETCH_RADIUS: '0', VECTOR_PREFETCH_RADIUS: '3' }).vectorPrefetchRadius, 0);
+  const reads = [];
+  const cache = { stats: {}, async get({ file }) {
+    reads.push(file); await atomicWrite(file, Buffer.from([26, 0])); return { path: file };
+  } };
+  // Disallow an indexed neighbour and ensure it never hits upstream.
+  const nativeZoom = async (p, tile) => tile.x === 120263 ? null : tile.z;
+  const s = await server(t, { cache, nativeZoom, renderer: { stats: {}, close() {} } }, {
+    PREFETCH_RADIUS: '2', VECTOR_PREFETCH_RADIUS: '1', PREFETCH_ZOOM: '0', NSW_CONTOURS_ENABLED: '0', RELIEF_AUTO_ENABLED: '0',
+  });
+  const res = await fetch(s.url + '/vector/nsw/17/120262/78590.pbf?sparse=1');
+  assert.equal(res.status, 200);
+  await res.arrayBuffer();
+  let state;
+  for (let i = 0; i < 250; i++) {
+    state = await (await fetch(s.url + '/readyz')).json();
+    if (state.prefetch.completed === 8 && !state.prefetch.active && !state.prefetch.queued) break;
+    await sleep(20);
+  }
+  assert.equal(state.prefetch.completed, 8);
+  assert.equal(state.prefetch.completedZoom, 0);
+  assert.equal(reads.length, 6, 'the request and five native neighbours were read');
+  assert.ok(reads.every(file => file.includes('/17/') && !file.includes('/120263/')));
+});
+
 test('browser vector tiles repair empty values while native rendering retains raw cached data', async t => {
   // A named, versioned empty layer with an invalid empty Value dictionary entry.
   const raw = Buffer.from([26, 7, 10, 1, 97, 120, 2, 34, 0]);
