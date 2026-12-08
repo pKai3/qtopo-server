@@ -1,4 +1,4 @@
-import {coverageColor, coveragePaint, fetchCoverageJSON, mapterhornCoverageURL, studyCoverageLayers} from './study-elevation.mjs';
+import {DEM_SPACING_HELP,coverageColor, coveragePaint, fetchCoverageJSON, mapterhornCoverageURL, studyCoverageLayers} from './study-elevation.mjs';
 import {reviewPath} from './urls.mjs';
 
 const OVERLAY='dem-coverage-browser';
@@ -108,7 +108,8 @@ export function attachDEMCoverageBrowser(map,{container,providerSelect,status,le
       swatch.style.setProperty('--coverage-color',coverageColor(row.resolutionMetres));
       swatch.setAttribute('aria-hidden','true');
       const name=row.id==='glo30'?'Copernicus GLO-30':row.name;
-      const detail=row.id==='glo30'?'':Number.isFinite(row.resolutionMetres)?` · ${row.resolutionMetres} m grid`:'';
+      const detail=['glo30','nsw-5'].includes(row.id)?'':Number.isFinite(row.resolutionMetres)?` · ${row.resolutionMetres} m grid`:'';
+      item.title=DEM_SPACING_HELP;
       item.append(swatch,doc.createTextNode(name+detail));
       return item;
     }));

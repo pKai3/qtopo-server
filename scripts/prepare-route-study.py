@@ -9,6 +9,7 @@ import array
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import copy
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -30,7 +31,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 try:
-    from osgeo import gdal
+    from osgeo import gdal, osr
 except ImportError:
     gdal = None  # CLI-only developer installations remain supported.
 
@@ -89,8 +90,8 @@ def fingerprint(value):
 def validate_request(request):
     if not isinstance(request, dict) or request.get('kind') not in ('recording', 'endpoints'):
         raise ValueError('Provide a GPX recording or start and end coordinates')
-    if request.get('demSource','auto') not in ('auto','mapterhorn'):
-        raise ValueError('Choose Automatic or Mapterhorn terrain')
+    if request.get('demSource','auto') not in ('auto','mapterhorn','nsw-5m','nsw-lidar'):
+        raise ValueError('Choose Automatic, Mapterhorn, NSW 5 m, or NSW LiDAR terrain')
     if not isinstance(request.get('id'), str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', request['id']):
         raise ValueError('Invalid study id')
     if not isinstance(request.get('title'), str) or not request['title'].strip() or len(request['title']) > 160:
@@ -899,6 +900,10 @@ def fetch_canadian_region(spec, directory, progress, guard, points, reuse_dirs=(
 def selected_dem_source(spec,fetcher_dir):
     """Resolve Auto before acquisition; service failures never change source."""
     if spec.get('demSource')=='mapterhorn':return 'mapterhorn'
+    if spec.get('demSource') in ('nsw-5m','nsw-lidar'):
+        if not contains(water_tools.NSW_BOUNDS,spec['bounds']):
+            raise ValueError('The selected terrain area is outside the NSW DEM region')
+        return spec['demSource']
     if dem_canada.supports(spec['bounds']):return 'regional'
     if (fetcher_dir and (Path(fetcher_dir)/'dem_arcgis.py').is_file() and
             any(contains(region,spec['bounds']) for region in (water_tools.QLD_BOUNDS,water_tools.NSW_BOUNDS))):
@@ -906,8 +911,81 @@ def selected_dem_source(spec,fetcher_dir):
     return 'mapterhorn'
 
 
+def fetch_nsw_lidar(spec,directory,progress,guard):
+    # Operator-provisioned ELVIS terrain; never open arbitrary URLs or uploads.
+    configured=os.getenv('NSW_ROUTING_LIDAR_TIF')
+    if not configured or gdal is None:
+        raise ValueError('NSW LiDAR requires a locally provisioned ELVIS DEM GeoTIFF')
+    extracted=os.getenv('NSW_ROUTING_LIDAR_EXTRACTED','')
+    try:
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}',extracted):raise ValueError
+        datetime.date.fromisoformat(extracted)
+    except ValueError as error:
+        raise ValueError('Set NSW_ROUTING_LIDAR_EXTRACTED to the official data extraction date (YYYY-MM-DD)') from error
+    path=Path(configured)
+    if not path.is_absolute() or path.suffix.lower() not in ('.tif','.tiff') or not path.is_file():
+        raise ValueError('The configured NSW LiDAR GeoTIFF is unavailable')
+    dem=gdal.OpenEx(str(path),gdal.OF_RASTER|gdal.OF_READONLY,allowed_drivers=['GTiff'])
+    if not dem or dem.RasterCount!=1:
+        raise ValueError('NSW LiDAR must contain one numeric elevation band')
+    crs=dem.GetSpatialRef()
+    if not crs:
+        raise ValueError('NSW LiDAR requires a declared MGA projection')
+    crs.AutoIdentifyEPSG()
+    if crs.GetAuthorityCode(None) not in ('28354','28355','28356','7854','7855','7856'):
+        raise ValueError('NSW LiDAR must be in GDA94 or GDA2020 MGA zones 54–56')
+    gt=dem.GetGeoTransform()
+    spacing=next((v for v in (1,2) if math.isclose(gt[1],v,abs_tol=1e-6) and math.isclose(gt[5],-v,abs_tol=1e-6)),None)
+    if not spacing or gt[2]!=0 or gt[4]!=0:
+        raise ValueError('NSW LiDAR needs a north-up native 1 m or 2 m grid; do not upsample the 5 m DEM')
+    geographic=osr.SpatialReference()
+    geographic.ImportFromEPSG(4326)
+    for ref in (geographic,crs):ref.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    project=osr.CoordinateTransformation(geographic,crs)
+    w,s,e,n=spec['bounds']
+    edge=[]
+    for i in range(17):
+        x=w+(e-w)*i/16;y=s+(n-s)*i/16
+        edge.extend(((x,s),(x,n),(w,y),(e,y)))
+    xy=[project.TransformPoint(*p)[:2] for p in edge]
+    cols=[(x-gt[0])/gt[1] for x,_ in xy];rows=[(y-gt[3])/gt[5] for _,y in xy]
+    left,right=math.floor(min(cols)),math.ceil(max(cols))
+    top,bottom=math.floor(min(rows)),math.ceil(max(rows))
+    if left<0 or top<0 or right>dem.RasterXSize or bottom>dem.RasterYSize:
+        raise ValueError('The provisioned NSW LiDAR does not cover the whole terrain box. Shrink it or choose NSW 5 m.')
+    left,top=max(0,left-3),max(0,top-3)
+    right,bottom=min(dem.RasterXSize,right+3),min(dem.RasterYSize,bottom+3)
+    width,height=right-left,bottom-top
+    if width<=0 or height<=0 or width*height>MAX_CELLS:
+        raise ValueError('The NSW LiDAR crop exceeds the review-cell limit; shrink the terrain box.')
+    guard(width*height*8)
+    directory.mkdir(exist_ok=True)
+    progress('preparation',f'Cropping the local NSW {spacing} m LiDAR DEM…',downloadedBytes=0)
+    with tempfile.TemporaryDirectory(prefix='.nsw-lidar-',dir=directory) as tmp:
+        crop=Path(tmp)/'elevation.tif'
+        terrain.run('gdal_translate','-q','-srcwin',left,top,width,height,'-ot','Float32',
+                    '-co','COMPRESS=DEFLATE',path,crop)
+        info=json.loads(terrain.run('gdalinfo','-json',crop))
+        output=directory/'elevation.tif'
+        crop.replace(output)
+    product='https://www.data.nsw.gov.au/data/dataset/nsw-foundation-spatial-data-framework-elevation-and-depth-digital-elevation-model'
+    atomic_json(directory/'metadata.json', {
+        'source':{'id':'nsw-lidar','description':f'NSW Spatial Services LiDAR DEM · {spacing} m',
+                  'url':'https://elevation.fsdf.org.au/','official_metadata_url':product,
+                  'licence':'CC BY 3.0 AU','attribution':f'© Spatial Services {extracted}',
+                  'nominal_grid_spacing_metres':spacing,
+                  'resolution_note':f'Native {spacing} m local ELVIS LiDAR GeoTIFF. No 5 m upsampling or fallback.'},
+        'crop':{'sha256':terrain.sha(output),'size':info['size'],'geotransform':info['geoTransform'],
+                'nodata':info['bands'][0].get('noDataValue'),'band_type':'Float32'},
+        'download':{'body_bytes':0}})
+    return spacing
+
+
 def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_dirs=(), *, pinned_water=None):
-    if selected_dem_source(spec,fetcher_dir)=='mapterhorn':
+    resolved=selected_dem_source(spec,fetcher_dir)
+    if resolved=='nsw-lidar':
+        return fetch_nsw_lidar(spec,directory,progress,guard)
+    if resolved=='mapterhorn':
         if spec.get('demSource','auto')=='auto':
             progress('discovery','Using Mapterhorn: no configured regional elevation source covers this area.')
         if dem_canada.supports(spec['bounds']):
@@ -1046,7 +1124,7 @@ def fetch_region(spec, directory, fetcher_dir, progress, guard, points, reuse_di
             saved['probeBounds']=probe['request']['bbox_epsg4326'];atomic_json(selection_file,saved)
     else:
         candidates = []
-        if contains([138,-29.5,155,-9],bounds):
+        if resolved!='nsw-5m' and contains([138,-29.5,155,-9],bounds):
             report(True)
             with ledger.reserve(DISCOVERY_BYTES,'survey discovery'):
                 surveys = arc.list_qld_surveys(bounds,max_download_bytes=DISCOVERY_BYTES,include_geometry=True)
@@ -1312,8 +1390,13 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     # Under Auto retain an available regional donor before the global fallback.
     if spec['demSource']=='auto':donors.sort(key=lambda donor:donor[0].get('source',{}).get('id')=='mapterhorn')
     for case,directory in donors:
-        mapterhorn=case.get('source',{}).get('id')=='mapterhorn'
-        if not refresh_sources and ((spec['demSource']=='mapterhorn' and not mapterhorn) or (mapterhorn and resolved_source!='mapterhorn')):
+        donor_source=case.get('source',{}).get('id')
+        mapterhorn=donor_source=='mapterhorn'
+        if not refresh_sources and ((spec['demSource']=='mapterhorn' and not mapterhorn) or
+                                    (spec['demSource']=='nsw-5m' and donor_source!='nsw-5m') or
+                                    spec['demSource']=='nsw-lidar' or
+                                    donor_source=='nsw-lidar' or
+                                    (mapterhorn and resolved_source!='mapterhorn')):
             continue
         if contains(case['bounds'],spec['bounds']):
             try:
@@ -1337,7 +1420,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
         reusable=[original_dir.parent.parent/'terrain'] if coverage and original_dir.parent.name=='output' else []
         spacing = fetch_region(spec,target,fetcher_dir,progress,guard,points,reuse_dirs=reusable,
             **({'pinned_water':pinned_water} if pinned_water else {}))
-        spec['contourIntervalMetres'] = 1 if spacing <= 1 else 5 if spacing <= 5 else 20
+        spec['contourIntervalMetres'] = 1 if spacing <= 1 else 2 if spec['demSource']=='nsw-lidar' else 5 if spacing <= 5 else 20
         progress('preparation','Preparing the numeric routing grid…')
         if coverage:
             result = terrain.prepare_terrain(spec,target,stage,enumerate(points),defer_display=True)
@@ -1358,7 +1441,7 @@ def _prepare(job_dir, base_pack, studies_dir=None, fetcher_dir=None):
     if refresh_sources:
         result['planningBounds']=copy.deepcopy(original.get('planningBounds',original['bounds']))
         if 'marginMetres' in original:result['marginMetres']=original['marginMetres']
-    if spec['demSource']=='mapterhorn' or result.get('source',{}).get('id')=='mapterhorn':result['demSource']=spec['demSource']
+    if spec['demSource']!='auto' or result.get('source',{}).get('id')=='mapterhorn':result['demSource']=spec['demSource']
     else:result.pop('demSource',None)
     if 'requestedBounds' in request:
         if request['requestedBounds'] is None:result.pop('requestedBounds',None)

@@ -24,6 +24,14 @@ The pack contains numeric Float32 elevations, relief PNGs, full recorded coordin
 
 Contours use `gdal_contour`. Tippecanoe simplifies only below maximum zoom; contours are not smoothed. Tiles progressively show 50 m at z12–13, 10 m at z14 and all 1 m lines from z15 through z18. The 5 m and 10 m buttons can reduce line density. Rebuild older packs to enable the finer lines at z15–16. Zoom is capped at 18. Relief uses [GDAL hillshade](https://gdal.org/en/stable/programs/gdaldem.html#hillshade) with local Mercator scale compensation; elevation values stay unchanged. Browser loading verifies asset sizes/checksums (plain-HTTP fallback hashing yields through scheduler/message tasks to avoid background timer throttling; this does not bypass browser page freezing), and the server verifies the MBTiles checksum before opening it read-only.
 
+### NSW routing terrain
+
+Pick **NSW 5 m DEM** in the terrain-source menu to use the NSW elevation service directly. Automatic and Mapterhorn retain their previous behavior. Grid spacing is horizontal (XY), not the vertical contour interval or accuracy.
+
+For higher resolution, download the actual NSW Spatial Services bare-earth DEM for your area from [ELVIS](https://elevation.fsdf.org.au/). Stitch compatible tiles without resampling to a north-up Float32 GeoTIFF in its original GDA94/GDA2020 MGA projection, keeping NoData and the native 1 m or 2 m grid. Mount that file read-only in QTopo and set `NSW_ROUTING_LIDAR_TIF=/data/elevation/nsw-survey.tif` and `NSW_ROUTING_LIDAR_EXTRACTED=YYYY-MM-DD` (the data extraction date used for attribution). Restart after changing the environment.
+
+**NSW LiDAR · installed survey** then uses only that file. It checks the terrain box and required points and does not substitute coarser data. Use **NSW 5 m DEM** outside the installed survey.
+
 ## Endpoint cases
 
 `scripts/add-endpoint-review.py` appends an endpoint study to an existing pack using a previously downloaded numeric DEM and provenance. It preserves the old cases and assets. Run the script with `--help` for its input contract. Endpoint entries declare `kind: "endpoints"`, `endpoints: {start: [longitude, latitude], end: [longitude, latitude]}`, normal grid/bounds/files/source metadata, and `source.nativeSpacingMetres`. They contain no fabricated GPX or recording assets. `contourIntervalMetres`, `contourMinZoom`, `contourMaxZoom` and `contourLevels: [{minZoom, intervalMetres}]` describe the actual tiles; omitted fields retain Queensland defaults.

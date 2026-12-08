@@ -278,6 +278,7 @@ def prepare_terrain(spec, terrain, destination, required_points, *, defer_displa
                            'sourceVersion':source['version'],'nativeNoData':meta['crop']['nodata'],
                            'nativeWindow':meta['request']['native_window'],'licenceUrl':source['licence_metadata_url']}
                           if source.get('id')=='canada-mrdem-30' else {}),
+                       **({'id':source['id']} if source.get('id') in ('nsw-5m','nsw-lidar') else {}),
                        'processing': ('Decoded Mapterhorn tiles retained separately. ' if source.get('id')=='mapterhorn' else f'Original {spacing:g} m source crop retained separately. ') + f'Bilinear reprojection to EPSG:3857 at approximately {spacing:g} ground metres per cell; no added terrain detail. Missing cells remain nodata. ' + source.get('coverage_note', '')}}
 
 
