@@ -208,12 +208,15 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   const prefetch = createPrefetch({
     radius: config.prefetchRadius, zoom: config.prefetchZoom, concurrency: config.prefetchConcurrency,
     limit: config.prefetchQueueLimit, logger: L,
+    radiusFor: source => source.startsWith('vector:') ? config.vectorPrefetchRadius : config.prefetchRadius,
     zoomRange: source => {
-      const [, id] = source.split(':');
+      const [kind, id] = source.split(':');
       const p = id === 'auto' ? { minzoom: 0, maxzoom: providers.qld.maxzoom } : providers[id];
-      return { minzoom: p.minzoom, maxzoom: Math.min(MAX_MAP_ZOOM, p.maxzoom) };
+      const maxzoom = kind === 'vector' ? (p.nativeMaxzoom ?? p.maxzoom) : p.maxzoom;
+      return { minzoom: p.minzoom, maxzoom: Math.min(MAX_MAP_ZOOM, maxzoom) };
     },
     groupKey: (source, tile) => {
+      if (source.startsWith('vector:')) return;
       const [profile, id, layers = 'all'] = source.split(':');
       // Group QLD siblings within each endpoint. Automatic and standalone QLD
       // have different styles and render jobs, so neither can borrow the other's slot.
@@ -224,6 +227,14 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     },
     render: async (source, tile, priority, rank, interest) => {
       const [key, id, layers = 'all'] = source.split(':');
+      if (key === 'vector') {
+        const p = providers[id];
+        // A sparse child should be served from its ancestor, not downloaded
+        // speculatively from an upstream that may error on missing tiles.
+        if (p.tileMap && await nativeZoom(p, tile) !== tile.z) return;
+        await withFiles(() => vectorTile(p, tile, priority));
+        return;
+      }
       const [profileId, token] = key.split('@');
       const profile = currentProfile(profileId);
       if (!profile || (profile.prefetchToken||profile.token) !== token) return; // Superseded style edits.
@@ -339,19 +350,30 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         return res.status(availableZoom === null ? 204 : 404).end();
       }
     }
-    const result = await vectorTile(p,{z,x,y},resourcePriority(req));
-    signal.throwIfAborted();
-    headers(res, result.empty ? Math.floor(config.emptyTTL / 1000) : 3600);
-    if (result.empty) return res.status(204).end();
-    if (region || exclusion || (p.id === 'qld' && req.query.values === '2')) {
-      let data = await fs.readFile(result.path);
+    // The native PNG renderer already schedules its own neighbourhood. Its
+    // internal PBF reads must not seed a second round of speculative work.
+    const finish = req.method === 'GET' && req.get('X-QTopo-Priority') == null && config.vectorPrefetchRadius
+      ? prefetch.begin('vector:' + p.id, {z,x,y}, requestFocus.observe(req.ip, {z,x,y}))
+      : () => {};
+    let success = false;
+    try {
+      const result = await vectorTile(p,{z,x,y},resourcePriority(req));
       signal.throwIfAborted();
-      data=await vectorTransforms.transform(data,{region,regionDetail:detail,tile:{z,x,y},normalize:p.id==='qld'&&req.query.values==='2',exclusion},{signal});
-      signal.throwIfAborted();
-      if(data[0]===0x1f&&data[1]===0x8b)res.set('Content-Encoding','gzip');
-      return res.type('application/x-protobuf').send(data);
-    }
-    await sendFile(res, result.path, 'application/x-protobuf');
+      headers(res, result.empty ? Math.floor(config.emptyTTL / 1000) : 3600);
+      if (result.empty) return res.status(204).end();
+      if (region || exclusion || (p.id === 'qld' && req.query.values === '2')) {
+        let data = await fs.readFile(result.path);
+        signal.throwIfAborted();
+        data=await vectorTransforms.transform(data,{region,regionDetail:detail,tile:{z,x,y},normalize:p.id==='qld'&&req.query.values==='2',exclusion},{signal});
+        signal.throwIfAborted();
+        if(data[0]===0x1f&&data[1]===0x8b)res.set('Content-Encoding','gzip');
+        res.type('application/x-protobuf').send(data);
+        success = true;
+        return;
+      }
+      await sendFile(res, result.path, 'application/x-protobuf');
+      success = true;
+    } finally { finish(success); }
   });
   const rasterFootprints = new Map();
   function rasterFootprint(tile) {
@@ -1033,7 +1055,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         renderMemoryGuard: config.renderMemoryGuard, renderMemoryHeadroomMb: config.renderMemoryHeadroomMb, renderMemoryHeadroomPercent: config.renderMemoryHeadroomPercent, renderMemoryInitialWorkerMb: config.renderMemoryInitialWorkerMb, renderWorkerMaxRssMb: config.renderWorkerMaxRssMb,
         requestReprioritize: config.requestReprioritize, requestPanThreshold: config.requestPanThreshold, prefetchPreempt: config.prefetchPreempt,
         requestTimeoutSeconds: config.requestTimeoutMs / 1000, cacheMaxBytes: config.cacheMaxBytes, cacheMinFreeBytes: config.cacheMinFreeBytes,
-        upstreamConcurrency: config.upstreamConcurrency, vectorTransformWorkers:config.vectorTransformWorkers, prefetchConcurrency: config.prefetchConcurrency, prefetchQueueLimit: config.prefetchQueueLimit, prefetchRadius: config.prefetchRadius, prefetchZoom: config.prefetchZoom },
+        upstreamConcurrency: config.upstreamConcurrency, vectorTransformWorkers:config.vectorTransformWorkers, prefetchConcurrency: config.prefetchConcurrency, prefetchQueueLimit: config.prefetchQueueLimit, prefetchRadius: config.prefetchRadius, vectorPrefetchRadius: config.vectorPrefetchRadius, prefetchZoom: config.prefetchZoom },
       providers: Object.keys(providers), renderer: renderStats, vectorTransforms:vectorTransforms.stats, cache: cacheStats, prefetch: prefetch.stats,
       requests: requests.stats, styles: styles.stats, contours: contours.status(), relief: automaticRelief.status(),
     };
