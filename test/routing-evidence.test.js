@@ -161,3 +161,40 @@ test('legend explanations use stable, accessible info buttons and only live stat
   renderRoutingEvidenceKey(key,structuredClone(status));assert.equal(key.children[0],first);
   renderRoutingEvidenceKey(key,{});assert.equal(key.hidden,true);assert.deepEqual(key.children,[]);
 });
+
+test('area overlays stay below basemap roads and paths without covering route geometry',async()=>{
+  const {createRoutingEvidenceDisplay}=await import('../tools/route-review/routing-evidence-display.mjs');
+  const entries=[
+    {id:'study-base-relief',type:'raster'},
+    {id:'study-base-road-casing',type:'line','source-layer':'RoadSegment'},
+    {id:'study-base-junction',type:'line','source-layer':'QPWS Trails'},
+    {id:'water-fill',type:'fill'},{id:'water-shore',type:'line'},
+    {id:'strava-heatmap',type:'raster'},{id:'boundary',type:'line'},
+    {id:'attempts',type:'line'},{id:'waypoints',type:'circle'},
+  ];
+  const layers=new Map(entries.map(l=>[l.id,l])),order=entries.map(l=>l.id),sources=new Map();
+  let moves=0,worker;
+  const insert=(id,before)=>order.splice(before===undefined?order.length:order.indexOf(before),0,id);
+  const map={
+    getStyle:()=>({layers:order.map(id=>layers.get(id))}),getLayer:id=>layers.get(id),getSource:id=>sources.get(id),
+    addSource(id,s){sources.set(id,{...s,setData(v){this.data=v;}});},
+    addLayer(layer,before){layers.set(layer.id,layer);insert(layer.id,before);},
+    moveLayer(id,before){moves++;order.splice(order.indexOf(id),1);insert(id,before);},
+    setLayoutProperty(id,key,value){layers.get(id)[key]=value;},
+  };
+  const display=createRoutingEvidenceDisplay(map,{makeWorker:()=>worker={terminate(){},postMessage(){}},urls:{createObjectURL:()=>'blob:test'}});
+  const data={type:'FeatureCollection',features:[]};
+  display.update({settings:{useWater:true,useTrails:true,includeRoads:true,useIntermittentWater:true,useCopernicusWater:true},
+    water:data,vegetation:data,glaciers:data,trails:data,streams:data,intermittentWater:data,copernicus:{}});
+  worker.onmessage({data:{coordinates:[[0,1],[1,1],[1,0],[0,0]],images:{satelliteWater:{}}}});
+  for(const area of ['water-fill','water-shore','routing-evidence-vegetation','routing-evidence-glaciers',
+    'routing-evidence-intermittentWater','routing-evidence-satelliteWater']){
+    assert.ok(order.indexOf(area)>order.indexOf('study-base-relief'));
+    for(const path of ['study-base-road-casing','study-base-junction','routing-evidence-trails','routing-evidence-roads'])
+      assert.ok(order.indexOf(area)<order.indexOf(path),area+' should be below '+path);
+  }
+  assert.ok(order.indexOf('routing-evidence-roads')<order.indexOf('strava-heatmap'));
+  assert.ok(order.indexOf('strava-heatmap')<order.indexOf('attempts'));
+  assert.ok(order.indexOf('attempts')<order.indexOf('waypoints'));
+  const before=moves;display.sync();assert.equal(moves,before);
+});
