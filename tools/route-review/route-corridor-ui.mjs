@@ -1,4 +1,4 @@
-import {CORRIDOR_WIDTH,corridorBounds,mayReuseCanadaTerrain} from './route-corridor.mjs';
+import {CORRIDOR_WIDTH,corridorBounds,corridorPreview,mayReuseCanadaTerrain} from './route-corridor.mjs';
 import {reviewPath} from './urls.mjs';
 import {DEM_SPACING_HELP} from './study-elevation.mjs';
 
@@ -32,12 +32,13 @@ export async function readCorridorResponse(response,onProgress) {
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 
-export function createRouteCorridorControls({context,preferences,setGeometry,keep,previewTerrain,setDownloadGeometry=()=>{}}){
+export function createRouteCorridorControls({context,preferences,setGeometry,keep,previewTerrain,setDownloadGeometry=()=>{},setCoverageProvider=()=>{}}){
   const el=id=>document.getElementById('route-'+id),controls=el('corridor-controls'),
     validate=el('validate'),refine=el('refine'),save=el('refine-keep'),cancel=el('corridor-cancel'),status=el('corridor-status'),width=el('corridor-width'),source=el('corridor-source'),sourceControl=el('corridor-source-control');
-  const confirm=el('corridor-confirm');
+  const confirm=el('corridor-confirm'),open=el('corridor-open'),setup=el('corridor-setup');
   source.title=DEM_SPACING_HELP;
-  let active=null,planned=null,planning=null,supported=null,optionsRequest;
+  let active=null,planned=null,planning=null,menu=null,confirmTimer,confirmReady=false;
+  const corridorWidth=()=>Number(width.value)||CORRIDOR_WIDTH;
   const option=value=>source.querySelector('option[value="'+value+'"]');
   const same=(a,b)=>a&&b&&a.caseId===b.caseId&&a.generation===b.generation&&a.sectionId===b.sectionId&&(a.points===b.points||
       a.points.length===b.points.length&&a.points.every((p,i)=>p[0]===b.points[i][0]&&p[1]===b.points[i][1]))&&
@@ -46,36 +47,30 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
   function draw(){
     const features=(active?.checked?.runs||[]).filter(r=>['flagged','missing'].includes(r.kind))
       .map(r=>({type:'Feature',geometry:{type:'LineString',coordinates:r.points},properties:{kind:r.kind}}));
-    if(planned?.coverage)for(const geometry of planned.coverage){
-      if(['Polygon','MultiPolygon'].includes(geometry?.type))features.push({type:'Feature',geometry,properties:{kind:'coverage'}});
-    }
     if(planned?.corridor)features.push({type:'Feature',geometry:planned.corridor,properties:{kind:'offset'}});
+    else if(menu){const preview=corridorPreview(menu.points,corridorWidth());if(preview)features.push(preview);}
     if(active?.refined?.points)features.push({type:'Feature',geometry:{type:'LineString',coordinates:active.refined.points},properties:{kind:'refined'}});
     setGeometry(features);
   }
-  function clear(){
+  function clear({keepOpen=false}={}){
+    if(!keepOpen)menu=null;
+    clearTimeout(confirmTimer);confirmReady=false;confirm.disabled=true;
     planning?.abort();planning=null;planned=null;confirm.hidden=true;
     active?.controller.abort();active?.tileWait?.reject(new Error('Terrain check cancelled.'));active?.worker?.terminate();active=null;status.textContent='';draw();
-    setDownloadGeometry(downloadChunks());
-    validate.disabled=width.disabled=source.disabled=false;refine.hidden=true;refine.disabled=false;save.hidden=cancel.hidden=true;controls.hidden=true;
+    setDownloadGeometry(downloadChunks());setCoverageProvider(null);
+    validate.disabled=width.disabled=source.disabled=false;validate.textContent='Preview tiles';validate.hidden=!menu;
+    refine.hidden=true;refine.disabled=false;save.hidden=true;cancel.hidden=!menu;
+    open.hidden=!!menu;open.setAttribute('aria-expanded',String(!!menu));setup.hidden=!menu;controls.hidden=true;
   }
   function refresh(){
     const ctx=context();
-    if((active||planned||planning)&&!same((active||planned||planning).ctx,ctx)){clear();if(ctx)status.textContent='The route changed. Validate again to check the updated line.';}
-    controls.hidden=!ctx;sourceControl.hidden=!(ctx?.canadian||ctx?.nsw);
+    if(menu&&!same(menu,ctx)){clear();if(ctx)status.textContent='The route changed. Validate again to check the updated line.';}
+    controls.hidden=!ctx;sourceControl.hidden=!ctx?.canadian;
     option('direct').hidden=!ctx?.canadian;
-    const elvis=option('nsw-lidar');
-    elvis.hidden=!ctx?.nsw;elvis.disabled=!supported?.elvis;
-    elvis.textContent=supported?.elvis?'NSW ELVIS LiDAR DEM':'NSW ELVIS LiDAR DEM (no survey installed)';
     if(source.selectedOptions[0]?.hidden||source.selectedOptions[0]?.disabled)source.value='auto';
-    if(ctx?.nsw&&!supported&&!optionsRequest){
-      optionsRequest=fetch(reviewPath('/api/terrain/corridor-options'))
-        .then(response=>response.ok?response.json():null).then(data=>{if(data){supported=data;refresh();}})
-        .catch(()=>{}).finally(()=>{optionsRequest=null;});
-    }
   }
   function busy(value){
-    validate.disabled=refine.disabled=width.disabled=source.disabled=value;cancel.hidden=!value&&!planned;
+    validate.disabled=refine.disabled=width.disabled=source.disabled=value;cancel.hidden=!menu;
   }
   function checkedText(check){
     const {metres:m,spacing,sources}=check;
@@ -86,15 +81,20 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
       m.flagged>0?n(m.flagged)+' m flagged for slope':'No slope flags in checked sections',
       m.missing>0?n(m.missing)+' m not checked':null,m.override>0?n(m.override)+' m straight-line override not checked':null].filter(Boolean).join(' · ')+'.';
   }
-  const body=(ctx,w,choice)=>JSON.stringify({caseId:ctx.caseId,points:ctx.points.map(p=>p.slice(0,2)),
-    widthMetres:w,source:choice==='nsw-lidar'?'nsw-lidar':'auto'});
+  const body=(ctx,w)=>JSON.stringify({caseId:ctx.caseId,points:ctx.points.map(p=>p.slice(0,2)),
+    widthMetres:w});
+  open.onclick=()=>{
+    const ctx=context();if(!ctx||menu)return;
+    menu=ctx;width.value=String(CORRIDOR_WIDTH);clear({keepOpen:true});refresh();width.focus?.();
+  };
   validate.onclick=async()=>{
-    const ctx=context();if(!ctx)return;clear();refresh();
-    const controller=new AbortController(),w=Number(width.value)||CORRIDOR_WIDTH,choice=source.value;
+    const ctx=context();if(!menu||!same(menu,ctx)||planning||active||planned&&!confirm.hidden)return;
+    planned=null;setDownloadGeometry(downloadChunks());setCoverageProvider(null);draw();
+    const controller=new AbortController(),w=corridorWidth(),choice=source.value;
     const job={ctx,abort:()=>controller.abort()};planning=job;busy(true);
-    status.textContent='Checking available surveys and planning terrain blocks…';
+    validate.textContent='Planning…';status.textContent='Checking available surveys and planning terrain tiles…';
     try{
-      const options={method:'POST',headers:{'Content-Type':'application/json'},body:body(ctx,w,choice),signal:controller.signal};
+      const options={method:'POST',headers:{'Content-Type':'application/json'},body:body(ctx,w),signal:controller.signal};
       const response=await fetch(reviewPath('/api/terrain/corridor-plan'),options);
       const plan=await readCorridorResponse(response,()=>{});
       if(planning!==job)return;
@@ -109,22 +109,28 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
         }
       }
       if(planning!==job)return;
-      planned={...plan,ctx,width:w,choice,reuse};
-      if(reuse){planned.label='Mapterhorn · existing '+ctx.spacing+' m grid';planned.coverageNote='No elevation download needed; shaded area shows the published HRDEM footprint.';}
+      planned={...plan,ctx,width:w,reuse};
+      if(reuse){planned.label='Mapterhorn · existing '+ctx.spacing+' m grid';planned.coverageNote='No elevation download needed.';}
+      setCoverageProvider(reuse?'mapterhorn':({qld:'qld',canada:'canada-hrdem'})[plan.provider]||null);
       setDownloadGeometry(downloadChunks(reuse?[]:plan.chunks));draw();
       const available=reuse||(!plan.unavailable&&plan.chunks.some(chunk=>chunk.state!=='unavailable')&&plan.coverage?.length!==0);
-      confirm.textContent=reuse?'Validate existing grid':'Download & validate';confirm.hidden=!available;
-      const label=planned.label+(plan.spacingMetres?' · '+plan.spacingMetres+' m grid':'');
-      const blocks=reuse?'':plan.chunks.filter(c=>c.state!=='unavailable').length+' / '+plan.chunks.length+' blocks planned. ';
+      confirm.textContent=reuse?'Validate':'Download & validate';confirm.hidden=!available;validate.hidden=!!available;
+      if(available){
+        confirmTimer=setTimeout(()=>{if(planned?.ctx===ctx&&confirm.hidden===false){confirmReady=true;confirm.disabled=false;}},1000);
+      }
+      const label=planned.label+(!reuse&&plan.spacingMetres?' · '+plan.spacingMetres+' m grid':'');
+      const count=plan.chunks.filter(c=>c.state!=='unavailable').length;
+      const blocks=reuse?'':count+' terrain '+(count===1?'tile':'tiles')+' planned. ';
       const gaps=plan.chunks.some(c=>c.state==='unavailable'||c.state==='partial');
       status.textContent=label+' · ±'+w+' m. '+blocks+(planned.coverageNote||'')+
-        (planned.coverage?.length?' Green: survey footprint. ':' ')+(reuse?'':'Squares: planned grid. ')+(gaps?'Amber: partial. Red: unavailable. ':'')+'Blue outline: corridor offsets.';
+        ' '+(reuse?'':'Tile outlines: download plan. ')+(gaps?'Amber: partial. Red: unavailable. ':'')+'Blue outline: corridor offsets.';
     }catch(error){if(planning===job)status.textContent=error.message;}
-    finally{if(planning===job){planning=null;busy(false);}}
+    finally{if(planning===job){planning=null;busy(false);validate.textContent='Preview tiles';}}
   };
   confirm.onclick=async()=>{
-    if(!planned||!same(planned.ctx,context()))return;
-    const {ctx,width:w,choice,reuse}=planned;
+    if(!confirmReady||confirm.hidden||!planned||!same(planned.ctx,context()))return;
+    active?.controller.abort();active?.worker?.terminate();
+    const {ctx,width:w,reuse}=planned;
     confirm.hidden=true;
     const job={ctx,controller:new AbortController(),width:w,chunks:new Map()};
     active=job;busy(true);status.textContent='Loading '+planned.label+'…';
@@ -133,7 +139,7 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
       job.worker.onerror=()=>{if(current(job)){
         const error=new Error('The terrain check worker stopped.');
         job.tileWait?.reject(error);
-        status.textContent=error.message;busy(false);setDownloadGeometry(downloadChunks());
+        status.textContent=error.message;busy(false);setDownloadGeometry(downloadChunks());confirm.hidden=false;
       }};
       job.worker.onmessage=({data:reply})=>{
         if(!current(job))return;
@@ -145,7 +151,7 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
           job.checked=reply.checked;refine.hidden=!(job.checked.metres.flagged>0);
           status.textContent=checkedText(job.checked);
         }else if(reply.type==='refined'){
-          job.refined=reply;save.hidden=!reply.points;
+          job.refined=reply;save.hidden=!reply.points;refine.hidden=!!reply.points;
           status.textContent=checkedText(job.checked)+' '+(reply.points?'Refined '+reply.count+' section'+(reply.count===1?'':'s')+'. Original unchanged.'+
             (reply.skipped?' '+reply.skipped+' couldn’t be improved within the checked corridor.':''):
             'No better line found within the checked corridor. Original unchanged.');
@@ -154,9 +160,10 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
       };
       let data=reuse?{tiles:[reuse]}:null;
       if(!data){
+        setCoverageProvider(''); // Off during download; Cancel restores the previous map selection.
         status.textContent='Downloading high-resolution elevation along this route…';
         const response=await fetch(reviewPath('/api/terrain/corridor'),{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/x-ndjson'},
-          body:body(ctx,job.width,choice),signal:job.controller.signal});
+          body:body(ctx,job.width),signal:job.controller.signal});
         data=await readCorridorResponse(response,async event=>{
           if(!current(job))return;
           if(event.type==='tile'){
@@ -207,7 +214,7 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
     try{keep(active.ctx,active.refined.points);clear();refresh();}
     catch(error){status.textContent=error.message;}
   };
-  width.onchange=source.onchange=()=>{const replan=!!planned;clear();refresh();if(replan)void validate.onclick();};
+  width.onchange=source.onchange=()=>{if(menu){clear({keepOpen:true});refresh();}};
   cancel.onclick=()=>{clear();refresh();status.textContent='Terrain check cancelled.';};
   return {refresh,clear};
 }

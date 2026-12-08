@@ -95,12 +95,14 @@ test('changing the coverage view cancels a retry that is waiting on Retry-After'
   assert.equal(calls,1);
 });
 
-test('explicit NSW 5 m and locally provisioned LiDAR are selectable without changing Automatic',async()=>{
+test('NSW 5 m stays selectable while ELVIS is hidden even when provisioned',async()=>{
   const {studyElevationPlan:plan}=await helper;
   const border=[152,-28.4,152.1,-28.3],configured=[...all,'nsw-lidar'];
   assert.equal(plan(border,'nsw-5m',all).id,'nsw');
   assert.equal(plan(border,'nsw-lidar',all).id,undefined);
-  assert.equal(plan(border,'nsw-lidar',configured).id,'nsw-lidar');
+  assert.equal(plan(border,'nsw-lidar',configured).id,undefined);
+  assert.ok(!plan(border,'auto',configured).choices.some(choice=>choice.id==='nsw-lidar'));
+  assert.ok(!plan(border,'auto',configured).available.some(dataset=>dataset.id==='nsw-lidar'));
   assert.equal(plan(border,'auto',configured).id,'qld');
   assert.equal(plan([150,-34,150.1,-33.9],'auto',configured).id,'nsw');
   assert.equal(plan([7,45,8,46],'nsw-lidar',configured).id,undefined);

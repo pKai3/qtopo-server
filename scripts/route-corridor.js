@@ -55,8 +55,7 @@ function validateCorridorRequest(body, studyBounds, elvisAvailable=hasProvisione
   const inRegion=id=>points.every(point=>inside(REGION_BOUNDS[id],point));
   if(source==='nsw-lidar'&&((!elvisAvailable&&!preview)||!inRegion('nsw')))
     throw serviceError('NSW ELVIS LiDAR requires an installed survey in the route region.',422);
-  const provider=source==='nsw-lidar'?'nsw-lidar':['qld','canada'].find(inRegion)||
-    ((elvisAvailable||preview)&&inRegion('nsw')?'nsw-lidar':null);
+  const provider=source==='nsw-lidar'?'nsw-lidar':['qld','canada'].find(inRegion);
   if(!provider) throw serviceError('No high-resolution refinement dataset is configured for this route.',422);
   return {provider, points, widthMetres};
 }

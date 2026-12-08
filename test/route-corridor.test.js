@@ -16,9 +16,10 @@ test('fine corridor chooses the provider without trusting an input provider URL'
 test('ELVIS is an independent NSW refinement source without automatic substitution',()=>{
   const bounds=[150,-34,151,-33],request={caseId:'nsw-study',points:[[150.25,-33.7],[150.26,-33.7]]};
   assert.equal(validateCorridorRequest({...request,source:'nsw-lidar'},bounds,true).provider,'nsw-lidar');
-  assert.equal(validateCorridorRequest(request,bounds,true).provider,'nsw-lidar');
+  assert.throws(()=>validateCorridorRequest(request,bounds,true),{statusCode:422});
   assert.throws(()=>validateCorridorRequest({...request,source:'nsw-lidar'},bounds,false),{statusCode:422});
-  assert.equal(validateCorridorRequest(request,bounds,false,true).provider,'nsw-lidar');
+  assert.throws(()=>validateCorridorRequest(request,bounds,false,true),{statusCode:422});
+  assert.equal(validateCorridorRequest({...request,source:'nsw-lidar'},bounds,false,true).provider,'nsw-lidar');
   assert.throws(()=>validateCorridorRequest({...qld,source:'nsw-lidar'},studyBounds,true),{statusCode:422});
   assert.throws(()=>validateCorridorRequest({...request,source:'file:///dem.tif'},bounds,true),{statusCode:400});
 });

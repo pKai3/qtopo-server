@@ -9,8 +9,6 @@ const datasets=[
     url:'https://spatial-img.information.qld.gov.au/arcgis/rest/services/Elevation/DEM_TimeSeries_AllUsers/ImageServer',resolution:'1 m public surveys; availability checked during preparation',note:'Survey and coverage selected during preparation.'},
   {id:'nsw',name:'NSW 5 m DEM',bounds:[140.9,-37.6,154,-28.15],
     url:'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_5M_Elevation/ImageServer',resolution:'nominal 5 m',note:'Coverage checked during preparation.'},
-  {id:'nsw-lidar',name:'NSW ELVIS LiDAR DEM',bounds:[140.9,-37.6,154,-28.15],
-    url:'https://elevation.fsdf.org.au/',resolution:'native 1 m or 2 m',note:'Only the installed ELVIS survey. Coverage is checked during preparation.'},
   {id:'mapterhorn',name:'Mapterhorn',url:'https://mapterhorn.com/data-access/',
     resolution:'varies by location; 30 m global baseline, finer local data',
     links:[{name:'Coverage',url:'https://mapterhorn.com/coverage/'},{name:'Source attribution',url:'https://mapterhorn.com/attribution/'}],
@@ -99,12 +97,12 @@ export function regionalRoutingCoverage(footprints,points,{recording=false,singl
 export function studyElevationPlan(bounds,choice,supportedFetchProviders=[]) {
   const hasBounds=valid(bounds),available=hasBounds?datasets.filter(dataset=>supportedFetchProviders.includes(dataset.id)
     &&(!dataset.bounds||contains(dataset.bounds,bounds))):[];
-  const choices=available.length?[...(available.some(dataset=>dataset.id==='mapterhorn')?[{id:'mapterhorn',name:'Mapterhorn · global'}]:[]),...(available.some(dataset=>dataset.id==='nsw')?[{id:'nsw-5m',name:'NSW 5 m DEM'}]:[]),...(available.some(dataset=>dataset.id==='nsw-lidar')?[{id:'nsw-lidar',name:'NSW ELVIS LiDAR DEM'}]:[]),...(available.some(dataset=>dataset.id!=='nsw-lidar')?[{id:'auto',name:'Automatic · regional first'}]:[])]:[];
+  const choices=available.length?[...(available.some(dataset=>dataset.id==='mapterhorn')?[{id:'mapterhorn',name:'Mapterhorn · global'}]:[]),...(available.some(dataset=>dataset.id==='nsw')?[{id:'nsw-5m',name:'NSW 5 m DEM'}]:[]),{id:'auto',name:'Automatic · regional first'}]:[];
   const result={hasBounds,available,choices};
   if(!hasBounds)return {...result,message:'Set route bounds first by placing A and B or importing a GPX recording.'};
   if(!available.length)return {...result,message:'No downloadable elevation dataset is configured for this area.'};
   if(!choices.some(item=>item.id===choice))return {...result,message:'Choose an elevation dataset.'};
-  const dataset=choice==='auto'?available.find(dataset=>dataset.id!=='nsw-lidar'):available.find(dataset=>dataset.id===(choice==='nsw-5m'?'nsw':choice));
+  const dataset=choice==='auto'?available[0]:available.find(dataset=>dataset.id===(choice==='nsw-5m'?'nsw':choice));
   if(!dataset)return {...result,message:'Choose a configured elevation dataset.'};
   const overlap=choice==='auto'&&dataset.id==='qld'&&available.some(item=>item.id==='nsw');
   return {...result,id:dataset.id,message:`Planned: ${dataset.name}. ${overlap?'Survey coverage checked during preparation; NSW 5 m DEM may be used here.':dataset.note}`};

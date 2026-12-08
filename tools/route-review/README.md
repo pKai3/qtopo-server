@@ -28,9 +28,7 @@ Contours use `gdal_contour`. Tippecanoe simplifies only below maximum zoom; cont
 
 Pick **NSW 5 m DEM** in the terrain-source menu to use the NSW elevation service directly. Automatic and Mapterhorn retain their previous behavior. Grid spacing is horizontal (XY), not the vertical contour interval or accuracy.
 
-For higher resolution, download the actual NSW Spatial Services bare-earth DEM for your area from [ELVIS](https://elevation.fsdf.org.au/). Stitch compatible tiles without resampling to a north-up Float32 GeoTIFF in its original GDA94/GDA2020 MGA projection, keeping NoData and the native 1 m or 2 m grid. Mount that file read-only in QTopo and set `NSW_ROUTING_LIDAR_TIF=/data/elevation/nsw-survey.tif` and `NSW_ROUTING_LIDAR_EXTRACTED=YYYY-MM-DD` (the data extraction date used for attribution). Restart after changing the environment.
-
-**NSW LiDAR · installed survey** then uses only that file. It checks the terrain box and required points and does not substitute coarser data. Use **NSW 5 m DEM** outside the installed survey.
+See [DEM sources](../../docs/dem-sources.md) for provider coverage and manual sources. In the study editor, **Show coverage on map** is off by default and can be enabled before placing any route points. It follows the viewport and stays independent of the baseline selected for the study.
 
 ## Endpoint cases
 
@@ -591,14 +589,17 @@ previews are temporary; a change to the preview line invalidates them.
 
 Open **Validate & Refine** on a completed route, select the corridor half-width and
 terrain source, and inspect the map before selecting **Download & validate**.
-The dashed blue outline shows the ground-distance offsets; squares are the
-planned terrain blocks. The green footprint shows published survey extent or
-the bounds of the installed ELVIS raster, not a guarantee of usable cells.
+**Validate & Refine** first opens the corridor setup at ±150 m and draws a
+dashed blue width preview. **Preview tiles** then checks the catalogue and shows the
+download plan. After a one-second guard, the same action area offers **Download
+& validate**, or **Validate** when the existing grid can be reused. **Refine**
+is offered after validation flags slope; **Cancel** stays available throughout.
+
+The dashed blue line shows the ground-distance offsets. Outlined squares
+show planned terrain tiles. The regular coverage map switches to the intended
+DEM during preview, and turns off when the download starts. Closing the panel
+restores the previous coverage choice.
+Published survey footprints are not a guarantee of usable elevation cells.
 Validation identifies missing readings and reports the dataset and native grid
 spacing actually used. Changing the width or source invalidates the previous
 check. Refine works only on the checked grid and leaves the original route intact.
-
-**NSW ELVIS LiDAR DEM** is independently selectable for the baseline and for
-refinement. For example, prepare the baseline with NSW 5 m and use the installed
-native 1 m or 2 m ELVIS GeoTIFF for the corridor. The option does not order ELVIS
-data online or substitute another DEM when the selected survey has gaps.
