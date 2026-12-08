@@ -16,7 +16,7 @@ export function withStudyContourExclusion(url,bounds) {
   return `${url}${url.includes('?')?'&':'?'}excludeContours=${bounds.join(',')}`;
 }
 export function downloadChunkLayers(source='study-downloads',prefix='study-download') {
-  const color=['match',['get','state'],'ready','#318958','downloading','#168eaf','unavailable','#b78b32','error','#ba573b','#87928b'];
+  const color=['match',['get','state'],'ready','#318958','downloading','#168eaf','covered','#318958','partial','#b78b32','unavailable','#a15437','error','#ba573b','#87928b'];
   return [{id:prefix+'-fill',type:'fill',source,paint:{'fill-color':color,'fill-opacity':.14}},
     {id:prefix+'-outline',type:'line',source,paint:{'line-color':color,'line-width':1,'line-opacity':.7}}];
 }

@@ -189,6 +189,92 @@ def canadian_sample(bounds, tile, directory, ledger):
     return (target, spacing, 'canada-hrdem', 'NRCan HRDEM'), None
 
 
+def aligned_elvis(tile, directory, tools):
+    from osgeo import gdal
+    dem, _, _, spacing = tools.open_nsw_lidar()
+    lat = sum(dem_arcgis._geographic(tile)[1::2]) / 2
+    pixels = math.ceil((tile[2]-tile[0])*math.cos(math.radians(lat))/spacing)
+    if not 2 <= pixels or pixels*pixels > TILE_PIXELS:
+        raise CorridorLimit('ELVIS review grid exceeds its per-tile limit')
+    target = directory / 'aligned-3857.tif'
+    raster = gdal.Warp(str(target), dem, dstSRS='EPSG:3857', outputBounds=tile,
+                       width=pixels, height=pixels, resampleAlg='near', dstNodata=NODATA,
+                       outputType=gdal.GDT_Float32, format='GTiff')
+    if not raster:
+        return None, 'unavailable'
+    raster = None
+    return (target, spacing, 'nsw-lidar', 'NSW ELVIS LiDAR DEM'), None
+
+
+def rectangle(bounds):
+    from osgeo import ogr
+    w,s,e,n=bounds
+    ring=ogr.Geometry(ogr.wkbLinearRing)
+    for x,y in ((w,s),(e,s),(e,n),(w,n),(w,s)):ring.AddPoint_2D(x,y)
+    result=ogr.Geometry(ogr.wkbPolygon)
+    result.AddGeometry(ring)
+    return result
+
+
+def spatial_ref(epsg):
+    from osgeo import osr
+    ref=osr.SpatialReference()
+    ref.ImportFromEPSG(epsg)
+    ref.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    return ref
+
+
+def elvis_footprint(to_crs):
+    from osgeo import osr
+    dem, _, _, spacing=prepare_tools().open_nsw_lidar()
+    gt=dem.GetGeoTransform()
+    native=[gt[0],gt[3]+dem.RasterYSize*gt[5],gt[0]+dem.RasterXSize*gt[1],gt[3]]
+    ref=dem.GetSpatialRef()
+    ref.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    footprint=rectangle(native)
+    footprint.Segmentize(max(native[2]-native[0],native[3]-native[1])/32)
+    footprint.Transform(osr.CoordinateTransformation(ref,to_crs))
+    return footprint,spacing
+
+
+def preview(request):
+    from osgeo import ogr, osr
+    points=request['points']
+    blocks=corridor_blocks(points,request['widthMetres'])
+    mercator=spatial_ref(3857)
+    to_geo=osr.CoordinateTransformation(mercator,spatial_ref(4326))
+    line=ogr.Geometry(ogr.wkbLineString)
+    # The offset is in ground metres: buffer in a local metric projection.
+    # The download grid itself remains the exact set of provider blocks.
+    local=osr.SpatialReference()
+    mid=points[len(points)//2]
+    local.ImportFromProj4(f'+proj=aeqd +lat_0={mid[1]} +lon_0={mid[0]} +datum=WGS84 +units=m')
+    local.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    to_local=osr.CoordinateTransformation(spatial_ref(4326),local)
+    for point in points:
+        x,y,_=to_local.TransformPoint(*point)
+        line.AddPoint_2D(x,y)
+    corridor=line.Simplify(0.25).Buffer(request['widthMetres'],8)
+    corridor.Transform(osr.CoordinateTransformation(local,spatial_ref(4326)))
+    boxes=[projected_box(block) for block in blocks]
+    chunks=[{'id':i,'bounds':dem_arcgis._geographic(box),'state':'queued'} for i,box in enumerate(boxes)]
+    region=dem_arcgis._geographic(overall_box(boxes))
+    result={'provider':request['provider'],'chunks':chunks,'bounds':region,'corridor':json.loads(corridor.ExportToJson())}
+    if request['provider']=='nsw-lidar':
+        try:
+            footprint,spacing=elvis_footprint(mercator)
+        except (ValueError, RuntimeError) as error:
+            return {**result,'unavailable':True,'coverageNote':str(error)}
+        for chunk,box in zip(chunks,boxes):
+            tile=rectangle(box)
+            chunk['state']='covered' if footprint.Contains(tile) else 'partial' if footprint.Intersects(tile) else 'unavailable'
+        coverage=footprint.Intersection(rectangle(overall_box(boxes)))
+        coverage.Transform(to_geo)
+        result.update(coverage=[] if coverage.IsEmpty() or coverage.GetArea()<=0 else [json.loads(coverage.ExportToJson())],
+                      spacingMetres=spacing, coverageNote='Installed survey footprint; gaps in elevation cells are checked during validation.')
+    return result
+
+
 def encode_tile(bounds, details, tools):
     file, spacing, source_id, title = details
     values, info = tools.read_numeric_raster(file)
@@ -210,7 +296,7 @@ def encode_tile(bounds, details, tools):
 def run(request, progress=lambda update: None, on_tile=None):
     blocks = corridor_blocks(request['points'], request['widthMetres'])
     provider = request['provider']
-    if provider not in ('qld', 'canada'):
+    if provider not in ('qld', 'canada', 'nsw-lidar'):
         raise ValueError('Unexpected terrain provider')
     coverage = [dem_arcgis._geographic(projected_box(block)) for block in blocks]
     for start in range(0, len(coverage), 128):
@@ -223,6 +309,15 @@ def run(request, progress=lambda update: None, on_tile=None):
     tools = prepare_tools()
     pool = pool_for_environment()
     surveys = []
+    skip=set()
+    if provider=='nsw-lidar':
+        try:
+            footprint,_=elvis_footprint(spatial_ref(3857))
+            skip={i for i, block in enumerate(blocks) if not footprint.Intersects(rectangle(projected_box(block)))}
+        except (ValueError,RuntimeError):
+            result['missing']=[{'bounds':bbox,'reason':'unavailable'} for bbox in coverage]
+            for i in range(len(coverage)):update(i,'error')
+            return result
     with tempfile.TemporaryDirectory(prefix='qtopo-route-corridor-') as temp:
         ledger = tools.DownloadLedger(Path(temp)/'download-budget.json','route-corridor')
         original_budget = dem_arcgis._HTTPBudget
@@ -240,17 +335,20 @@ def run(request, progress=lambda update: None, on_tile=None):
                     result['missing'] = [{'bounds': bbox, 'reason': 'unavailable'} for bbox in coverage]
                     for i in range(len(coverage)):update(i,'error')
                     return result
-            return fetch_blocks(request, provider, coverage, blocks, surveys, tools, pool, temp, ledger, update, result,on_tile)
+            return fetch_blocks(request, provider, coverage, blocks, surveys, tools, pool, temp, ledger, update, result,on_tile,skip)
         finally:
             dem_arcgis._HTTPBudget = original_budget
 
 
-def fetch_blocks(request, provider, coverage, blocks, surveys, tools, pool, temp, ledger, update, result,on_tile):
+def fetch_blocks(request, provider, coverage, blocks, surveys, tools, pool, temp, ledger, update, result,on_tile,skip):
     exhausted = threading.Event()
     def fetch_block(item):
         if exhausted.is_set():return None,None
         i, block = item
         bbox = coverage[i]
+        if i in skip:
+            update(i,'unavailable')
+            return None,{'bounds':bbox,'reason':'no-coverage'}
         tile = projected_box(block, PADDING)
         padded_bounds = dem_arcgis._geographic(tile)
         directory = Path(temp) / str(i)
@@ -258,7 +356,8 @@ def fetch_blocks(request, provider, coverage, blocks, surveys, tools, pool, temp
         update(i, 'downloading')
         try:
             details, reason = (qld_sample(padded_bounds, directory, surveys, tools, pool, ledger) if provider == 'qld'
-                               else canadian_sample(padded_bounds, tile, directory, ledger))
+                               else canadian_sample(padded_bounds, tile, directory, ledger) if provider == 'canada'
+                               else aligned_elvis(tile, directory, tools))
             encoded = encode_tile(bbox, details, tools) if details else None
             update(i, 'ready' if encoded else 'error' if reason == 'unavailable' else 'unavailable')
             return encoded, {'bounds': bbox, 'reason': reason or 'no-coverage'} if not encoded else None
@@ -298,6 +397,9 @@ if __name__ == '__main__':
         streaming=request.pop('streamTiles',False)
         def emit(event):
             print(json.dumps(event, allow_nan=False, separators=(',', ':')), flush=True)
+        if request.pop('preview',False):
+            emit(preview(request))
+            sys.exit(0)
         result=run(request, report, (lambda tile:emit({'type':'tile','tile':tile})) if streaming else None)
         emit({'type':'result','result':result} if streaming else result)
     except CorridorLimit as error:

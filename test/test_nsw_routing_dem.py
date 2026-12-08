@@ -47,6 +47,39 @@ class NswRoutingDem(unittest.TestCase):
             self.assertEqual(result['source']['nativeSpacingMetres'],2)
             self.assertGreater(result['validFraction'],0.99)
 
+    def test_elvis_corridor_plan_matches_fetch_and_keeps_nodata(self):
+        import base64
+        import gzip
+        spec=importlib.util.spec_from_file_location('nsw_corridor',Path(__file__).parents[1]/'scripts/prepare-route-corridor.py')
+        corridor=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(corridor)
+        with tempfile.TemporaryDirectory() as tmp:
+            source=self.fixture(Path(tmp))
+            dem=gdal.Open(str(source),gdal.GA_Update)
+            band=dem.GetRasterBand(1)
+            band.SetNoDataValue(-9999)
+            band.WriteArray(np.full((60,60),-9999,dtype=np.float32),270,270)
+            band=None
+            dem=None
+            req={'provider':'nsw-lidar','widthMetres':100,'points':[[150.25,-33.7],[150.27,-33.7]]}
+            env={'NSW_ROUTING_LIDAR_TIF':str(source),'NSW_ROUTING_LIDAR_EXTRACTED':'2026-12-08'}
+            with patch.dict('os.environ',env), patch.object(corridor,'pool_for_environment',return_value=None):
+                plan=corridor.preview(req)
+                self.assertEqual(plan['spacingMetres'],2)
+                self.assertIn(plan['corridor']['type'],('Polygon','MultiPolygon'))
+                self.assertTrue(plan['coverage'])
+                self.assertIn('unavailable',{chunk['state'] for chunk in plan['chunks']})
+                events=[]
+                result=corridor.run(req,events.append)
+            self.assertEqual([chunk['bounds'] for chunk in plan['chunks']],
+                             [chunk['bounds'] for event in events if event['type']=='plan' for chunk in event['chunks']])
+            self.assertTrue(result['tiles'])
+            self.assertTrue(result['missing'])
+            self.assertTrue(all(tile['source']['id']=='nsw-lidar' and tile['source']['spacingMetres']==2 for tile in result['tiles']))
+            decoded=[np.frombuffer(gzip.decompress(base64.b64decode(tile['data'])),dtype='<f4') for tile in result['tiles']]
+            self.assertTrue(any(np.any(v==-9999) for v in decoded))
+            self.assertTrue(any(np.any(v>400) for v in decoded))
+
     def test_explicit_selection_and_wrong_native_spacing(self):
         self.assertEqual(study.selected_dem_source({'demSource':'nsw-5m','bounds':[152,-28.4,152.1,-28.3]},None),'nsw-5m')
         with self.assertRaisesRegex(ValueError,'outside'):

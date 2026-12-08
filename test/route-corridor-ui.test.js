@@ -91,3 +91,47 @@ test('validation worker accumulates and uses independently streamed terrain tile
     assert.equal(replies[1].checked.metres.missing,0);
   }finally{delete global.self;}
 });
+
+test('an ELVIS corridor shows dataset, offsets and blocks before requesting elevation',async()=>{
+  const {createRouteCorridorControls}=await import('../tools/route-review/route-corridor-ui.mjs');
+  const nodes=new Map(),featureFrames=[],tileFrames=[],calls=[];
+  const node=id=>{
+    if(!nodes.has(id))nodes.set(id,{value:'',hidden:false,disabled:false,textContent:''});
+    return nodes.get(id);
+  };
+  const source=node('route-corridor-source'),options={'auto':{},'direct':{},'nsw-lidar':{}};
+  source.value='auto';
+  source.querySelector=selector=>options[selector.split('"')[1]];
+  Object.defineProperty(source,'selectedOptions',{get:()=>[options[source.value]]});
+  const area={type:'Polygon',coordinates:[[[150,-34],[151,-34],[151,-33],[150,-33],[150,-34]]]};
+  const ctx={caseId:'nsw-case',sectionId:'a',points:[[150.25,-33.7],[150.26,-33.7]],nsw:true,settings:{}};
+  const original={document:global.document,fetch:global.fetch,Worker:global.Worker};
+  global.document={getElementById:node};
+  global.fetch=async(url,init)=>{
+    calls.push({url,body:init?.body});
+    if(url.endsWith('corridor-options'))return Response.json({elvis:true});
+    if(url.endsWith('corridor-plan'))return Response.json({label:'NSW ELVIS LiDAR DEM',spacingMetres:2,corridor:area,coverage:[area],
+      chunks:[{id:0,bounds:[150,-34,151,-33],state:'covered'},{id:1,bounds:[151,-34,152,-33],state:'unavailable'}]});
+    return Response.json({tiles:[],missing:[]});
+  };
+  global.Worker=class {postMessage(){} terminate(){}};
+  try{
+    const controls=createRouteCorridorControls({context:()=>ctx,preferences:()=>({}),setGeometry:f=>featureFrames.push(f),
+      setDownloadGeometry:f=>tileFrames.push(f),keep:()=>{}});
+    controls.refresh();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(options['nsw-lidar'].disabled,false);
+    source.value='nsw-lidar';
+    await node('route-validate').onclick();
+    assert.deepEqual(calls.map(c=>c.url.split('/').at(-1)),['corridor-options','corridor-plan']);
+    assert.equal(JSON.parse(calls[1].body).source,'nsw-lidar');
+    assert.match(node('route-corridor-status').textContent,/NSW ELVIS LiDAR DEM · 2 m grid/);
+    assert.deepEqual(featureFrames.at(-1).map(f=>f.properties.kind),['coverage','offset']);
+    assert.deepEqual(tileFrames.at(-1).features.map(f=>f.properties.state),['covered','unavailable']);
+    assert.equal(node('route-corridor-confirm').hidden,false);
+    await node('route-corridor-confirm').onclick();
+    assert.equal(calls.at(-1).url.split('/').at(-1),'corridor');
+    assert.equal(calls[1].body,calls[2].body);
+    controls.clear();
+    assert.equal(tileFrames.at(-1).features.length,0);
+  }finally{Object.assign(global,original);}
+});

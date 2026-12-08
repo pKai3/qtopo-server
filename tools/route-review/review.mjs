@@ -1298,7 +1298,9 @@ function caseStyle(c, data) {
         paint: { 'text-color':'#6b6647', 'text-halo-color':'#f7f7ee', 'text-halo-width':1.3 } },
       { id:'boundary', type:'line', source:'boundary', paint:{'line-color':'#70815c','line-width':1.2,'line-dasharray':[4,3]} },
       ...downloadChunkLayers(),
+      {id:'route-corridor-coverage',type:'fill',source:'route-corridor',filter:['==',['get','kind'],'coverage'],paint:{'fill-color':'#198754','fill-opacity':.24}},
       ...downloadChunkLayers('corridor-downloads','corridor-download'),
+      {id:'route-corridor-offset',type:'line',source:'route-corridor',filter:['==',['get','kind'],'offset'],paint:{'line-color':'#147cce','line-width':2.2,'line-dasharray':[2,1]}},
       { id:'recorded-halo', type:'line', source:'recorded', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'white','line-width':4,'line-opacity':0.8} },
       { id:'recorded', type:'line', source:'recorded', layout:{'line-join':'round','line-cap':'round'}, paint:{'line-color':'#77857d','line-width':2} },
       { id:'gaps',type:'line',source:'gaps',paint:{'line-color':'#9a668d','line-width':2,'line-dasharray':[2,3]}},
@@ -1838,11 +1840,15 @@ function renderRouteComparison(s,result,waiting) {
 const routeCorridor=createRouteCorridorControls({
   context(){
     const s=state.ready&&state.applicationMode==='routing'&&!studyEditor.previewing&&section(),r=s&&attempts.result(s.id);
-    if(r?.status!=='ok'||state.c.source?.id!=='mapterhorn'||state.c.publicDemo||state.c.id===foreignStudyCaseId)return null;
+    if(r?.status!=='ok'||state.c.publicDemo||state.c.id===foreignStudyCaseId)return null;
+    const canadian=r.points.every(([x,y])=>x>=-141&&x<=-52&&y>=41&&y<=83),
+      nsw=r.points.every(([x,y])=>x>=140.9&&x<=154&&y>=-37.6&&y<=-28.15),
+      queensland=r.points.every(([x,y])=>x>=138&&x<=155&&y>=-29.5&&y<=-9);
+    if(!canadian&&!nsw&&!queensland)return null;
     const settings=comparisonModel()?.routes.find(x=>x.id===s.id)?.settings||state.review.routing;
     return {caseId:state.c.id,generation:state.generation,sectionId:s.id,name:s.name,points:r.points,
       settings,anchors:s.waypoints.map(w=>w.point),overrides:r.overrides||[],bounds:state.c.bounds,
-      canadian:r.points.every(([x,y])=>x>=-141&&x<=-52&&y>=41&&y<=83),spacing:state.c.source.nativeSpacingMetres};
+      canadian,nsw,mapterhorn:state.c.source?.id==='mapterhorn',spacing:state.c.source?.nativeSpacingMetres};
   },
   previewTerrain(){
     const buffer=state.data.buffer;

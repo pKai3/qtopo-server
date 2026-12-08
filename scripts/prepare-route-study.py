@@ -911,7 +911,7 @@ def selected_dem_source(spec,fetcher_dir):
     return 'mapterhorn'
 
 
-def fetch_nsw_lidar(spec,directory,progress,guard):
+def open_nsw_lidar():
     # Operator-provisioned ELVIS terrain; never open arbitrary URLs or uploads.
     configured=os.getenv('NSW_ROUTING_LIDAR_TIF')
     if not configured or gdal is None:
@@ -938,6 +938,13 @@ def fetch_nsw_lidar(spec,directory,progress,guard):
     spacing=next((v for v in (1,2) if math.isclose(gt[1],v,abs_tol=1e-6) and math.isclose(gt[5],-v,abs_tol=1e-6)),None)
     if not spacing or gt[2]!=0 or gt[4]!=0:
         raise ValueError('NSW LiDAR needs a north-up native 1 m or 2 m grid; do not upsample the 5 m DEM')
+    return dem,path,extracted,spacing
+
+
+def fetch_nsw_lidar(spec,directory,progress,guard):
+    dem,path,extracted,spacing=open_nsw_lidar()
+    gt=dem.GetGeoTransform()
+    crs=dem.GetSpatialRef()
     geographic=osr.SpatialReference()
     geographic.ImportFromEPSG(4326)
     for ref in (geographic,crs):ref.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)

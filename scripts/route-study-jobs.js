@@ -864,4 +864,4 @@ async function readStudyBody(req,{maxBytes=MAX_REQUEST_BYTES}={}) {
   }
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error('Invalid study JSON');}
 }
-module.exports={createStudyJobs,validateRequest,coverageRequest,sourceIdentity,readStudyBody,MAX_REQUEST_BYTES};
+module.exports={createStudyJobs,validateRequest,coverageRequest,sourceIdentity,readStudyBody,hasProvisionedNswLidar,MAX_REQUEST_BYTES};

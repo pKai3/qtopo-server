@@ -317,9 +317,10 @@
                 <option value="50">±50 m</option><option value="100" selected>±100 m</option><option value="150">±150 m</option>
               </select></label>
               <label id="route-corridor-source-control" hidden><select id="route-corridor-source" aria-label="Terrain check source">
-                <option value="auto" selected>Automatic</option><option value="direct">Direct Canadian LiDAR</option>
+                <option value="auto" selected>Automatic</option><option value="direct" hidden>Direct Canadian LiDAR</option><option value="nsw-lidar" hidden>NSW ELVIS LiDAR DEM</option>
               </select></label>
-              <button id="route-validate" type="button" title="Check this route against direct high-resolution elevation. Does not change the line.">Validate</button>
+              <button id="route-validate" type="button" title="Preview the elevation dataset, corridor offsets and download grid.">Validate &amp; Refine</button>
+              <button id="route-corridor-confirm" type="button" hidden>Download &amp; validate</button>
               <button id="route-refine" type="button" hidden title="Find a better line around flagged slopes inside the checked corridor.">Refine</button>
               <button id="route-refine-keep" type="button" hidden>Keep for comparison</button>
               <button id="route-corridor-cancel" type="button" hidden>Cancel</button>

@@ -586,3 +586,19 @@ only accepted replacements; it does not overwrite the original. **Keep for
 comparison** stores the refined geometry as a fixed comparison route. A failed
 local search does not rule out a route beyond the corridor. Checks and refinement
 previews are temporary; a change to the preview line invalidates them.
+
+### Preview and confirm refinement terrain
+
+Open **Validate & Refine** on a completed route, select the corridor half-width and
+terrain source, and inspect the map before selecting **Download & validate**.
+The dashed blue outline shows the ground-distance offsets; squares are the
+planned terrain blocks. The green footprint shows published survey extent or
+the bounds of the installed ELVIS raster, not a guarantee of usable cells.
+Validation identifies missing readings and reports the dataset and native grid
+spacing actually used. Changing the width or source invalidates the previous
+check. Refine works only on the checked grid and leaves the original route intact.
+
+**NSW ELVIS LiDAR DEM** is independently selectable for the baseline and for
+refinement. For example, prepare the baseline with NSW 5 m and use the installed
+native 1 m or 2 m ELVIS GeoTIFF for the corridor. The option does not order ELVIS
+data online or substitute another DEM when the selected survey has gaps.
