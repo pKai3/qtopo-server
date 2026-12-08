@@ -1,5 +1,6 @@
 import {distance} from './core.mjs';
 const R=6378137,rad=Math.PI/180;
+const MAX_TRAIL_GRAPH_NODES=250_000;
 const project=p=>[R*p[0]*rad,R*Math.asinh(Math.tan(p[1]*rad))];
 const unproject=p=>[p[0]/R/rad,Math.atan(Math.sinh(p[1]/R))/rad];
 
@@ -53,13 +54,13 @@ export function createTrailGraph(collection,{toVertex,inside,spacing=4}) {
   // provider geometry, not the looser historical basemap proximity check.
   const verifiedEdges=hasBackroadRoads?new Set():null;
   const backroadEdges=hasBackroadRoads?new Set():null;
-  const edgeKey=(a,b)=>Math.min(a,b)*100000+Math.max(a,b);
+  const edgeKey=(a,b)=>Math.min(a,b)*MAX_TRAIL_GRAPH_NODES+Math.max(a,b);
   const cell=32, key=(x,y)=>`${x},${y}`;
   const add=p=>{
     if(!inside(p))return -1;
     // Repeated tile-buffer vertices join without merging nearby parallel paths.
     const idKey=p.map(n=>n.toFixed(8)).join(','),existing=unique.get(idKey);if(existing!==undefined)return existing;
-    if(nodes.length>=100000)throw new Error('Mapped trail network exceeds 100,000 routing nodes');
+    if(nodes.length>=MAX_TRAIL_GRAPH_NODES)throw new Error('Mapped trail network exceeds 250,000 routing nodes');
     const id=nodes.length,xy=project(p),v={...toVertex(p),projected:xy};nodes.push(v);edges.push(new Set());unique.set(idKey,id);
     const k=key(Math.floor(xy[0]/cell),Math.floor(xy[1]/cell));if(!buckets.has(k))buckets.set(k,[]);buckets.get(k).push(id);return id;
   };
@@ -74,7 +75,7 @@ export function createTrailGraph(collection,{toVertex,inside,spacing=4}) {
       if(line.some(p=>!Array.isArray(p)||p.length<2||!p.slice(0,2).every(Number.isFinite)||Math.abs(p[0])>180||Math.abs(p[1])>=85.05112878))throw new Error('Invalid trail coordinates');
       for(let i=1;i<line.length;i++) {
         const a=line[i-1],b=line[i],length=distance(a,b),parts=Math.max(1,Math.ceil(length/spacing));
-        if(backroad&&(parts+1+backroadHops>24000||parts+nodes.length>=100000)){backroadLimited=true;break outer;}
+        if(backroad&&(parts+1+backroadHops>24000||parts+nodes.length>=MAX_TRAIL_GRAPH_NODES)){backroadLimited=true;break outer;}
         if(backroad)backroadHops+=parts+1;
         if(parts>100000)throw new Error('Oversized mapped trail segment');
         const pa=project(a),pb=project(b);let previous=-1;
