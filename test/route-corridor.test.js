@@ -18,6 +18,7 @@ test('ELVIS is an independent NSW refinement source without automatic substituti
   assert.equal(validateCorridorRequest({...request,source:'nsw-lidar'},bounds,true).provider,'nsw-lidar');
   assert.equal(validateCorridorRequest(request,bounds,true).provider,'nsw-lidar');
   assert.throws(()=>validateCorridorRequest({...request,source:'nsw-lidar'},bounds,false),{statusCode:422});
+  assert.equal(validateCorridorRequest(request,bounds,false,true).provider,'nsw-lidar');
   assert.throws(()=>validateCorridorRequest({...qld,source:'nsw-lidar'},studyBounds,true),{statusCode:422});
   assert.throws(()=>validateCorridorRequest({...request,source:'file:///dem.tif'},bounds,true),{statusCode:400});
 });

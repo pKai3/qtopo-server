@@ -118,7 +118,7 @@ export function createRouteCorridorControls({context,preferences,setGeometry,kee
       const blocks=reuse?'':plan.chunks.filter(c=>c.state!=='unavailable').length+' / '+plan.chunks.length+' blocks planned. ';
       const gaps=plan.chunks.some(c=>c.state==='unavailable'||c.state==='partial');
       status.textContent=label+' · ±'+w+' m. '+blocks+(planned.coverageNote||'')+
-        (planned.coverage?.length?' Green: survey footprint. ':' ')+(reuse?'':'Squares: planned grid. ')+(gaps?'Amber: partial. Red: outside coverage. ':'')+'Blue outline: corridor offsets.';
+        (planned.coverage?.length?' Green: survey footprint. ':' ')+(reuse?'':'Squares: planned grid. ')+(gaps?'Amber: partial. Red: unavailable. ':'')+'Blue outline: corridor offsets.';
     }catch(error){if(planning===job)status.textContent=error.message;}
     finally{if(planning===job){planning=null;busy(false);}}
   };

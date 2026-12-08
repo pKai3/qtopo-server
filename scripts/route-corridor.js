@@ -19,7 +19,7 @@ function serviceError(message, statusCode = 400) {
   return Object.assign(new Error(message), {statusCode});
 }
 
-function validateCorridorRequest(body, studyBounds, elvisAvailable=hasProvisionedNswLidar()) {
+function validateCorridorRequest(body, studyBounds, elvisAvailable=hasProvisionedNswLidar(), preview=false) {
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
       Object.keys(body).some(key => !['caseId', 'points', 'widthMetres', 'source'].includes(key)) ||
       typeof body.caseId !== 'string' || !/^[a-z0-9-]{1,128}$/.test(body.caseId)) {
@@ -53,10 +53,10 @@ function validateCorridorRequest(body, studyBounds, elvisAvailable=hasProvisione
   }
   if (length < 1) throw serviceError('The route needs at least two distinct points.');
   const inRegion=id=>points.every(point=>inside(REGION_BOUNDS[id],point));
-  if(source==='nsw-lidar'&&(!elvisAvailable||!inRegion('nsw')))
+  if(source==='nsw-lidar'&&((!elvisAvailable&&!preview)||!inRegion('nsw')))
     throw serviceError('NSW ELVIS LiDAR requires an installed survey in the route region.',422);
   const provider=source==='nsw-lidar'?'nsw-lidar':['qld','canada'].find(inRegion)||
-    (elvisAvailable&&inRegion('nsw')?'nsw-lidar':null);
+    ((elvisAvailable||preview)&&inRegion('nsw')?'nsw-lidar':null);
   if(!provider) throw serviceError('No high-resolution refinement dataset is configured for this route.',422);
   return {provider, points, widthMetres};
 }
@@ -144,7 +144,7 @@ function createCorridorChecks({studyCacheDir, runner = runCorridorWorker} = {}) 
   let active = 0;
   const users = new Set();
   return async (request, {studyBounds, client = '', signal, onProgress, onTile, preview=false} = {}) => {
-    const input = validateCorridorRequest(request, studyBounds);
+    const input = validateCorridorRequest(request, studyBounds, hasProvisionedNswLidar(), preview);
     if (active >= 2 || users.has(client)) throw serviceError('Terrain checks are busy. Try again shortly.', 429);
     active++; users.add(client);
     try { return await runner(preview?{...input,preview}:input, {signal, studyCacheDir, onProgress, onTile}); }

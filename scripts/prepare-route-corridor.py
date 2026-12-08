@@ -264,7 +264,8 @@ def preview(request):
         try:
             footprint,spacing=elvis_footprint(mercator)
         except (ValueError, RuntimeError) as error:
-            return {**result,'unavailable':True,'coverageNote':str(error)}
+            for chunk in chunks:chunk['state']='unavailable'
+            return {**result,'unavailable':True,'coverageNote':str(error)+'.'}
         for chunk,box in zip(chunks,boxes):
             tile=rectangle(box)
             chunk['state']='covered' if footprint.Contains(tile) else 'partial' if footprint.Intersects(tile) else 'unavailable'
