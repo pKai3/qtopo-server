@@ -57,7 +57,7 @@ import {createWaypointReorder,reorderWaypoints} from './waypoint-reorder.mjs';
 import {attachMapShell,COMPACT_MAP_QUERY} from './map-shell.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
-import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
+import {navigationCamera,attachMapNavigation,attachShiftScrollPan} from './map-navigation.mjs';
 import {createFindMyLocationControl,createStartupMapLocation} from './startup-map-location.mjs';
 import {attachMapCoordinates,setCoordinateReadout} from '../map-coordinates.mjs';
 import {createSatelliteCursor} from '../satellite-environment.mjs';
@@ -3008,6 +3008,7 @@ async function start() {
   installMapterhornSmoothing(maplibregl);
   map=new maplibregl.Map({container:'map',transformRequest:(url,type)=>{const regional=type==='Tile'?regionalTileURL(url,map?.getZoom()):url;return studyCacheTracker.request(type==='Tile'?(overlays?.transform(regional)||regional):regional,type);},style:initialMap?.style||{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#e5e9dc'}}]},center,zoom:initialStudy?15:10,...state.initialCamera,maxZoom:24,minZoom:0,attributionControl:false,renderWorldCopies:false,pitchWithRotate:true,dragRotate:false});
   map.on('remove',()=>studyCacheTracker.dispose());
+  attachShiftScrollPan(map);
   demCoverageBrowser=attachDEMCoverageBrowser(map,{
     container:$('dem-coverage-browser'),providerSelect:$('dem-coverage-provider'),status:$('dem-coverage-status'),
     legend:$('dem-coverage-legend'),sourceLink:$('dem-coverage-source'),retry:$('dem-coverage-retry'),

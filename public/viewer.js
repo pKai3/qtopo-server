@@ -13,7 +13,7 @@ import { reliefTileURL, refreshReliefTiles, refreshRasterTiles } from './relief-
 import { attachMapCoordinates } from './map-coordinates.mjs';
 import { createSatelliteCursor } from './satellite-environment.mjs';
 import { updateNavigation } from './navigation.mjs';
-import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
+import {navigationCamera,attachMapNavigation,attachShiftScrollPan} from './map-navigation.mjs';
 import {createFindMyLocationControl,createStartupMapLocation} from './startup-map-location.mjs';
 import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
 import {copyIcon} from './copy-icon.mjs';
@@ -112,6 +112,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
         return {url};
       } });
     activeMap=map;
+    attachShiftScrollPan(map);
     map.addControl(createGlobeControl(),'bottom-right');
     const backroads=attachBackroadStatus(map,{container:$('backroad-status'),Popup:maplibregl.Popup,enabled:catalog.backroadStatus?.enabled});
     map.on('click',event=>backroads.click(event));

@@ -2,6 +2,8 @@
 
 One XYZ tile source for Gaia GPS and other mapping apps, covering Queensland and NSW automatically. Queensland uses your editable vector style; NSW uses the official NSW vector basemap. Both are rendered into PNG tiles for the GPS client. The browser supports interactive vectors and a preview of the GPS raster tile source.
 
+In Map and Routing, hold **Shift** while swiping with two fingers on a trackpad to pan freely at a fixed zoom. The map follows both scroll axes and the trackpad’s native momentum, including after Shift is released. A new swipe without Shift immediately zooms, even while the preceding pan is coasting. This uses `WheelEvent.momentum` where supported; older browsers fall back to a 200 ms idle boundary between gestures. Pinch zoom keeps its usual behavior.
+
 **Canada Topographic (CBMT)** is available in **Map source**, with federal contours, trails, glaciers, water and place names in both vector and raster modes. Copy its raster URL from the viewer for Gaia. Canada is an explicit source; Automatic regional maps continues to combine Queensland, NSW and World. New route studies default to Mapterhorn. In Canada, the regional-first option uses federal 30 m bare-earth MRDEM where configured. Inland-water polygons come from the Canada Topographic basemap. See [Canadian terrain acquisition](docs/canada-dem-acquisition.md) for coverage, retained provenance and limits.
 
 ## Performance benchmarks
