@@ -45,7 +45,7 @@ async function processTile(original,signal) {
   repairBcMatte(pixels.data,edge,false,neighbors);
   const needsWorld=pixels.data.some((value,i)=>i%4===3&&value!==255);
   const stroke=new Uint8ClampedArray(pixels.data.length);
-  const outlined=outlineBcFallback(pixels.data,edge,neighbors,stroke);
+  const outlined=outlineBcFallback(pixels.data,edge,neighbors,stroke,true);
   const canvas=new OffscreenCanvas(edge,edge),ctx=canvas.getContext('2d');
   ctx.putImageData(pixels,0,0);
   if(needsWorld){

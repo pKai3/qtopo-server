@@ -195,9 +195,9 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
   }
   // Scanned photographs may retain a black film/print border, including
   // red fiducial marks. Treat it separately from the cleaner black matte.
-  const filmMark=i=>{
+  const filmMark=(i,ignoreAlpha=false)=>{
     const j=i*4,r=rgba[j],g=rgba[j+1],b=rgba[j+2];
-    return rgba[j+3]===255&&r>=30&&r-g>=22&&r-b>=22&&g<75&&b<75;
+    return (ignoreAlpha||rgba[j+3]===255)&&r>=30&&r-g>=22&&r-b>=22&&g<75&&b<75;
   };
   function clearFilmRim(membership,left,right,top,bottom){
     // Trim only a narrow connected rim around the confirmed black core.
@@ -365,7 +365,7 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       gaps[y*stride+x]=gaps[(y-1)*stride+x]+row;
     }
   }
-  const range=Math.max(2,Math.round(edge*.025));
+  const range=Math.max(2,Math.round(edge*.025)),detachedMatte=new Uint8Array(size);
   const touchesGap=(x,y)=>{
     const l=Math.max(0,x-range),r=Math.min(edge,x+range+1);
     const t=Math.max(0,y-range),b=Math.min(edge,y+range+1);
@@ -405,14 +405,22 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       count>=size*.01&&Math.max(w,h)<=edge*.33;
     if(!seam&&!cornerRemnant&&!(nearGap>=.40*count&&Math.min(w,h)<=edge*.16))continue;
     changed=true;
-    for(let j=0;j<count;j++)rgba[pixels[j]*4+3]=0;
+    for(let j=0;j<count;j++){
+      const k=pixels[j];rgba[k*4+3]=0;
+      if(count<size*.005)detachedMatte[k]=1;
+    }
   }
   if(changed&&originalAlpha){
     const guide=Uint8Array.from({length:size},(_,i)=>rgba[i*4+3]===0?0:4);
-    fitOutlineSections(guide,edge,(x,y)=>rgba[(y*edge+x)*4+3],neighbors??{},3);
-    // A confident line can veto removal on its photo side, but cannot
-    // declare additional NoData or resurrect original provider holes.
-    for(let i=0;i<size;i++)if(guide[i]&&originalAlpha[i]===255&&rgba[i*4+3]===0)rgba[i*4+3]=255;
+    fitOutlineSections(guide,edge,(x,y)=>rgba[(y*edge+x)*4+3],neighbors??{},true);
+    // The fitted line is the actual cut, not just a visual guide. Only
+    // originally opaque pixels can move between the photo and matte sides.
+    for(let i=0;i<size;i++)if(originalAlpha[i]===255){
+      // Keep fiducials the film pass positively identified; don't
+      // resurrect red registration marks on the surviving photo side.
+      if(guide[i]&&rgba[i*4+3]===0&&(filmMark(i,true)||detachedMatte[i]))continue;
+      rgba[i*4+3]=guide[i]?255:0;
+    }
   }
   return (outline&&outlineBcFallback(rgba,edge))||changed;
 }
@@ -421,7 +429,7 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
 // An absent strip is unknown, not a reason to outline the tile grid.
 // Fit sustained sections of a cutline, rather than averaging each pixel
 // with its immediate neighbours. Keep the source alpha and sharp turns.
-function fitOutlineSections(distance,edge,alpha,neighbors,photoAllowance=0) {
+function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false) {
   if(edge<128)return;
   const initial=distance.slice(),minSpan=Math.ceil(edge*.49);
   for(const transpose of [false,true]){
@@ -433,7 +441,8 @@ function fitOutlineSections(distance,edge,alpha,neighbors,photoAllowance=0) {
         let value=-1;
         // Use the extreme crossing for each side. This avoids tracking
         // little holes as a second line inside a broad mask.
-        for(let j=enter?1:edge-1;enter?j<edge:j>0;j+=enter?1:-1){
+        const forward=commitCut?!enter:enter;
+        for(let j=forward?1:edge-1;forward?j<edge:j>0;j+=forward?1:-1){
           if((initial[index(i,j-1)]===0)===!enter&&(initial[index(i,j)]===0)===enter){value=j;break;}
         }
         if(value<0||points.length&&Math.abs(points.at(-1)[1]-value)>24){
@@ -511,7 +520,7 @@ function fitOutlineSections(distance,edge,alpha,neighbors,photoAllowance=0) {
             return (enter?Math.max(ours,theirs):Math.min(ours,theirs))-expected;
           };
           const startAdjust=seamAnchor(true),endAdjust=seamAnchor(false);
-          if(model.peak>=1||from!==a||to!==b||Math.abs(startAdjust)>=.5||Math.abs(endAdjust)>=.5){
+          if(commitCut||model.peak>=1||from!==a||to!==b||Math.abs(startAdjust)>=.5||Math.abs(endAdjust)>=.5){
             for(let j=from;j<to;j++){
               const [x,y]=section[j],reach=edge*.36;
               const target=Math.round(model.offset+model.slope*x
@@ -519,13 +528,16 @@ function fitOutlineSections(distance,edge,alpha,neighbors,photoAllowance=0) {
               // Do not move genuine endpoints, including an interrupted
               // segment near a corner. A full span may reach a tile edge.
               const weight=Math.min(1,section[from][0]<=2?1:(j-from)/5, section[to-1][0]>=edge-3?1:(to-1-j)/5);
-              let end=Math.round(y+(target-y)*weight);
-              if(photoAllowance){
-                // Keep a narrow band of real edge roughness, and allow
-                // only restoring photo, never erasing more of it.
-                end=enter?Math.max(y,end-photoAllowance):Math.min(y,end+photoAllowance);
+              const end=Math.round(y+(target-y)*weight),step=Math.sign(end-y);
+              if(commitCut){
+                // Use one clean threshold throughout the narrow fringe.
+                // Detached holes and flecks inside it are noise, not a
+                // second cutline. The rest of the tile is untouched.
+                const band=Math.round(28*weight);
+                for(let v=Math.max(0,end-band);v<Math.min(edge,end+band);v++)
+                  distance[index(x,v)]=(v>=end)===enter?0:4;
+                continue;
               }
-              const step=Math.sign(end-y);
               for(let v=y;v!==end;v+=step){
                 const p=index(x,step>0?v:v-1);
                 const original=initial[p]===0;
@@ -540,12 +552,12 @@ function fitOutlineSections(distance,edge,alpha,neighbors,photoAllowance=0) {
   }
 }
 
-function outlineBcFallback(rgba,edge,neighbors={},stroke) {
+function outlineBcFallback(rgba,edge,neighbors={},stroke,canonical=false) {
   let hasFallback=Object.values(neighbors).some(strip=>strip?.includes(0));
   for(let i=3;!hasFallback&&i<rgba.length;i+=4)hasFallback=rgba[i]===0;
   if(!hasFallback)return false;
   const size=edge*edge,distance=new Uint8Array(size);distance.fill(4);
-  const radius=edge>=128?Math.round(edge/128):0,side=edge+2*radius,stride=side+1,span=2*radius+1;
+  const radius=!canonical&&edge>=128?Math.round(edge/128):0,side=edge+2*radius,stride=side+1,span=2*radius+1;
   const integral=new Uint32Array(stride*stride);
   const alpha=(x,y)=>{
     const xx=Math.max(0,Math.min(edge-1,x)),yy=Math.max(0,Math.min(edge-1,y));
@@ -568,8 +580,8 @@ function outlineBcFallback(rgba,edge,neighbors={},stroke) {
   }
   // Reject short wiggles along the outline instead of blurring the
   // whole mask. A median along each axis preserves square corners.
-  const tangentRadius=Math.floor(edge/16);
-  if(tangentRadius>=8){
+  const tangentRadius=canonical?0:Math.floor(edge/16);
+  if(!canonical&&tangentRadius>=8){
     for(const transpose of [false,true]){
       const source=distance.slice();
       const id=(i,j)=>transpose?j*edge+i:i*edge+j;
@@ -586,7 +598,7 @@ function outlineBcFallback(rgba,edge,neighbors={},stroke) {
       }
     }
   }
-  fitOutlineSections(distance,edge,alpha,neighbors);
+  if(!canonical)fitOutlineSections(distance,edge,alpha,neighbors);
   const broad=(strip,i)=>{
     if(!strip)return false;
     let total=0,empty=0;

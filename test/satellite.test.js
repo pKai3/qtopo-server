@@ -802,12 +802,14 @@ test('a confident straight cutline prevents the matte detector from eating into 
   const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
     const jut=x%51>=14&&x%51<=24?12:0;
-    const v=y>=121-jut?254:65;
+    const notch=x>=60&&x<=66?8:0;
+    const v=y>=121-jut+notch?254:65;
     p.set([v,v,v,x===20&&y===111?0:255],(y*n+x)*4);
   }
   assert.equal(repairBcMatte(p,n),true);
   assert.equal(p[(111*n+19)*4+3],255,'preserves originally opaque pixels beyond the fitted edge');
   assert.equal(p[(111*n+20)*4+3],0,'does not fill a provider NoData pixel');
-  assert.equal(p[(119*n+19)*4+3],0,'allows a little genuine edge roughness');
+  assert.equal(p[(119*n+19)*4+3],255,'the fitted edge limits the crop');
+  assert.equal(p[(124*n+63)*4+3],0,'the same fitted edge removes an outward matte notch');
   assert.equal(p[(130*n+19)*4+3],0,'still removes the main matte');
 });
