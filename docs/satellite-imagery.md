@@ -288,6 +288,14 @@ the classified gap remains authoritative. Final coverage includes every detected
 padding pixel, and extra photo loss is limited to a four-pixel band beside it.
 Small retained photo fragments are absorbed into that band instead of each
 receiving a separate outline.
+
+White padding attached to snow gets a second check using only its nearly solid
+white core (RGB channels at least 254). That check still requires the existing
+shape tests and an internal straight edge at least 24% of the tile width. It
+keeps textured or irregular snow from hiding an otherwise clear scan margin,
+without treating bright snow alone as missing coverage. Both server and browser
+workers use the same check; the imagery recipe is revised to invalidate old tiles.
+
 Where a long segment would cross a curved boundary, the measured boundary wins.
 This intentionally favors a slightly rougher cut on the photo side over visible
 black wedges. The same final mask still drives the gold stroke and raster cut.

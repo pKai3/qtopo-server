@@ -452,6 +452,22 @@ test('a large but ragged snow field is not mistaken for a tiled BC matte',()=>{
   assert.ok(p.every((v,i)=>i%4!==3||v===255));
 });
 
+test('flat white padding is separated from connected snow without clearing snow highlights',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  for(const padding of [254,255]){
+    const p=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const highlight=((x-30)/90)**2+((y-128)/110)**2<1;
+      const snow=(x*7+y*13)%29<3?170:239+(x*3+y*7)%15;
+      const v=x>=144?padding:highlight?254+(x+y)%2:snow;
+      p.set([v,v,v,255],(y*n+x)*4);
+    }
+    repairBcMatte(p,n,false,undefined,false);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++)
+      assert.equal(p[(y*n+x)*4+3],x>=144?0:255,'only the straight white margin clears');
+  }
+});
+
 test('large L-shaped BC padding is keyed, but the same shape with textured snow is retained',()=>{
   const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
   const tile=(textured)=>{

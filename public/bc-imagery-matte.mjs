@@ -86,120 +86,130 @@ function hasAngledMatteEdge(mask,edge,stairsOnly=false,fineSteps=false,broad=fal
 function repairBcMatte(rgba, edge, outline=false, neighbors, fit=true) {
   const size=edge*edge, seen=new Uint8Array(size), pixels=new Uint32Array(size), matte=new Uint8Array(size);
   const originalAlpha=edge>=128?Uint8Array.from({length:size},(_,i)=>rgba[i*4+3]):null;
-  const pale=i=>{const j=i*4,r=rgba[j],g=rgba[j+1],b=rgba[j+2];return rgba[j+3]===255&&Math.min(r,g,b)>=239&&Math.max(r,g,b)-Math.min(r,g,b)<=12;};
+  const pale=(i,minimum=239)=>{const j=i*4,r=rgba[j],g=rgba[j+1],b=rgba[j+2];return rgba[j+3]===255&&Math.min(r,g,b)>=minimum&&Math.max(r,g,b)-Math.min(r,g,b)<=12;};
   let changed=false;
-  for(let i=0;i<size;i++){
-    if(seen[i]||!pale(i))continue;
-    let head=0, count=0, strong=0, near=0, total=0, squares=0;
-    const add=k=>{if(!seen[k]&&pale(k)){seen[k]=1;pixels[count++]=k;}};
-    add(i);
-    while(head<count){
-      const k=pixels[head++],p=k*4,x=k%edge, min=Math.min(rgba[p],rgba[p+1],rgba[p+2]);
-      total+=min;squares+=min*min;
-      if(min>=248)strong++;if(min>=245)near++;
-      if(x>0)add(k-1);if(x+1<edge)add(k+1);
-      if(k>=edge)add(k-edge);if(k+edge<size)add(k+edge);
-    }
-    if(count<Math.max(128,size/(neighbors?200:40)))continue;
-    let left=edge,right=-1,top=edge,bottom=-1,perimeter=0;
-    for(let j=0;j<count;j++){
-      const k=pixels[j],x=k%edge,y=Math.floor(k/edge);
-      left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
-      perimeter+=(x>0&&!pale(k-1))+(x+1<edge&&!pale(k+1))+(y>0&&!pale(k-edge))+(y+1<edge&&!pale(k+edge));
-    }
-    const w=right-left+1,h=bottom-top+1;
-    const atEdge=left===0||top===0||right===edge-1||bottom===edge-1;
-
-    const large=count>=size/16;
-    const ordinaryShape=large&&count>=.72*w*h&&perimeter<=1.65*(w+h);
-    const mean=total/count, variance=squares/count-mean*mean;
-    // A stepped or L-shaped stitch can fail the compactness test. Require
-    // exceptionally uniform padding and a much longer internal straight
-    // edge before admitting it; tile borders alone do not count.
-    const steppedShape=count>=size/5&&count>=.5*w*h&&perimeter<=2.1*(w+h)
-      &&strong>=.97*count&&mean>=250&&variance<=5;
-    // Resampling adds speckle along otherwise straight seams. Allow that
-    // only for near-rectangular, very bright blocks. A smaller rectangle
-    // must still pass the ordinary geometry check.
-    const packed=count>=size/5&&count>=.92*w*h&&mean>=250&&variance<=10.5;
-    // Zoomed-out mosaics group many perfectly flat no-data steps into
-    // one shape. Permit shorter straight segments only for this much
-    // more uniform matte, not for snow or other natural bright features.
-    const crispSteps=large&&count>=.45*w*h&&perimeter<=1.85*(w+h)
-      &&strong>=.98*count&&mean>=252&&variance<=4;
-    // Smaller remnants must look virtually like a solid cutout; retain
-    // textured highlights even when they share the same nominal colour.
-    const crispStrip=count>=.82*w*h&&perimeter<=1.2*(w+h)
-      &&strong>=.99*count&&mean>=253.2&&variance<=3;
-    // A small step split by the grid may look unlike a standalone gap.
-    // Only extend a confirmed same-zoom matte that meets this component
-    // along a substantial part of its shared edge.
-    let continuation=false,confirmedCorner=false;
-    const smallCut=atEdge&&count>=size*.005&&count>=.40*w*h&&perimeter<=1.85*(w+h)
-      &&((strong>=.96*count&&mean>=250.5&&variance<=5)||
-        (count>=.85*w*h&&near>=.98*count&&mean>=249&&variance<=4));
-    if(neighbors&&(smallCut||count>=.30*w*h&&((perimeter<=1.65*(w+h)&&strong>=.98*count&&variance<=4
-        &&(mean>=252||(mean>=251.5&&variance<=2&&strong>=.99*count)))
-        ||(count>=size*.07&&count>=.82*w*h&&perimeter<=1.8*(w+h)
-          &&near>=.98*count&&mean>=250&&variance<=13)))){
-      const contacts={north:[0,0],south:[0,0],east:[0,0],west:[0,0]};
-      const touch=(side,index)=>{
-        if(!neighbors[side])return;
-        contacts[side][0]++;
-        if(neighbors[side][index]===0)contacts[side][1]++;
-      };
+  function clearWhite(minimum) {
+    seen.fill(0);
+    const candidate=i=>pale(i,minimum);
+    for(let i=0;i<size;i++){
+      if(seen[i]||!candidate(i))continue;
+      let head=0, count=0, strong=0, near=0, total=0, squares=0;
+      const add=k=>{if(!seen[k]&&candidate(k)){seen[k]=1;pixels[count++]=k;}};
+      add(i);
+      while(head<count){
+        const k=pixels[head++],p=k*4,x=k%edge, min=Math.min(rgba[p],rgba[p+1],rgba[p+2]);
+        total+=min;squares+=min*min;
+        if(min>=248)strong++;if(min>=245)near++;
+        if(x>0)add(k-1);if(x+1<edge)add(k+1);
+        if(k>=edge)add(k-edge);if(k+edge<size)add(k+edge);
+      }
+      if(count<Math.max(128,size/(neighbors?200:40)))continue;
+      let left=edge,right=-1,top=edge,bottom=-1,perimeter=0;
       for(let j=0;j<count;j++){
         const k=pixels[j],x=k%edge,y=Math.floor(k/edge);
-        if(x===0)touch('west',y);
-        if(x===edge-1)touch('east',y);
-        if(y===0)touch('north',x);
-        if(y===edge-1)touch('south',x);
+        left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+        perimeter+=(x>0&&!candidate(k-1))+(x+1<edge&&!candidate(k+1))+(y>0&&!candidate(k-edge))+(y+1<edge&&!candidate(k+edge));
       }
-      continuation=count>=size/100&&Object.values(contacts).some(([total,match])=>match>=Math.ceil(edge*.035)&&match>=.65*total);
-      confirmedCorner=smallCut&&Object.values(contacts).filter(([total,match])=>match>=Math.max(5,Math.ceil(edge*.025))&&match>=.80*total).length>=2;
+      const w=right-left+1,h=bottom-top+1;
+      const atEdge=left===0||top===0||right===edge-1||bottom===edge-1;
+
+      const large=count>=size/16;
+      const ordinaryShape=large&&count>=.72*w*h&&perimeter<=1.65*(w+h);
+      const mean=total/count, variance=squares/count-mean*mean;
+      // A stepped or L-shaped stitch can fail the compactness test. Require
+      // exceptionally uniform padding and a much longer internal straight
+      // edge before admitting it; tile borders alone do not count.
+      const steppedShape=count>=size/5&&count>=.5*w*h&&perimeter<=2.1*(w+h)
+        &&strong>=.97*count&&mean>=250&&variance<=5;
+      // Resampling adds speckle along otherwise straight seams. Allow that
+      // only for near-rectangular, very bright blocks. A smaller rectangle
+      // must still pass the ordinary geometry check.
+      const packed=count>=size/5&&count>=.92*w*h&&mean>=250&&variance<=10.5;
+      // Zoomed-out mosaics group many perfectly flat no-data steps into
+      // one shape. Permit shorter straight segments only for this much
+      // more uniform matte, not for snow or other natural bright features.
+      const crispSteps=large&&count>=.45*w*h&&perimeter<=1.85*(w+h)
+        &&strong>=.98*count&&mean>=252&&variance<=4;
+      // Smaller remnants must look virtually like a solid cutout; retain
+      // textured highlights even when they share the same nominal colour.
+      const crispStrip=count>=.82*w*h&&perimeter<=1.2*(w+h)
+        &&strong>=.99*count&&mean>=253.2&&variance<=3;
+      // A small step split by the grid may look unlike a standalone gap.
+      // Only extend a confirmed same-zoom matte that meets this component
+      // along a substantial part of its shared edge.
+      let continuation=false,confirmedCorner=false;
+      const smallCut=atEdge&&count>=size*.005&&count>=.40*w*h&&perimeter<=1.85*(w+h)
+        &&((strong>=.96*count&&mean>=250.5&&variance<=5)||
+          (count>=.85*w*h&&near>=.98*count&&mean>=249&&variance<=4));
+      if(neighbors&&(smallCut||count>=.30*w*h&&((perimeter<=1.65*(w+h)&&strong>=.98*count&&variance<=4
+          &&(mean>=252||(mean>=251.5&&variance<=2&&strong>=.99*count)))
+          ||(count>=size*.07&&count>=.82*w*h&&perimeter<=1.8*(w+h)
+            &&near>=.98*count&&mean>=250&&variance<=13)))){
+        const contacts={north:[0,0],south:[0,0],east:[0,0],west:[0,0]};
+        const touch=(side,index)=>{
+          if(!neighbors[side])return;
+          contacts[side][0]++;
+          if(neighbors[side][index]===0)contacts[side][1]++;
+        };
+        for(let j=0;j<count;j++){
+          const k=pixels[j],x=k%edge,y=Math.floor(k/edge);
+          if(x===0)touch('west',y);
+          if(x===edge-1)touch('east',y);
+          if(y===0)touch('north',x);
+          if(y===edge-1)touch('south',x);
+        }
+        continuation=count>=size/100&&Object.values(contacts).some(([total,match])=>match>=Math.ceil(edge*.035)&&match>=.65*total);
+        confirmedCorner=smallCut&&Object.values(contacts).filter(([total,match])=>match>=Math.max(5,Math.ceil(edge*.025))&&match>=.80*total).length>=2;
+      }
+      // A true diagonal seam can have no long horizontal or vertical run.
+      // Keep photometric and size checks separate from the line evidence.
+      const angledShape=count>=size*.035&&count>=.48*w*h&&perimeter<=2.2*(w+h)
+        &&strong>=.92*count&&mean>=250.5&&variance<=5;
+      const stairShape=count>=size*.029&&count>=.36*w*h&&perimeter<=1.95*(w+h)
+        &&strong>=.78*count&&mean>=250&&variance<=12;
+      const straightShape=atEdge&&large&&count>=.43*w*h&&perimeter<=(variance<=3&&strong>=.98*count?1.9:1.8)*(w+h)
+        &&near>=.96*count&&mean>=250&&variance<=13;
+      const raggedShape=atEdge&&count>=size*.035&&count>=.29*w*h&&perimeter<=1.65*(w+h)
+        &&strong>=.97*count&&mean>=250&&variance<=5;
+      if(!atEdge&&!stairShape)continue;
+      if(!raggedShape&&!straightShape&&!stairShape&&!angledShape&&!ordinaryShape&&!steppedShape&&!crispSteps&&!crispStrip&&!continuation&&!confirmedCorner&&!(packed&&perimeter<=2.1*(w+h)))continue;
+      let stairEdge=false,cleanCut=false,cornerCut=false,raggedCut=false;
+      if(count<.94*size||minimum===254){
+        const membership=new Uint8Array(size);
+        for(let j=0;j<count;j++)membership[pixels[j]]=1;
+        const longest=longestMatteEdge(membership,edge);
+        if(minimum===254&&longest<Math.ceil(edge*.24))continue;
+        // Resampling can break an otherwise straight border into short
+        // runs. For uniformly pale padding use its long contour instead.
+        const ordinaryEdge=ordinaryShape&&(longest>=Math.max(5,Math.ceil(edge*.08))||
+          (near>=.98*count&&mean>=249&&variance<=4&&
+            hasAngledMatteEdge(membership,edge,false,false,true,.55)));
+        const steppedEdge=(steppedShape||packed)&&longest>=Math.ceil(edge*.45);
+        const crispEdge=(crispSteps||crispStrip)&&longest>=Math.ceil(edge*.11);
+        const existingEdge=atEdge&&(ordinaryEdge||steppedEdge||crispEdge
+          ||(continuation&&longest>=Math.ceil(edge*.04))||(angledShape&&hasAngledMatteEdge(membership,edge)));
+        if(!existingEdge||strong<.85*count)
+          stairEdge=stairShape&&hasAngledMatteEdge(membership,edge,true,variance<=3&&strong>=.98*count);
+        cleanCut=straightShape&&longest>=Math.ceil(edge*.24);
+        cornerCut=confirmedCorner&&(longest>=Math.max(9,Math.ceil(edge*.06))||
+          hasAngledMatteEdge(membership,edge)||hasAngledMatteEdge(membership,edge,true,true));
+        raggedCut=raggedShape&&hasAngledMatteEdge(membership,edge,false,false,true);
+        if(!existingEdge&&!stairEdge&&!cleanCut&&!cornerCut&&!raggedCut)continue;
+      }
+      const clean=strong>=.85*count&&total>=249*count;
+      // Some WMS zoom levels turn the identical padding slightly grey. Only
+      // relax the threshold on a large and unusually flat, near-white block.
+      const resampled=count>=size/4&&near>=.9*count&&mean>=245&&variance<=16;
+      if(!stairEdge&&!cleanCut&&!cornerCut&&!raggedCut&&!continuation&&!clean&&!resampled&&!(packed&&ordinaryShape))continue;
+      changed=true;
+      for(let j=0;j<count;j++){const k=pixels[j];rgba[k*4+3]=0;matte[k]=1;}
     }
-    // A true diagonal seam can have no long horizontal or vertical run.
-    // Keep photometric and size checks separate from the line evidence.
-    const angledShape=count>=size*.035&&count>=.48*w*h&&perimeter<=2.2*(w+h)
-      &&strong>=.92*count&&mean>=250.5&&variance<=5;
-    const stairShape=count>=size*.029&&count>=.36*w*h&&perimeter<=1.95*(w+h)
-      &&strong>=.78*count&&mean>=250&&variance<=12;
-    const straightShape=atEdge&&large&&count>=.43*w*h&&perimeter<=(variance<=3&&strong>=.98*count?1.9:1.8)*(w+h)
-      &&near>=.96*count&&mean>=250&&variance<=13;
-    const raggedShape=atEdge&&count>=size*.035&&count>=.29*w*h&&perimeter<=1.65*(w+h)
-      &&strong>=.97*count&&mean>=250&&variance<=5;
-    if(!atEdge&&!stairShape)continue;
-    if(!raggedShape&&!straightShape&&!stairShape&&!angledShape&&!ordinaryShape&&!steppedShape&&!crispSteps&&!crispStrip&&!continuation&&!confirmedCorner&&!(packed&&perimeter<=2.1*(w+h)))continue;
-    let stairEdge=false,cleanCut=false,cornerCut=false,raggedCut=false;
-    if(count<.94*size){
-      const membership=new Uint8Array(size);
-      for(let j=0;j<count;j++)membership[pixels[j]]=1;
-      const longest=longestMatteEdge(membership,edge);
-      // Resampling can break an otherwise straight border into short
-      // runs. For uniformly pale padding use its long contour instead.
-      const ordinaryEdge=ordinaryShape&&(longest>=Math.max(5,Math.ceil(edge*.08))||
-        (near>=.98*count&&mean>=249&&variance<=4&&
-          hasAngledMatteEdge(membership,edge,false,false,true,.55)));
-      const steppedEdge=(steppedShape||packed)&&longest>=Math.ceil(edge*.45);
-      const crispEdge=(crispSteps||crispStrip)&&longest>=Math.ceil(edge*.11);
-      const existingEdge=atEdge&&(ordinaryEdge||steppedEdge||crispEdge
-        ||(continuation&&longest>=Math.ceil(edge*.04))||(angledShape&&hasAngledMatteEdge(membership,edge)));
-      if(!existingEdge||strong<.85*count)
-        stairEdge=stairShape&&hasAngledMatteEdge(membership,edge,true,variance<=3&&strong>=.98*count);
-      cleanCut=straightShape&&longest>=Math.ceil(edge*.24);
-      cornerCut=confirmedCorner&&(longest>=Math.max(9,Math.ceil(edge*.06))||
-        hasAngledMatteEdge(membership,edge)||hasAngledMatteEdge(membership,edge,true,true));
-      raggedCut=raggedShape&&hasAngledMatteEdge(membership,edge,false,false,true);
-      if(!existingEdge&&!stairEdge&&!cleanCut&&!cornerCut&&!raggedCut)continue;
-    }
-    const clean=strong>=.85*count&&total>=249*count;
-    // Some WMS zoom levels turn the identical padding slightly grey. Only
-    // relax the threshold on a large and unusually flat, near-white block.
-    const resampled=count>=size/4&&near>=.9*count&&mean>=245&&variance<=16;
-    if(!stairEdge&&!cleanCut&&!cornerCut&&!raggedCut&&!continuation&&!clean&&!resampled&&!(packed&&ordinaryShape))continue;
-    changed=true;
-    for(let j=0;j<count;j++){const k=pixels[j];rgba[k*4+3]=0;matte[k]=1;}
   }
+  clearWhite(239);
+  // Snow can join a flat white scan margin into one ragged component.
+  // Retry its nearly solid white core, requiring a long internal straight
+  // edge so brightness alone cannot turn a snow field into missing imagery.
+  clearWhite(254);
   // Scanned photographs may retain a black film/print border, including
   // red fiducial marks. Treat it separately from the cleaner black matte.
   const filmMark=(i,ignoreAlpha=false)=>{
