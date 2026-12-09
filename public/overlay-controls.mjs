@@ -50,7 +50,7 @@ export function attachOverlayControls(element,{value={},onChange=()=>{},onRefres
   satelliteView.children[1].title='Show the photo at full opacity without map layers or route markers.';
   const worldFallbackRow=node('label','overlay-world-fallback overlay-fallback'),worldFallbackInput=node('input');
   worldFallbackInput.type='checkbox';worldFallbackRow.append(worldFallbackInput,node('span','','Use World Imagery fallback'));
-  worldFallbackRow.title='Fill gaps with World Imagery. Turn off to show the untrimmed regional photos.';
+  worldFallbackRow.title='Fill gaps inside regional tiles. Off shows untrimmed regional photos; missing tiles still use World Imagery.';
   worldFallbackInput.onchange=()=>{settings.worldFallback=worldFallbackInput.checked;changed();};
   const browserRow=node('label','overlay-browser-compute overlay-fallback'),browserInput=node('input');
   browserInput.type='checkbox';browserRow.append(browserInput,node('span','','Process imagery in browser'));

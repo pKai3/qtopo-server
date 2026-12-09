@@ -242,8 +242,9 @@ uses World Imagery there. A three-pixel edge marks where BC photos meet
 fallback pixels. **Label fallback imagery** optionally marks any
 Best Regional fallback area with “World Imagery Fallback.” The labels are a
 separate vector overlay; toggling them does not reload the imagery. Turn off
-**Use World Imagery fallback** to show the untrimmed regional photos, leave
-missing coverage transparent, and hide fallback labels and outlines. At high
+**Use World Imagery fallback** to show regional tiles untrimmed, without
+filling holes inside them or drawing fallback labels and outlines. If no
+regional tile is available at all, Regional still shows World Imagery. At high
 zooms, Best Regional enlarges the closest available NSW aerial tile before
 using World Imagery for places without regional coverage.
 

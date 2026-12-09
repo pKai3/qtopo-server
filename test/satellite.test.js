@@ -438,10 +438,8 @@ test('Regional can label a full World fallback outside BC',async t=>{
   assert.deepEqual(await satellite.readFallbackLabel(tile),{anchor:[128,128]});
   const uncovered={...tile,x:tile.x+3};
   const regional=await satellite.readTile('best-regional',uncovered,undefined,{worldFallback:'0'});
-  assert.ok(regional.data);
-  const {loadImage}=require('canvas'),decoded=createCanvas(256,256).getContext('2d');
-  decoded.drawImage(await loadImage(regional.data),0,0);
-  assert.equal(decoded.getImageData(128,128,1,1).data[3],0);
+  assert.equal(regional.contentType,'image/jpeg');
+  assert.deepEqual(await fs.readFile(regional.path),jpg);
 });
 
 test('a large but ragged snow field is not mistaken for a tiled BC matte',()=>{
@@ -711,6 +709,34 @@ test('BC imagery remains untrimmed and skips neighbour and World lookup with fal
   assert.deepEqual(result.bytes,png);
   assert.equal(fetched.length,1);
   assert.match(fetched[0],/openmaps.gov.bc.ca/);
+});
+
+test('Regional still uses World Imagery when no regional tile is available and fallback is off',async t=>{
+  const {createCanvas}=require('canvas');
+  const world=createCanvas(256,256).toBuffer('image/jpeg');
+  const fetched=[];
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-bc-missing-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cache=createCache({fetchImpl:async url=>{
+    fetched.push(url);
+    return url.includes('openmaps.gov.bc.ca')?new Response(null,{status:404}):new Response(world);
+  }});
+  t.after(()=>cache.close());
+  const satellite=createSatelliteTiles({...loadConfig({BC_REGIONAL_IMAGERY_ENABLED:'1'}),resourceDir:root},cache);
+  t.after(()=>satellite.close());
+  const location=z=>{
+    const n=2**z,lon=-123.163,lat=49.6881;
+    return {z,x:Math.floor((lon+180)/360*n),y:Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*n/2)};
+  };
+  for(const z of [11,14]){
+    const tile=location(z),start=fetched.length;
+    const result=await satellite.readTile('best-regional',tile,undefined,{worldFallback:'0'});
+    assert.equal(result.contentType,'image/jpeg');
+    assert.deepEqual(await fs.readFile(result.path),world);
+    assert.match(fetched.at(-1),/World_Imagery/);
+    assert.equal(fetched.length-start,z===11?1:2);
+    if(z===14)assert.match(fetched[start],/openmaps.gov.bc.ca/);
+  }
 });
 
 test('long white cutlines can be slightly ragged without keeping the entire strip',()=>{
