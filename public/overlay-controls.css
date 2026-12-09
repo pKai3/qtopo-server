@@ -94,3 +94,5 @@
 .backroad-context-message:empty {display:none}
 .backroad-popup {color:#26392f;overflow-wrap:anywhere}
 .backroad-popup p {margin:5px 0}
+
+.overlay-fallback:not([hidden]) { display:flex; align-items:center; gap:.4em; font-size:.8em; }

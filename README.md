@@ -158,8 +158,15 @@ stack. Labels stay above the selected shading. Raster and vector hillshade leave
 neutral ground transparent: raster conversion removes Esri's warm background
 tint, and vector shading excludes the full-tile base and highlight polygons.
 
-**Satellite imagery** offers World Imagery and configured Copernicus layers in
-Map and Routing, with opacity. Copernicus supports layer selection, date ranges
+**Satellite imagery** offers World Imagery, Best Regional, and configured Copernicus layers in
+Map and Routing, with opacity. Best Regional selects imagery by tile location:
+Queensland's public aerial/satellite mosaic in Queensland, and World Imagery
+elsewhere or when a regional tile is unavailable. NSW imagery is provisioned
+through NSW_REGIONAL_IMAGERY_ENABLED=1; leave it disabled on public deployments
+unless the mixed-source imagery reuse terms have been cleared. Victoria's Vicmap
+Aerial feed is opt-in through VIC_REGIONAL_IMAGERY_ENABLED=1 for permitted use. British
+Columbia catalogue orthophoto mosaics are opt-in through BC_REGIONAL_IMAGERY_ENABLED=1. See
+[imagery sources and attribution](docs/satellite-imagery.md). Copernicus supports layer selection, date ranges
 and cloud-cover filtering. See [satellite setup](docs/satellite-imagery.md) for
 the instance ID configuration; an OAuth client secret is not required.
 

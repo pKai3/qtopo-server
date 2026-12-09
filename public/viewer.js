@@ -1,3 +1,4 @@
+import {installBrowserRegionalImagery,supportsBrowserRegional} from './bc-imagery-browser.mjs';
 import {showCopyValue} from './action-dialog.mjs';
 import {createMapOverlays,isBasemap,hillshadeProfile,watchSatelliteSources,withRasterHillshade} from './map-overlays.mjs';
 import {attachOverlayControls} from './overlay-controls.mjs';
@@ -13,7 +14,7 @@ import { attachMapCoordinates } from './map-coordinates.mjs';
 import { createSatelliteCursor } from './satellite-environment.mjs';
 import { updateNavigation } from './navigation.mjs';
 import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
-import {createStartupMapLocation} from './startup-map-location.mjs';
+import {createFindMyLocationControl,createStartupMapLocation} from './startup-map-location.mjs';
 import { rasterPreviewStyle, splitRasterLabels } from './raster-preview.mjs';
 import {copyIcon} from './copy-icon.mjs';
 import {attachMapShell} from './map-shell.mjs';
@@ -52,7 +53,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     let overlays;
     const initialOverlays=basemapOverlaySettings(profile,overlaysFromParams(params),{initial:true,mode:params.get('mode'),params});
     let satelliteWatcher;
-    const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,heatmapSources:catalog.heatmapSources,satelliteSources:catalog.satelliteSources,onChange:()=>{if(selection)void switchStyle();},onRefreshSatelliteSources:async()=>{
+    const overlayControls=attachOverlayControls($('map-overlays'),{value:initialOverlays,browserRegionalAvailable:supportsBrowserRegional(),heatmapSources:catalog.heatmapSources,satelliteSources:catalog.satelliteSources,onChange:()=>{if(selection)void switchStyle();},onRefreshSatelliteSources:async()=>{
       const response=await fetch('/api/providers?refreshSatellite=1',{cache:'no-store',signal:AbortSignal.timeout(10000)});
       if(!response.ok)throw new Error('Could not refresh Copernicus layers.');
       const fresh=await response.json(),failed=fresh.satelliteSources?.find(source=>source.id==='copernicus'&&source.refreshFailed);
@@ -119,7 +120,10 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     map.on('remove',()=>satelliteWatcher?.stop());
     attachRegionalTileRefresh(map);
     let heatmapNotice='';
-    overlays=createMapOverlays(map,{onSatelliteAcquisition:info=>overlayControls.setSatelliteAcquisition(info),onHeatmapStatus:message=>{
+    const browserRegional=installBrowserRegionalImagery(maplibregl,{
+      onProcessed:()=>{map.getContainer().dataset.regionalCompute='browser';}
+    });
+    overlays=createMapOverlays(map,{browserRegional,onSatelliteAcquisition:info=>overlayControls.setSatelliteAcquisition(info),onHeatmapStatus:message=>{
       if(message){$('status').textContent=message;$('status').className='error';}
       else if($('status').textContent===heatmapNotice){$('status').textContent='';$('status').className='';}
       heatmapNotice=message;
@@ -135,7 +139,7 @@ import {automaticPreviewProvider,applyBasemapRegionView,basemapSourceLabel} from
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
     const siteTour=attachSiteTour({dialog:$('routing-help')});
     map.addControl(collapsedAttributionControl(maplibregl.AttributionControl,{onTour:siteTour.open}), 'bottom-left');
-    map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'top-right');
+    map.addControl(createFindMyLocationControl(maplibregl.GeolocateControl), 'top-right');
     attachMapSearch({ map, Marker: maplibregl.Marker,lookup:createPlaceSearch({countryCode:null}),onChoose:()=>{startupLocation.cameraInput();if(shell.isPhone)shell.close();} });
     const visibility = Object.fromEntries(Object.keys(groups).map(k => [k, true]));
     for (const name of Object.keys(groups)) {

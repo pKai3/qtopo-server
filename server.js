@@ -205,12 +205,14 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       finally { lifetime.close(); }
     };
   }
+  const satellitePrefetchRadius = Math.min(1, config.prefetchRadius);
   const prefetch = createPrefetch({
     radius: config.prefetchRadius, zoom: config.prefetchZoom, concurrency: config.prefetchConcurrency,
     limit: config.prefetchQueueLimit, logger: L,
-    radiusFor: source => source.startsWith('vector:') ? config.vectorPrefetchRadius : config.prefetchRadius,
+    radiusFor: source => source.startsWith('satellite:') ? satellitePrefetchRadius : source.startsWith('vector:') ? config.vectorPrefetchRadius : config.prefetchRadius,
     zoomRange: source => {
       const [kind, id] = source.split(':');
+      if (kind === 'satellite') return { minzoom: 0, maxzoom: id === 'world-imagery' ? 17 : 20 };
       const p = id === 'auto' ? { minzoom: 0, maxzoom: providers.qld.maxzoom } : providers[id];
       const maxzoom = kind === 'vector' ? (p.nativeMaxzoom ?? p.maxzoom) : p.maxzoom;
       return { minzoom: p.minzoom, maxzoom: Math.min(MAX_MAP_ZOOM, maxzoom) };
@@ -227,6 +229,10 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     },
     render: async (source, tile, priority, rank, interest) => {
       const [key, id, layers = 'all'] = source.split(':');
+      if (key === 'satellite') {
+        await withFiles(() => satellite.readTile(id, tile, holdFile, layers==='regional-only'?{worldFallback:'0'}:{}, priority));
+        return;
+      }
       if (key === 'vector') {
         const p = providers[id];
         // A sparse child should be served from its ancestor, not downloaded
@@ -722,10 +728,11 @@ async function createApp(config = loadConfig(), dependencies = {}) {
   });
   app.get('/satellite/:source/:z/:x/:y.:format', fileRequest(async (req, res, signal) => {
     const source = req.params.source;
-    if (!['world-imagery','copernicus','copernicus-environment'].includes(source)) throw httpError('Unknown satellite imagery source',404);
+    if (!['world-imagery','best-regional','copernicus','copernicus-environment'].includes(source)) throw httpError('Unknown satellite imagery source',404);
     const environment=source==='copernicus-environment';
     const acquisition=source==='copernicus'&&req.params.format==='json';
-    if (!acquisition&&req.params.format !== (source === 'copernicus'||environment ? 'png' : 'jpg')) throw httpError('Invalid satellite tile format',400);
+    const fallbackLabel=source==='best-regional'&&req.params.format==='json';
+    if (!acquisition&&!fallbackLabel&&req.params.format !== (source === 'copernicus'||environment ? 'png' : source==='best-regional'?'img':'jpg')) throw httpError('Invalid satellite tile format',400);
     const tile = parseTile(req.params, environment?13:source === 'copernicus'?16:23);
     if (!tile) throw httpError('Invalid satellite tile coordinates',400);
     if(environment) {
@@ -740,10 +747,33 @@ async function createApp(config = loadConfig(), dependencies = {}) {
       if(result.status==='unavailable')res.set('Cache-Control','no-store');
       return res.json(result);
     }
-    const result = await satellite.readTile(source,tile,holdFile,req.query);
-    signal.throwIfAborted(); headers(res, (result.empty ? config.emptyTTL : Math.min(result.ttl,3600000)) / 1000);
-    if (result.empty) return res.status(404).end();
-    await sendFile(res,result.path,result.contentType);
+    if(fallbackLabel) {
+      const result=req.query.worldFallback==='0'?{anchor:null}:await satellite.readFallbackLabel(tile,holdFile,resourcePriority(req));
+      signal.throwIfAborted();headers(res,60);
+      return res.json(result);
+    }
+    if(source==='best-regional'&&req.query.rawBc==='1'){
+      const result=await satellite.readBrowserRegional(tile,holdFile,resourcePriority(req));
+      signal.throwIfAborted();
+      headers(res,result?3600:30);
+      if(!result)return res.status(204).end();
+      return res.type('image/png').send(result.bytes);
+    }
+    // Don't speculate on Copernicus (which can consume account quota), study
+    // imagery calculations, inspection HEADs, or other background requests.
+    const prefetchable = source === 'world-imagery' || source === 'best-regional';
+    const finish = prefetchable && satellitePrefetchRadius && req.method === 'GET' && req.get('X-QTopo-Priority') == null
+      ? prefetch.begin('satellite:'+source+(source==='best-regional'&&req.query.worldFallback==='0'?':regional-only':''), tile, requestFocus.observe(req.ip, tile))
+      : () => {};
+    let success = false;
+    try {
+      const result = await satellite.readTile(source,tile,holdFile,req.query,resourcePriority(req));
+      signal.throwIfAborted(); headers(res, (result.empty ? config.emptyTTL : Math.min(result.ttl,3600000)) / 1000);
+      if (result.empty) return res.status(404).end();
+      if (result.data) res.type(result.contentType).send(result.data);
+      else await sendFile(res,result.path,result.contentType);
+      success = true;
+    } finally { finish(success); }
   }));
   app.get('/overlays/backroad-status/:z/:x/:y.mvt', fileRequest(async (req,res,signal)=>{
     if(!config.backroadStatusEnabled)throw httpError('Backroad Status is disabled',404);
@@ -1055,7 +1085,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
         renderMemoryGuard: config.renderMemoryGuard, renderMemoryHeadroomMb: config.renderMemoryHeadroomMb, renderMemoryHeadroomPercent: config.renderMemoryHeadroomPercent, renderMemoryInitialWorkerMb: config.renderMemoryInitialWorkerMb, renderWorkerMaxRssMb: config.renderWorkerMaxRssMb,
         requestReprioritize: config.requestReprioritize, requestPanThreshold: config.requestPanThreshold, prefetchPreempt: config.prefetchPreempt,
         requestTimeoutSeconds: config.requestTimeoutMs / 1000, cacheMaxBytes: config.cacheMaxBytes, cacheMinFreeBytes: config.cacheMinFreeBytes,
-        upstreamConcurrency: config.upstreamConcurrency, vectorTransformWorkers:config.vectorTransformWorkers, prefetchConcurrency: config.prefetchConcurrency, prefetchQueueLimit: config.prefetchQueueLimit, prefetchRadius: config.prefetchRadius, vectorPrefetchRadius: config.vectorPrefetchRadius, prefetchZoom: config.prefetchZoom },
+        upstreamConcurrency: config.upstreamConcurrency, vectorTransformWorkers:config.vectorTransformWorkers, prefetchConcurrency: config.prefetchConcurrency, prefetchQueueLimit: config.prefetchQueueLimit, prefetchRadius: config.prefetchRadius, vectorPrefetchRadius: config.vectorPrefetchRadius, satellitePrefetchRadius, prefetchZoom: config.prefetchZoom },
       providers: Object.keys(providers), renderer: renderStats, vectorTransforms:vectorTransforms.stats, cache: cacheStats, prefetch: prefetch.stats,
       requests: requests.stats, styles: styles.stats, contours: contours.status(), relief: automaticRelief.status(),
     };
@@ -1114,7 +1144,7 @@ async function createApp(config = loadConfig(), dependencies = {}) {
     await dataStorage.close();
     await storage.close(); // Finish structured-cache eviction before closing its index.
     cachePins?.close();
-    return Promise.all([vectorTransforms.close(),contours.close(), relief.close(), automaticRelief.close()]);
+    return Promise.all([vectorTransforms.close(),satellite.close(),contours.close(), relief.close(), automaticRelief.close()]);
   } };
 }
 async function main() {

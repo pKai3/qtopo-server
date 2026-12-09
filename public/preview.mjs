@@ -1,4 +1,4 @@
-import { FIRST_FLAT_ZOOM } from './map-globe.mjs';
+import { effectiveMapMinZoom, FIRST_FLAT_ZOOM, setBasemapMinZoom } from './map-globe.mjs';
 
 function project([lng, lat]) {
   return [(lng + 180) / 360, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2];
@@ -89,7 +89,7 @@ export function applyBasemapRegionView(map, provider, { recenter = false } = {})
     extent[0] < extent[2] && extent[1] < extent[3] && extent[2] - extent[0] < 360;
   if (!valid) {
     setRegionalPanLimit(map,null);
-    if (map.getMinZoom() !== 0) map.setMinZoom(0);
+    setBasemapMinZoom(map,0);
     return;
   }
   const [west, south, east, north] = extent;
@@ -98,22 +98,23 @@ export function applyBasemapRegionView(map, provider, { recenter = false } = {})
   const fit = map.cameraForBounds([[west, south], [east, north]], { padding, bearing: 0 });
   if (!fit || !Number.isFinite(fit.zoom)) return;
   const floor = Math.max(0, fit.zoom);
+  const minimum = effectiveMapMinZoom(map,floor);
   const { lng, lat } = map.getCenter();
   const lon = ((lng + 180) % 360 + 360) % 360 - 180;
   // Canada's full extent fits at globe scale and its Mercator midpoint
   // over-emphasizes the Arctic. Start with a useful view of the country
   // while keeping the full-extent floor for deliberate zoom-out.
   const target = provider.id === 'canada'
-    ? { center: [-107.29558233224446, 58.43889349408698], zoom: Math.max(floor, 3.5127700712211753), bearing: 0, pitch: 0 }
-    : { center: fit.center, zoom: floor, bearing: 0, pitch: 0 };
+    ? { center: [-107.29558233224446, 58.43889349408698], zoom: Math.max(minimum, 3.5127700712211753), bearing: 0, pitch: 0 }
+    : { center: fit.center, zoom: minimum, bearing: 0, pitch: 0 };
   if (recenter) {
     // Let a long flight zoom out en route, then restore this region's floor.
     map.stop();
     setRegionalPanLimit(map,null);
-    if (map.getMinZoom() !== 0) map.setMinZoom(0);
+    setBasemapMinZoom(map,0);
     const arrive = () => {
       regionalFlights.delete(map);
-      if (map.getMinZoom() !== floor) map.setMinZoom(floor);
+      setBasemapMinZoom(map,floor);
       setRegionalPanLimit(map,extent);
     };
     regionalFlights.set(map, { provider: provider.id, arrive });
@@ -122,10 +123,10 @@ export function applyBasemapRegionView(map, provider, { recenter = false } = {})
     return;
   }
   if (lon < west || lon > east || lat < south || lat > north) {
-    if (map.getMinZoom() > floor) map.setMinZoom(floor);
+    if (map.getMinZoom() > minimum) setBasemapMinZoom(map,floor);
     map.jumpTo(target);
   }
-  if (map.getMinZoom() !== floor) map.setMinZoom(floor);
+  setBasemapMinZoom(map,floor);
   setRegionalPanLimit(map,extent);
 }
 

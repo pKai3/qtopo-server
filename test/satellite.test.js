@@ -277,3 +277,537 @@ test('centre date metadata and pixel verification bypass queued viewport tiles w
   blocked=false;for(const resolve of release.splice(0))resolve();await Promise.all(viewport);
   assert.equal(cache.stats.peakDownloads,1);
 });
+
+test('Regional requests imagery by tile location and falls back to World on missing coverage',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-regional-satellite-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const seen=[];let qldMissing=false;
+  const cache=createCache({fetchImpl:async url=>{
+    seen.push(url);
+    return qldMissing&&url.includes('LatestStateProgram_AllUsers')?new Response(null,{status:404}):new Response(JPEG);
+  }});t.after(()=>cache.close());
+  const tile=(lng,lat,z=13)=>{const n=2**z;return {z,x:Math.floor((lng+180)/360*n),y:Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*n/2)};};
+  const qld=tile(153.02,-27.47),nsw=tile(150.3,-33.7),elsewhere=tile(-123.1,49.25);
+  const config={...loadConfig({}),resourceDir:root};
+  const defaultSource=createSatelliteTiles(config,cache);
+  const selected=(await defaultSource.catalog()).find(s=>s.id==='best-regional');
+  assert.equal(selected.maxzoom,20);
+  assert.match(selected.attribution,/State of Queensland/);
+  await defaultSource.readTile('best-regional',qld);
+  assert.equal(seen.length,1);assert.match(seen[0],/LatestStateProgram_AllUsers/);
+  await defaultSource.readTile('best-regional',nsw);assert.match(seen.at(-1),/World_Imagery/);
+  const enabled=createSatelliteTiles({...config,nswRegionalImagery:true},cache);
+  await enabled.readTile('best-regional',nsw);assert.match(seen.at(-1),/NSWWebImagery/);
+  await enabled.readTile('best-regional',elsewhere);assert.match(seen.at(-1),/World_Imagery/);
+  qldMissing=true;
+  await enabled.readTile('best-regional',tile(152.75,-27.63));
+  assert.match(seen.at(-2),/LatestStateProgram_AllUsers/);
+  assert.match(seen.at(-1),/World_Imagery/);
+  await assert.rejects(enabled.readTile('best-regional',tile(152,-27,21)),/coordinates/);
+});
+
+test('Vicmap Aerial is opt-in, requests WMTS PNG tiles and preserves the World fallback',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-vic-satellite-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const {createCanvas,loadImage}=require('canvas'),canvas=createCanvas(256,256),ctx=canvas.getContext('2d');
+  ctx.fillStyle='#e02020';ctx.fillRect(0,0,256,256);const opaque=canvas.toBuffer('image/png');
+  ctx.clearRect(0,0,128,256);const partial=canvas.toBuffer('image/png');
+  ctx.fillStyle='#1040e0';ctx.fillRect(0,0,256,256);const world=canvas.toBuffer('image/jpeg');
+  const seen=[];let imagery=opaque;
+  const cache=createCache({fetchImpl:async url=>{
+    const request=new URL(url);seen.push(request);
+    return new Response(request.hostname==='base.maps.vic.gov.au'?imagery:world);
+  }});t.after(()=>cache.close());
+  const n=2**16,melbourne={z:16,x:Math.floor((144.9631+180)/360*n),y:Math.floor((1-Math.asinh(Math.tan(-37.8136*Math.PI/180))/Math.PI)*n/2)};
+  const make=env=>createSatelliteTiles({...loadConfig(env),resourceDir:root},cache);
+  const off=make({});assert.doesNotMatch((await off.catalog()).find(s=>s.id==='best-regional').attribution,/Vicmap/);
+  await off.readTile('best-regional',melbourne);assert.match(seen.pop().pathname,/World_Imagery/);
+  const on=make({VIC_REGIONAL_IMAGERY_ENABLED:'1'});
+  const source=(await on.catalog()).find(s=>s.id==='best-regional');
+  assert.match(source.attribution,/Vicmap Aerial/);assert.match(source.description,/Victoria/);
+  const result=await on.readTile('best-regional',melbourne);
+  assert.deepEqual(result.bytes,opaque);assert.equal(seen.length,1);
+  assert.deepEqual(await on.readFallbackLabel(melbourne),{anchor:null});
+  const {hostname,searchParams}=seen.pop();assert.equal(hostname,'base.maps.vic.gov.au');
+  for(const [k,v] of Object.entries({LAYER:'AERIAL_WM_256',TILEMATRIXSET:'EPSG:3857:256',TILEMATRIX:melbourne.z,TILECOL:melbourne.x,TILEROW:melbourne.y,FORMAT:'image/png'}))
+    assert.equal(searchParams.get(k),String(v));
+  imagery=partial;
+  const composed=await on.readTile('best-regional',{...melbourne,x:melbourne.x+1});
+  assert.equal(composed.contentType,'image/png');assert.match(seen.at(-1).pathname,/World_Imagery/);
+  ctx.drawImage(await loadImage(composed.data),0,0);
+  assert.ok(ctx.getImageData(32,100,1,1).data[2]>200);
+  assert.ok(ctx.getImageData(200,100,1,1).data[0]>200);
+  seen.length=0;
+  const regional=await on.readTile('best-regional',{...melbourne,x:melbourne.x+2},undefined,{worldFallback:'0'});
+  assert.ok(seen.length&&seen.every(url=>url.hostname==='base.maps.vic.gov.au'));
+  ctx.clearRect(0,0,256,256);ctx.drawImage(await loadImage(regional.data),0,0);
+  assert.equal(ctx.getImageData(32,100,1,1).data[3],0);
+  assert.ok(ctx.getImageData(200,100,1,1).data[0]>200);
+});
+
+test('BC imagery indexes all aerial mosaics, preserving the fallback outside coverage',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-bc-satellite-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const {createCanvas,loadImage}=require('canvas'),canvas=createCanvas(256,256),ctx=canvas.getContext('2d');
+  ctx.fillStyle='#e02020';ctx.fillRect(128,0,128,256);const partial=canvas.toBuffer('image/png');
+  ctx.fillStyle='#1040e0';ctx.fillRect(0,0,256,256);const world=canvas.toBuffer('image/jpeg');
+  const seen=[];
+  const cache=createCache({fetchImpl:async url=>{
+    const request=new URL(url);seen.push(request);
+    return new Response(request.hostname==='openmaps.gov.bc.ca'?partial:world);
+  }});t.after(()=>cache.close());
+  const tile=(lng,lat,z=16)=>{const n=2**z;return {z,x:Math.floor((lng+180)/360*n),y:Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*n/2)};};
+  const squamish=tile(-123.163,49.6881),whistler=tile(-122.9574,50.1163);
+  const make=env=>createSatelliteTiles({...loadConfig(env),resourceDir:root},cache);
+  const off=make({});await off.readTile('best-regional',squamish);
+  assert.match(seen.pop().pathname,/World_Imagery/);
+  const on=make({BC_REGIONAL_IMAGERY_ENABLED:'1'});
+  assert.match((await on.catalog()).find(s=>s.id==='best-regional').attribution,/GeoBC/);
+  const result=await on.readTile('best-regional',squamish);
+  const [bc]=seen.splice(0);assert.equal(bc.hostname,'openmaps.gov.bc.ca');
+  assert.equal(bc.searchParams.get('CRS'),'EPSG:3857');
+  assert.equal(bc.searchParams.get('TRANSPARENT'),'TRUE');
+  assert.equal(bc.searchParams.get('BBOX'),mercatorBounds(squamish).join(','));
+  assert.match(bc.searchParams.get('LAYERS'),/sea_2sky.*squamish_xc200mm/);
+  assert.doesNotMatch(bc.searchParams.get('LAYERS'),/whistler/);
+  ctx.drawImage(await loadImage(result.data),0,0);
+  assert.ok(ctx.getImageData(32,100,1,1).data[2]>200);
+  assert.ok(ctx.getImageData(200,100,1,1).data[0]>200);
+  await on.readTile('best-regional',whistler);
+  assert.match(seen.find(u=>u.hostname==='openmaps.gov.bc.ca').searchParams.get('LAYERS'),/whistler_xc100mm/);
+  seen.length=0;
+  await on.readTile('best-regional',tile(-135.05,60.72));
+  await on.readTile('best-regional',tile(-123.163,49.6881,11));
+  assert.equal(seen.length,2);assert.ok(seen.every(u=>u.pathname.includes('World_Imagery')));
+  seen.length=0;
+  await on.readTile('best-regional',tile(-119.4956,49.8879));
+  const okanagan=seen.find(u=>u.hostname==='openmaps.gov.bc.ca').searchParams.get('LAYERS');
+  assert.match(okanagan,/okanagan_lake_xc200mm/);
+  assert.doesNotMatch(okanagan,/paintedrelief|hillshade|map_scans|_l5_/);
+});
+
+test('BC matte repair keys contiguous near-white gaps but not isolated white details',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'), n=32,rgba=new Uint8ClampedArray(n*n*4);
+  const write=(x,y,c)=>rgba.set([...c,255],(y*n+x)*4),get=(x,y)=>Array.from(rgba.slice((y*n+x)*4,(y*n+x)*4+4));
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++)write(x,y,x<12?[251+(x%3),253,252]:[78,139,79]);
+  for(let y=10;y<14;y++)for(let x=20;x<24;x++)write(x,y,[255,255,255]);
+  assert.equal(repairBcMatte(rgba,n),true);
+  assert.equal(get(0,0)[3],0);assert.equal(get(11,10)[3],0);
+  assert.deepEqual(get(12,10),[78,139,79,255]);
+  assert.deepEqual(get(20,10),[255,255,255,255]);
+  assert.equal(repairBcMatte(rgba,n,true),true);
+  assert.ok(get(12,10)[0]>160);
+  assert.ok(get(14,10)[0]>160);
+  assert.deepEqual(get(15,10),[78,139,79,255]);
+});
+
+test('resampled matte still keys at other zooms and markers label only usable fallback areas',()=>{
+  const {repairBcMatte,worldFallbackAnchor}=require('../lib/bc-imagery-matte'),{createCanvas}=require('canvas');
+  const ctx=createCanvas(256,256).getContext('2d'),p=ctx.createImageData(256,256),mask=p.data;
+  for(let i=0;i<mask.length;i+=4){
+    const x=i/4%256,v=x<170?245+((i/4)%4):120;
+    mask.set([v,v,v,255],i);
+  }
+  assert.equal(repairBcMatte(mask,256,true),true);
+  assert.equal(mask[3],0,'large flat light-grey matte is removed');
+  assert.equal(mask[(169*4)+3],0);assert.equal(mask[(170*4)+3],255);assert.ok(mask[170*4]>200);
+  const [x,y]=worldFallbackAnchor(mask,256);
+  for(let yy=y-10;yy<y+10;yy++)for(let xx=x-70;xx<x+70;xx++)assert.equal(mask[(yy*256+xx)*4+3],0);
+  assert.deepEqual(worldFallbackAnchor(null,256),[128,128]);
+  mask.fill(255);assert.equal(worldFallbackAnchor(mask,256),null);
+});
+
+test('BC repair removes black seam crumbs without punching through distant dark features',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=48,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const v=x<14?253:x>=15&&x<=18&&y>=16&&y<=20||x>=25&&x<=28&&y>=16&&y<=20?2:75;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  repairBcMatte(p,n);
+  assert.equal(p[(18*n+16)*4+3],0);
+  assert.equal(p[(18*n+26)*4+3],255);
+});
+
+test('Regional can label a full World fallback outside BC',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-fallback-label-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const {createCanvas}=require('canvas'),c=createCanvas(256,256),ctx=c.getContext('2d');
+  ctx.fillStyle='#335577';ctx.fillRect(0,0,256,256);const jpg=c.toBuffer('image/jpeg');
+  const cache=createCache({fetchImpl:async url=>{assert.match(url,/World_Imagery/);return new Response(jpg);}});t.after(()=>cache.close());
+  const satellite=createSatelliteTiles({...loadConfig({}),resourceDir:root},cache),tile={z:12,x:790,y:1600};
+  const plain=await satellite.readTile('best-regional',tile),legacy=await satellite.readTile('best-regional',tile,undefined,{fallbackLabels:'1'});
+  assert.equal(plain.contentType,'image/jpeg');
+  assert.equal(legacy.contentType,'image/jpeg');
+  assert.equal(legacy.path,plain.path);
+  assert.deepEqual(await satellite.readFallbackLabel(tile),{anchor:[128,128]});
+  const uncovered={...tile,x:tile.x+3};
+  const regional=await satellite.readTile('best-regional',uncovered,undefined,{worldFallback:'0'});
+  assert.ok(regional.data);
+  const {loadImage}=require('canvas'),decoded=createCanvas(256,256).getContext('2d');
+  decoded.drawImage(await loadImage(regional.data),0,0);
+  assert.equal(decoded.getImageData(128,128,1,1).data[3],0);
+});
+
+test('a large but ragged snow field is not mistaken for a tiled BC matte',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=64,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const v=y<47&&(y%4===0||x%5!==0)?253:90;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n,true),false);
+  assert.ok(p.every((v,i)=>i%4!==3||v===255));
+});
+
+test('large L-shaped BC padding is keyed, but the same shape with textured snow is retained',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  const tile=(textured)=>{
+    const rgba=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const i=(y*n+x)*4;
+      const pale=y<79||(x>=208&&y<195);
+      const v=pale?(textured?240+(x+y)%16:250+(x+y)%5):70;
+      rgba.set([v,v,v,255],i);
+    }
+    return rgba;
+  };
+  const matte=tile(false),snow=tile(true);
+  assert.equal(repairBcMatte(matte,n),true);
+  assert.equal(matte[(180*n+230)*4+3],0,'clear the narrow leg of the L');
+  assert.equal(matte[(180*n+128)*4+3],255,'retain adjacent imagery');
+  assert.equal(repairBcMatte(snow,n),false);
+});
+
+test('BC fallback outline follows same-zoom coverage on both sides of a tile seam',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-bc-seam-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const {createCanvas,loadImage}=require('canvas'),canvas=createCanvas(256,256),ctx=canvas.getContext('2d');
+  const types={};
+  ctx.fillStyle='#405060';ctx.fillRect(0,0,256,256);types.photo=canvas.toBuffer('image/png');
+  ctx.clearRect(0,0,256,256);types.empty=canvas.toBuffer('image/png');
+  ctx.fillStyle='#102080';ctx.fillRect(0,0,256,256);types.world=canvas.toBuffer('image/jpeg');
+  const at=z=>{const n=2**z;return {z,x:Math.floor((-123.163+180)/360*n),y:Math.floor((1-Math.asinh(Math.tan(49.6881*Math.PI/180))/Math.PI)*n/2)};};
+  const parent=at(14),child=at(15);
+  const empty=new Set([mercatorBounds({...parent,x:parent.x+1}).join(','),mercatorBounds({...child,y:child.y-1}).join(',')]);
+  const cache=createCache({fetchImpl:async url=>{
+    const request=new URL(url);
+    return new Response(request.hostname==='openmaps.gov.bc.ca'
+      ?types[empty.has(request.searchParams.get('BBOX'))?'empty':'photo']:types.world);
+  }});t.after(()=>cache.close());
+  const tiles=createSatelliteTiles({...loadConfig({BC_REGIONAL_IMAGERY_ENABLED:'1'}),resourceDir:root},cache);
+  for(const [tile,east,north] of [[parent,true,false],[child,false,true]]){
+    const result=await tiles.readTile('best-regional',tile);
+    ctx.drawImage(await loadImage(result.data),0,0);
+    const red=(x,y)=>ctx.getImageData(x,y,1,1).data[0];
+    assert.equal(red(255,128)>200,east);
+    assert.equal(red(128,0)>200,north);
+    assert.equal(red(128,128),64,'no grid or interior outline');
+  }
+});
+
+test('flat stepped padding stays detectable in compact zoomed-out tiles',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  const p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const v=x<Math.floor(y/64+1)*34?254:75;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n),true);
+  assert.equal(p[(220*n+120)*4+3],0);
+  assert.equal(p[(30*n+120)*4+3],255);
+});
+
+test('uniform thin tile-edge matte is repaired without keying small bright details',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const v=(x>=231&&y>=65&&y<220)||(x>=100&&x<130&&y>=80&&y<105)?255:72;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n),true);
+  assert.equal(p[(110*n+240)*4+3],0);
+  assert.equal(p[(90*n+110)*4+3],255);
+});
+
+test('small BC padding fragments only extend across a confirmed adjacent gap',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const v=x<(y<100?0:y<118?30:y<136?20:0)?254:75;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  const noGap=new Uint8Array(n).fill(255);
+  assert.equal(repairBcMatte(p,n,false,{west:noGap}),false);
+  const adjacent=noGap.slice();adjacent.fill(0,100,136);
+  assert.equal(repairBcMatte(p,n,false,{west:adjacent}),true);
+  assert.equal(p[(115*n+15)*4+3],0);
+  assert.equal(p[(115*n+34)*4+3],255);
+});
+
+test('angled near-white BC seams clear without erasing textured snow',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  for(const transpose of [false,true]){
+    const tile=(snow)=>{
+      const p=new Uint8ClampedArray(n*n*4);
+      for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+        const [u,v]=transpose?[y,x]:[x,y];
+        const pale=v<12+Math.floor(u*.87);
+        const c=pale?(snow?240+(u+v)%16:251+(u+v)%5):72;
+        p.set([c,c,c,255],(y*n+x)*4);
+      }
+      return p;
+    };
+    const matte=tile(false),snow=tile(true);
+    assert.equal(repairBcMatte(matte,n),true);
+    assert.equal(matte[(30*n+64)*4+3]===0,!transpose);
+    assert.equal(matte[(64*n+30)*4+3]===0,transpose);
+    assert.equal(repairBcMatte(snow,n),false);
+  }
+});
+
+test('coarse, regular WMS stair steps are detected despite noisy matte values',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  for(const step of [12,32]){
+    const patch=(isMatte)=>{
+      const p=new Uint8ClampedArray(n*n*4);
+      for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+        const k=(y*n+x)*4;
+        const zigzag=isMatte?Math.floor(y/step)*step:Math.round(34*Math.sin(y/28));
+        const v=x<45+zigzag?[246,251,253,255,251][(x+y)%5]:73;
+        p.set([v,v,v,255],k);
+      }
+      return p;
+    };
+    const matte=patch(true),snow=patch(false);
+    assert.equal(repairBcMatte(matte,n),true);
+    assert.equal(matte[(90*n+50)*4+3],0);
+    assert.equal(matte[(90*n+220)*4+3],255);
+    assert.equal(repairBcMatte(snow,n),false);
+  }
+});
+
+test('opaque almost-black BC padding clears, but dark water and shadows stay',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  const image=(full=false)=>{
+    const p=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const v=full||x>=210?(x+y)%3:(x-90)**2+(y-120)**2<43**2?2:8+(x+y)%7;
+      p.set([v,v,v,255],(y*n+x)*4);
+    }
+    return p;
+  };
+  const split=image(),full=image(true);
+  assert.equal(repairBcMatte(split,n),true);
+  assert.equal(split[(100*n+250)*4+3],0);
+  assert.equal(split[(120*n+90)*4+3],255);
+  assert.equal(split[(120*n+170)*4+3],255);
+  assert.equal(repairBcMatte(full,n),true);
+  assert.equal(full[(120*n+90)*4+3],0);
+});
+
+test('NSW overzooms its nearest available parent instead of asking for World',async t=>{
+  const {createCanvas,loadImage}=require('canvas');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-nsw-aerial-parent-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const image=createCanvas(256,256),ctx=image.getContext('2d');
+  for(const [x,y,colour] of [[0,0,'red'],[128,0,'lime'],[0,128,'blue'],[128,128,'white']]){
+    ctx.fillStyle=colour;ctx.fillRect(x,y,128,128);
+  }
+  const jpeg=image.toBuffer('image/jpeg'),seen=[];let regionalAvailable=true;
+  const cache=createCache({fetchImpl:async url=>{
+    const match=/NSWWebImagery\/MapServer\/tile\/(\d+)\/(\d+)\/(\d+)/.exec(url);
+    seen.push(match?match.slice(1).map(Number):['world']);
+    return match&&(!regionalAvailable||Number(match[1])>18)?new Response(null,{status:404}):new Response(jpeg);
+  }});
+  t.after(()=>cache.close());
+  const satellite=createSatelliteTiles({...loadConfig({NSW_REGIONAL_IMAGERY_ENABLED:'1'}),resourceDir:root},cache);
+  const child={z:20,x:962101,y:628391};
+  const result=await satellite.readTile('best-regional',child);
+  assert.deepEqual(seen,[[20,628391,962101],[19,314195,481050],[18,157097,240525]]);
+  assert.equal(result.contentType,'image/png');
+  ctx.drawImage(await loadImage(result.data),0,0);
+  const [r,g,b]=ctx.getImageData(128,128,1,1).data;
+  assert.ok(b>240&&r<15&&g<15,'uses the bottom-left part of the ancestor, not the whole tile');
+  assert.deepEqual(await satellite.readFallbackLabel(child),{anchor:null});
+  assert.ok(seen.every(([z])=>z!=='world'));
+  seen.length=0;regionalAvailable=false;
+  const missing={...child,x:child.x+64};
+  assert.deepEqual(await satellite.readFallbackLabel(missing),{anchor:[128,128]});
+  assert.deepEqual(seen.map(([z])=>z),[20,19,18,17,16,'world']);
+});
+
+test('a straight flat black film margin clears even without red scan marks',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  const image=(withMarks,texture=false)=>{
+    const p=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const cutoff=138+Math.floor(4*Math.sin(x/20));
+      const v=y>=cutoff?3+(x+y)%(texture?11:4):90;
+      const marked=withMarks&&y>=cutoff-2&&y<cutoff+3&&x%61<5;
+      p.set(marked?[112,7,8,255]:[v,v,v,255],(y*n+x)*4);
+    }
+    return p;
+  };
+  const film=image(true),plain=image(false),water=image(false,true);
+  assert.equal(repairBcMatte(film,n),true);
+  assert.equal(film[(200*n+64)*4+3],0);
+  assert.equal(film[(138*n+1)*4+3],0);
+  assert.equal(film[(100*n+64)*4+3],255);
+  assert.equal(repairBcMatte(plain,n),true);
+  assert.equal(repairBcMatte(water,n),false);
+});
+
+test('near-black clipped scan fields fall back without erasing dark textured imagery',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  const image=(texture)=>{
+    const p=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const included=!(x>=64&&x<96&&y>=64&&y<96)&&!(x>=128&&x<160&&y>=128&&y<160)&&!(x>=180&&x<212&&y>=180&&y<212);
+      const v=included?(texture?2+(x+y)%13:3+((x+y)%17===0?2:(x+y)%37===0?3:0)):75;
+      p.set([v,v,v,255],(y*n+x)*4);
+    }
+    return p;
+  };
+  const scan=image(false), water=image(true);
+  assert.equal(repairBcMatte(scan,n),true);
+  assert.equal(scan[(150*n+100)*4+3],0);
+  assert.equal(scan[(70*n+70)*4+3],255);
+  assert.equal(repairBcMatte(water,n),false);
+});
+
+test('thin black scan seams clear even with a resampled gap to the matte',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  const p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const strip=y>=236&&y<242&&x<170;
+    const adjacent=x>=179&&x<187&&y>=234&&y<244;
+    const isolated=x>=112&&x<126&&y>=110&&y<136;
+    const v=strip||adjacent||isolated?3:65;
+    p.set([v,v,v,y>=246?0:255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n),true);
+  assert.equal(p[(237*n+50)*4+3],0);
+  assert.equal(p[(239*n+181)*4+3],0);
+  assert.equal(p[(125*n+116)*4+3],255);
+  assert.equal(p[(245*n+116)*4+3],255);
+});
+
+test('BC outline follows broad edges without painting tiny holes or changing coverage',()=>{
+  const {outlineBcFallback}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++)
+    p.set([50,60,70,x<96||x===164&&y===164?0:255],(y*n+x)*4);
+  const original=p.slice();
+  assert.equal(outlineBcFallback(p,n),true);
+  assert.ok(p[(100*n+97)*4]>180);
+  assert.equal(p[(164*n+165)*4],50);
+  assert.ok(p.every((v,i)=>i%4!==3||v===original[i]));
+});
+
+test('BC imagery remains untrimmed and skips neighbour and World lookup with fallback off',async t=>{
+  const {createCanvas}=require('canvas'),c=createCanvas(256,256),ctx=c.getContext('2d');
+  ctx.fillStyle='#fefefe';ctx.fillRect(0,0,256,256);
+  ctx.fillStyle='#577766';ctx.fillRect(0,0,128,256);
+  const png=c.toBuffer('image/png'),fetched=[];
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-bc-untrimmed-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cache=createCache({fetchImpl:async url=>{fetched.push(url);return new Response(png);}});
+  t.after(()=>cache.close());
+  const satellite=createSatelliteTiles({...loadConfig({BC_REGIONAL_IMAGERY_ENABLED:'1'}),resourceDir:root},cache);
+  const z=14,n=2**z,lon=-123.163,lat=49.6881;
+  const tile={z,x:Math.floor((lon+180)/360*n),y:Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)*n/2)};
+  const result=await satellite.readTile('best-regional',tile,undefined,{worldFallback:'0'});
+  assert.deepEqual(result.bytes,png);
+  assert.equal(fetched.length,1);
+  assert.match(fetched[0],/openmaps.gov.bc.ca/);
+});
+
+test('long white cutlines can be slightly ragged without keeping the entire strip',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,rgba=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const limit=28+Math.floor(y/57)+(y%9===0?2:0);
+    const v=x<limit?250+(x+y)%5:74;
+    rgba.set([v,v,v,255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(rgba,n),true);
+  assert.equal(rgba[(128*n+12)*4+3],0);
+  assert.equal(rgba[(128*n+80)*4+3],255);
+});
+
+test('BC matte workers process separate tiles concurrently with identical output',async t=>{
+  const {createBcMattePool}=require('../lib/bc-imagery-matte-pool');
+  const {repairBcMatte,outlineBcFallback}=require('../lib/bc-imagery-matte');
+  const pool=createBcMattePool({workers:2});
+  t.after(()=>pool.close());
+  const n=256, tiles=[80,135,200].map(cut=>{
+    const pixels=new Uint8ClampedArray(n*n*4);
+    for(let k=0;k<n*n;k++)pixels.set(k%n<cut?[3,3,3,255]:[85,90,95,255],k*4);
+    return pixels;
+  });
+  const neighbors={west:new Uint8Array(n)};
+  const results=await Promise.all(tiles.map(async tile=>{
+    const reference=tile.slice();
+    const changed=repairBcMatte(reference,n,false,neighbors);
+    const outlined=outlineBcFallback(reference,n,neighbors);
+    const actual=await pool.run(tile,n,{neighbors,withOutline:true});
+    assert.deepEqual(tile,reference);
+    assert.equal(actual.changed,changed);
+    assert.equal(actual.outlined,outlined);
+    return actual;
+  }));
+  assert.ok(results.every(r=>r.changed&&r.outlined));
+  assert.equal(pool.stats.peakActive,2);
+  assert.equal(pool.stats.workers,2);
+});
+
+test('large crushed-black areas entering one tile edge fall back even along a curved shore',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  const make=textured=>{
+    const data=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const inside=x>22+Math.round((y-205)**2/420)&&x<234-Math.round((y-230)**2/500)&&y>92+Math.round(12*Math.sin(x/21));
+      const v=inside?(textured?(x+y)%14:((x+y)%15===0?6:(x+y)%6)):68;
+      data.set([v,v,v,255],(y*n+x)*4);
+    }
+    return data;
+  };
+  const clipped=make(false),raw=make(true),previous=raw.slice();
+  assert.equal(repairBcMatte(clipped,n),true);
+  assert.equal(clipped[(200*n+100)*4+3],0);
+  assert.equal(clipped[(20*n+100)*4+3],255);
+  repairBcMatte(raw,n);
+  assert.deepEqual(raw,previous);
+});
+
+test('the BC outline fits the average of a long fuzzy scan edge without changing its mask',()=>{
+  const {outlineBcFallback}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++)
+    p.set([60,70,80,x<85+Math.round(y*.18)+Math.round(2.9*Math.sin(y/4))?0:255],(y*n+x)*4);
+  const alpha=p.slice();
+  assert.equal(outlineBcFallback(p,n),true);
+  let outer=0;
+  for(let y=12;y<244;y++){
+    const actual=85+Math.round(y*.18);
+    for(let x=actual+5;x<actual+9;x++)if(p[(y*n+x)*4]>160)outer++;
+  }
+  assert.ok(outer<40,'the display stroke does not trace the outer fringe');
+  assert.ok(p.every((v,i)=>i%4!==3||v===alpha[i]));
+});
+
+test('a long BC cutline ignores isolated spikes and paints continuously over the fringe',()=>{
+  const {outlineBcFallback}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4),stroke=p.slice();
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const spike=x%41>=11&&x%41<=17?12:0;
+    p.set([60,70,80,y<121-spike?255:0],(y*n+x)*4);
+  }
+  const raw=p.slice();
+  assert.equal(outlineBcFallback(p,n,{},stroke),true);
+  assert.deepEqual(p,raw);
+  assert.ok(Array.from({length:n},(_,i)=>stroke[(120*n+i)*4+3]).filter(Boolean).length>=n*.95);
+  assert.ok(stroke[(110*n+12)*4+3]===0,'does not stroke a fuzzy spike');
+});
+
+test('a confident straight cutline prevents the matte detector from eating into a photo',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const jut=x%51>=14&&x%51<=24?12:0;
+    const v=y>=121-jut?254:65;
+    p.set([v,v,v,x===20&&y===111?0:255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n),true);
+  assert.equal(p[(111*n+19)*4+3],255,'preserves originally opaque pixels beyond the fitted edge');
+  assert.equal(p[(111*n+20)*4+3],0,'does not fill a provider NoData pixel');
+  assert.equal(p[(119*n+19)*4+3],0,'allows a little genuine edge roughness');
+  assert.equal(p[(130*n+19)*4+3],0,'still removes the main matte');
+});

@@ -89,3 +89,6 @@
 .map-status-link:hover{background:#e7efe3}
 .map-status-link:focus-visible{outline:2px solid #248860;outline-offset:2px}
 .viewer-page .map-status-link{right:31px}
+
+/* MapLibre HTML markers and popups are not part of the canvas layer stack. */
+.satellite-imagery-only :is(.maplibregl-marker,.maplibregl-popup) { visibility:hidden; }

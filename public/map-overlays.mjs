@@ -3,6 +3,7 @@ import {heatmapURL,overlaySettings,satelliteTileURLs,LIGHT_HILLSHADE_TILE} from 
 import {isRasterLabelLayer} from './raster-preview.mjs';
 import {MAPTERHORN_DEM,GLO30_HILLSHADE_SOURCE,mapterhornHillshadePaint,SMOOTH_MAPTERHORN_PROTOCOL,SMOOTH_MAPTERHORN_ZOOM} from './map-terrain.mjs';
 import {createSatelliteAcquisition} from './satellite-acquisition.mjs';
+import {createFallbackLabels,FALLBACK_LABEL_LAYER} from './satellite-fallback-labels.mjs';
 import vectorHillshade from './vector-hillshade.json' with {type:'json'};
 const HILLSHADE_LAYERS=new Set(['qtopo-relief','world-hillshade','glo30-hillshade','global-vector-hillshade','mapterhorn-hillshade','mapterhorn-smooth-hillshade']);
 function hillshadeAnchor(style,preferred) {
@@ -106,45 +107,96 @@ export function createHeatmapRecovery(map,{onStatus=()=>{},schedule=setTimeout,c
   map.on?.('error',error);map.on?.('sourcedata',loaded);map.on?.('styledata',style);map.on?.('remove',api.dispose);
   return api;
 }
-export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus}={}) {
+// Keep the live style and its sources intact. Hiding their presentation also
+// works in 3D, where draped imagery cannot reliably overdraw labels or lines.
+function createImageryIsolation(map,satelliteId) {
+  const saved=new Map();
+  let active=false,pending=false;
+  const container=map.getContainer?.();
+  function sync() {
+    if(!active||!map.getLayer(satelliteId)||!map.setLayoutProperty)return;
+    const ids=map.getLayersOrder?.()||map.getStyle()?.layers.map(layer=>layer.id)||[];
+    for(const [id,layer]of saved)if(map.getLayer(id)!==layer)saved.delete(id);
+    for(const id of ids) {
+      const layer=map.getLayer(id);
+      if(!layer||id===satelliteId||id===FALLBACK_LABEL_LAYER||layer.type==='background'||map.getLayoutProperty(id,'visibility')==='none')continue;
+      saved.set(id,layer);
+      map.setLayoutProperty(id,'visibility','none');
+    }
+  }
+  const handleStyle=()=>{if(!active||pending)return;pending=true;queueMicrotask(()=>{pending=false;sync();});};
+  map.on?.('styledata',handleStyle);
+  map.on?.('remove',()=>{active=false;saved.clear();map.off?.('styledata',handleStyle);container?.classList.remove('satellite-imagery-only');});
+  return enabled=>{
+    active=enabled;
+    container?.classList.toggle('satellite-imagery-only',enabled);
+    if(enabled)sync();
+    else {
+      for(const [id,layer]of saved)if(map.getLayer(id)===layer&&map.getLayoutProperty(id,'visibility')==='none')map.setLayoutProperty(id,'visibility','visible');
+      saved.clear();
+    }
+  };
+}
+export function createMapOverlays(map,{onSatelliteAcquisition,onHeatmapStatus,browserRegional}={}) {
   let active=null,provider=null,revision=0,dataset=null,profiles=[],heatmapSources=[],satelliteSources=[],satelliteOrder=null,satelliteStackKey='',settings=overlaySettings(),dirty=false;
-  const requested=new Map();
+  const requested=new Map(),isolateImagery=createImageryIsolation(map,'satellite-imagery');
   const acquisition=onSatelliteAcquisition?createSatelliteAcquisition(map,{onChange:onSatelliteAcquisition}):null;
   const heatmapRecovery=createHeatmapRecovery(map,{onStatus:onHeatmapStatus});
+  const fallbackLabels=createFallbackLabels(map);
   function remove(id){if(id==='qtopo-relief')requested.clear();if(id==='strava-heatmap')heatmapRecovery.update(null);if(map.getLayer(id))map.removeLayer(id);if(map.getSource(id))map.removeSource(id);}
   function updateSatellite() {
     const id='satellite-imagery',style=map.getStyle(),selected=satelliteSources.find(source=>source.id===settings.satellite),tiles=satelliteTileURLs(selected,settings);
+    const rasterTiles=browserRegional&&selected?.id==='best-regional'&&settings.worldFallback&&settings.regionalCompute&&selected.browserProcessing?browserRegional(tiles):tiles;
     // A replacement style has its own layer order. Never restore the preceding
     // study's order into a new basemap.
     if(!map.getLayer(id)){satelliteOrder=null;satelliteStackKey='';}
     if(!tiles.length) {
+      remove(FALLBACK_LABEL_LAYER);fallbackLabels.update('',false);
+      isolateImagery(false);
       remove(id);
       const known=new Set(satelliteOrder||[]);
       let before=satelliteOrder?map.getStyle().layers.find(layer=>!known.has(layer.id))?.id:undefined;
       for(const layerId of (satelliteOrder||[]).toReversed())if(map.getLayer(layerId)){map.moveLayer?.(layerId,before);before=layerId;}
       satelliteOrder=null;satelliteStackKey='';return;
     }
-    const source={type:'raster',tiles,tileSize:selected.tileSize||256,
+    const source={type:'raster',tiles:rasterTiles,tileSize:selected.tileSize||256,
       minzoom:selected.minzoom??0,maxzoom:selected.id==='world-imagery'?Math.min(selected.maxzoom??17,17):selected.maxzoom??18,attribution:selected.attribution||selected.label};
     const previous=style.sources[id];
-    satelliteOrder||=style.layers.filter(layer=>layer.id!==id).map(layer=>layer.id);
+    satelliteOrder||=style.layers.filter(layer=>layer.id!==id&&layer.id!==FALLBACK_LABEL_LAYER).map(layer=>layer.id);
     if(previous&&JSON.stringify(previous)!==JSON.stringify(source))remove(id);
     if(!map.getSource(id)) {
       map.addSource(id,source);
       map.addLayer({id,type:'raster',source:id,paint:{'raster-opacity':settings.satelliteOpacity,'raster-fade-duration':0}});
     }
-    map.setPaintProperty(id,'raster-opacity',settings.satelliteOpacity);
+    const pure=settings.satelliteView==='imagery';
+    map.setPaintProperty(id,'raster-opacity',pure?1:settings.satelliteOpacity);
+    isolateImagery(pure);
+    const labelUrl=selected.id==='best-regional'?selected.fallbackLabelUrl:'';
+    const showLabels=!!labelUrl&&settings.worldFallback&&settings.fallbackLabels;
+    if(!labelUrl)remove(FALLBACK_LABEL_LAYER);
+    else if(showLabels&&!map.getLayer(FALLBACK_LABEL_LAYER)){
+      map.addSource(FALLBACK_LABEL_LAYER,{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+      const font=style.layers.find(layer=>layer.type==='symbol'&&Array.isArray(layer.layout?.['text-font'])&&
+        layer.layout['text-font'].every(item=>typeof item==='string'))?.layout['text-font'];
+      map.addLayer({id:FALLBACK_LABEL_LAYER,type:'symbol',source:FALLBACK_LABEL_LAYER,
+        layout:{'text-field':['get','caption'],'text-size':11,'text-font':font||['Open Sans Regular','Arial Unicode MS Regular'],
+          'text-padding':8,'text-ignore-placement':true},
+        paint:{'text-color':'#ffda91','text-halo-color':'#10181c','text-halo-width':1.5}});
+    }
+    if(map.getLayer(FALLBACK_LABEL_LAYER)&&map.getLayoutProperty?.(FALLBACK_LABEL_LAYER,'visibility')!==(showLabels?'visible':'none'))
+      map.setLayoutProperty?.(FALLBACK_LABEL_LAYER,'visibility',showLabels?'visible':'none');
+    fallbackLabels.update(labelUrl,showLabels);
     // Regional styles interleave land fills and lines. Place imagery over all
     // land/shading, then lift the foreground in its original relative order.
     // This keeps contours, roads, labels, study markers and routes legible.
-    const currentLayers=map.getStyle().layers,stackKey=currentLayers.filter(layer=>!['strava-heatmap','strava-processed'].includes(layer.id)).map(layer=>layer.id).join('\n');
+    const currentLayers=map.getStyle().layers,stackKey=currentLayers.filter(layer=>!['strava-heatmap','strava-processed',FALLBACK_LABEL_LAYER].includes(layer.id)).map(layer=>layer.id).join('\n');
     if(stackKey===satelliteStackKey)return;
     const foreground=currentLayers.filter(layer=>['line','symbol','circle','fill-extrusion'].includes(layer.type)
       ||layer.id.startsWith('routing-evidence-')||['water-fill','water-shore'].includes(layer.id)
       ||layer.id==='strava-processed'||isRasterLabelLayer(layer)||layer.type==='fill'&&layer.source!=='water'&&map.getSource(layer.source)?.type==='geojson');
     map.moveLayer?.(id);
     for(const layer of foreground)map.moveLayer?.(layer.id);
-    satelliteStackKey=map.getStyle().layers.filter(layer=>!['strava-heatmap','strava-processed'].includes(layer.id)).map(layer=>layer.id).join('\n');
+    satelliteStackKey=map.getStyle().layers.filter(layer=>!['strava-heatmap','strava-processed',FALLBACK_LABEL_LAYER].includes(layer.id)).map(layer=>layer.id).join('\n');
   }
   return {
     transform:url=>{
