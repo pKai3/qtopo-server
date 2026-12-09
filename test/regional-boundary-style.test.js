@@ -6,7 +6,7 @@ const { createHash } = require('node:crypto');
 const { validateStyleMin, createFunction, latest } = require('@maplibre/maplibre-gl-style-spec');
 const { combineStyles } = require('../lib/combined-style');
 const { absoluteStyle } = require('../lib/styles');
-const { BORDER_SOURCE, BORDER_REVISION } = require('../lib/regional-boundary-style');
+const { BORDER_SOURCE, BORDER_REVISION, BORDER_STYLE_VERSION } = require('../lib/regional-boundary-style');
 const { buildNswBorderLines } = require('../scripts/build-nsw-border-lines');
 const { createRegionClipper } = require('../lib/vector-regions');
 const { fields } = require('../lib/vector-values');
@@ -64,15 +64,19 @@ test('the automatic common border has one dark short-dashed owner above both sta
   assert.deepEqual(validateStyleMin(style), []);
   const data = absoluteStyle(style, 'https://map.example').sources[BORDER_SOURCE].data;
   assert.equal(data, `https://map.example/assets/nsw-other-state-borders.geojson?v=${BORDER_REVISION}`);
-  assert.equal(new URL(style.sources['qld:base'].tiles[0], 'http://localhost').searchParams.get('boundaryStyle'), '1');
+  assert.equal(new URL(style.sources['qld:base'].tiles[0], 'http://localhost').searchParams.get('boundaryStyle'), String(BORDER_STYLE_VERSION));
 });
 
 test('replacement NSW boundaries reproduce existing ABS vertices without a common-border or marine arc', () => {
   const source = fs.readFileSync(path.join(__dirname, '../assets/basemap-land-regions.geojson'));
   const stored = JSON.parse(fs.readFileSync(path.join(__dirname, '../assets/nsw-other-state-borders.geojson')));
-  assert.deepEqual(buildNswBorderLines(source), stored, 'asset is reproducible from the unchanged land source');
+  const exclusions = fs.readFileSync(path.join(__dirname, '../assets/basemap-land-exclusions.geojson'));
+  assert.deepEqual(buildNswBorderLines(source, exclusions), stored, 'asset is reproducible from the unchanged land source');
   assert.equal(stored.sourceSha256, createHash('sha256').update(source).digest('hex'));
-  const [other, act] = stored.features;
+  const [other, act, vicSa] = stored.features;
+  assert.equal(vicSa.properties.id, 'vic-sa');
+  assert.ok(vicSa.geometry.coordinates.flat().some(([, lat]) => lat < -38));
+  assert.ok(vicSa.geometry.coordinates.flat().every(([lon, lat]) => lon < 141.01 && lat < -33.95));
   assert.deepEqual(other.geometry.coordinates[0], [140.999265, -28.9991]);
   assert.deepEqual(other.geometry.coordinates.at(-1), [149.976192, -37.505159]);
   assert.ok(other.geometry.coordinates.some(([lon, lat]) => lon < 141.01 && lat < -33.9), 'western SA boundary retained');
@@ -117,4 +121,27 @@ test('only QLD native state-border lines bypass ownership clipping; ordinary cro
   assert.deepEqual(qld['State Border'], original['State Border'], 'the full winding border remains coherent across the mask');
   assert.notDeepEqual(qld.road, original.road);
   assert.notDeepEqual(nsw['State Border'], original['State Border'], 'the exception is confined to QLD ownership');
+});
+
+test('Victoria uses only the SA replacement when NSW already draws their shared edge', () => {
+  const source = components();
+  source.vic = component('vic', [
+    { id: 'State Border', type: 'line', 'source-layer': 'State Border', maxzoom: 12, paint: { 'line-color': '#686868', 'line-width': 1.33333 } },
+    { id: 'airport', type: 'line', 'source-layer': 'Airport Boundary' },
+  ]);
+  for (const browser of [false, true]) {
+    const style = combineStyles(source, { browser });
+    assert.ok(!style.layers.some(l => l.id === 'vic:State Border'));
+    const nsw = style.layers.find(l => l.id === 'auto-nsw-state-borders');
+    const vic = style.layers.find(l => l.id === 'auto-vic-sa-border');
+    assert.deepEqual(nsw.filter, ['!=', ['get', 'id'], 'vic-sa']);
+    assert.deepEqual(vic.filter, ['==', ['get', 'id'], 'vic-sa']);
+    assert.equal(vic.maxzoom, 12);
+    assert.ok(style.layers.some(l => l.id === 'vic:airport'));
+    assert.deepEqual(validateStyleMin(style), []);
+  }
+  source.nsw.layers.find(l => l.id === 'Border').layout = { visibility: 'none' };
+  const hidden = combineStyles(source);
+  assert.ok(hidden.layers.some(l => l.id === 'vic:State Border'));
+  assert.ok(!hidden.layers.some(l => l.id === 'auto-vic-sa-border'));
 });

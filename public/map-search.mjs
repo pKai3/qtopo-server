@@ -116,6 +116,7 @@ export function attachMapSearch({ map, Marker, document = globalThis.document, l
   function say(text, error = false) { if(feedback)feedback.hidden=false;message.textContent = text; message.hidden = false; message.classList.toggle('error', error); }
   function choose(result) {
     marker?.remove(); marker = new Marker({ color: '#b34831' }).setLngLat(result.center).addTo(map);
+    marker.getElement().classList.add('qtopo-search-marker');
     marker.getElement().setAttribute('aria-label', result.name);
     map.flyTo({ center: result.center, zoom: Math.max(map.getZoom(), 13), duration: 3000 });
     list.hidden = true; clear.hidden = false;input.value=result.name;

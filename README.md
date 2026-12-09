@@ -57,7 +57,7 @@ The map includes a compact, independently collapsible **Server activity** panel 
 
 **Map / Routing / Status** buttons stay above the collapsible map controls. Map, routing and status are public; routing is hidden only when `REVIEW_ENABLED=0`.
 
-**Find a place or coordinates** centres the map and adds a removable pin. Enter a place name and press **Find** or Enter, then choose a result. Names are looked up directly from the browser using the hosted [Photon service](https://github.com/komoot/photon#demo-server), international; no local place database is installed. Only submitted searches are sent, and the last 32 distinct searches are cached in memory for that page session. Photon permits modest use but does not guarantee availability. Coordinate pairs are parsed entirely in the browser, without a lookup: use latitude then longitude, such as `-28.28, 152.70`, or hemisphere notation such as `28°16′48″S 152°42′00″E`. Search keeps the current appearance and map mode; automatic state selection continues to follow the map centre.
+**Find a place or coordinates** centres the map and adds a removable pin. Enter a place name and press **Find** or Enter, then choose a result. Names are looked up directly from the browser using the hosted [Photon service](https://github.com/komoot/photon#demo-server), international; no local place database is installed. Only submitted searches are sent, and the last 32 distinct searches are cached in memory for that page session. Photon permits modest use but does not guarantee availability. Coordinate pairs are parsed entirely in the browser, without a lookup: use latitude then longitude, such as `-28.28, 152.70`, or hemisphere notation such as `28°16′48″S 152°42′00″E`. The search pin keeps the same appearance in **With map detail** and **Imagery only**. Search keeps the current appearance and map mode; automatic state selection continues to follow the map centre.
 
 Open `/status` on the normal server URL for public, read-only activity charts. `/readyz` returns aggregate counters, settings and readiness; it omits individual tile locations, test coordinates and local maintenance details. It returns HTTP 503 with an explanation when storage checks fail, disk limits cannot be met, memory admission cannot read its limit, requested work stalls, or three consecutive renders or provider downloads fail. The dashboard continues showing live figures and the reason while degraded. Actual successful renders/downloads clear their corresponding failure state. An idle server starts ready; no extra map downloads or renders are scheduled just to check health. `/healthz` remains the lightweight process liveness check used by Docker, so an upstream outage does not itself cause restart loops. Readiness transitions are also logged. Enabling ZeroTier is not required to view status. The former `/api/actions/*` web endpoints return 404 for every client, including localhost and trusted proxies.
 
@@ -158,8 +158,15 @@ stack. Labels stay above the selected shading. Raster and vector hillshade leave
 neutral ground transparent: raster conversion removes Esri's warm background
 tint, and vector shading excludes the full-tile base and highlight polygons.
 
-**Satellite imagery** offers World Imagery and configured Copernicus layers in
-Map and Routing, with opacity. Copernicus supports layer selection, date ranges
+**Satellite imagery** offers World Imagery, Best Regional, and configured Copernicus layers in
+Map and Routing, with opacity. Best Regional selects imagery by tile location:
+Queensland's public aerial/satellite mosaic in Queensland, and World Imagery
+elsewhere or when a regional tile is unavailable. NSW imagery is provisioned
+through NSW_REGIONAL_IMAGERY_ENABLED=1; leave it disabled on public deployments
+unless the mixed-source imagery reuse terms have been cleared. Victoria's Vicmap
+Aerial feed is opt-in through VIC_REGIONAL_IMAGERY_ENABLED=1 for permitted use. British
+Columbia catalogue orthophoto mosaics are opt-in through BC_REGIONAL_IMAGERY_ENABLED=1. See
+[imagery sources and attribution](docs/satellite-imagery.md). Copernicus supports layer selection, date ranges
 and cloud-cover filtering. See [satellite setup](docs/satellite-imagery.md) for
 the instance ID configuration; an OAuth client secret is not required.
 

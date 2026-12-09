@@ -61,6 +61,9 @@ export function satelliteSettings(value,source) {
 }
 export function satelliteTileURLs(source,value) {
   if(!source?.available||!source.tiles?.length)return [];
+  if(source.id==='best-regional'&&value?.worldFallback===false)
+    // Keep untrimmed responses separate from earlier fallback-off cached tiles.
+    return source.tiles.map(tile=>tile+(tile.includes('?')?'&':'?')+'worldFallback=0&regionalRecipe=raw1');
   if(source.id!=='copernicus')return [...source.tiles];
   const settings=satelliteSettings(value,source),layer=settings.copernicusLayer;
   if(!isCopernicusLayer(layer)||!source.layers?.some(item=>item.id===layer)||copernicusDateError(settings.copernicusFrom,settings.copernicusTo))return [];
@@ -80,12 +83,12 @@ export function overlayTileURL(kind,value,origin=globalThis.location?.origin||''
 }
 // Null inherits the installation's imagery defaults; empty dates explicitly
 // select Latest and must survive saved settings and shared links.
-export const DEFAULT_OVERLAYS=Object.freeze({satellite:'off',satelliteOpacity:0.7,copernicusLayer:'',copernicusFrom:null,copernicusTo:null,copernicusCloudCover:null,hillshade:'off',hillshadeOpacity:0.6,heatmap:false,heatmapOpacity:0.7,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapView:'original'});
+export const DEFAULT_OVERLAYS=Object.freeze({satellite:'off',satelliteView:'map',worldFallback:true,regionalCompute:false,fallbackLabels:false,satelliteOpacity:1,copernicusLayer:'',copernicusFrom:null,copernicusTo:null,copernicusCloudCover:null,hillshade:'off',hillshadeOpacity:0.6,heatmap:false,heatmapOpacity:0.7,heatmapSource:'global',heatmapRevision:'',heatmapActivity:'all',heatmapColor:'orange',heatmapView:'original'});
 export function overlaySettings(value={}) {
   // Retired experiment: old links and saved views use standard Mapterhorn.
   const hillshade=value.hillshade==='mapterhorn-smooth'?'mapterhorn':value.hillshade;
   const opacity=(key)=>Number.isFinite(value[key])?Math.max(0,Math.min(1,value[key])):DEFAULT_OVERLAYS[key];
-  return {satellite:['world-imagery','copernicus'].includes(value.satellite)?value.satellite:'off',satelliteOpacity:opacity('satelliteOpacity'),
+  return {satellite:['world-imagery','best-regional','copernicus'].includes(value.satellite)?value.satellite:'off',satelliteView:value.satelliteView==='imagery'?'imagery':'map',worldFallback:value.worldFallback!==false,regionalCompute:value.regionalCompute===true,fallbackLabels:value.fallbackLabels===true,satelliteOpacity:opacity('satelliteOpacity'),
     copernicusLayer:isCopernicusLayer(value.copernicusLayer)?value.copernicusLayer:'',
     copernicusFrom:value.copernicusFrom==null?null:isCopernicusDate(value.copernicusFrom)?value.copernicusFrom:'',copernicusTo:value.copernicusTo==null?null:isCopernicusDate(value.copernicusTo)?value.copernicusTo:'',
     copernicusCloudCover:Number.isFinite(value.copernicusCloudCover)?Math.max(0,Math.min(100,Math.round(value.copernicusCloudCover))):DEFAULT_OVERLAYS.copernicusCloudCover,
@@ -96,7 +99,7 @@ export function overlaySettings(value={}) {
     heatmapView:value.heatmapView==='processed'?'processed':'original'};
 }
 export function overlaysFromParams(params) {
-  return overlaySettings({satellite:params.get('satellite'),satelliteOpacity:params.has('satelliteOpacity')?Number(params.get('satelliteOpacity'))/100:undefined,
+  return overlaySettings({satellite:params.get('satellite'),satelliteView:params.get('satelliteView'),worldFallback:params.get('worldFallback')!=='0',regionalCompute:params.get('regionalCompute')==='browser',fallbackLabels:(params.get('fallbackLabels')??params.get('fallbackOutline'))==='1',satelliteOpacity:params.has('satelliteOpacity')?Number(params.get('satelliteOpacity'))/100:undefined,
     copernicusLayer:params.get('copernicusLayer'),copernicusFrom:params.get('copernicusFrom'),copernicusTo:params.get('copernicusTo'),
     copernicusCloudCover:params.has('copernicusCloudCover')?Number(params.get('copernicusCloudCover')):undefined,
     hillshade:params.get('hillshade'),heatmap:params.has('strava')?params.get('strava')==='1':undefined,
@@ -105,7 +108,7 @@ export function overlaysFromParams(params) {
     heatmapSource:params.get('stravaSource'),heatmapRevision:params.get('stravaRevision'),heatmapActivity:params.get('stravaActivity'),heatmapColor:params.get('stravaColor'),heatmapView:params.get('stravaView')});
 }
 export function overlaysToParams(params,value) {
-  const s=overlaySettings(value),values={satellite:s.satellite==='off'?null:s.satellite,
+  const s=overlaySettings(value),values={satellite:s.satellite==='off'?null:s.satellite,satelliteView:s.satelliteView==='imagery'?'imagery':null,worldFallback:s.worldFallback?null:'0',regionalCompute:s.regionalCompute?'browser':null,fallbackLabels:s.fallbackLabels?'1':null,
     copernicusLayer:s.copernicusLayer||null,copernicusFrom:s.copernicusFrom,copernicusTo:s.copernicusTo,
     copernicusCloudCover:s.copernicusCloudCover,
     satelliteOpacity:s.satelliteOpacity===DEFAULT_OVERLAYS.satelliteOpacity?null:Math.round(s.satelliteOpacity*100),hillshade:s.hillshade,strava:s.heatmap?'1':'0',
@@ -114,6 +117,7 @@ export function overlaysToParams(params,value) {
     stravaSource:s.heatmapSource==='global'?null:s.heatmapSource,stravaRevision:s.heatmapRevision||null,
     stravaActivity:s.heatmapActivity==='all'?null:s.heatmapActivity,stravaColor:s.heatmapColor===DEFAULT_OVERLAYS.heatmapColor?null:s.heatmapColor,
     stravaView:s.heatmapView==='original'?null:s.heatmapView};
+  params.delete('fallbackOutline');
   for(const [key,val]of Object.entries(values))if(val===null)params.delete(key);else params.set(key,String(val));
   return params;
 }

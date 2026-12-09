@@ -1,3 +1,4 @@
+import {installBrowserRegionalImagery,supportsBrowserRegional} from './bc-imagery-browser.mjs';
 import {createRouteCorridorControls} from './route-corridor-ui.mjs';
 import {attachDEMCoverageBrowser} from './dem-coverage-browser.mjs';
 import {showCopyValue} from './action-dialog.mjs';
@@ -57,7 +58,7 @@ import {attachMapShell,COMPACT_MAP_QUERY} from './map-shell.mjs';
 import {collapsedAttributionControl} from './map-attribution.mjs';
 import {attachMapToolbar} from './map-toolbar.mjs';
 import {navigationCamera,attachMapNavigation} from './map-navigation.mjs';
-import {createStartupMapLocation} from './startup-map-location.mjs';
+import {createFindMyLocationControl,createStartupMapLocation} from './startup-map-location.mjs';
 import {attachMapCoordinates,setCoordinateReadout} from '../map-coordinates.mjs';
 import {createSatelliteCursor} from '../satellite-environment.mjs';
 import {installMapterhornSmoothing,attachMapTerrain} from '../map-terrain.mjs';
@@ -2899,7 +2900,7 @@ async function start() {
   $('show-contours').checked=contourPreferences.source==='dem';
   $('contour-controls').hidden=contourPreferences.source!=='dem';
   for(const button of $('contour-source').children)button.setAttribute('aria-pressed',String(button.dataset.value===contourPreferences.source));
-  overlayControls=attachOverlayControls($('routing-map-overlays'),{value:savedOverlays,study:state.applicationMode!=='map',onChange:routingOverlayChanged,onRefreshSatelliteSources:refreshRoutingSatelliteSources});
+  overlayControls=attachOverlayControls($('routing-map-overlays'),{value:savedOverlays,browserRegionalAvailable:supportsBrowserRegional(),study:state.applicationMode!=='map',onChange:routingOverlayChanged,onRefreshSatelliteSources:refreshRoutingSatelliteSources});
   try{const saved=localStorage.getItem('qtopo-review-grey-outside');if(saved!==null)$('grey-outside').checked=saved==='true';}catch{}
   $('grey-outside').onchange=()=>{try{localStorage.setItem('qtopo-review-grey-outside',String($('grey-outside').checked));}catch{}studyMap?.setOutside(displayedStudyBounds(state.c),$('grey-outside').checked);};
   $('routing-mode').replaceChildren(...ROUTING_MODES.map(mode=>{
@@ -3030,7 +3031,9 @@ async function start() {
   pendingRouteAnimation=createPendingRouteAnimation({map,isVisible:routeLayerVisible});
   blockedRouteAnimation=createBlockedRouteAnimation({map,isVisible:routeLayerVisible});
   let heatmapNotice='';
-  overlays=createMapOverlays(map,{onSatelliteAcquisition:info=>overlayControls.setSatelliteAcquisition(info),onHeatmapStatus:message=>{
+  const browserRegional=state.applicationMode==='map'
+    ?installBrowserRegionalImagery(maplibregl,{onProcessed:()=>{map.getContainer().dataset.regionalCompute='browser';}}):null;
+  overlays=createMapOverlays(map,{browserRegional,onSatelliteAcquisition:info=>overlayControls.setSatelliteAcquisition(info),onHeatmapStatus:message=>{
     if(message)notice(message,true);
     else if($('notice-message').textContent===heatmapNotice)notice('');
     heatmapNotice=message;
@@ -3069,7 +3072,7 @@ async function start() {
   map.addControl(createRouteRecenterControl(),'bottom-right');
   syncStudyLoadingMap();
   map.addControl(new maplibregl.NavigationControl({visualizePitch:true}),'bottom-right');
-  map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true},trackUserLocation:true}),'bottom-right');
+  map.addControl(createFindMyLocationControl(maplibregl.GeolocateControl),'bottom-right');
   map.addControl(collapsedAttributionControl(maplibregl.AttributionControl,{onTour:routingHelp.open}),'bottom-left');
   map.doubleClickZoom.disable();map.touchZoomRotate.disableRotation();
   studyMap=createStudyMap({map,Marker:maplibregl.Marker,onMove:(index,point)=>studyEditor.move(index,point),onBoundsChange:(bounds,options)=>studyEditor.changeBounds(bounds,options),onError:message=>notice(message,true),

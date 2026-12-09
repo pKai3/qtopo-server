@@ -1,3 +1,12 @@
+// MapLibre uses its normal flight timing up to this limit. If the calculated
+// flight would take longer, maxDuration makes it jump rather than fly.
+export function createFindMyLocationControl(GeolocateControl){
+  return new GeolocateControl({
+    positionOptions:{enableHighAccuracy:true},trackUserLocation:true,
+    fitBoundsOptions:{maxZoom:15,maxDuration:3000},
+  });
+}
+
 const isMapPage=location=>['/','/index.html'].includes(location?.pathname);
 
 // Use the fix as a camera only on a fresh, plain browsing Map URL.

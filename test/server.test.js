@@ -1745,3 +1745,29 @@ test('Global vector hillshade exports a transparent independent overlay using th
   assert.deepEqual(style.layers[0].filter,require('../public/vector-hillshade.json').layers[0].filter);
   assert.equal((await fetch(s.url+'/overlays/hillshade/global-vector-v3/19/1/1.png')).status,400);
 });
+
+test('public satellite tiles use shared prefetch priorities and reuse the warmed upstream bytes', async t=>{
+  const jpeg=Buffer.from([255,216,255,224,0,0,255,217]), seen=[], reads=[];
+  const real=require('../lib/cache').createCache({fetchImpl:async url=>{seen.push(url);return new Response(jpeg);},concurrency:4});
+  const cache={get stats(){return real.stats;},close:()=>real.close(),get:async options=>{reads.push(options);return real.get(options);}};
+  const env={PREFETCH_RADIUS:'3',PREFETCH_CONCURRENCY:'2',PREFETCH_ZOOM:'1',NSW_CONTOURS_ENABLED:'0',RELIEF_AUTO_ENABLED:'0'};
+  const s=await server(t,{cache,renderer:{stats:{},close(){}}},env);
+  const get=(source,tile,opts)=>fetch(s.url+'/satellite/'+source+'/'+tile+(source==='best-regional'?'.img':'.jpg'),opts);
+  const status=async()=>await(await fetch(s.url+'/readyz')).json();
+  assert.equal((await get('world-imagery','13/7550/4748',{method:'HEAD'})).status,200);
+  assert.equal((await status()).prefetch.queued,0);
+  assert.equal((await get('world-imagery','13/7551/4748',{headers:{'X-QTopo-Priority':'1'}})).status,200);
+  assert.equal((await status()).prefetch.queued,0);
+  await(await get('best-regional','13/7553/4748')).arrayBuffer();
+  let state;
+  for(let i=0;i<150;i++){state=await status();if(state.prefetch.completed===13&&!state.prefetch.active&&!state.prefetch.queued)break;await sleep(20);}
+  assert.equal(state.settings.satellitePrefetchRadius,1);
+  assert.equal(state.prefetch.completed,13);
+  assert.equal(state.prefetch.completedZoom,5);
+  assert.equal(reads.filter(r=>r.priority===1&&r.provider==='satellite-regional-qld').length,8);
+  assert.equal(reads.filter(r=>r.priority===2&&r.provider==='satellite-regional-qld').length,5);
+  assert.ok(seen.some(u=>u.includes('LatestStateProgram_AllUsers')&&u.includes('/13/4748/7554')));
+  const first=seen.length;
+  assert.deepEqual(Buffer.from(await(await get('best-regional','13/7554/4748')).arrayBuffer()),jpeg);
+  assert.equal(seen.length,first,'visible request reuses prefetched tile');
+});

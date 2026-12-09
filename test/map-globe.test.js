@@ -7,8 +7,8 @@ function element(){
 test('Globe is on by default and preserves the explicit preference across style and page changes',async()=>{
   const {createGlobeControl,OVERVIEW_PROJECTION}=await import('../public/map-globe.mjs');
   const changes=[],handlers=new Map(),storage=new Map();
-  let current='mercator';
-  const map={getStyle:()=>({}),getProjection:()=>({type:current}),setProjection:({type})=>{changes.push(type);current=type;},on:(e,cb)=>handlers.set(e,cb),off:e=>handlers.delete(e)};
+  let current='mercator',minimum=0;
+  const map={getMinZoom:()=>minimum,setMinZoom:z=>{minimum=z;},getStyle:()=>({}),getProjection:()=>({type:current}),setProjection:({type})=>{changes.push(type);current=type;},on:(e,cb)=>handlers.set(e,cb),off:e=>handlers.delete(e)};
   const control=createGlobeControl({document:{createElement:element},storage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}});
   const container=control.onAdd(map),button=container.child;
   assert.equal(button.attrs['aria-pressed'],'true');
@@ -28,9 +28,9 @@ test('Globe is on by default and preserves the explicit preference across style 
 
 test('regional zooms stay flat without clearing the Globe preference',async()=>{
   const {createGlobeControl,FIRST_FLAT_ZOOM,OVERVIEW_PROJECTION}=await import('../public/map-globe.mjs');
-  let current='mercator',zoom=FIRST_FLAT_ZOOM+1;
+  let current='mercator',zoom=FIRST_FLAT_ZOOM+1,minimum=0;
   const handlers=new Map(),storage=new Map(),changes=[];
-  const map={getZoom:()=>zoom,getStyle:()=>({}),getProjection:()=>({type:current}),setProjection:({type})=>{changes.push(type);current=type;},
+  const map={getMinZoom:()=>minimum,setMinZoom:z=>{minimum=z;},getZoom:()=>zoom,getStyle:()=>({}),getProjection:()=>({type:current}),setProjection:({type})=>{changes.push(type);current=type;},
     on:(e,cb)=>handlers.set(e,cb),off:e=>handlers.delete(e)};
   const control=createGlobeControl({document:{createElement:element},storage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}});
   const button=control.onAdd(map).child;
@@ -43,4 +43,30 @@ test('regional zooms stay flat without clearing the Globe preference',async()=>{
   button.fire('click');
   zoom=FIRST_FLAT_ZOOM-1;handlers.get('zoom')();assert.equal(current,'mercator');
   control.onRemove();assert.equal(handlers.size,0);
+});
+
+test('Globe floors zoom at 2 and restores the active basemap minimum in flat mode',async()=>{
+  const {createGlobeControl,GLOBE_MIN_ZOOM,setBasemapMinZoom}=await import('../public/map-globe.mjs');
+  const {applyBasemapRegionView}=await import('../public/preview.mjs');
+  let minimum=0,zoom=0,current='mercator';
+  const map={getMinZoom:()=>minimum,getZoom:()=>zoom,
+    setMinZoom:z=>{minimum=z;zoom=Math.max(zoom,z);},setTransformConstrain(){},
+    getStyle:()=>({}),getProjection:()=>({type:current}),setProjection:({type})=>{current=type;},
+    on(){},off(){}};
+  const control=createGlobeControl({storage:new Map(),document:{createElement:element}});
+  const button=control.onAdd(map).child;
+  assert.equal(GLOBE_MIN_ZOOM,2);
+  assert.equal(zoom,2);
+  assert.equal(minimum,2);
+  setBasemapMinZoom(map,4);
+  assert.equal(minimum,4,'preserve a stronger regional floor');
+  applyBasemapRegionView(map,{id:'world'});
+  assert.equal(minimum,2,'switching basemap cannot drop the Globe floor');
+  button.fire('click');
+  assert.equal(minimum,0,'flat mode restores the global basemap minimum');
+  setBasemapMinZoom(map,1);
+  button.fire('click');
+  assert.equal(minimum,2);
+  control.onRemove();
+  assert.equal(minimum,1,'removing the control restores the latest regional floor');
 });

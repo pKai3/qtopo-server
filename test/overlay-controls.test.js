@@ -45,12 +45,14 @@ test('Original road-filter loading and errors are visible and clear without chan
 test('satellite choices expose configuration availability and keep the selected source and blend across changes',async()=>{
   const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
   const sources=[{id:'world-imagery',label:'World Imagery',available:true,tiles:['/world/{z}/{x}/{y}.jpg']},
+    {id:'best-regional',label:'Regional',available:true,tiles:['/regional/{z}/{x}/{y}.img']},
     {id:'copernicus',label:'Copernicus',available:false,tiles:[],setupHint:'Configure a CDSE instance and layers'}];
   const f=documentFixture(),changes=[],control=attachOverlayControls(f.root,{satelliteSources:sources,onChange:value=>changes.push(value)});
   const buttons=f.find(node=>node.attributes['aria-label']==='Satellite imagery').children,input=f.find(node=>node.attributes['aria-label']==='Satellite opacity');
-  assert.deepEqual(buttons.map(button=>[button.textContent,button.disabled]),[['Off',false],['World Imagery',false],['Copernicus',true]]);
-  assert.match(buttons[2].title,/CDSE/);buttons[2].onclick();assert.equal(control.value.satellite,'off');assert.equal(changes.length,0);
-  buttons[1].onclick();assert.equal(control.value.satellite,'world-imagery');input.value=46;input.oninput();assert.equal(control.value.satelliteOpacity,.46);
+  assert.deepEqual(buttons.map(button=>[button.textContent,button.disabled]),[['Off',false],['World Imagery',false],['Regional',false],['Copernicus',true]]);
+  assert.match(buttons[3].title,/CDSE/);buttons[3].onclick();assert.equal(control.value.satellite,'off');assert.equal(changes.length,0);
+  buttons[1].onclick();assert.equal(control.value.satellite,'world-imagery');assert.equal(Number(input.value),100);input.value=46;input.oninput();assert.equal(control.value.satelliteOpacity,.46);
+  buttons[2].onclick();assert.equal(control.value.satellite,'best-regional');
   buttons[0].onclick();assert.equal(control.value.satellite,'off');assert.equal(control.value.satelliteOpacity,.46);
   buttons[1].onclick();assert.equal(Number(input.value),46);
   control.setSatelliteSources(sources.map(source=>({...source,available:false})));assert.equal(control.value.satellite,'world-imagery','temporarily unavailable services retain the preference');
@@ -65,7 +67,7 @@ test('Copernicus controls use configured layers, validate dates and preserve fil
   const f=documentFixture(),changes=[],control=attachOverlayControls(f.root,{satelliteSources:sources,onChange:value=>changes.push(value)});
   const buttons=f.find(node=>node.attributes['aria-label']==='Satellite imagery').children,options=f.find(node=>node.className==='copernicus-options');
   const select=f.find(node=>node.attributes['aria-label']==='Copernicus layer'),from=f.find(node=>node.attributes['aria-label']==='Copernicus from date'),to=f.find(node=>node.attributes['aria-label']==='Copernicus to date');
-  assert.equal(options.hidden,true);buttons[2].onclick();assert.equal(options.hidden,false);assert.equal(select.value,'TRUE-COLOR');
+  assert.equal(options.hidden,true);buttons.find(b=>b.dataset.value==='copernicus').onclick();assert.equal(options.hidden,false);assert.equal(select.value,'TRUE-COLOR');
   assert.equal(control.value.copernicusCloudCover,5,'fresh controls use the default cloud limit');
   assert.deepEqual(select.children.map(option=>option.textContent),['True colour','NDSI','My custom layer']);
   select.value='SNOW-INDEX';select.onchange();assert.equal(control.value.copernicusLayer,'SNOW-INDEX');
@@ -75,7 +77,7 @@ test('Copernicus controls use configured layers, validate dates and preserve fil
   to.value='2026-07-31';to.onchange();assert.equal(control.value.copernicusFrom,'2026-06-01');assert.equal(control.value.copernicusTo,'2026-07-31');
   const cloud=f.find(node=>node.attributes['aria-label']==='Copernicus maximum cloud cover');cloud.value=35;cloud.oninput();const beforeRelease=changes.length;cloud.onchange();
   assert.equal(changes.length,beforeRelease+1,'cloud adjustment fetches only on release');assert.equal(control.value.copernicusCloudCover,35);
-  for(const button of [buttons[1],buttons[0],buttons[2]])button.onclick();
+  for(const value of ['world-imagery','off','copernicus'])buttons.find(b=>b.dataset.value===value).onclick();
   assert.equal(control.value.copernicusLayer,'SNOW-INDEX');assert.equal(control.value.copernicusFrom,'2026-06-01');assert.equal(control.value.copernicusCloudCover,35);
   assert.deepEqual(overlaysFromParams(overlaysToParams(new URLSearchParams(),control.value)),control.value);
   const latest=f.find(node=>node.tagName==='button'&&node.textContent==='Clear dates');assert.match(latest.title,/newest imagery meeting the current cloud limit/);
@@ -317,4 +319,55 @@ test('Strava uses a plain heading with its copy action inline in Map and Routing
     assert.ok(copy.children.some(node=>node.title==='Copy Strava overlay URL'));
     assert.ok(f.root.children.some(node=>node.attributes['aria-label']==='Strava activity group'));
   }
+});
+
+test('satellite display toggle defaults to map detail and keeps the blended opacity',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const f=documentFixture(),changes=[],source={id:'world-imagery',available:true,tiles:['/imagery/{z}/{x}/{y}.jpg']};
+  attachOverlayControls(f.root,{value:{satellite:source.id,satelliteOpacity:.42},onChange:v=>changes.push(v),satelliteSources:[source]});
+  const mode=f.find(n=>n.attributes['aria-label']==='Satellite display'),slider=f.find(n=>n.attributes['aria-label']==='Satellite opacity');
+  assert.equal(mode.children[0].attributes['aria-pressed'],'true');
+  mode.children[1].onclick();assert.equal(changes.at(-1).satelliteView,'imagery');assert.equal(slider.disabled,true);
+  mode.children[0].onclick();assert.equal(changes.at(-1).satelliteOpacity,.42);assert.equal(slider.disabled,false);
+});
+
+test('the BC fallback checkbox controls labels rather than the always-on edge',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const {overlaysFromParams,overlaysToParams,satelliteTileURLs}=await import('../public/heatmap-options.mjs');
+  const source={id:'best-regional',available:true,fallbackLabels:true,tiles:['/regional/{z}/{x}/{y}.img?v=1']};
+  const f=documentFixture(),changes=[],control=attachOverlayControls(f.root,{satelliteSources:[source],value:{satellite:source.id},onChange:v=>changes.push(v)});
+  const row=f.find(n=>n.className==='overlay-fallback'),input=row.children[0];
+  assert.equal(row.hidden,false);assert.equal(input.checked,false);
+  input.checked=true;input.onchange();
+  assert.equal(changes.at(-1).fallbackLabels,true);
+  assert.deepEqual(satelliteTileURLs(source,control.value),source.tiles);
+  const worldRow=f.find(n=>n.className==='overlay-world-fallback overlay-fallback'),world=worldRow.children[0];
+  assert.equal(world.checked,true);
+  world.checked=false;world.onchange();
+  assert.equal(changes.at(-1).worldFallback,false);
+  assert.equal(row.hidden,true);
+  assert.equal(satelliteTileURLs(source,control.value)[0],'/regional/{z}/{x}/{y}.img?v=1&worldFallback=0&regionalRecipe=raw1');
+  assert.equal(overlaysFromParams(overlaysToParams(new URLSearchParams(),control.value)).worldFallback,false);
+  world.checked=true;world.onchange();assert.equal(row.hidden,false);assert.equal(input.checked,true);
+  const old=overlaysFromParams(new URLSearchParams('satellite=best-regional&fallbackOutline=1'));
+  assert.equal(old.fallbackLabels,true);
+  assert.equal(overlaysToParams(new URLSearchParams('fallbackOutline=1'),old).get('fallbackOutline'),null);
+});
+
+test('browser imagery is an opt-in Regional fallback preference that survives links',async()=>{
+  const {attachOverlayControls}=await import('../public/overlay-controls.mjs');
+  const {overlaysToParams,overlaysFromParams}=await import('../public/heatmap-options.mjs');
+  const f=documentFixture();
+  const ctl=attachOverlayControls(f.root,{value:{satellite:'best-regional'},browserRegionalAvailable:true,
+    satelliteSources:[{id:'best-regional',available:true,browserProcessing:true,tiles:['/regional/{z}/{x}/{y}.img']}]});
+  const caption=f.find(e=>e.textContent==='Process imagery in browser');
+  const row=f.find(e=>e.children.includes(caption)),input=row.children[0];
+  assert.equal(row.hidden,false);
+  assert.equal(input.checked,false);
+  input.checked=true;input.onchange();
+  assert.equal(overlaysToParams(new URLSearchParams(),ctl.value).get('regionalCompute'),'browser');
+  assert.equal(overlaysFromParams(new URLSearchParams('regionalCompute=browser')).regionalCompute,true);
+  ctl.set({...ctl.value,worldFallback:false});
+  assert.equal(row.hidden,true);
+  assert.equal(ctl.value.regionalCompute,true);
 });

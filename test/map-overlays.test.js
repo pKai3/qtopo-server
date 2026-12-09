@@ -550,3 +550,73 @@ test('Strava sits above glacier, vegetation and late terrain evidence but below 
   check('strava-processed');
   view.update(context);assert.equal(workers.length,1,'restacking only changes display');
 });
+
+test('imagery-only hides cartography and late overlays, then restores display and opacity',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const {overlaysFromParams,overlaysToParams}=await import('../public/heatmap-options.mjs');
+  const map=fakeMap(),listeners=new Map();
+  map.on=(event,fn)=>listeners.set(event,[...(listeners.get(event)||[]),fn]);
+  map.getLayoutProperty=(id,key)=>map.getLayer(id).layout?.[key];
+  map.setLayoutProperty=(id,key,value)=>((map.getLayer(id).layout||={})[key]=value);
+  map.style.layers.push({id:'hidden-route',type:'line',source:'base',layout:{visibility:'none'}},{id:'background',type:'background'});
+  const ctl=createMapOverlays(map),source={id:'world-imagery',available:true,tiles:['/imagery/{z}/{x}/{y}.jpg']};
+  await ctl.update({satellite:source.id,satelliteSources:[source],satelliteOpacity:.41,satelliteView:'imagery'});
+  assert.equal(map.getLayoutProperty('labels','visibility'),'none');
+  assert.equal(map.getLayoutProperty('background','visibility'),undefined);
+  assert.equal(map.getLayer('satellite-imagery').paint['raster-opacity'],1);
+  assert.equal(map.getLayoutProperty('satellite-imagery','visibility'),undefined);
+  map.addLayer({id:'late',type:'line',source:'base'});
+  for(const listener of listeners.get('styledata'))listener();
+  await Promise.resolve();
+  assert.equal(map.getLayoutProperty('late','visibility'),'none');
+  await ctl.update({satelliteView:'map'});
+  assert.equal(map.getLayoutProperty('labels','visibility'),'visible');
+  assert.equal(map.getLayoutProperty('late','visibility'),'visible');
+  assert.equal(map.getLayoutProperty('hidden-route','visibility'),'none');
+  assert.equal(map.getLayer('satellite-imagery').paint['raster-opacity'],.41);
+  const params=overlaysToParams(new URLSearchParams(),{satellite:source.id,satelliteView:'imagery'});
+  assert.equal(overlaysFromParams(params).satelliteView,'imagery');
+  await ctl.update({satelliteView:'imagery'});
+  await ctl.update({satellite:'off'});
+  assert.equal(map.getLayoutProperty('labels','visibility'),'visible');
+});
+
+test('fallback labels in imagery-only mode toggle without changing or moving the raster source',async()=>{
+  const {createMapOverlays}=await import('../public/map-overlays.mjs');
+  const map=fakeMap(),id='satellite-fallback-labels',ctl=createMapOverlays(map);
+  map.getLayoutProperty=(id,key)=>map.getLayer(id).layout?.[key];
+  map.setLayoutProperty=(id,key,value)=>((map.getLayer(id).layout||={})[key]=value);
+  const regional={id:'best-regional',available:true,tiles:['/regional/{z}/{x}/{y}.img?v=1'],fallbackLabelUrl:'/regional/{z}/{x}/{y}.json?v=1'};
+  await ctl.update({satellite:regional.id,satelliteSources:[regional],satelliteView:'imagery'});
+  const raster=map.getSource('satellite-imagery');assert.equal(map.getLayer(id),undefined);
+  let moves=0;const move=map.moveLayer.bind(map);map.moveLayer=(...args)=>{moves++;return move(...args);};
+  await ctl.update({fallbackLabels:true});
+  assert.equal(map.getSource('satellite-imagery'),raster);
+  assert.equal(map.getSource(id).type,'geojson');
+  assert.equal(map.getLayer(id).type,'symbol');
+  assert.equal(map.getLayoutProperty(id,'visibility'),'visible');
+  await ctl.update({fallbackLabels:false});
+  assert.equal(map.getLayoutProperty(id,'visibility'),'none');
+  assert.equal(map.getSource('satellite-imagery'),raster);
+  assert.equal(moves,0);
+});
+
+test('fallback label points use actual visible raster tiles and are cached across toggles',async()=>{
+  const {createFallbackLabels}=await import('../public/satellite-fallback-labels.mjs');
+  const events=new Map(),sets=[],urls=[],source={setData:data=>sets.push(data)};
+  const map={getSource:()=>source,on:(e,fn)=>events.set(e,fn),
+    getStyle:()=>({sources:{'satellite-imagery':{tileSize:256,maxzoom:20}}}),
+    coveringTiles:options=>{assert.equal(options.roundZoom,true);assert.equal(options.tileSize,256);return [
+      {canonical:{z:1,x:0,y:0}},{canonical:{z:1,x:1,y:0}},{canonical:{z:1,x:0,y:0}},
+    ];}};
+  const labels=createFallbackLabels(map,{fetchTile:async url=>{urls.push(url);return {anchor:url==='/label/1/0/0.json'?[128,128]:null};}});
+  labels.update('/label/{z}/{x}/{y}.json',true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(urls,['/label/1/0/0.json','/label/1/1/0.json']);
+  assert.equal(sets.at(-1).features.length,1);
+  assert.equal(sets.at(-1).features[0].geometry.coordinates[0],-90);
+  labels.update('/label/{z}/{x}/{y}.json',false);
+  labels.update('/label/{z}/{x}/{y}.json',true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(urls.length,2);
+});

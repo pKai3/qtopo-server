@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {createStartupMapLocation,shouldCenterOnOpen}=require('../public/startup-map-location.mjs');
+const {createFindMyLocationControl,createStartupMapLocation,shouldCenterOnOpen}=require('../public/startup-map-location.mjs');
 const {attachMapNavigation}=require('../public/map-navigation.mjs');
 const position={coords:{longitude:-123.12345678,latitude:49.12345678}};
 const url=(path='/')=>new URL('https://www.example.test'+path);
@@ -106,4 +106,13 @@ test('private startup coordinates stay out of both the current URL and mode link
   h.startup.cameraInput();
   center={lng:-122,lat:49};h.map.fire('moveend');
   assert.equal(location.searchParams.get('view'),'-122,49,10,0,0');
+});
+
+
+test('Find my location keeps MapLibre tracking and limits the flight to at most three seconds',()=>{
+  class GeolocateControl {constructor(options){this.options=options;}}
+  const {options}=createFindMyLocationControl(GeolocateControl);
+  assert.equal(options.trackUserLocation,true);
+  assert.equal(options.positionOptions.enableHighAccuracy,true);
+  assert.deepEqual(options.fitBoundsOptions,{maxZoom:15,maxDuration:3000});
 });
