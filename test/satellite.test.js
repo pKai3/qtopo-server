@@ -842,3 +842,14 @@ test('a mostly vertical scan boundary does not bend around one dark patch',()=>{
   assert.equal(p[(70*n+90)*4+3],0);
   assert.equal(p[(140*n+105)*4+3],255);
 });
+
+test('fitting cannot invent a photo region in an almost entirely blank two-tone scan tile',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const cutoff=65+Math.floor(x/21);
+    const v=y===cutoff?48:y<cutoff?3:254;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n),true);
+  assert.ok(p.every((v,i)=>i%4!==3||v===0));
+});

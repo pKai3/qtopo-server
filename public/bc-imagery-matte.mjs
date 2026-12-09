@@ -411,6 +411,17 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
     }
   }
   if(changed&&originalAlpha){
+    let remaining=0,removed=0;
+    for(let i=0;i<size;i++){
+      if(rgba[i*4+3])remaining++;
+      else if(originalAlpha[i]===255)removed++;
+    }
+    // If almost the whole original opaque tile was recognized as matte,
+    // there is no photo side to fit. A few remnants are not a new region.
+    if(removed>=size*.98&&remaining<size*.01){
+      for(let i=3;i<rgba.length;i+=4)rgba[i]=0;
+      return true;
+    }
     const guide=Uint8Array.from({length:size},(_,i)=>rgba[i*4+3]===0?0:4);
     fitOutlineSections(guide,edge,(x,y)=>rgba[(y*edge+x)*4+3],neighbors??{},true);
     // The fitted line is the actual cut, not just a visual guide. Only
