@@ -853,3 +853,19 @@ test('fitting cannot invent a photo region in an almost entirely blank two-tone 
   assert.equal(repairBcMatte(p,n),true);
   assert.ok(p.every((v,i)=>i%4!==3||v===0));
 });
+
+test('a black scan strip can continue a cut without being large enough to start one',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  const image=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const v=x<82&&y>=226?5+(x+y)%3:85;
+    image.set([v,v,v,255],(y*n+x)*4);
+  }
+  const independent=image.slice(),joined=image.slice(),south=new Uint8Array(n).fill(255);
+  south.fill(0,0,82);
+  repairBcMatte(independent,n);
+  repairBcMatte(joined,n,false,{south});
+  assert.equal(independent[(240*n+40)*4+3],255);
+  assert.equal(joined[(240*n+40)*4+3],0);
+  assert.equal(joined[(210*n+40)*4+3],255);
+});

@@ -277,6 +277,17 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
         if(k>=edge)add(k-edge);if(k+edge<size)add(k+edge);
       }
       let block=false;
+      if(clippedOnly&&neighbors&&count>=edge*2&&flat>=.97*count&&lowContrast>=.97*count){
+        const contact=[0,0,0,0];
+        for(let j=0;j<count;j++){
+          const k=pixels[j],x=k%edge,y=Math.floor(k/edge);
+          if(x===0&&neighbors.west?.[y]===0)contact[0]++;
+          if(x===edge-1&&neighbors.east?.[y]===0)contact[1]++;
+          if(y===0&&neighbors.north?.[x]===0)contact[2]++;
+          if(y===edge-1&&neighbors.south?.[x]===0)contact[3]++;
+        }
+        block=contact.some(n=>n>=edge*.16);
+      }
       // Rescue the deepest, effectively information-free remnants. A
       // smaller region still needs a clear cutline; a broad field clipped
       // by multiple tile edges has too little signal to justify keeping.
@@ -300,7 +311,7 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
         // intact strip along the shoreline. There may be no straight edge
         // inside this tile even though the region has essentially no signal.
         const crushedField=count>=size*.25&&contacts.some(n=>n>=edge*.52);
-        block=continuousCut||clippedField||crushedField;
+        block||=continuousCut||clippedField||crushedField;
       }
       if((blocksOnly&&count>=size*.08)||(filmOnly&&count>=size*.045)){
         if(blocksOnly&&count>=.96*size&&black>=.86*count)block=true;
@@ -411,10 +422,14 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
     }
   }
   if(changed&&originalAlpha){
-    let remaining=0,removed=0;
+    let remaining=0,removed=0,whiteMatte=0,blackMatte=0;
     for(let i=0;i<size;i++){
       if(rgba[i*4+3])remaining++;
-      else if(originalAlpha[i]===255)removed++;
+      else if(originalAlpha[i]===255){
+        removed++;
+        if(matte[i])whiteMatte++;
+        else if(Math.max(rgba[4*i],rgba[4*i+1],rgba[4*i+2])<=13)blackMatte++;
+      }
     }
     // If almost the whole original opaque tile was recognized as matte,
     // there is no photo side to fit. A few remnants are not a new region.
@@ -422,6 +437,7 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       for(let i=3;i<rgba.length;i+=4)rgba[i]=0;
       return true;
     }
+    const mixedBlank=whiteMatte>=size*.08&&blackMatte>=size*.08;
     const guide=Uint8Array.from({length:size},(_,i)=>rgba[i*4+3]===0?0:4);
     fitOutlineSections(guide,edge,(x,y)=>rgba[(y*edge+x)*4+3],neighbors??{},true);
     // The fitted line is the actual cut, not just a visual guide. Only
@@ -429,7 +445,8 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
     for(let i=0;i<size;i++)if(originalAlpha[i]===255){
       // Keep fiducials the film pass positively identified; don't
       // resurrect red registration marks on the surviving photo side.
-      if(guide[i]&&rgba[i*4+3]===0&&(filmMark(i,true)||detachedMatte[i]))continue;
+      if(guide[i]&&rgba[i*4+3]===0&&(filmMark(i,true)||detachedMatte[i]||
+        mixedBlank&&(matte[i]||Math.max(rgba[4*i],rgba[4*i+1],rgba[4*i+2])<=13)))continue;
       rgba[i*4+3]=guide[i]?255:0;
     }
   }
@@ -442,22 +459,21 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
 // Keep upstream alpha intact and judge only changes made by the detector.
 function discardIsolatedCutSeeds(rgba,originalAlpha,edge,neighbors) {
   const size=edge*edge,seen=new Uint8Array(size),supported=new Uint8Array(size);
-  const queue=new Uint32Array(size),small=[],minArea=Math.ceil(size*.004),minSpan=Math.ceil(edge*.12);
+  const queue=new Uint32Array(size),small=[],minArea=Math.ceil(size*.01);
   for(let i=0;i<size;i++){
     if(seen[i]||rgba[4*i+3]!==0)continue;
-    let count=1,left=edge,right=-1,top=edge,bottom=-1,sourceGap=false,continues=false;
+    let count=1,sourceGap=false,continues=false;
     queue[0]=i;seen[i]=1;
     const add=k=>{if(!seen[k]&&rgba[4*k+3]===0){seen[k]=1;queue[count++]=k;}};
     for(let head=0;head<count;head++){
       const k=queue[head],x=k%edge,y=Math.floor(k/edge);
       sourceGap||=originalAlpha[k]===0;
-      left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
       if(x)add(k-1);else continues||=neighbors.west?.[y]===0;
       if(x<edge-1)add(k+1);else continues||=neighbors.east?.[y]===0;
       if(y)add(k-edge);else continues||=neighbors.north?.[x]===0;
       if(y<edge-1)add(k+edge);else continues||=neighbors.south?.[x]===0;
     }
-    if(sourceGap||continues||count>=minArea||Math.max(right-left+1,bottom-top+1)>=minSpan){
+    if(sourceGap||continues||count>=minArea){
       for(let j=0;j<count;j++)supported[queue[j]]=1;
     }else small.push(queue.slice(0,count));
   }
