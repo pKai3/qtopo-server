@@ -277,6 +277,16 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
         if(k>=edge)add(k-edge);if(k+edge<size)add(k+edge);
       }
       let block=false;
+      if(filmOnly&&hasWhite&&count>=edge*2&&flat>=.78*count&&lowContrast>=.90*count){
+        // Flat black film touching a confirmed white matte is a continuation
+        // of the same gap, not a new boundary between two imagery sources.
+        let contact=0;
+        for(let j=0;j<count;j++){
+          const k=pixels[j],x=k%edge;
+          if((x&&matte[k-1])||(x+1<edge&&matte[k+1])||(k>=edge&&matte[k-edge])||(k+edge<size&&matte[k+edge]))contact++;
+        }
+        block=contact>=edge*.20;
+      }
       if(clippedOnly&&neighbors&&count>=edge*2&&flat>=.97*count&&lowContrast>=.97*count){
         const contact=[0,0,0,0];
         for(let j=0;j<count;j++){
@@ -326,7 +336,7 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
           }
           const w=right-left+1,h=bottom-top+1;
           const onEdge=left===0||right===edge-1||top===0||bottom===edge-1;
-          block=blocksOnly&&almost>=.975*count&&onEdge&&count>=.70*w*h
+          block||=blocksOnly&&almost>=.975*count&&onEdge&&count>=.70*w*h
             &&longestMatteEdge(membership,edge)>=Math.ceil(edge*.20);
           if(filmOnly&&onEdge&&count>=.50*w*h&&
             Math.max(w,h)>=edge*.40&&Math.min(w,h)>=edge*.06){

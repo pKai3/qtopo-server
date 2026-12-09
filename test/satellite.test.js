@@ -869,3 +869,17 @@ test('a black scan strip can continue a cut without being large enough to start 
   assert.equal(joined[(240*n+40)*4+3],0);
   assert.equal(joined[(210*n+40)*4+3],255);
 });
+
+test('a black scan strip and an adjoining white border are one gap',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const cut=54-Math.floor(y/40),finish=61+Math.floor(y/100);
+    const isPhoto=x>=finish;
+    const v=x<cut?253:isPhoto?55+(x+y)%30:x===cut+1?11:4+(x+y)%5;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n),true);
+  assert.equal(p[(105*n+53)*4+3],0);
+  assert.equal(p[(105*n+59)*4+3],0);
+  assert.equal(p[(105*n+67)*4+3],255);
+});
