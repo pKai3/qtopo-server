@@ -7,6 +7,18 @@ const crypto = require('node:crypto');
 const { loadConfig } = require('../lib/config');
 const { createCache } = require('../lib/cache');
 const { createSatelliteTiles, satelliteCatalog, capabilityLayers, mercatorBounds, imagerySelection, acquisitionMetadata, environmentPixelCounts, ENVIRONMENT_EVALSCRIPT, ENVIRONMENT_RECIPE } = require('../lib/satellite');
+// The lightweight JS job installs without native build scripts. The Docker
+// release job requires these image-codec checks to run instead of skipping.
+function nativeTest(name, run) {
+  test(name, async t=>{
+    try { require('canvas'); }
+    catch(error) {
+      if(process.env.QTOPO_RUN_NATIVE_TESTS==='1')throw error;
+      t.skip('Native canvas is unavailable');return;
+    }
+    await run(t);
+  });
+}
 const INSTANCE = '12345678-1234-1234-1234-123456789abc';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/YYbL4QAAAAASUVORK5CYII=', 'base64');
 const JPEG = Buffer.from([255,216,255,224,0,0,255,217]);
@@ -305,7 +317,7 @@ test('Regional requests imagery by tile location and falls back to World on miss
   await assert.rejects(enabled.readTile('best-regional',tile(152,-27,21)),/coordinates/);
 });
 
-test('Vicmap Aerial is opt-in, requests WMTS PNG tiles and preserves the World fallback',async t=>{
+nativeTest('Vicmap Aerial is opt-in, requests WMTS PNG tiles and preserves the World fallback',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-vic-satellite-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const {createCanvas,loadImage}=require('canvas'),canvas=createCanvas(256,256),ctx=canvas.getContext('2d');
   ctx.fillStyle='#e02020';ctx.fillRect(0,0,256,256);const opaque=canvas.toBuffer('image/png');
@@ -343,7 +355,7 @@ test('Vicmap Aerial is opt-in, requests WMTS PNG tiles and preserves the World f
   assert.ok(ctx.getImageData(200,100,1,1).data[0]>200);
 });
 
-test('BC imagery indexes all aerial mosaics, preserving the fallback outside coverage',async t=>{
+nativeTest('BC imagery indexes all aerial mosaics, preserving the fallback outside coverage',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-bc-satellite-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const {createCanvas,loadImage}=require('canvas'),canvas=createCanvas(256,256),ctx=canvas.getContext('2d');
   ctx.fillStyle='#e02020';ctx.fillRect(128,0,128,256);const partial=canvas.toBuffer('image/png');
@@ -399,8 +411,8 @@ test('BC matte repair keys contiguous near-white gaps but not isolated white det
 });
 
 test('resampled matte still keys at other zooms and markers label only usable fallback areas',()=>{
-  const {repairBcMatte,worldFallbackAnchor}=require('../lib/bc-imagery-matte'),{createCanvas}=require('canvas');
-  const ctx=createCanvas(256,256).getContext('2d'),p=ctx.createImageData(256,256),mask=p.data;
+  const {repairBcMatte,worldFallbackAnchor}=require('../lib/bc-imagery-matte');
+  const mask=new Uint8ClampedArray(256*256*4);
   for(let i=0;i<mask.length;i+=4){
     const x=i/4%256,v=x<170?245+((i/4)%4):120;
     mask.set([v,v,v,255],i);
@@ -425,7 +437,7 @@ test('BC repair removes black seam crumbs without punching through distant dark 
   assert.equal(p[(18*n+26)*4+3],255);
 });
 
-test('Regional can label a full World fallback outside BC',async t=>{
+nativeTest('Regional can label a full World fallback outside BC',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-fallback-label-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const {createCanvas}=require('canvas'),c=createCanvas(256,256),ctx=c.getContext('2d');
   ctx.fillStyle='#335577';ctx.fillRect(0,0,256,256);const jpg=c.toBuffer('image/jpeg');
@@ -487,7 +499,7 @@ test('large L-shaped BC padding is keyed, but the same shape with textured snow 
   assert.equal(repairBcMatte(snow,n),false);
 });
 
-test('BC fallback outline follows same-zoom coverage on both sides of a tile seam',async t=>{
+nativeTest('BC fallback outline follows same-zoom coverage on both sides of a tile seam',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-bc-seam-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const {createCanvas,loadImage}=require('canvas'),canvas=createCanvas(256,256),ctx=canvas.getContext('2d');
   const types={};
@@ -611,7 +623,7 @@ test('opaque almost-black BC padding clears, but dark water and shadows stay',()
   assert.equal(full[(120*n+90)*4+3],0);
 });
 
-test('NSW overzooms its nearest available parent instead of asking for World',async t=>{
+nativeTest('NSW overzooms its nearest available parent instead of asking for World',async t=>{
   const {createCanvas,loadImage}=require('canvas');
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-nsw-aerial-parent-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
@@ -709,7 +721,7 @@ test('BC outline follows broad edges without painting tiny holes or changing cov
   assert.ok(p.every((v,i)=>i%4!==3||v===original[i]));
 });
 
-test('BC imagery remains untrimmed and skips neighbour and World lookup with fallback off',async t=>{
+nativeTest('BC imagery remains untrimmed and skips neighbour and World lookup with fallback off',async t=>{
   const {createCanvas}=require('canvas'),c=createCanvas(256,256),ctx=c.getContext('2d');
   ctx.fillStyle='#fefefe';ctx.fillRect(0,0,256,256);
   ctx.fillStyle='#577766';ctx.fillRect(0,0,128,256);
@@ -727,7 +739,7 @@ test('BC imagery remains untrimmed and skips neighbour and World lookup with fal
   assert.match(fetched[0],/openmaps.gov.bc.ca/);
 });
 
-test('Regional still uses World Imagery when no regional tile is available and fallback is off',async t=>{
+nativeTest('Regional still uses World Imagery when no regional tile is available and fallback is off',async t=>{
   const {createCanvas}=require('canvas');
   const world=createCanvas(256,256).toBuffer('image/jpeg');
   const fetched=[];
@@ -1089,7 +1101,7 @@ test('BC workers can classify padding without fitting a replacement boundary',as
 });
 
 
-test('confirmed empty BC tiles reach World without fetching a neighbour ring',async t=>{
+nativeTest('confirmed empty BC tiles reach World without fetching a neighbour ring',async t=>{
   const {createCanvas}=require('canvas');
   for(const kind of ['black','transparent']){
     const regional=createCanvas(256,256),ctx=regional.getContext('2d');
@@ -1113,7 +1125,7 @@ test('confirmed empty BC tiles reach World without fetching a neighbour ring',as
 });
 
 
-test('an empty BC tile does not hide a small photo sliver in its neighbour',async t=>{
+nativeTest('an empty BC tile does not hide a small photo sliver in its neighbour',async t=>{
   const {createCanvas,loadImage,ImageData}=require('canvas'),{repairBcMetatile}=require('../lib/bc-imagery-matte');
   const centre={z:14,x:2586,y:5587},half=20037508.342789244,span=2*half/2**centre.z;
   const pixels=tile=>{
