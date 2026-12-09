@@ -1052,3 +1052,27 @@ test('BC overlapping metatile fits a survey corner using evidence outside the ou
   assert.equal(pixel(direct,79,208),0,'speck stays on the fallback side');
   assert.equal(pixel(direct,105,208),255,'corner keeps the photo side');
 });
+
+
+test('confirmed empty BC tiles reach World without fetching a neighbour ring',async t=>{
+  const {createCanvas}=require('canvas');
+  for(const kind of ['black','transparent']){
+    const regional=createCanvas(256,256),ctx=regional.getContext('2d');
+    if(kind==='black'){ctx.fillStyle='#030405';ctx.fillRect(0,0,256,256);}
+    const png=regional.toBuffer('image/png'),world=createCanvas(256,256).toBuffer('image/jpeg'),fetched=[];
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-bc-empty-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    const cache=createCache({fetchImpl:async url=>{fetched.push(url);return new Response(url.includes('openmaps.gov.bc.ca')?png:world);}});t.after(()=>cache.close());
+    const satellite=createSatelliteTiles({...loadConfig({BC_REGIONAL_IMAGERY_ENABLED:'1'}),resourceDir:root},cache);t.after(()=>satellite.close());
+    const tile={z:14,x:2586,y:5587};
+    const result=await satellite.readTile('best-regional',tile);
+    assert.equal(result.contentType,'image/jpeg',kind);
+    assert.deepEqual(await fs.readFile(result.path),world,kind);
+    assert.equal(fetched.filter(url=>url.includes('openmaps.gov.bc.ca')).length,1,'only the centre tile is needed for '+kind);
+    assert.deepEqual(await satellite.readFallbackLabel(tile),{anchor:[128,128]});
+    assert.equal(fetched.filter(url=>url.includes('openmaps.gov.bc.ca')).length,1,'labels do not fetch neighbours');
+    if(kind==='black'){
+      const untrimmed=await satellite.readTile('best-regional',tile,undefined,{worldFallback:'0'});
+      assert.deepEqual(untrimmed.bytes,png,'fallback off keeps the original black regional tile');
+    }
+  }
+});

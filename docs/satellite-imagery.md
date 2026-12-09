@@ -295,3 +295,13 @@ black wedges. The same final mask still drives the gold stroke and raster cut.
 The earlier unconstrained prototype is retained at the local tag
 `codex/bc-stitching-restore-20261209`. Reuse and geometry quality should be judged
 separately on the real-image comparisons before considering a release.
+
+
+For a BC centre tile that is wholly transparent, the server skips the neighbour
+window and serves World Imagery directly. A completely dark centre tile can use
+the same path only after the existing padding detector confirms that no photo
+remains. This also applies to fallback-label requests. It avoids fetching eight
+neighbours merely to rediscover an empty region; the first regional source lookup
+is still necessary. Confirmed empty checks are reused for 30 seconds, keyed by
+the source PNG hash and capped at 64 entries. Fallback off continues to return opaque regional tiles
+untrimmed, including an all-black source tile.
