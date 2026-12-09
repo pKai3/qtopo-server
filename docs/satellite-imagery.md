@@ -265,7 +265,7 @@ the same gap, including a thin neutral fringe between confirmed padding colors.
 The gold outline follows the same
 fitted cut used to composite the imagery.
 
-The prototype stitch path separates padding recognition from geometry: native
+The stitching path separates padding recognition from geometry: native
 passes identify the combined white/black gap without fitting it. In the common
 window, a separable majority removes short teeth, then contour simplification
 rejects pixel stairs and small-area excursions while retaining supported corners.
@@ -283,7 +283,7 @@ its 18 raw tiles per worker and at most 64 completed output tiles / 8 MiB for
 cannot publish a late result. Queued requests check for a completed tile again
 before starting a worker. No extra neighbor ring or delayed redraw is added.
 
-This branch is an evaluation prototype. Simplification proposes the boundary;
+Simplification proposes the boundary;
 the classified gap remains authoritative. Final coverage includes every detected
 padding pixel, and extra photo loss is limited to a four-pixel band beside it.
 Small retained photo fragments are absorbed into that band instead of each
@@ -299,11 +299,6 @@ workers use the same check; the imagery recipe is revised to invalidate old tile
 Where a long segment would cross a curved boundary, the measured boundary wins.
 This intentionally favors a slightly rougher cut on the photo side over visible
 black wedges. The same final mask still drives the gold stroke and raster cut.
-
-The earlier unconstrained prototype is retained at the local tag
-`codex/bc-stitching-restore-20261209`. Reuse and geometry quality should be judged
-separately on the real-image comparisons before considering a release.
-
 
 Each requested BC tile is checked independently. If it is wholly transparent,
 the server skips its neighbour window and serves World Imagery directly. A
