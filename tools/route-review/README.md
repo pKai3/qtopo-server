@@ -4,6 +4,8 @@ A terrain-routing workspace with a public shared study library when embedded in 
 
 The viewer is included in QTopo at `/routing/`, using its existing Queensland tile endpoint, normalization and cache. Personal GPXs, DEMs and reviews stay outside Git and the image. A fresh install starts with an empty library and offers **New route study** immediately. Routing is public and does not require management-network settings. Those settings protect raw server logs only. Visitors share prepared studies and can create or permanently delete them; route edits and reviews remain in each browser. Existing installations can continue setting `REVIEW_DATA_DIR` to a prepared pack. Without that override, the persistent library identity is initialized in `/data/routing/base`, and studies are stored in `/data/routing/studies`. `REVIEW_ENABLED=0` disables routing. The local development runner below extends the published `pkai3/qtopo-server:latest` image.
 
+Hold **Shift** and swipe with two fingers to pan the map in any direction without zooming. Native trackpad momentum continues the pan after you release Shift. A new swipe without Shift immediately resumes zooming in browsers that expose `WheelEvent.momentum`; older browsers use a 200 ms idle boundary. Pinch zoom is unchanged.
+
 ## Prepare the Queensland recording pack
 
 Requirements: Python 3, GDAL command-line tools and [Tippecanoe](https://github.com/felt/tippecanoe). The source folder must contain `{lizard-point,middle-ridge,barney-gwayala}-terrain/{elevation.tif,metadata.json}` and `trimmed/{id}-example.{gpx,json}`. Full originals are supplied separately or in `SOURCE/originals`. Inputs are deliberately not distributed with this repository.

@@ -26,6 +26,56 @@ const navigationPaths={m:'/',r:'/routing/'};
 const editingTarget='input,textarea,select,[role="textbox"]';
 const dialogTarget='dialog[open],[role="dialog"][aria-modal="true"]:not([hidden])';
 
+export function attachShiftScrollPan(map,{
+  window=globalThis.window,now=()=>performance.now(),
+  requestFrame=callback=>requestAnimationFrame(callback),cancelFrame=id=>cancelAnimationFrame(id),
+}={}) {
+  let panning=false,lastWheel=-Infinity,frame=null,dx=0,dy=0,originalEvent;
+  const reset=()=>{
+    panning=false;lastWheel=-Infinity;dx=dy=0;
+    if(frame!==null)cancelFrame(frame);
+    frame=null;originalEvent=undefined;
+  };
+  const flush=()=>{
+    frame=null;
+    const offset=[dx,dy],event=originalEvent;dx=dy=0;originalEvent=undefined;
+    if(offset[0]||offset[1])map.panBy(offset,{duration:0},{originalEvent:event});
+  };
+  const wheel=event=>{
+    const e=event.originalEvent,time=now();
+    // Pinch zoom and controls retain their normal behavior, including mid-glide.
+    if(event.defaultPrevented||e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||
+      map.dragPan?.isEnabled()===false||e.target?.isContentEditable||e.target?.closest?.(editingTarget)||
+      !Number.isFinite(e.deltaX)||!Number.isFinite(e.deltaY)){
+      reset();return;
+    }
+    // Native momentum belongs to the preceding gesture. Fresh finger movement
+    // without Shift must zoom immediately, even while that pan is still coasting.
+    const continuing=panning&&time-lastWheel<=200;
+    const pan=typeof e.momentum==='boolean'?(e.momentum?continuing:e.shiftKey):e.shiftKey||continuing;
+    // Older browsers lack the momentum flag; use an idle boundary only there.
+    if(!pan){reset();return;}
+    event.preventDefault();e.preventDefault();
+    if(!panning)map.stop();
+    panning=true;lastWheel=time;originalEvent=e;
+    const canvas=map.getCanvas();
+    dx+=e.deltaX*(e.deltaMode===1?16:e.deltaMode===2?canvas.clientWidth:1);
+    dy+=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1);
+    // Native trackpad momentum already supplies the easing. Adding animation
+    // here would lag behind the fingers and apply inertia twice.
+    if(frame===null)frame=requestFrame(flush);
+  };
+  const remove=()=>{
+    reset();map.off('wheel',wheel);map.off('remove',remove);
+    window?.removeEventListener('blur',reset);
+    window?.removeEventListener('pointerdown',reset,true);
+  };
+  map.on('wheel',wheel);map.on('remove',remove);
+  window?.addEventListener('blur',reset);
+  window?.addEventListener('pointerdown',reset,true);
+  return remove;
+}
+
 export function attachNavigationShortcuts({
   document=globalThis.document,location=globalThis.location,
   links=[...document.querySelectorAll('.app-navigation a')],
