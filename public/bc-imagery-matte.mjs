@@ -254,7 +254,7 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
   // Some BC layers fill no-data with opaque almost-black (RGB 0–4).
   // Require a solid, almost perfectly black region with a long cutline,
   // or an almost entirely black tile. Dark water does not qualify.
-  const hasWhite=changed;
+  let hasWhite=changed;
   for(const pass of hasWhite?[0,1,3,2]:[0,1,3]){
     const blocksOnly=pass===0,filmOnly=pass===1,flecksOnly=pass===2,clippedOnly=pass===3;
     seen.fill(0);
@@ -438,6 +438,11 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       if(count<size*.005)detachedMatte[k]=1;
     }
   }
+  const maxFringe=3;
+  const neutralFringe=i=>{
+    const j=4*i,r=rgba[j],g=rgba[j+1],b=rgba[j+2];
+    return rgba[j+3]===255&&Math.max(r,g,b)-Math.min(r,g,b)<=16;
+  };
   // A thin pale strip can be the other half of a confirmed black gap.
   // Require direct contact and almost no texture; brightness alone is not enough.
   if(changed&&originalAlpha){
@@ -446,6 +451,14 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
     const whiteStrip=i=>{
       const j=i*4,lo=Math.min(rgba[j],rgba[j+1],rgba[j+2]),hi=Math.max(rgba[j],rgba[j+1],rgba[j+2]);
       return rgba[j+3]===255&&lo>=245&&hi-lo<=5;
+    };
+    const reachesBlack=(i,step,room)=>{
+      for(let d=1;d<=Math.min(room,maxFringe+1);d++){
+        const j=i+d*step;
+        if(blackGap(j))return true;
+        if(!neutralFringe(j)||whiteStrip(j))break;
+      }
+      return false;
     };
     seen.fill(0);
     for(let i=0;i<size;i++){
@@ -456,12 +469,27 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       while(head<count){
         const k=pixels[head++],x=k%edge,j=k*4,v=Math.min(rgba[j],rgba[j+1],rgba[j+2]);
         sum+=v;squares+=v*v;
-        if((x&&blackGap(k-1))||(x+1<edge&&blackGap(k+1))||(k>=edge&&blackGap(k-edge))||(k+edge<size&&blackGap(k+edge)))contact++;
+        const y=Math.floor(k/edge);
+        if(reachesBlack(k,-1,x)||reachesBlack(k,1,edge-1-x)||
+          reachesBlack(k,-edge,y)||reachesBlack(k,edge,edge-1-y))contact++;
         if(x)add(k-1);if(x+1<edge)add(k+1);
         if(k>=edge)add(k-edge);if(k+edge<size)add(k+edge);
       }
-      if(count<edge*2||contact<edge*.20||squares/count-(sum/count)**2>4)continue;
-      for(let j=0;j<count;j++){const k=pixels[j];rgba[k*4+3]=0;matte[k]=1;}
+      if(count<edge*2||contact<edge*.20)continue;
+      const mean=sum/count,variance=squares/count-mean*mean;
+      // Resampled white padding has more brightness variation at some
+      // zooms. Only trust it when the shared boundary spans most of a tile.
+      if(variance>4&&!(contact>=edge*.70&&mean>=250&&variance<=12))continue;
+      hasWhite=true;
+      const clear=i=>{rgba[i*4+3]=0;matte[i]=1;};
+      const clearRim=i=>{if(pale(i))clear(i);};
+      for(let j=0;j<count;j++){
+        const k=pixels[j],x=k%edge;
+        clear(k);
+        // Only one pixel inside the already recognized white material.
+        if(x)clearRim(k-1);if(x+1<edge)clearRim(k+1);
+        if(k>=edge)clearRim(k-edge);if(k+edge<size)clearRim(k+edge);
+      }
     }
   }
   if(hasWhite&&originalAlpha){
@@ -469,9 +497,8 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
     // resampling pixels between black and white are not a photo strip.
     const join=(i,step)=>{
       let j=i+step;
-      for(let gap=1;gap<=3;gap++,j+=step){
-        const k=4*j,r=rgba[k],g=rgba[k+1],b=rgba[k+2];
-        if(rgba[k+3]!==255||Math.max(r,g,b)-Math.min(r,g,b)>16)return;
+      for(let gap=1;gap<=maxFringe;gap++,j+=step){
+        if(!neutralFringe(j))return;
         if(matte[j+step]){
           for(let a=i+step;a!==j+step;a+=step)detachedMatte[a]=1;
           return;

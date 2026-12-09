@@ -953,6 +953,23 @@ test('the resampled join between confirmed black and white matte cannot become a
   }
 });
 
+test('a pale scan strip can join black padding across a thin resampling fringe',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  for(const colored of [false,true]){
+    const p=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const seam=245+Math.floor(x/44),v=y<192?55+(x+y)%45:y<seam?4:y===seam?140:x===120&&y===253?243:246+x%10;
+      const rgb=colored&&y===seam?[140,80,40]:[v,v,v];
+      p.set([...rgb,255],(y*n+x)*4);
+    }
+    repairBcMatte(p,n);
+    assert.equal(p[(183*n+120)*4+3],255);
+    assert.equal(p[(220*n+120)*4+3],0);
+    assert.equal(p[(247*n+120)*4+3],colored?255:0);
+    assert.equal(p[(253*n+120)*4+3],colored?255:0);
+  }
+});
+
 test('a flat pale scan strip can extend black padding without erasing bright photo detail',()=>{
   const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
   for(const kind of ['flat','textured','detached']){
