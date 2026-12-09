@@ -90,5 +90,5 @@
 .map-status-link:focus-visible{outline:2px solid #248860;outline-offset:2px}
 .viewer-page .map-status-link{right:31px}
 
-/* MapLibre HTML markers and popups are not part of the canvas layer stack. */
-.satellite-imagery-only :is(.maplibregl-marker,.maplibregl-popup) { visibility:hidden; }
+/* Search results remain usable while cartographic markers are hidden. */
+.satellite-imagery-only :is(.maplibregl-marker:not(.qtopo-search-marker),.maplibregl-popup) { visibility:hidden; }
