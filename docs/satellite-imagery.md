@@ -255,5 +255,6 @@ bounded worker pool. In Map, choose Regional, leave World Imagery fallback on,
 then tick **Process imagery in browser** (share parameter `regionalCompute=browser`).
 The browser can compose supported interior BC tiles at native zooms 12–17; other
 tiles and any failed client-side requests use the finished server tile. Fallback
-labels are still served separately. The gold outline uses a 5×5 smoothing window
-at 256 pixels; this does not modify the mask used to composite the imagery.
+labels are still served separately. Flat black and white scan padding can join
+the same gap when they share a clear edge. The gold outline follows the same
+fitted cut used to composite the imagery.

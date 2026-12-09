@@ -883,3 +883,20 @@ test('a black scan strip and an adjoining white border are one gap',()=>{
   assert.equal(p[(105*n+59)*4+3],0);
   assert.equal(p[(105*n+67)*4+3],255);
 });
+
+test('a flat pale scan strip can extend black padding without erasing bright photo detail',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  for(const kind of ['flat','textured','detached']){
+    const p=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const start=kind==='detached'?62:58,end=start+7;
+      const v=x<58?2:x>=start&&x<end?(kind==='textured'?245+10*((x+y)%2):247+(y%2)):65+(x*11+y*3)%80;
+      p.set([v,v,v,255],(y*n+x)*4);
+    }
+    assert.equal(repairBcMatte(p,n),true);
+    const alpha=x=>p[(128*n+x)*4+3];
+    assert.equal(alpha(57),0,kind);
+    assert.equal(alpha(63),kind==='flat'?0:255,kind);
+    assert.equal(alpha(70),255,kind);
+  }
+});

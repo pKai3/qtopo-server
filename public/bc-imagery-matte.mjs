@@ -431,6 +431,32 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       if(count<size*.005)detachedMatte[k]=1;
     }
   }
+  // A thin pale strip can be the other half of a confirmed black gap.
+  // Require direct contact and almost no texture; brightness alone is not enough.
+  if(changed&&originalAlpha){
+    const blackGap=i=>originalAlpha[i]===255&&rgba[i*4+3]===0&&
+      Math.max(rgba[i*4],rgba[i*4+1],rgba[i*4+2])<=13;
+    const whiteStrip=i=>{
+      const j=i*4,lo=Math.min(rgba[j],rgba[j+1],rgba[j+2]),hi=Math.max(rgba[j],rgba[j+1],rgba[j+2]);
+      return rgba[j+3]===255&&lo>=245&&hi-lo<=5;
+    };
+    seen.fill(0);
+    for(let i=0;i<size;i++){
+      if(seen[i]||!whiteStrip(i))continue;
+      let head=0,count=0,contact=0,sum=0,squares=0;
+      const add=k=>{if(!seen[k]&&whiteStrip(k)){seen[k]=1;pixels[count++]=k;}};
+      add(i);
+      while(head<count){
+        const k=pixels[head++],x=k%edge,j=k*4,v=Math.min(rgba[j],rgba[j+1],rgba[j+2]);
+        sum+=v;squares+=v*v;
+        if((x&&blackGap(k-1))||(x+1<edge&&blackGap(k+1))||(k>=edge&&blackGap(k-edge))||(k+edge<size&&blackGap(k+edge)))contact++;
+        if(x)add(k-1);if(x+1<edge)add(k+1);
+        if(k>=edge)add(k-edge);if(k+edge<size)add(k+edge);
+      }
+      if(count<edge*2||contact<edge*.20||squares/count-(sum/count)**2>4)continue;
+      for(let j=0;j<count;j++){const k=pixels[j];rgba[k*4+3]=0;matte[k]=1;}
+    }
+  }
   if(changed&&originalAlpha){
     let remaining=0,removed=0,whiteMatte=0,blackMatte=0;
     for(let i=0;i<size;i++){
