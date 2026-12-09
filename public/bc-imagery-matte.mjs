@@ -530,21 +530,33 @@ function discardIsolatedCutSeeds(rgba,originalAlpha,edge,neighbors) {
 // An absent strip is unknown, not a reason to outline the tile grid.
 // Fit sustained sections of a cutline, rather than averaging each pixel
 // with its immediate neighbours. Keep the source alpha and sharp turns.
-function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false) {
+function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false,evidence=null) {
   if(edge<128)return;
-  const initial=distance.slice(),minSpan=Math.ceil(edge*.49);
+  const metatile=evidence!==null,initial=evidence??distance.slice(),minSpan=Math.ceil(edge*(metatile ? .29 : .49));
   for(const transpose of [false,true]){
     const index=(s,t)=>transpose?s*edge+t:t*edge+s;
     for(const enter of [true,false]){
       const sections=[];
       let points=[];
       for(let i=0;i<edge;i++){
-        let value=-1;
+        let value=-1,best=0;
         // Use the extreme crossing for each side. This avoids tracking
         // little holes as a second line inside a broad mask.
         const forward=commitCut?!enter:enter;
         for(let j=forward?1:edge-1;forward?j<edge:j>0;j+=forward?1:-1){
-          if((initial[index(i,j-1)]===0)===!enter&&(initial[index(i,j)]===0)===enter){value=j;break;}
+          if((initial[index(i,j-1)]===0)!==!enter||(initial[index(i,j)]===0)!==enter)continue;
+          if(metatile){
+            // The survey edge separates two sustained runs. A crossing
+            // into an isolated fleck is not stronger evidence just because
+            // it happens to be the first or last transition on this row.
+            let left=1,right=1;
+            while(left<32&&j-left>0&&(initial[index(i,j-left-1)]===0)===!enter)left++;
+            while(right<32&&j+right<edge&&(initial[index(i,j+right)]===0)===enter)right++;
+            const score=Math.min(left,right)*64+left+right;
+            if(Math.min(left,right)>=6&&score>best){value=j;best=score;}
+            continue;
+          }
+          value=j;break;
         }
         if(value<0||points.length&&Math.abs(points.at(-1)[1]-value)>24){
           if(points.length>=minSpan)sections.push(points);
@@ -555,6 +567,7 @@ function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false) {
       if(points.length>=minSpan)sections.push(points);
       for(const section of sections){
         const fit=(a,b)=>{
+          if(metatile&&![edge/4,edge*3/4].some(seam=>section[a][0]<=seam-4&&section[b-1][0]>=seam+3))return;
           const n=b-a,third=Math.floor(n/3);
           const median=(start,end)=>{
             const ys=section.slice(start,end).map(p=>p[1]).sort((p,q)=>p-q);
@@ -610,6 +623,13 @@ function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false) {
           const margin=Math.round(edge*.28),within=([x,y])=>Math.abs(y-model.offset-model.slope*x)<=18;
           if(a>0&&a<=margin&&section[0][0]<=2&&section.slice(0,a).every(within))from=0;
           if(b<section.length&&section.length-b<=margin&&section.at(-1)[0]>=edge-3&&section.slice(b).every(within))to=section.length;
+          if(metatile){
+            // Do not extend a straight leg past a real corner just because
+            // its longer interior fits. Require support at either endpoint.
+            const near=([x,y])=>Math.abs(y-model.offset-model.slope*x)<=5;
+            while(from+1<to&&!near(section[from]))from++;
+            while(to>from+1&&!near(section[to-1]))to--;
+          }
           const seamAnchor=(start)=>{
             const at=start?0:edge-1;
             const strip=neighbors[transpose?(start?'north':'south'):(start?'west':'east')];
@@ -639,13 +659,13 @@ function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false) {
                 +startAdjust*Math.max(0,1-x/reach)+endAdjust*Math.max(0,1-(edge-1-x)/reach));
               // Do not move genuine endpoints, including an interrupted
               // segment near a corner. A full span may reach a tile edge.
-              const weight=Math.min(1,section[from][0]<=2?1:(j-from)/5, section[to-1][0]>=edge-3?1:(to-1-j)/5);
+              const weight=metatile?1:Math.min(1,section[from][0]<=2?1:(j-from)/5, section[to-1][0]>=edge-3?1:(to-1-j)/5);
               const end=Math.round(y+(target-y)*weight),step=Math.sign(end-y);
               if(commitCut){
                 // Use one clean threshold throughout the narrow fringe.
                 // Detached holes and flecks inside it are noise, not a
                 // second cutline. The rest of the tile is untouched.
-                const band=Math.round(28*weight);
+                const band=Math.round((metatile?24:28)*weight);
                 for(let v=Math.max(0,end-band);v<Math.min(edge,end+band);v++)
                   distance[index(x,v)]=(v>=end)===enter?0:4;
                 continue;
@@ -662,6 +682,62 @@ function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false) {
       }
     }
   }
+}
+
+// Fit a 512px window centered on the 256px output tile. Neighboring
+// windows overlap by one full tile; even the outside of a window is never
+// baked into the edge of a returned tile. Keep detection thresholds native.
+function repairBcMetatile(tiles,edge=256) {
+  const width=2*edge,size=width*width,halo=edge/2;
+  const full=new Uint8ClampedArray(size*4),original=new Uint8Array(size);
+  const parts=tiles.map((pixels,tile)=>{
+    const dx=(tile%3-1)*edge+halo,dy=(Math.floor(tile/3)-1)*edge+halo;
+    return {pixels,dx,dy,x0:Math.max(0,-dx),y0:Math.max(0,-dy),x1:Math.min(edge,width-dx),y1:Math.min(edge,width-dy)};
+  });
+  for(const {pixels,dx,dy,x0,y0,x1,y1} of parts){
+    for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)original[(y+dy)*width+x+dx]=pixels[(y*edge+x)*4+3];
+    repairBcMatte(pixels,edge);
+  }
+  const strip=(tile,index)=>Uint8Array.from({length:edge},(_,i)=>tiles[tile][4*index(i)+3]);
+  const neighbors=tiles.map((_,tile)=>({
+    north:tile>=3?strip(tile-3,i=>(edge-1)*edge+i):undefined,
+    south:tile<6?strip(tile+3,i=>i):undefined,
+    west:tile%3?strip(tile-1,i=>i*edge+edge-1):undefined,
+    east:tile%3!==2?strip(tile+1,i=>i*edge):undefined
+  }));
+  for(const [tile,{pixels,dx,dy,x0,y0,x1,y1}] of parts.entries()){
+    if(Object.values(neighbors[tile]).some(side=>side?.includes(0)))repairBcMatte(pixels,edge,false,neighbors[tile]);
+    for(let y=y0;y<y1;y++)full.set(pixels.subarray((y*edge+x0)*4,(y*edge+x1)*4),((y+dy)*width+dx+x0)*4);
+  }
+  let gaps=0;
+  const guide=Uint8Array.from({length:size},(_,i)=>{
+    if(full[4*i+3]!==0)return 4;
+    gaps++;return 0;
+  });
+  if(!gaps||gaps===size)return {pixels:tiles[4]};
+  // Nearly black crumbs amid confirmed padding should not break a line's
+  // run of evidence. The original coverage changes only where a fit wins.
+  const evidence=guide.slice();
+  for(let i=0;i<size;i++)if(guide[i]){
+    const j=4*i,r=full[j],g=full[j+1],b=full[j+2],max=Math.max(r,g,b);
+    if(max>17||max-Math.min(r,g,b)>5)continue;
+    const x=i%width;
+    for(let d=1;d<=8;d++)if((x>=d&&!guide[i-d])||(x+d<width&&!guide[i+d])||
+      (i>=d*width&&!guide[i-d*width])||(i+d*width<size&&!guide[i+d*width])){
+      evidence[i]=0;break;
+    }
+  }
+  fitOutlineSections(guide,width,(x,y)=>full[(y*width+x)*4+3],{},true,evidence);
+  for(let i=0;i<size;i++)if(original[i]===255)full[4*i+3]=guide[i]?255:0;
+  const outline=new Uint8ClampedArray(full.length);
+  outlineBcFallback(full,width,{},outline,true);
+  const pixels=tiles[4],stroke=new Uint8ClampedArray(pixels.length);
+  for(let y=0;y<edge;y++){
+    const start=((y+halo)*width+halo)*4,end=start+edge*4;
+    pixels.set(full.subarray(start,end),y*edge*4);
+    stroke.set(outline.subarray(start,end),y*edge*4);
+  }
+  return {pixels,stroke:stroke.some(v=>v!==0)?stroke:undefined};
 }
 
 function outlineBcFallback(rgba,edge,neighbors={},stroke,canonical=false) {
@@ -769,4 +845,4 @@ function worldFallbackAnchor(rgba,edge) {
   }
   return best;
 }
-export {repairBcMatte,outlineBcFallback,worldFallbackAnchor};
+export {repairBcMatte,repairBcMetatile,outlineBcFallback,worldFallbackAnchor};

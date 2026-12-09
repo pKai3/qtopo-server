@@ -900,3 +900,34 @@ test('a flat pale scan strip can extend black padding without erasing bright pho
     assert.equal(alpha(70),255,kind);
   }
 });
+
+test('BC overlapping metatile fits a survey corner using evidence outside the output tile',async()=>{
+  const {repairBcMetatile}=require('../lib/bc-imagery-matte');
+  const {createBcMattePool}=require('../lib/bc-imagery-matte-pool');
+  const n=256;
+  function inputs(centerX){
+    return Array.from({length:9},(_,tile)=>{
+      const pixels=new Uint8ClampedArray(n*n*4);
+      for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+        const gx=(centerX+tile%3-1)*n+x,gy=(Math.floor(tile/3)-1)*n+y;
+        const blank=gy>=180+(gx>55&&gx<70?-9:0)&&gx<90+(gy>191&&gy<202?8:0);
+        const speck=gx>=77&&gx<=81&&gy>=204&&gy<=211;
+        const v=blank?(speck?22:2):75+((gx*7+gy*3)&63);
+        pixels.set([v,v,v,255],(y*n+x)*4);
+      }
+      return pixels;
+    });
+  }
+  const direct=repairBcMetatile(inputs(0),n),left=repairBcMetatile(inputs(-1),n);
+  const pool=createBcMattePool({workers:1});
+  try {assert.deepEqual(await pool.runMetatile(inputs(0),n),direct);}
+  finally {await pool.close();}
+  const pixel=(tile,x,y,key='pixels')=>tile[key]?.[(y*n+x)*4+3]??0;
+  for(const [tile,x] of [[left,255],[direct,0],[direct,64],[direct,76]]){
+    assert.equal(pixel(tile,x,179),255,'photo on the north side');
+    assert.equal(pixel(tile,x,180),0,'fallback on the south side');
+    assert.ok(pixel(tile,x,179,'stroke')>0,'outline follows the cut across the seam');
+  }
+  assert.equal(pixel(direct,79,208),0,'speck stays on the fallback side');
+  assert.equal(pixel(direct,105,208),255,'corner keeps the photo side');
+});
