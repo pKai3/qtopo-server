@@ -22,10 +22,10 @@ function longestMatteEdge(membership,edge) {
 // picture, including small RGB variations from resampling/compression. Do
 // not colour-key individual highlights: require a large, neutral area with
 // a dense nearly-white core. Work on the delivered pixels, not the raw cache.
-function hasAngledMatteEdge(mask,edge,stairsOnly=false,fineSteps=false,broad=false) {
+function hasAngledMatteEdge(mask,edge,stairsOnly=false,fineSteps=false,broad=false,minSpan=broad ? .23 : .16) {
   // The outermost component pixel along each scan line is a contour
   // sample. Check both axes so steep and shallow edges get equal treatment.
-  const span=Math.max(16,Math.ceil(edge*(broad?.23:.16)));
+  const span=Math.max(16,Math.ceil(edge*minSpan));
   const first=new Int16Array(edge),last=new Int16Array(edge);
   const straight=(samples)=>{
     for(let a=0,b=span-1;b<edge;a++,b++){
@@ -323,9 +323,9 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
         const crushedField=count>=size*.25&&contacts.some(n=>n>=edge*.52);
         block||=continuousCut||clippedField||crushedField;
       }
-      if((blocksOnly&&count>=size*.08)||(filmOnly&&count>=size*.045)){
+      if((blocksOnly&&count>=size*.08)||(filmOnly&&count>=size*.02)){
         if(blocksOnly&&count>=.96*size&&black>=.86*count)block=true;
-        else if(blocksOnly?almost>=.975*count:count>=size*.045&&(black>=.28*count||flat>=.96*count)){
+        else if(blocksOnly?almost>=.975*count:flat>=.90*count||count>=size*.045&&black>=.28*count){
           let left=edge,right=-1,top=edge,bottom=-1;
           const membership=new Uint8Array(size);
           for(let j=0;j<count;j++){
@@ -338,13 +338,20 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
           const onEdge=left===0||right===edge-1||top===0||bottom===edge-1;
           block||=blocksOnly&&almost>=.975*count&&onEdge&&count>=.70*w*h
             &&longestMatteEdge(membership,edge)>=Math.ceil(edge*.20);
-          if(filmOnly&&onEdge&&count>=.50*w*h&&
-            Math.max(w,h)>=edge*.40&&Math.min(w,h)>=edge*.06){
+          // A very thin resampled strip can fail the ordinary size or
+          // RGB 9 test. Require a solid, nearly black strip and a straight
+          // transition sustained over most of the tile instead.
+          if(filmOnly&&onEdge&&flat>=.90*count&&count>=.80*w*h&&
+            (lowContrast>=.97*count||flat>=.96*count&&lowContrast>=.80*count)&&
+            Math.max(w,h)>=edge*.85&&Math.min(w,h)<=edge*.16){
+            block||=hasAngledMatteEdge(membership,edge,false,false,true,.70);
+          }
+          if(filmOnly&&count>=size*.045&&(black>=.28*count||flat>=.96*count)&&onEdge&&
+            count>=.50*w*h&&Math.max(w,h)>=edge*.40&&Math.min(w,h)>=edge*.06){
             // A nearly uniform, neutral strip with a long internal cutline
             // does not need surviving red registration marks.
             const flatCut=flat>=.95*count&&lowContrast>=.90*count&&
-              (longestMatteEdge(membership,edge)>=Math.ceil(edge*.20)||
-              hasAngledMatteEdge(membership,edge,false,false,true)||hasAngledMatteEdge(membership,edge,true,true));
+              (longestMatteEdge(membership,edge)>=Math.ceil(edge*.20)||hasAngledMatteEdge(membership,edge,false,false,true)||hasAngledMatteEdge(membership,edge,true,true));
             let marks=0;
             const inset=Math.ceil(edge*.04),columns=new Set(),rows=new Set();
             for(let y=Math.max(0,top-inset);y<=Math.min(edge-1,bottom+inset);y++)

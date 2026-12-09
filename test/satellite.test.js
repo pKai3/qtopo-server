@@ -910,6 +910,32 @@ test('a black scan strip and an adjoining white border are one gap',()=>{
   assert.equal(p[(105*n+67)*4+3],255);
 });
 
+test('a nearly flat shallow-sloping black scan strip does not need ninety-five percent RGB 9',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  for(const straight of [true,false]){
+    const p=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const edge=straight?225+Math.floor(x/52):224+Math.round(8*Math.sin(x/7));
+      const v=y>=edge?((x+y)%13===0?11:(x+y)%2===0?5:9):65+(x*11+y*3)%80;
+      p.set([v,v,v,255],(y*n+x)*4);
+    }
+    repairBcMatte(p,n);
+    assert.equal(p[(246*n+175)*4+3],straight?0:255);
+    assert.equal(p[(209*n+175)*4+3],255);
+  }
+});
+
+test('a very thin black scan strip with a long edge can clear without registration marks',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const v=y>=245+Math.floor(x/80)?(x+y)%7===0?7:5:74+(x+y)%15;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n),true);
+  assert.equal(p[(253*n+175)*4+3],0);
+  assert.equal(p[(238*n+175)*4+3],255);
+});
+
 test('a flat pale scan strip can extend black padding without erasing bright photo detail',()=>{
   const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
   for(const kind of ['flat','textured','detached']){
