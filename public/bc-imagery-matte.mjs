@@ -422,7 +422,45 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       rgba[i*4+3]=guide[i]?255:0;
     }
   }
+  if(changed&&originalAlpha)
+    discardIsolatedCutSeeds(rgba,originalAlpha,edge,neighbors??{});
   return (outline&&outlineBcFallback(rgba,edge))||changed;
+}
+
+// A tiny region can continue a nearby cut but should not start one.
+// Keep upstream alpha intact and judge only changes made by the detector.
+function discardIsolatedCutSeeds(rgba,originalAlpha,edge,neighbors) {
+  const size=edge*edge,seen=new Uint8Array(size),supported=new Uint8Array(size);
+  const queue=new Uint32Array(size),small=[],minArea=Math.ceil(size*.004),minSpan=Math.ceil(edge*.12);
+  for(let i=0;i<size;i++){
+    if(seen[i]||rgba[4*i+3]!==0)continue;
+    let count=1,left=edge,right=-1,top=edge,bottom=-1,sourceGap=false,continues=false;
+    queue[0]=i;seen[i]=1;
+    const add=k=>{if(!seen[k]&&rgba[4*k+3]===0){seen[k]=1;queue[count++]=k;}};
+    for(let head=0;head<count;head++){
+      const k=queue[head],x=k%edge,y=Math.floor(k/edge);
+      sourceGap||=originalAlpha[k]===0;
+      left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+      if(x)add(k-1);else continues||=neighbors.west?.[y]===0;
+      if(x<edge-1)add(k+1);else continues||=neighbors.east?.[y]===0;
+      if(y)add(k-edge);else continues||=neighbors.north?.[x]===0;
+      if(y<edge-1)add(k+edge);else continues||=neighbors.south?.[x]===0;
+    }
+    if(sourceGap||continues||count>=minArea||Math.max(right-left+1,bottom-top+1)>=minSpan){
+      for(let j=0;j<count;j++)supported[queue[j]]=1;
+    }else small.push(queue.slice(0,count));
+  }
+  const reach=Math.max(3,Math.round(edge*.025));
+  for(const patch of small){
+    const near=patch.some(k=>{
+      const x=k%edge,y=Math.floor(k/edge);
+      for(let yy=Math.max(0,y-reach);yy<=Math.min(edge-1,y+reach);yy++)
+        for(let xx=Math.max(0,x-reach);xx<=Math.min(edge-1,x+reach);xx++)
+          if(supported[yy*edge+xx])return true;
+      return false;
+    });
+    if(!near)for(const k of patch)rgba[4*k+3]=originalAlpha[k];
+  }
 }
 
 // Neighbor strips contain the actual alpha at this tile's source zoom.

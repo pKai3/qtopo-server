@@ -813,3 +813,19 @@ test('a confident straight cutline prevents the matte detector from eating into 
   assert.equal(p[(124*n+63)*4+3],0,'the same fitted edge removes an outward matte notch');
   assert.equal(p[(130*n+19)*4+3],0,'still removes the main matte');
 });
+
+test('a tiny detected dark patch cannot start a cut far from the source boundary',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const strip=y>=236&&y<242&&x<170;
+    const adjacent=x>=179&&x<187&&y>=234&&y<244;
+    const lone=x>=100&&x<107&&y>=110&&y<113;
+    const v=strip||adjacent||lone?3:65;
+    p.set([v,v,v,y>=246||x===35&&y===42?0:255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n),true);
+  assert.equal(p[(42*n+35)*4+3],0);
+  assert.equal(p[(111*n+103)*4+3],255);
+  assert.equal(p[(239*n+181)*4+3],0);
+  assert.equal(p[(250*n+52)*4+3],0);
+});
