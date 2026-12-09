@@ -953,6 +953,21 @@ test('the resampled join between confirmed black and white matte cannot become a
   }
 });
 
+test('a large pale scan margin can have a straight trend without long pixel-perfect runs',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  for(const textured of [false,true]){
+    const p=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const cut=126+Math.floor(x/64)+x%2;
+      const v=y<cut?(textured?(x+y)%2?241:255:249+(x+y)%2):67+(x*3+y*7)%55;
+      p.set([v,v,v,255],(y*n+x)*4);
+    }
+    repairBcMatte(p,n);
+    assert.equal(p[(100*n+120)*4+3],textured?255:0);
+    assert.equal(p[(145*n+120)*4+3],255);
+  }
+});
+
 test('a pale scan strip can join black padding across a thin resampling fringe',()=>{
   const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
   for(const colored of [false,true]){

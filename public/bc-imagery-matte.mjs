@@ -172,7 +172,11 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       const membership=new Uint8Array(size);
       for(let j=0;j<count;j++)membership[pixels[j]]=1;
       const longest=longestMatteEdge(membership,edge);
-      const ordinaryEdge=ordinaryShape&&longest>=Math.max(5,Math.ceil(edge*.08));
+      // Resampling can break an otherwise straight border into short
+      // runs. For uniformly pale padding use its long contour instead.
+      const ordinaryEdge=ordinaryShape&&(longest>=Math.max(5,Math.ceil(edge*.08))||
+        (near>=.98*count&&mean>=249&&variance<=4&&
+          hasAngledMatteEdge(membership,edge,false,false,true,.55)));
       const steppedEdge=(steppedShape||packed)&&longest>=Math.ceil(edge*.45);
       const crispEdge=(crispSteps||crispStrip)&&longest>=Math.ceil(edge*.11);
       const existingEdge=atEdge&&(ordinaryEdge||steppedEdge||crispEdge
