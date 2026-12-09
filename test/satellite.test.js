@@ -1040,11 +1040,15 @@ test('BC overlapping metatile fits a survey corner using evidence outside the ou
   try {assert.deepEqual(await pool.runMetatile(inputs(0),n),direct);}
   finally {await pool.close();}
   const pixel=(tile,x,y,key='pixels')=>tile[key]?.[(y*n+x)*4+3]??0;
-  for(const [tile,x] of [[left,255],[direct,0],[direct,64],[direct,76]]){
+  for(const [tile,x] of [[left,255],[direct,0],[direct,76]]){
     assert.equal(pixel(tile,x,179),255,'photo on the north side');
     assert.equal(pixel(tile,x,180),0,'fallback on the south side');
     assert.ok(pixel(tile,x,179,'stroke')>0,'outline follows the cut across the seam');
   }
+  // The notch is black padding in the input. Conservative stitching must
+  // cover it even when a perfectly straight line would look cleaner.
+  assert.equal(pixel(direct,64,174),0,'black notch stays on the fallback side');
+  assert.equal(pixel(direct,64,168),255,'photo above the notch remains');
   assert.equal(pixel(direct,79,208),0,'speck stays on the fallback side');
   assert.equal(pixel(direct,105,208),255,'corner keeps the photo side');
 });

@@ -50,3 +50,27 @@ test('native classification reuse is immutable, expires, and is bounded',()=>{
   const small=createBcMatteProcessor({maxEntries:2});small.process(inputs(),edge,keys);assert.equal(small.stats.entries,2);assert.equal(small.stats.bytes,2*edge*edge);
   small.clear();assert.equal(small.stats.bytes,0);
 });
+
+test('curved coverage cannot regain padding and only loses a narrow strip of photo',()=>{
+  const a=new Uint8Array(edge*edge).fill(255);
+  // A curved bay above genuine dark water, as in the Okanagan control.
+  for(let y=0;y<edge;y++)for(let x=0;x<edge;x++){
+    const coast=166+24*Math.sin((x-32)/85);
+    const bay=105-70*Math.sqrt(Math.max(0,1-((x-180)/48)**2));
+    if(y>coast||x>=132&&x<225&&y<bay)a[y*edge+x]=0;
+  }
+  const result=simplifyBcCoverage(a,edge);let extraCut=0;
+  for(let y=0;y<edge;y++)for(let x=0;x<edge;x++){
+    const i=y*edge+x;
+    if(!a[i])assert.equal(result[i],0,'known padding never returns');
+    else if(!result[i]){
+      extraCut++;let nearest=Infinity;
+      for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){
+        const xx=x+dx,yy=y+dy;
+        if(xx>=0&&xx<edge&&yy>=0&&yy<edge&&!a[yy*edge+xx])nearest=Math.min(nearest,Math.max(Math.abs(dx),Math.abs(dy)));
+      }
+      assert.ok(nearest<=4,'real photo away from the boundary remains');
+    }
+  }
+  assert.ok(extraCut>0,'a small amount of photo can be sacrificed for a cleaner edge');
+});

@@ -4,19 +4,7 @@
 export function simplifyBcCoverage(alpha, edge, {radius=16,tolerance=1}={}) {
   if(edge<128)return alpha.slice();
   const size=edge*edge,source=Uint8Array.from(alpha,v=>v===0?1:0);
-  let mask=source;
-  for(const vertical of [false,true]){
-    const next=new Uint8Array(size);
-    for(let line=0;line<edge;line++){
-      const at=i=>vertical?Math.max(0,Math.min(edge-1,i))*edge+line:line*edge+Math.max(0,Math.min(edge-1,i));
-      let count=0;for(let i=-radius;i<=radius;i++)count+=mask[at(i)];
-      for(let i=0;i<edge;i++){
-        next[at(i)]=count>radius?1:0;
-        count+=mask[at(i+radius+1)]-mask[at(i-radius)];
-      }
-    }
-    mask=next;
-  }
+  const mask=filterCoverage(source,edge,radius,radius+1);
   const stride=edge+1,edges=new Uint8Array(stride*stride),steps=[1,stride,-1,-stride];
   for(let y=0;y<edge;y++)for(let x=0;x<edge;x++){
     const i=y*edge+x;if(!mask[i])continue;const v=y*stride+x;
@@ -54,6 +42,12 @@ export function simplifyBcCoverage(alpha, edge, {radius=16,tolerance=1}={}) {
       result.fill(0,y*edge+from,y*edge+to);
     }
   }
+  // Favor the photo side: never restore detected padding. Closing fills
+  // tiny photo fragments instead of outlining each one. The proposal and
+  // closing can only remove photo within four native pixels of a gap.
+  const band=filterCoverage(source,edge,4,1);
+  const closed=filterCoverage(band,edge,4,9);
+  for(let i=0;i<size;i++)result[i]=closed[i]||(!result[i]&&band[i])?0:255;
   return result;
 }
 function simplifyLine(points,tolerance){
@@ -101,4 +95,20 @@ function crossesItself(ring){
     if(cross(a,b,c)*cross(a,b,d)<0&&cross(c,d,a)*cross(c,d,b)<0)return true;
   }
   return false;
+}
+
+function filterCoverage(mask,edge,radius,minimum){
+  for(const vertical of [false,true]){
+    const next=new Uint8Array(mask.length);
+    for(let line=0;line<edge;line++){
+      const at=i=>vertical?Math.max(0,Math.min(edge-1,i))*edge+line:line*edge+Math.max(0,Math.min(edge-1,i));
+      let count=0;for(let i=-radius;i<=radius;i++)count+=mask[at(i)];
+      for(let i=0;i<edge;i++){
+        next[at(i)]=count>=minimum?1:0;
+        count+=mask[at(i+radius+1)]-mask[at(i-radius)];
+      }
+    }
+    mask=next;
+  }
+  return mask;
 }

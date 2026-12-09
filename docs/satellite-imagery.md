@@ -283,9 +283,15 @@ its 18 raw tiles per worker and at most 64 completed output tiles / 8 MiB for
 cannot publish a late result. Queued requests check for a completed tile again
 before starting a worker. No extra neighbor ring or delayed redraw is added.
 
-This branch is an evaluation prototype. The shared boundary fixes the tested
-two-tone tile-join step, but the conservative corner setting still leaves bends
-on some historical straight-edge controls. A stronger area threshold straightens
-those controls but loses a short source step in the synthetic regression. The
-reuse optimization and geometry quality should be judged separately; the current
-geometry is not yet a general replacement for the previous fitter.
+This branch is an evaluation prototype. Simplification proposes the boundary;
+the classified gap remains authoritative. Final coverage includes every detected
+padding pixel, and extra photo loss is limited to a four-pixel band beside it.
+Small retained photo fragments are absorbed into that band instead of each
+receiving a separate outline.
+Where a long segment would cross a curved boundary, the measured boundary wins.
+This intentionally favors a slightly rougher cut on the photo side over visible
+black wedges. The same final mask still drives the gold stroke and raster cut.
+
+The earlier unconstrained prototype is retained at the local tag
+`codex/bc-stitching-restore-20261209`. Reuse and geometry quality should be judged
+separately on the real-image comparisons before considering a release.
