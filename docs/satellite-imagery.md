@@ -260,5 +260,6 @@ labels are still served separately. For eligible BC imagery at native zooms
 12–17, both paths fit survey edges across an overlapping 512×512 window
 centered on each output tile, then return just the middle 256×256 pixels. When the source metatile is unavailable,
 the server uses its existing per-tile path. Flat black and white scan padding can join
-the same gap when they share a clear edge. The gold outline follows the same
+the same gap, including a thin neutral fringe between confirmed padding colors.
+The gold outline follows the same
 fitted cut used to composite the imagery.

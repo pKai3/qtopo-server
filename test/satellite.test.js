@@ -936,6 +936,23 @@ test('a very thin black scan strip with a long edge can clear without registrati
   assert.equal(p[(238*n+175)*4+3],255);
 });
 
+test('the resampled join between confirmed black and white matte cannot become a second photo edge',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
+  for(const colored of [false,true]){
+    const p=new Uint8ClampedArray(n*n*4);
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+      const seam=137+Math.floor(x/14);
+      const v=y<96?55+(x*7+y*3)%80:y<seam?4:y===seam?140:253;
+      const rgb=colored&&y===seam?[140,80,40]:[v,v,v];
+      p.set([...rgb,255],(y*n+x)*4);
+    }
+    repairBcMatte(p,n);
+    assert.equal(p[(90*n+120)*4+3],255);
+    assert.equal(p[(110*n+120)*4+3],0);
+    assert.equal(p[((137+Math.floor(120/14))*n+120)*4+3],colored?255:0);
+  }
+});
+
 test('a flat pale scan strip can extend black padding without erasing bright photo detail',()=>{
   const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
   for(const kind of ['flat','textured','detached']){

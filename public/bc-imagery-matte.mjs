@@ -464,6 +464,30 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       for(let j=0;j<count;j++){const k=pixels[j];rgba[k*4+3]=0;matte[k]=1;}
     }
   }
+  if(hasWhite&&originalAlpha){
+    // Both sides are already confirmed missing coverage. A few neutral
+    // resampling pixels between black and white are not a photo strip.
+    const join=(i,step)=>{
+      let j=i+step;
+      for(let gap=1;gap<=3;gap++,j+=step){
+        const k=4*j,r=rgba[k],g=rgba[k+1],b=rgba[k+2];
+        if(rgba[k+3]!==255||Math.max(r,g,b)-Math.min(r,g,b)>16)return;
+        if(matte[j+step]){
+          for(let a=i+step;a!==j+step;a+=step)detachedMatte[a]=1;
+          return;
+        }
+      }
+    };
+    for(let i=0;i<size;i++){
+      const p=i*4,x=i%edge;
+      if(!originalAlpha[i]||rgba[p+3]!==0||Math.max(rgba[p],rgba[p+1],rgba[p+2])>17)continue;
+      if(x>=4)join(i,-1);
+      if(x+4<edge)join(i,1);
+      if(i>=4*edge)join(i,-edge);
+      if(i+4*edge<size)join(i,edge);
+    }
+    for(let i=0;i<size;i++)if(detachedMatte[i])rgba[i*4+3]=0;
+  }
   if(changed&&originalAlpha){
     let remaining=0,removed=0,whiteMatte=0,blackMatte=0;
     for(let i=0;i<size;i++){
