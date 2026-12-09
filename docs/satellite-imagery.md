@@ -257,9 +257,35 @@ then tick **Process imagery in browser** (share parameter `regionalCompute=brows
 The browser can compose supported interior BC tiles at native zooms 12–17; other
 tiles and any failed client-side requests use the finished server tile. Fallback
 labels are still served separately. For eligible BC imagery at native zooms
-12–17, both paths fit survey edges across an overlapping 512×512 window
-centered on each output tile, then return just the middle 256×256 pixels. When the source metatile is unavailable,
+12–17, both paths classify padding at native resolution, then simplify one
+coverage boundary across an overlapping 512×512 window centered on each output
+tile, then return just the middle 256×256 pixels. When the source metatile is unavailable,
 the server uses its existing per-tile path. Flat black and white scan padding can join
 the same gap, including a thin neutral fringe between confirmed padding colors.
 The gold outline follows the same
 fitted cut used to composite the imagery.
+
+The prototype stitch path separates padding recognition from geometry: native
+passes identify the combined white/black gap without fitting it. In the common
+window, a separable majority removes short teeth, then contour simplification
+rejects pixel stairs and small-area excursions while retaining supported corners.
+That mask is rasterized once and drives both the cut and the three-pixel gold
+stroke on the retained-photo side. Provider transparency is never filled by the
+stitcher. Unsupported/border tiles retain the existing per-tile processing path.
+
+Native classification is reused for 30 seconds in each worker, keyed by source
+identity (server PNG SHA-256, or a browser raw-cache generation). Each worker
+retains at most 64 native alpha masks (4 MiB); neighbor-dependent processing uses
+private copies. Server raw/final metatile caches each retain at most 64 entries
+(16 MiB raw RGBA plus up to 32 MiB finalized pixels/strokes). The browser keeps
+its 18 raw tiles per worker and at most 64 completed output tiles / 8 MiB for
+30 seconds. Completed buffers are copied before transfer, and cancelled work
+cannot publish a late result. Queued requests check for a completed tile again
+before starting a worker. No extra neighbor ring or delayed redraw is added.
+
+This branch is an evaluation prototype. The shared boundary fixes the tested
+two-tone tile-join step, but the conservative corner setting still leaves bends
+on some historical straight-edge controls. A stronger area threshold straightens
+those controls but loses a short source step in the synthetic regression. The
+reuse optimization and geometry quality should be judged separately; the current
+geometry is not yet a general replacement for the previous fitter.

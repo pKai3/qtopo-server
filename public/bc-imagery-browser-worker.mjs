@@ -1,4 +1,4 @@
-import {repairBcMetatile} from './bc-imagery-matte.mjs';
+import {createBcMatteProcessor} from './bc-imagery-matte.mjs';
 
 const edge=256;
 async function load(url,signal) {
@@ -16,7 +16,8 @@ async function read(url,signal) {
     return pixels;
   } finally {image.close();}
 }
-const rawCache=new Map();
+const rawCache=new Map(),processor=createBcMatteProcessor();
+let generation=0;
 async function processTile(original,signal) {
   const url=new URL(original),match=/\/satellite\/best-regional\/(\d+)\/(\d+)\/(\d+)\.img$/.exec(url.pathname);
   if(!match)throw new Error('Not a regional tile');
@@ -30,13 +31,14 @@ async function processTile(original,signal) {
   };
   const inputs=await Promise.all(Array.from({length:9},async(_,i)=>{
     const next=raw(i%3-1,Math.floor(i/3)-1),cached=rawCache.get(next.href);
-    if(cached&&cached.until>Date.now())return cached.data.slice();
+    if(cached&&cached.until>Date.now()){rawCache.delete(next.href);rawCache.set(next.href,cached);return {pixels:cached.data.slice(),key:cached.key};}
     const {data}=await read(next,signal);
     if(rawCache.size>=18)rawCache.delete(rawCache.keys().next().value);
-    rawCache.set(next.href,{data,until:Date.now()+30_000});
-    return data.slice();
+    const key=String(++generation);
+    rawCache.set(next.href,{data,key,until:Date.now()+30_000});
+    return {pixels:data.slice(),key};
   }));
-  const {pixels,stroke}=repairBcMetatile(inputs,edge);
+  const {pixels,stroke}=processor.process(inputs.map(input=>input.pixels),edge,inputs.map(input=>input.key));
   const needsWorld=pixels.some((value,i)=>i%4===3&&value!==255);
   const canvas=new OffscreenCanvas(edge,edge),ctx=canvas.getContext('2d');
   ctx.putImageData(new ImageData(pixels,edge,edge),0,0);

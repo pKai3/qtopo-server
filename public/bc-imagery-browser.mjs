@@ -4,6 +4,26 @@ export const supportsBrowserRegional=()=>!!(globalThis.Worker&&globalThis.Offscr
 export function installBrowserRegionalImagery(maplibre,{onProcessed}={}) {
   if(!supportsBrowserRegional()||!maplibre.addProtocol)return null;
   const prefix='qtopo-regional://', idle=[];
+  // A short revisit or style refresh should reuse finalized pixels. Keep a
+  // private copy because MapLibre may transfer/detach the returned buffer.
+  const completed=new Map(),maxBytes=8*1024*1024;
+  let retainedBytes=0;
+  function remember(key,bytes){
+    const old=completed.get(key);
+    if(old){retainedBytes-=old.bytes.byteLength;completed.delete(key);}
+    if(bytes.byteLength>maxBytes)return;
+    while(completed.size>=64||retainedBytes+bytes.byteLength>maxBytes){
+      const first=completed.keys().next().value;
+      retainedBytes-=completed.get(first).bytes.byteLength;completed.delete(first);
+    }
+    completed.set(key,{bytes:bytes.slice(0),until:Date.now()+30_000});retainedBytes+=bytes.byteLength;
+  }
+  function recalled(key){
+    const entry=completed.get(key);if(!entry)return;
+    completed.delete(key);
+    if(entry.until<=Date.now()){retainedBytes-=entry.bytes.byteLength;return;}
+    completed.set(key,entry);return entry.bytes.slice(0);
+  }
   let running=0;
   const limit=Math.max(1,Math.min(4,(navigator.hardwareConcurrency||2)-1));
   const queue=[];
@@ -21,11 +41,16 @@ export function installBrowserRegionalImagery(maplibre,{onProcessed}={}) {
     while(running<limit&&queue.length){
       const job=queue.shift();
       if(job.signal.aborted){job.resolve(null);continue;}
+      const cached=recalled(job.url);
+      if(cached){job.resolve(cached);continue;}
       let worker=idle.pop();
       try{worker??=new Worker(new URL('./bc-imagery-browser-worker.mjs',import.meta.url),{type:'module'});}
       catch{job.resolve(null);continue;}
       running++;
+      let finished=false;
       const finish=(bytes,keep)=>{
+        if(finished)return;finished=true;
+        if(bytes&&!job.signal.aborted)remember(job.url,bytes);
         job.signal.removeEventListener('abort',abort);
         worker.onmessage=worker.onerror=null;
         if(keep)idle.push(worker);else worker.terminate();
@@ -41,8 +66,8 @@ export function installBrowserRegionalImagery(maplibre,{onProcessed}={}) {
   maplibre.addProtocol('qtopo-regional',async(params,abort)=>{
     const requested=new URL(params.url.slice(prefix.length),location.origin),signal=abort.signal;
     signal.throwIfAborted();
-    let data;
-    if(eligible(requested)&&queue.length<96)
+    let data=recalled(requested.href);
+    if(!data&&eligible(requested)&&queue.length<96)
       data=await new Promise(resolve=>{
         const job={url:requested.href,signal,resolve};
         const remove=()=>{const i=queue.indexOf(job);if(i>=0){queue.splice(i,1);job.resolve(null);}};
@@ -51,7 +76,7 @@ export function installBrowserRegionalImagery(maplibre,{onProcessed}={}) {
         queue.push(job);next();
       });
     signal.throwIfAborted();
-    if(data){onProcessed?.();return {data};}
+    if(data){onProcessed?.();return {data,cacheControl:'max-age=30'};}
     const result=await fetch(requested,{signal,headers:params.headers,credentials:params.credentials});
     if(!result.ok)throw new Error('Regional imagery unavailable ('+result.status+')');
     return {data:await result.arrayBuffer(),cacheControl:result.headers.get('cache-control')||undefined,expires:result.headers.get('expires')||undefined};

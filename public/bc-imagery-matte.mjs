@@ -1,3 +1,5 @@
+import {simplifyBcCoverage} from './bc-imagery-stitch.mjs';
+
 function longestMatteEdge(membership,edge) {
   let longest=0;
   for(let y=0;y<edge;y++){
@@ -81,7 +83,7 @@ function hasAngledMatteEdge(mask,edge,stairsOnly=false,fineSteps=false,broad=fal
   }
   return false;
 }
-function repairBcMatte(rgba, edge, outline=false, neighbors) {
+function repairBcMatte(rgba, edge, outline=false, neighbors, fit=true) {
   const size=edge*edge, seen=new Uint8Array(size), pixels=new Uint32Array(size), matte=new Uint8Array(size);
   const originalAlpha=edge>=128?Uint8Array.from({length:size},(_,i)=>rgba[i*4+3]):null;
   const pale=i=>{const j=i*4,r=rgba[j],g=rgba[j+1],b=rgba[j+2];return rgba[j+3]===255&&Math.min(r,g,b)>=239&&Math.max(r,g,b)-Math.min(r,g,b)<=12;};
@@ -536,6 +538,11 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
       for(let i=3;i<rgba.length;i+=4)rgba[i]=0;
       return true;
     }
+    // Metatiles retain classification evidence until the one shared fit.
+    if(!fit){
+      discardIsolatedCutSeeds(rgba,originalAlpha,edge,neighbors??{});
+      return changed;
+    }
     const mixedBlank=whiteMatte>=size*.08&&blackMatte>=size*.08;
     const guide=Uint8Array.from({length:size},(_,i)=>rgba[i*4+3]===0?0:4);
     fitOutlineSections(guide,edge,(x,y)=>rgba[(y*edge+x)*4+3],neighbors??{},true);
@@ -750,16 +757,17 @@ function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false,eviden
 // Fit a 512px window centered on the 256px output tile. Neighboring
 // windows overlap by one full tile; even the outside of a window is never
 // baked into the edge of a returned tile. Keep detection thresholds native.
-function repairBcMetatile(tiles,edge=256) {
+function repairBcMetatile(tiles,edge=256,{prepare,keys}={}) {
   const width=2*edge,size=width*width,halo=edge/2;
   const full=new Uint8ClampedArray(size*4),original=new Uint8Array(size);
   const parts=tiles.map((pixels,tile)=>{
     const dx=(tile%3-1)*edge+halo,dy=(Math.floor(tile/3)-1)*edge+halo;
     return {pixels,dx,dy,x0:Math.max(0,-dx),y0:Math.max(0,-dy),x1:Math.min(edge,width-dx),y1:Math.min(edge,width-dy)};
   });
-  for(const {pixels,dx,dy,x0,y0,x1,y1} of parts){
+  for(const [tile,{pixels,dx,dy,x0,y0,x1,y1}] of parts.entries()){
     for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)original[(y+dy)*width+x+dx]=pixels[(y*edge+x)*4+3];
-    repairBcMatte(pixels,edge);
+    if(prepare)prepare(pixels,edge,keys?.[tile]);
+    else repairBcMatte(pixels,edge,false,undefined,false);
   }
   const strip=(tile,index)=>Uint8Array.from({length:edge},(_,i)=>tiles[tile][4*index(i)+3]);
   const neighbors=tiles.map((_,tile)=>({
@@ -769,29 +777,16 @@ function repairBcMetatile(tiles,edge=256) {
     east:tile%3!==2?strip(tile+1,i=>i*edge):undefined
   }));
   for(const [tile,{pixels,dx,dy,x0,y0,x1,y1}] of parts.entries()){
-    if(Object.values(neighbors[tile]).some(side=>side?.includes(0)))repairBcMatte(pixels,edge,false,neighbors[tile]);
+    if(Object.values(neighbors[tile]).some(side=>side?.includes(0)))repairBcMatte(pixels,edge,false,neighbors[tile],false);
     for(let y=y0;y<y1;y++)full.set(pixels.subarray((y*edge+x0)*4,(y*edge+x1)*4),((y+dy)*width+dx+x0)*4);
   }
   let gaps=0;
-  const guide=Uint8Array.from({length:size},(_,i)=>{
-    if(full[4*i+3]!==0)return 4;
-    gaps++;return 0;
+  const alpha=Uint8Array.from({length:size},(_,i)=>{
+    const value=full[4*i+3];if(!value)gaps++;return value;
   });
   if(!gaps||gaps===size)return {pixels:tiles[4]};
-  // Nearly black crumbs amid confirmed padding should not break a line's
-  // run of evidence. The original coverage changes only where a fit wins.
-  const evidence=guide.slice();
-  for(let i=0;i<size;i++)if(guide[i]){
-    const j=4*i,r=full[j],g=full[j+1],b=full[j+2],max=Math.max(r,g,b);
-    if(max>17||max-Math.min(r,g,b)>5)continue;
-    const x=i%width;
-    for(let d=1;d<=8;d++)if((x>=d&&!guide[i-d])||(x+d<width&&!guide[i+d])||
-      (i>=d*width&&!guide[i-d*width])||(i+d*width<size&&!guide[i+d*width])){
-      evidence[i]=0;break;
-    }
-  }
-  fitOutlineSections(guide,width,(x,y)=>full[(y*width+x)*4+3],{},true,evidence);
-  for(let i=0;i<size;i++)if(original[i]===255)full[4*i+3]=guide[i]?255:0;
+  const coverage=simplifyBcCoverage(alpha,width);
+  for(let i=0;i<size;i++)if(original[i]===255)full[4*i+3]=coverage[i];
   const outline=new Uint8ClampedArray(full.length);
   outlineBcFallback(full,width,{},outline,true);
   const pixels=tiles[4],stroke=new Uint8ClampedArray(pixels.length);
@@ -801,6 +796,31 @@ function repairBcMetatile(tiles,edge=256) {
     stroke.set(outline.subarray(start,end),y*edge*4);
   }
   return {pixels,stroke:stroke.some(v=>v!==0)?stroke:undefined};
+}
+
+function createBcMatteProcessor({maxEntries=64,ttlMs=30_000,now=Date.now}={}) {
+  maxEntries=Math.max(0,Math.min(64,Math.floor(maxEntries)));
+  const cache=new Map();let hits=0,misses=0;
+  function prepare(pixels,edge,key){
+    const reusable=typeof key==='string'&&edge===256&&maxEntries>0;
+    const cached=reusable&&cache.get(key);
+    if(cached&&cached.until>now()){
+      cache.delete(key);cache.set(key,cached);hits++;
+      for(let i=0;i<cached.alpha.length;i++)pixels[4*i+3]=cached.alpha[i];
+      return;
+    }
+    if(cached)cache.delete(key);
+    misses++;repairBcMatte(pixels,edge,false,undefined,false);
+    if(reusable){
+      while(cache.size>=maxEntries)cache.delete(cache.keys().next().value);
+      cache.set(key,{alpha:Uint8Array.from({length:edge*edge},(_,i)=>pixels[4*i+3]),until:now()+ttlMs});
+    }
+  }
+  return {
+    process:(tiles,edge=256,keys)=>repairBcMetatile(tiles,edge,{prepare,keys}),
+    get stats(){return {hits,misses,entries:cache.size,bytes:cache.size*256*256};},
+    clear(){cache.clear();}
+  };
 }
 
 function outlineBcFallback(rgba,edge,neighbors={},stroke,canonical=false) {
@@ -908,4 +928,4 @@ function worldFallbackAnchor(rgba,edge) {
   }
   return best;
 }
-export {repairBcMatte,repairBcMetatile,outlineBcFallback,worldFallbackAnchor};
+export {repairBcMatte,repairBcMetatile,createBcMatteProcessor,outlineBcFallback,worldFallbackAnchor};
