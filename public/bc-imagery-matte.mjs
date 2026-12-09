@@ -134,7 +134,8 @@ function repairBcMatte(rgba, edge, outline=false, neighbors) {
     // along a substantial part of its shared edge.
     let continuation=false,confirmedCorner=false;
     const smallCut=atEdge&&count>=size*.005&&count>=.40*w*h&&perimeter<=1.85*(w+h)
-      &&strong>=.96*count&&mean>=250.5&&variance<=5;
+      &&((strong>=.96*count&&mean>=250.5&&variance<=5)||
+        (count>=.85*w*h&&near>=.98*count&&mean>=249&&variance<=4));
     if(neighbors&&(smallCut||count>=.30*w*h&&((perimeter<=1.65*(w+h)&&strong>=.98*count&&variance<=4
         &&(mean>=252||(mean>=251.5&&variance<=2&&strong>=.99*count)))
         ||(count>=size*.07&&count>=.82*w*h&&perimeter<=1.8*(w+h)

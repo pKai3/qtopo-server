@@ -953,6 +953,22 @@ test('the resampled join between confirmed black and white matte cannot become a
   }
 });
 
+test('a resampled white corner continues neighboring padding but cannot start a cut on its own',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const v=x>=234+(Math.floor(y/13)%2)&&y<66?249+(x+y)%2:68+(x*5+y*3)%41;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  const standalone=p.slice(),east=new Uint8Array(n).fill(255);
+  east.fill(0,0,66);
+  repairBcMatte(standalone,n);
+  repairBcMatte(p,n,false,{east});
+  assert.equal(standalone[(30*n+245)*4+3],255);
+  assert.equal(p[(30*n+245)*4+3],0);
+  assert.equal(p[(30*n+230)*4+3],255);
+  assert.equal(p[(72*n+245)*4+3],255);
+});
+
 test('a large pale scan margin can have a straight trend without long pixel-perfect runs',()=>{
   const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256;
   for(const textured of [false,true]){
