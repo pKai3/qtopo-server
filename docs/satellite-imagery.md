@@ -297,11 +297,13 @@ The earlier unconstrained prototype is retained at the local tag
 separately on the real-image comparisons before considering a release.
 
 
-For a BC centre tile that is wholly transparent, the server skips the neighbour
-window and serves World Imagery directly. A completely dark centre tile can use
-the same path only after the existing padding detector confirms that no photo
-remains. This also applies to fallback-label requests. It avoids fetching eight
-neighbours merely to rediscover an empty region; the first regional source lookup
-is still necessary. Confirmed empty checks are reused for 30 seconds, keyed by
-the source PNG hash and capped at 64 entries. Fallback off continues to return opaque regional tiles
+Each requested BC tile is checked independently. If it is wholly transparent,
+the server skips its neighbour window and serves World Imagery directly. A
+completely dark tile can use the same path only after the existing classification
+pass (before line fitting) confirms that no photo remains. A neighbouring
+partially covered tile still receives its complete stitching window. This also
+applies to fallback-label requests. It avoids fetching eight neighbours merely
+to rediscover an empty tile; the first regional source lookup is still necessary.
+Confirmed empty checks are reused for 30 seconds, keyed by the source PNG hash
+and capped at 64 entries. Fallback off continues to return opaque regional tiles
 untrimmed, including an all-black source tile.

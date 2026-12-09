@@ -1054,6 +1054,25 @@ test('BC overlapping metatile fits a survey corner using evidence outside the ou
 });
 
 
+test('BC workers can classify padding without fitting a replacement boundary',async t=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),{createBcMattePool}=require('../lib/bc-imagery-matte-pool'),n=256;
+  const source=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const jut=x%51>=14&&x%51<=24?12:0,notch=x>=60&&x<=66?8:0;
+    const v=y>=121-jut+notch?254:65;
+    source.set([v,v,v,255],(y*n+x)*4);
+  }
+  const classified=source.slice(),fitted=source.slice();
+  repairBcMatte(classified,n,false,undefined,false);repairBcMatte(fitted,n);
+  const k=(111*n+19)*4+3;
+  assert.equal(classified[k],0,'classification retains evidence of a padding spike');
+  assert.equal(fitted[k],255,'the fitted boundary would replace that evidence');
+  const pool=createBcMattePool({workers:1});t.after(()=>pool.close());
+  const actual=source.slice();await pool.run(actual,n,{fit:false});
+  assert.deepEqual(actual,classified,'the worker returns classification evidence before fitting');
+});
+
+
 test('confirmed empty BC tiles reach World without fetching a neighbour ring',async t=>{
   const {createCanvas}=require('canvas');
   for(const kind of ['black','transparent']){
@@ -1075,4 +1094,42 @@ test('confirmed empty BC tiles reach World without fetching a neighbour ring',as
       assert.deepEqual(untrimmed.bytes,png,'fallback off keeps the original black regional tile');
     }
   }
+});
+
+
+test('an empty BC tile does not hide a small photo sliver in its neighbour',async t=>{
+  const {createCanvas,loadImage,ImageData}=require('canvas'),{repairBcMetatile}=require('../lib/bc-imagery-matte');
+  const centre={z:14,x:2586,y:5587},half=20037508.342789244,span=2*half/2**centre.z;
+  const pixels=tile=>{
+    const p=new Uint8ClampedArray(256*256*4);
+    for(let y=0;y<256;y++)for(let x=0;x<256;x++){
+      const gx=(tile.x-centre.x)*256+x,v=70+((gx*7+y*3)&31);
+      p.set(gx>=504?[v,v+20,v-10,255]:[3,4,5,255],(y*256+x)*4);
+    }
+    return p;
+  };
+  const png=tile=>{const c=createCanvas(256,256);c.getContext('2d').putImageData(new ImageData(pixels(tile),256,256),0,0);return c.toBuffer('image/png');};
+  const backdrop=createCanvas(256,256);backdrop.getContext('2d').fillStyle='#244860';backdrop.getContext('2d').fillRect(0,0,256,256);
+  const world=backdrop.toBuffer('image/jpeg'),fetched=[];
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'qtopo-bc-sliver-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cache=createCache({fetchImpl:async url=>{
+    if(!url.includes('openmaps.gov.bc.ca'))return new Response(world);
+    const bounds=new URL(url).searchParams.get('BBOX').split(',').map(Number);
+    const tile={z:centre.z,x:Math.round((bounds[0]+half)/span),y:Math.round((half-bounds[3])/span)};
+    fetched.push(tile);return new Response(png(tile));
+  }});t.after(()=>cache.close());
+  const satellite=createSatelliteTiles({...loadConfig({BC_REGIONAL_IMAGERY_ENABLED:'1'}),resourceDir:root},cache);t.after(()=>satellite.close());
+  const blank=await satellite.readTile('best-regional',centre);
+  assert.deepEqual(await fs.readFile(blank.path),world);assert.equal(fetched.length,1);
+  const adjacent={...centre,x:centre.x+1},result=await satellite.readTile('best-regional',adjacent);
+  assert.equal(fetched.length,9,'the partial-photo neighbour still reads its full 3×3 window');
+  assert.equal(result.contentType,'image/png');
+  const expected=repairBcMetatile(Array.from({length:9},(_,i)=>pixels({...adjacent,x:adjacent.x+i%3-1,y:adjacent.y+Math.floor(i/3)-1})));
+  const c=createCanvas(256,256),ctx=c.getContext('2d'),layer=createCanvas(256,256),lc=layer.getContext('2d');
+  ctx.drawImage(await loadImage(world),0,0);lc.putImageData(new ImageData(expected.pixels,256,256),0,0);ctx.drawImage(layer,0,0);
+  if(expected.stroke){lc.putImageData(new ImageData(expected.stroke,256,256),0,0);ctx.drawImage(layer,0,0);}
+  const reference=ctx.getImageData(0,0,256,256).data;
+  ctx.clearRect(0,0,256,256);ctx.drawImage(await loadImage(result.data),0,0);const actual=ctx.getImageData(0,0,256,256).data;
+  assert.deepEqual(actual,reference,'output matches normal stitching, including the join and gold line');
+  const k=(128*256+255)*4;assert.deepEqual(actual.slice(k,k+4),pixels(adjacent).slice(k,k+4),'photo inside the eight-pixel sliver remains');
 });
