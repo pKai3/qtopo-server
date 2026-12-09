@@ -829,3 +829,16 @@ test('a tiny detected dark patch cannot start a cut far from the source boundary
   assert.equal(p[(239*n+181)*4+3],0);
   assert.equal(p[(250*n+52)*4+3],0);
 });
+
+test('a mostly vertical scan boundary does not bend around one dark patch',()=>{
+  const {repairBcMatte}=require('../lib/bc-imagery-matte'),n=256,p=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const limit=y>=54&&y<105?110:94;
+    const v=x<limit?3:77;
+    p.set([v,v,v,255],(y*n+x)*4);
+  }
+  assert.equal(repairBcMatte(p,n),true);
+  assert.equal(p[(70*n+105)*4+3],255);
+  assert.equal(p[(70*n+90)*4+3],0);
+  assert.equal(p[(140*n+105)*4+3],255);
+});

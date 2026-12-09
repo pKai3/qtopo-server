@@ -499,6 +499,16 @@ function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false) {
           };
           // Estimate direction from separated medians so a small fringe
           // won't move the model. Refit using only supporting scan lines.
+          const center=median(a,b);
+          let axisVotes=0,axisPeak=0;
+          for(let j=a;j<b;j++){
+            const error=Math.abs(section[j][1]-center);
+            if(error<=2)axisVotes++;
+            axisPeak=Math.max(axisPeak,error);
+          }
+          // Try one horizontal or vertical edge before fitting a slope.
+          // A localized dark object must not pull the scan line into it.
+          if(axisVotes>=n*.72&&axisPeak<=24)return {slope:0,offset:center,peak:axisPeak};
           const firstX=section[a+Math.floor(third/2)][0],lastX=section[b-third+Math.floor(third/2)][0];
           const firstY=median(a,a+third),lastY=median(b-third,b);
           const priorSlope=(lastY-firstY)/(lastX-firstX),priorOffset=firstY-priorSlope*firstX;
@@ -520,7 +530,8 @@ function fitOutlineSections(distance,edge,alpha,neighbors,commitCut=false) {
           if(peak<=23&&agreeing>=n*.78)return {slope,offset,peak};
         };
         for(let a=0;a+minSpan<=section.length;){
-          let b=a+minSpan,model=fit(a,b);
+          let b=section.length,model=fit(a,b);
+          if(!model){b=a+minSpan;model=fit(a,b);}
           if(!model){a+=Math.max(1,Math.round(edge/48));continue;}
           // Grow the model over the whole coherent section; don't bake
           // visible joints into a straight edge at fixed window intervals.
