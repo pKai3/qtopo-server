@@ -555,6 +555,48 @@ test('readiness reports rendering and disk faults while liveness stays available
   assert.equal((await fetch(s.url + '/readyz')).status, 200);
 });
 
+test('BC outage cooldown is shared by image, browser and label endpoints without failing readiness', async t => {
+  let clock = Date.now(), bcCalls = 0, recovered = false;
+  const world = Buffer.from([255,216,255,224,0,0,255,217]);
+  const cache = require('../lib/cache').createCache({ now: () => clock, fetchImpl: async url => {
+    if (url.includes('openmaps.gov.bc.ca')) {
+      bcCalls++;
+      return new Response(recovered ? PNG : '<ServiceException>APOLLO license limit</ServiceException>');
+    }
+    return new Response(world);
+  } });
+  const s = await server(t, { cache, renderer: { stats: {}, close() {} } },
+    { BC_REGIONAL_IMAGERY_ENABLED: '1', NSW_CONTOURS_ENABLED: '0', RELIEF_AUTO_ENABLED: '0' });
+  const get = (x, suffix) => fetch(`${s.url}/satellite/best-regional/13/${x}/2784.${suffix}`, { headers: { 'X-QTopo-Priority': '0' } });
+  assert.equal((await get(1374, 'img?rawBc=1')).status, 204);
+  let response = await get(1375, 'img');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), world);
+  assert.match(response.headers.get('cache-control'), /max-age=60\b/);
+  assert.deepEqual(await (await get(1376, 'json')).json(), { anchor: [128,128] });
+  assert.equal(bcCalls, 3);
+  const results = await Promise.all(Array.from({ length: 18 }, (_, i) => get(1374 + i % 3,
+    ['img?rawBc=1', 'img?worldFallback=0', 'json'][i % 3])));
+  for (let i = 0; i < results.length; i++) {
+    assert.equal(results[i].status, i % 3 === 0 ? 204 : 200);
+    await results[i].arrayBuffer();
+  }
+  assert.equal(bcCalls, 3, 'pan, raw browser tiles and label requests do not contact the paused provider');
+  response = await fetch(s.url + '/readyz');
+  assert.equal(response.status, 200);
+  let status = await response.json();
+  assert.equal(status.health.ready, true);
+  assert.match(status.health.warnings[0].message, /British Columbia/);
+  assert.equal(status.cache.providers['satellite-regional-canada'].retryAt, new Date(clock + 60_000).toISOString());
+  clock += 60_000; recovered = true;
+  response = await get(1374, 'img?rawBc=1');
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), PNG);
+  assert.equal(bcCalls, 4);
+  status = await (await fetch(s.url + '/readyz')).json();
+  assert.deepEqual(status.health.warnings, []);
+  assert.equal(status.cache.providers['satellite-regional-canada'].retryAt, undefined);
+});
+
 test('HTTP deadline releases one waiter without dropping a later request for the same tile', async t => {
   let blocked = true;
   const renderer = createRenderer({ renderConcurrency: 1, renderQueueLimit: 4, rasterTTL: 10000, emptyTTL: 1000, renderTimeoutMs: 2000 },
