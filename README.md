@@ -61,7 +61,7 @@ The map includes a compact, independently collapsible **Server activity** panel 
 
 **Find a place or coordinates** centres the map and adds a removable pin. Enter a place name and press **Find** or Enter, then choose a result. Names are looked up directly from the browser using the hosted [Photon service](https://github.com/komoot/photon#demo-server), international; no local place database is installed. Only submitted searches are sent, and the last 32 distinct searches are cached in memory for that page session. Photon permits modest use but does not guarantee availability. Coordinate pairs are parsed entirely in the browser, without a lookup: use latitude then longitude, such as `-28.28, 152.70`, or hemisphere notation such as `28°16′48″S 152°42′00″E`. The search pin keeps the same appearance in **With map detail** and **Imagery only**. Search keeps the current appearance and map mode; automatic state selection continues to follow the map centre.
 
-Open `/status` on the normal server URL for public, read-only activity charts. `/readyz` returns aggregate counters, settings and readiness; it omits individual tile locations, test coordinates and local maintenance details. It returns HTTP 503 with an explanation when storage checks fail, disk limits cannot be met, memory admission cannot read its limit, requested work stalls, or three consecutive renders or provider downloads fail. The dashboard continues showing live figures and the reason while degraded. Actual successful renders/downloads clear their corresponding failure state. An idle server starts ready; no extra map downloads or renders are scheduled just to check health. `/healthz` remains the lightweight process liveness check used by Docker, so an upstream outage does not itself cause restart loops. Readiness transitions are also logged. Enabling ZeroTier is not required to view status. The former `/api/actions/*` web endpoints return 404 for every client, including localhost and trusted proxies.
+Open `/status` on the normal server URL for public, read-only activity charts. `/readyz` returns aggregate counters, settings and readiness; it omits individual tile locations, test coordinates and local maintenance details. It returns HTTP 503 with an explanation when storage checks fail, disk limits cannot be met, memory admission cannot read its limit, requested work stalls, or three consecutive renders or required provider downloads fail. Optional regional imagery failures appear as warnings on Status and in `health.warnings`; World Imagery remains the fallback, and its own failures still affect readiness. The dashboard continues showing live figures and the reason while degraded. Actual successful renders/downloads clear their corresponding failure state. An idle server starts ready; no extra map downloads or renders are scheduled just to check health. `/healthz` remains the lightweight process liveness check used by Docker, so an upstream outage does not itself cause restart loops. Readiness transitions are also logged. Enabling ZeroTier is not required to view status. The former `/api/actions/*` web endpoints return 404 for every client, including localhost and trusted proxies.
 
 Raw logs contain requested tile locations and remain restricted. The log panel is shown only to allowed clients:
 
@@ -171,6 +171,17 @@ Columbia catalogue orthophoto mosaics are opt-in through BC_REGIONAL_IMAGERY_ENA
 [imagery sources and attribution](docs/satellite-imagery.md). Copernicus supports layer selection, date ranges
 and cloud-cover filtering. See [satellite setup](docs/satellite-imagery.md) for
 the instance ID configuration; an OAuth client secret is not required.
+
+After three regional imagery download failures, QTopo pauses that provider for
+60 seconds. Fresh cached imagery remains usable; other tiles immediately use
+World Imagery during the pause. The next uncached request after the pause is a
+single recovery probe, with other requests still falling back while it runs.
+A successful response resumes normal downloads; failure starts another pause.
+The same limit covers map tiles, browser processing, labels and prefetching.
+Missing tiles (HTTP 204/404) are normal coverage gaps and do not trigger it.
+When a configured regional source cannot supply a tile, its World fallback is
+cached by browsers for at most one minute so a recovered source can become
+visible again. No background recovery polling is scheduled.
 
 **Strava heatmap** has **Off / All / Foot / Cycle / Water / Winter** controls,
 opacity, a specific activity filter and a colour palette. All 47 activity/group choices and six palettes from the

@@ -19,6 +19,93 @@ test('provider readiness records actual fetch failures and clears only after a s
   assert.equal(cache.stats.providers.nsw.consecutiveFailures, 0);
   assert.ok(cache.stats.providers.nsw.lastSuccessAt);
 });
+test('optional provider cooldown preserves cached tiles, isolates providers and admits one recovery probe', async t => {
+  const dir = await setup(t), seen = [];
+  let clock = Date.now(), mode = 'ok', releaseProbe;
+  const cache = createCache({ now: () => clock, fetchImpl: async url => {
+    seen.push(url);
+    if (url.includes('/world/')) return pbf();
+    if (mode === 'probe') await new Promise(resolve => { releaseProbe = resolve; });
+    return mode === 'offline' ? new Response('offline', { status: 503 }) : pbf();
+  } });
+  t.after(() => { releaseProbe?.(); cache.close(); });
+  const opts = (id, provider = 'regional') => ({ file: path.join(dir, provider, id), url: `https://example.test/${provider}/${id}`,
+    provider, optional: provider === 'regional', failureCooldownMs: provider === 'regional' ? 60_000 : 0 });
+  await cache.get(opts('retained'));
+  mode = 'offline';
+  for (let i = 0; i < 3; i++) await assert.rejects(cache.get(opts('failed-' + i)), /503/);
+  const state = cache.stats.providers.regional;
+  assert.equal(state.optional, true);
+  assert.equal(state.retryAt, new Date(clock + 60_000).toISOString());
+  assert.equal(state.consecutiveFailures, 3);
+  assert.equal((await cache.get(opts('retained'))).empty, false, 'cached imagery remains usable during an outage');
+  assert.equal(cache.stats.providers.regional.consecutiveFailures, 3, 'a cache hit is not proof of upstream recovery');
+  await Promise.all(Array.from({ length: 40 }, (_, i) => assert.rejects(cache.get(opts('paused-' + i)), /retry paused/)));
+  assert.equal(seen.length, 4, 'different viewport tiles share the provider cooldown');
+  assert.equal(cache.stats.errors, 3, 'skipped downloads do not count as new upstream failures');
+  assert.equal((await cache.get(opts('independent', 'world'))).empty, false);
+  clock += 59_999;
+  await assert.rejects(cache.get(opts('too-early')), /retry paused/);
+  clock++;
+  mode = 'probe';
+  const probe = cache.get(opts('recovery'));
+  await waitUntil(() => !!releaseProbe);
+  assert.equal(cache.stats.providers.regional.retrying, true);
+  await Promise.all(Array.from({ length: 20 }, (_, i) => assert.rejects(cache.get(opts('while-probing-' + i)), /retry paused/)));
+  assert.equal(seen.length, 6, 'only one recovery request reaches the provider');
+  releaseProbe(); await probe;
+  assert.equal(cache.stats.providers.regional.consecutiveFailures, 0);
+  assert.equal(cache.stats.providers.regional.retryAt, undefined);
+  mode = 'ok'; await cache.get(opts('resumed'));
+  assert.equal(seen.length, 7);
+  assert.equal(await fs.stat(opts('failed-0').file).catch(() => null), null, 'outages never become cached missing coverage');
+});
+test('queued work and late successful responses cannot reopen an optional provider cooldown', async t => {
+  const dir = await setup(t), requests = [], release = new Map();
+  let clock = Date.now();
+  const cache = createCache({ concurrency: 4, now: () => clock, fetchImpl: async url => {
+    requests.push(url); return new Promise(resolve => release.set(url, resolve));
+  } });
+  t.after(() => { for (const resolve of release.values()) resolve(pbf()); cache.close(); });
+  const opts = id => ({ file: path.join(dir, String(id)), url: `https://example.test/${id}`, provider: 'regional', optional: true, failureCooldownMs: 60_000 });
+  const pending = Array.from({ length: 4 }, (_, i) => cache.get(opts(i)).then(() => 'ok', () => 'failed'));
+  await waitUntil(() => requests.length === 4);
+  for (let i = 0; i < 3; i++) { release.get(opts(i).url)(new Response('offline', { status: 503 })); await pending[i]; }
+  release.get(opts(3).url)(pbf()); await pending[3];
+  await assert.rejects(cache.get(opts(4)), /retry paused/, 'an older successful request cannot undo the cooldown');
+  clock += 60_000;
+  const retry = cache.get(opts(4)).catch(error => error);
+  await waitUntil(() => requests.length === 5);
+  release.get(opts(4).url)(new Response('offline', { status: 503 }));
+  assert.match((await retry).message, /503/);
+  assert.equal(cache.stats.providers.regional.retryAt, new Date(clock + 60_000).toISOString(), 'a failed probe starts another cooldown');
+
+  const serial = createCache({ concurrency: 1, fetchImpl: async () => new Response('offline', { status: 503 }) });
+  t.after(() => serial.close());
+  const results = await Promise.allSettled(Array.from({ length: 30 }, (_, i) => serial.get(opts('queued-' + i))));
+  assert.ok(results.every(result => result.status === 'rejected'));
+  assert.equal(serial.stats.errors, 3, 'queued requests recheck the cooldown before contacting upstream');
+});
+test('HTTP 200 WMS errors trigger cooldown but genuine missing tiles do not', async t => {
+  const dir = await setup(t); let calls = 0, status = 404;
+  const cache = createCache({ fetchImpl: async () => {
+    calls++; return status === 200 ? new Response('<ServiceException>License limit</ServiceException>') : new Response(null, { status });
+  } });
+  t.after(() => cache.close());
+  const opts = id => ({ file: path.join(dir, String(id)), url: `https://example.test/${id}`, kind: 'image', provider: 'regional', optional: true, failureCooldownMs: 60_000 });
+  for (let i = 0; i < 4; i++) assert.equal((await cache.get(opts(i))).empty, true);
+  status = 204; assert.equal((await cache.get(opts(4))).empty, true);
+  assert.equal(cache.stats.providers.regional.consecutiveFailures, 0);
+  status = 200;
+  for (let i = 5; i < 8; i++) await assert.rejects(cache.get(opts(i)), /PNG or JPEG/);
+  await assert.rejects(cache.get(opts(8)), /retry paused/);
+  assert.equal(calls, 8);
+  assert.equal(await fs.stat(opts(5).file).catch(() => null), null);
+});
+async function waitUntil(predicate) {
+  for (let i = 0; i < 100 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.ok(predicate());
+}
 async function setup(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qtopo-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

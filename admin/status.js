@@ -178,6 +178,9 @@ async function refresh() {
     text($('updated'), `Updated ${new Date().toLocaleTimeString()}`);
     $('error').hidden = data.health?.ready !== false;
     if (data.health?.ready === false) text($('error'), data.health.reasons.map(reason => reason.message).join(' '));
+    const warnings = data.health?.warnings || [];
+    $('provider-warning').hidden = !warnings.length;
+    text($('provider-warning'), warnings.map(warning => warning.message).join(' '));
     renderStorage(data.storage, data.dataStorage);
     $('workers').textContent = `${r.active} / ${r.concurrency}`;
     $('workers-detail').textContent = r.active ? `${r.workers} processes · ${r.idleWorkers ?? 0} idle · peak ${r.peakActive} busy` : `${r.idleWorkers ?? r.workers} workers kept ready · peak ${r.peakActive} busy`;
