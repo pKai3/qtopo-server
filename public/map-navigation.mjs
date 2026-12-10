@@ -28,23 +28,27 @@ const dialogTarget='dialog[open],[role="dialog"][aria-modal="true"]:not([hidden]
 
 export function attachShiftScrollPan(map,{
   window=globalThis.window,now=()=>performance.now(),
-  requestFrame=callback=>requestAnimationFrame(callback),cancelFrame=id=>cancelAnimationFrame(id),
 }={}) {
-  let panning=false,lastWheel=-Infinity,frame=null,dx=0,dy=0,originalEvent;
+  // Pinned MapLibre 6.19 has no public custom-handler registration. Feed its
+  // native gesture manager so one swipe has one movement lifecycle and camera
+  // updates run inside its render frame, just like mouse dragging. panBy(0 ms)
+  // ends the movement every frame, rebuilding terrain buffers and overlays.
+  const manager=map._handlerManager,name='qtopoShiftScrollPan';
+  const index=manager?._handlers?.findIndex(entry=>entry.handler===map.scrollZoom)??-1;
+  if(index<0||typeof manager._add!=='function'||typeof manager._triggerRenderFrame!=='function')
+    throw new Error('Shift panning requires the pinned MapLibre gesture manager');
+  let panning=false,lastWheel=-Infinity,dx=0,dy=0,originalEvent,around;
   const reset=()=>{
-    panning=false;lastWheel=-Infinity;dx=dy=0;
-    if(frame!==null)cancelFrame(frame);
-    frame=null;originalEvent=undefined;
+    panning=false;lastWheel=-Infinity;dx=dy=0;originalEvent=around=undefined;
   };
-  const flush=()=>{
-    frame=null;
-    const offset=[dx,dy],event=originalEvent;dx=dy=0;originalEvent=undefined;
-    if(offset[0]||offset[1])map.panBy(offset,{duration:0},{originalEvent:event});
+  const cancel=()=>{
+    if(!panning)return;
+    reset();manager._triggerRenderFrame();
   };
-  const wheel=event=>{
-    const e=event.originalEvent,time=now();
+  const wheel=(e,point)=>{
+    const time=now();
     // Pinch zoom and controls retain their normal behavior, including mid-glide.
-    if(event.defaultPrevented||e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||
+    if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||
       map.dragPan?.isEnabled()===false||e.target?.isContentEditable||e.target?.closest?.(editingTarget)||
       !Number.isFinite(e.deltaX)||!Number.isFinite(e.deltaY)){
       reset();return;
@@ -55,24 +59,43 @@ export function attachShiftScrollPan(map,{
     const pan=typeof e.momentum==='boolean'?(e.momentum?continuing:e.shiftKey):e.shiftKey||continuing;
     // Older browsers lack the momentum flag; use an idle boundary only there.
     if(!pan){reset();return;}
-    event.preventDefault();e.preventDefault();
-    if(!panning)map.stop();
-    panning=true;lastWheel=time;originalEvent=e;
+    e.preventDefault();
+    panning=true;lastWheel=time;originalEvent=e;around=point;
     const canvas=map.getCanvas();
-    dx+=e.deltaX*(e.deltaMode===1?16:e.deltaMode===2?canvas.clientWidth:1);
-    dy+=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1);
-    // Native trackpad momentum already supplies the easing. Adding animation
-    // here would lag behind the fingers and apply inertia twice.
-    if(frame===null)frame=requestFrame(flush);
+    dx-=e.deltaX*(e.deltaMode===1?16:e.deltaMode===2?canvas.clientWidth:1);
+    dy-=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1);
+    return {needsRenderFrame:true,timeout:{delay:200,token:e}};
   };
+  const handler={
+    enable(){},disable:cancel,isEnabled:()=>true,isActive:()=>panning,reset,wheel,
+    keydown:e=>{if(!['Shift','Control','Alt','Meta'].includes(e.key))cancel();},
+    renderFrame(){
+      if(!panning||(!dx&&!dy))return;
+      const panDelta=around.clone();panDelta.x=dx;panDelta.y=dy;dx=dy=0;
+      // The OS supplies inertia. Do not add MapLibre's mouse-drag fling to it.
+      // Native drag anchors at the pointer after its delta. The wheel pointer
+      // stays still, so supply that endpoint explicitly (important under pitch).
+      return {panDelta,around:around.add(panDelta),originalEvent,noInertia:true};
+    },
+    onTimeout(token){
+      if(token!==originalEvent)return;
+      reset();return {needsRenderFrame:true};
+    },
+  };
+  manager._add(name,handler);
+  const registration=manager._handlers.pop();
+  manager._handlers.splice(index,0,registration);
   const remove=()=>{
-    reset();map.off('wheel',wheel);map.off('remove',remove);
-    window?.removeEventListener('blur',reset);
-    window?.removeEventListener('pointerdown',reset,true);
+    if(panning||manager._eventsInProgress.drag?.handlerName===name)manager.stop(true);
+    reset();
+    const at=manager._handlers.indexOf(registration);
+    if(at>=0)manager._handlers.splice(at,1);
+    delete manager._handlersById[name];delete manager._previousActiveHandlers[name];
+    map.off('remove',remove);
+    window?.removeEventListener('pointerdown',cancel,true);
   };
-  map.on('wheel',wheel);map.on('remove',remove);
-  window?.addEventListener('blur',reset);
-  window?.addEventListener('pointerdown',reset,true);
+  map.on('remove',remove);
+  window?.addEventListener('pointerdown',cancel,true);
   return remove;
 }
 
