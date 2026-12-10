@@ -6,6 +6,8 @@ The viewer is included in QTopo at `/routing/`, using its existing Queensland ti
 
 Hold **Shift** and swipe with two fingers to pan the map in any direction without zooming. Native trackpad momentum continues the pan after you release Shift. A new swipe without Shift immediately resumes zooming in browsers that expose `WheelEvent.momentum`; older browsers use a 200 ms idle boundary. Pinch zoom is unchanged.
 
+Shift panning shares the native drag processing and render loop, keeping the movement active until the swipe and its momentum finish. Terrain resolution and overlays update at the gesture boundaries rather than once per wheel event.
+
 ## Prepare the Queensland recording pack
 
 Requirements: Python 3, GDAL command-line tools and [Tippecanoe](https://github.com/felt/tippecanoe). The source folder must contain `{lizard-point,middle-ridge,barney-gwayala}-terrain/{elevation.tif,metadata.json}` and `trimmed/{id}-example.{gpx,json}`. Full originals are supplied separately or in `SOURCE/originals`. Inputs are deliberately not distributed with this repository.
